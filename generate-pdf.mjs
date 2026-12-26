@@ -2730,6 +2730,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
         // that painted and still sent no verdict.
         throw new Error(`The shared PDF browser did not report verification, and ${VERIFY_MODE_ENV}=require. ${result.outputPath} may be unverified; stop the painter and rerun.`);
       } else console.warn('⚠️  The shared PDF browser did not report verification; it may predate it. Stop it and rerun to verify.');
+      reportIndexing(result.indexing, result.outputPath, opts.reportNum);
       return result;
     } catch (err) {
       if (err?.code !== 'PDF_SERVER_UNAVAILABLE') throw err;
@@ -2870,6 +2871,13 @@ function reportVerification({ verification, result }) {
   } else if (verification === 'skipped') {
     console.warn(`⚠️  PDF verification skipped (${VERIFY_MODE_ENV}=off).`);
   }
+}
+
+/** Say why a published PDF is not in data/pdf-index.tsv. */
+function reportIndexing(indexing, outputPath, reportNum) {
+  if (indexing === 'superseded') console.warn(`⚠️  Manifest not updated: a render that started later already recorded another PDF for report ${reportNum}. ${outputPath} was still written.`);
+  else if (indexing === 'replaced') console.warn(`⚠️  Manifest not updated: ${outputPath} was replaced or removed before this render could index it.`);
+  else if (indexing === 'failed') console.warn(`⚠️  Manifest update failed: ${outputPath} was written, but data/pdf-index.tsv does not list this render.`);
 }
 
 /**
@@ -3087,17 +3095,18 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
     reportVerification(published);
 
+    let indexing;
     try {
-      const indexed = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt);
-      if (indexed === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
-      else if (indexed === 'superseded') console.warn(`⚠️  Manifest not updated: a render that started later already recorded another PDF for report ${reportNum}. ${outputPath} was still written.`);
-      else console.warn(`⚠️  Manifest not updated: ${outputPath} was replaced or removed before this render could index it.`);
+      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt);
+      if (indexing === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
+      else reportIndexing(indexing, outputPath, reportNum);
     } catch (err) {
       // The PDF itself succeeded — never fail the run over manifest bookkeeping.
       console.error(`⚠️  Manifest update failed: ${err.message}`);
+      indexing = 'failed';
     }
 
-    return { outputPath, pageCount, size: pdfBuffer.length, pageFill, verification: published.verification };
+    return { outputPath, pageCount, size: pdfBuffer.length, pageFill, verification: published.verification, indexing };
   } finally {
     // Close the page so a batch does not accumulate pages into the shared
     // browser (leak → OOM). Optional-chained: the single path's browser.close()

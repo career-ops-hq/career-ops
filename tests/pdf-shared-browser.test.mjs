@@ -612,7 +612,7 @@ for (const via of ['its own browser', 'the painter']) {
         return { status: 'verified', errors: [], missing: [], details: { pages: 1, fonts: [], textChars: 99 } };
       },
     });
-    const savedIndex = process.env.CAREER_OPS_PDF_INDEX;
+    const saved = Object.fromEntries(['CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX'].map((key) => [key, process.env[key]]));
     process.env.CAREER_OPS_PDF_INDEX = index;
     const server = via === 'the painter' && await serverMod.startPdfServer({
       socketPath,
@@ -620,8 +620,9 @@ for (const via of ['its own browser', 'the painter']) {
       render: (_browser, html, outputPath, opts, { startedAt }) => paint(html, outputPath, { ...opts, startedAt }),
     });
     const opts = { kind: 'cv', reportNum: '007' };
+    if (server) Object.assign(process.env, { CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath });
     const render = (name) => (server
-      ? serverMod.requestPdfRender(socketPath, { html: '<p>Casey Example</p>', outputPath: join(dir, name), opts })
+      ? renderHtmlToPdf('<p>Casey Example</p>', join(dir, name), { ...opts, workspaceRoot: dir, verifyPdf: 'auto' })
       : paint('<p>Casey Example</p>', join(dir, name), opts));
     try {
       const older = render('older.pdf');
@@ -633,10 +634,14 @@ for (const via of ['its own browser', 'the painter']) {
       const rows = readFileSync(index, 'utf8').split('\n').filter((line) => line && !line.startsWith('#'));
       assert.deepEqual(rows.map((line) => line.split('\t')[1].split('/').at(-1)), ['newer.pdf']);
       assert.ok(existsSync(join(dir, 'older.pdf')), 'the older PDF is still written');
-      assert.match(warn.mock.calls.at(-1).arguments[0], /started later already recorded another PDF for report 007/);
+      // The painter runs in this process here, so its own warning comes first and the client's second.
+      const told = warn.mock.calls.filter((call) => /started later already recorded another PDF for report 007/.test(call.arguments[0]));
+      assert.equal(told.length, server ? 2 : 1);
     } finally {
       release();
-      if (savedIndex === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = savedIndex;
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
       if (server) await server.close();
       rmSync(dir, { recursive: true, force: true });
     }

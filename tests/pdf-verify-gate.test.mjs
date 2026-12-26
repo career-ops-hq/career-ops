@@ -222,6 +222,37 @@ test('a replacement with the same size and modification time is not taken for th
   }
 });
 
+test('a render does not replace a PDF painted while it was being checked', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-verify-newer-')));
+  const out = join(dir, 'cv.pdf');
+  const verified = { status: 'verified', errors: [], missing: [], details: {} };
+  const publish = (whileChecked) => writeVerifiedPdf(out, validPdf(), { verifier: async (file) => { whileChecked(file); return verified; } });
+  const other = (seconds) => {
+    writeFileSync(join(dir, 'other.tmp'), PREVIOUS);
+    utimesSync(join(dir, 'other.tmp'), seconds, seconds);
+    renameSync(join(dir, 'other.tmp'), out);
+  };
+  const now = Date.now() / 1000;
+  try {
+    for (const first of [true, false]) {
+      if (!first) writeFileSync(out, 'an earlier PDF');
+      await assert.rejects(publish(() => other(now + 60)), /a newer cv\.pdf was written while this one was being checked/);
+      assert.deepEqual(readFileSync(out), PREVIOUS, 'the newer PDF stays');
+      assert.deepEqual(readdirSync(dir), ['cv.pdf']);
+      rmSync(out);
+    }
+    // One painted earlier gives way, as it did before there was a check.
+    await publish(() => other(now - 60));
+    assert.deepEqual(readFileSync(out), validPdf());
+    // A file that was already there does not hold the path with a time from the future.
+    other(now + 3600);
+    await publish(() => {});
+    assert.deepEqual(readFileSync(out), validPdf());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('without Poppler, auto publishes but says the PDF is unverified', async () => {
   const box = sandbox();
   try {
@@ -452,7 +483,10 @@ test('a change to the previous PDF\'s permissions during the check decides the p
     assert.equal(mode(), '600', 'made private while it was checked');
 
     rmSync(out);
-    await publish(() => writeFileSync(out, PREVIOUS, { mode: 0o600 }));
+    await publish(() => {
+      writeFileSync(out, PREVIOUS, { mode: 0o600 });
+      utimesSync(out, 1_700_000_000, 1_700_000_000); // painted earlier, so it gives way
+    });
     assert.equal(mode(), '600', 'a private PDF that appeared while the first one was checked');
 
     chmodSync(out, 0o664);
