@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 import { rescueDecision } from '../batch/jd-rescue.mjs';
-import { normalizeSmartRecruitersJob } from '../browser-extract.mjs';
+import { normalizeSmartRecruitersJob, normalizeHibobJob, normalizeAshbyJob } from '../browser-extract.mjs';
 import { inspectPage } from '../lib/jd-page-fetch.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
@@ -66,7 +66,7 @@ const hybrid = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
   })}</script>`,
-  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid\n\nBody.', ats: 'x' }) });
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid\n\nBody.', header: ['Work model: Hybrid'], ats: 'x' }) });
 check('a work model from the ATS API outranks the JSON-LD remote flag',
   [hybrid.found?.method, hybrid.workModel, hybrid.found?.text.split('\n\n')[0]].join(), 'ld+json,Hybrid,# Engineer\n**Work model:** Hybrid');
 
@@ -119,7 +119,7 @@ const worded = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
   })}</script>`,
-  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid (3 days)\n\nBody.', ats: 'x' }) });
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid (3 days)\n\nBody.', header: ['Work model: Hybrid (3 days)'], ats: 'x' }) });
 check('a board-worded work model still outranks the remote flag', worded.workModel, 'Hybrid (3 days)');
 
 const started = Date.now();
@@ -131,13 +131,46 @@ const longLabel = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
   })}</script>`,
-  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid - 3 days per week in office\n\nBody.', ats: 'x' }) });
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid - 3 days per week in office\n\nBody.', header: ['Work model: Hybrid - 3 days per week in office'], ats: 'x' }) });
 check('a longer work-model label still outranks the remote flag', longLabel.workModel, 'Hybrid - 3 days per week in office');
 
 check('a SmartRecruiters address keeps its entities readable and carries no `;`',
   normalizeSmartRecruitersJob({ name: 'SE', location: { address: '1 King&#39;s Rd &amp; Co; Floor 2', city: 'London' },
     jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'https://jobs.smartrecruiters.com/a/1').text.split('\n')[0],
   "Location: 1 King's Rd & Co, Floor 2, London");
+
+// The work model and the floor count are read from the header lines a normalizer
+// built, so any value is kept and description text is never taken for one.
+const remotePage = `<script type="application/ld+json">${JSON.stringify({
+  '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
+})}</script>`;
+const hibob = (workspaceType, words = 30) => normalizeHibobJob({ data: { jobAd: { title: 'Engineer', workspaceType,
+  jobDescription: { 'x/jobDescription/description': { value: 'word '.repeat(words) } } } } }, 'https://acme.careers.hibob.com/jobs/1');
+const viaApi = (result, options = {}) => rescueDecision('https://careers.example.com/jobs/1', remotePage,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ ...result, ats: 'x' }), ...options });
+for (const value of ['Hybrid (3 days/wk.)', 'Hybrid - 2 days in office.', `Hybrid. ${'Two days in the office each week. '.repeat(3)}`.trim()]) {
+  const got = await viaApi(hibob(value));
+  check(`the API work model is kept whatever its punctuation or length (${value.slice(0, 26)})`,
+    [got.workModel, got.found?.text.split('\n')[1]].join('|'), `${value}|**Work model:** ${value}`);
+}
+const multiline = await viaApi(hibob('Hybrid\n\n2 days'));
+check('a work model with line breaks is written on one line', multiline.workModel, 'Hybrid 2 days');
+
+const ashby = normalizeAshbyJob({ jobs: [{ id: 'a', title: 'Engineer', location: 'Berlin', workplaceType: 'Remote',
+  secondaryLocations: [{ location: 'Madrid' }, { location: 'New York City' }],
+  descriptionPlain: 'word '.repeat(76) }] }, 'a', 'https://jobs.ashbyhq.com/acme/a');
+const inflated = await rescueDecision('https://careers.example.com/jobs/1', '<html></html>',
+  { minWords: 80, strippedWords: 0, thin: true, fetchJd: async () => ({ ...ashby, ats: 'ashby' }) });
+check('added places and the work-model line do not lift an API description over the floor',
+  [ashby.text.split(/\s+/).length > 80, inflated.found === null, Boolean(inflated.thinFound)].join(), 'true,true,true');
+
+check('a named entity the decoder does not know keeps its `;`',
+  normalizeSmartRecruitersJob({ name: 'SE', location: { address: '1 &Scaron;koda St; Floor 2', city: 'Praha' },
+    jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'https://jobs.smartrecruiters.com/a/1').text.split('\n')[0],
+  'Location: 1 &Scaron;koda St, Floor 2, Praha');
+check('the same in a JSON-LD address', fromLdJson(`<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting',
+  description: 'Body.', jobLocation: { address: { streetAddress: '1 &Scaron;koda St; Floor 2', addressLocality: 'Praha' } } })}</script>`)
+  .text.split('\n')[0], '**Location:** 1 &Scaron;koda St, Floor 2, Praha');
 
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,

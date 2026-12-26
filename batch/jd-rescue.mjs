@@ -87,10 +87,32 @@ export async function fromKnownApi(url, fetchJd) {
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, locationSource: result.text, method: `ats-api:${result.ats}` };
+    return { text, locationSource: result.text, method: `ats-api:${result.ats}`, ...apiHeaderFacts(result.header, text) };
   } catch {
     return null;
   }
+}
+
+/**
+ * What the header lines a normalizer built say, read from the lines themselves: in the
+ * text, a description opening `Work model: …` looks exactly like one. `floorWords` leaves
+ * out what `fromLdJson` leaves out: the work model and every place after the first.
+ */
+function apiHeaderFacts(header, text) {
+  if (!Array.isArray(header)) return {};
+  let workModel;
+  let extra = 0;
+  for (const line of header) {
+    if (line.startsWith('Work model: ')) {
+      workModel = line.slice('Work model: '.length).replace(/\s+/g, ' ').trim();
+      extra += wordCount(line);
+    } else if (line.startsWith('Additional locations: ')) {
+      extra += wordCount(line);
+    } else if (line.startsWith('Location: ')) {
+      extra += wordCount(line) - wordCount(line.split(/ [|;] /, 1)[0]);
+    }
+  }
+  return { floorWords: wordCount(text) - extra, ...(workModel && { workModel }) };
 }
 
 /**
@@ -120,14 +142,6 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
   return { found, thinFound, notBetter };
 }
 
-/** The work model an ATS API result states in its own header block, if any. */
-function apiStatedWorkModel(candidate) {
-  const header = (candidate?.locationSource ?? '').split('\n\n', 1)[0];
-  // Boards word the value themselves ("Hybrid (3 days)", "Télétravail"), so any short one
-  // counts; a long one or a sentence is a description that happens to open this way.
-  return /^Work model:[ \t]*([^\s.][^\n.]{0,59})$/m.exec(header)?.[1].trim();
-}
-
 /**
  * Decide the rescue for a downloaded page. Closure is checked first and is terminal: an
  * expired validThrough or closure banner on the page, then the ATS API (an Ashby delisting)
@@ -151,7 +165,7 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
   // A work model the ATS API states itself outranks the JSON-LD remote flag.
-  const apiWorkModel = apiStatedWorkModel(api);
+  const apiWorkModel = api?.workModel;
   let ld = null;
   const fromPage = () => {
     ld = pageUsable ? fromLdJson(html) : null;
@@ -261,7 +275,8 @@ Options:
         try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
         throw err;
       }
-      process.stdout.write(`${wordCount(text)}\tlocation\n`);
+      // The count is the page's own: the lines added above must not lift it over a floor.
+      process.stdout.write(`${wordCount(kept)}\tlocation\n`);
       return;
     }
   }
@@ -278,10 +293,7 @@ Options:
 
   // An API or embedded result can win over a thin JSON-LD posting that alone says the role
   // is remote: keep the flag, unless the API result states a work model itself.
-  // Any `Work model:` line already in the result's own header blocks the added one, even a value
-  // too long to override the flag with: two labels that disagree are worse than one.
-  const ownHeader = (found.locationSource ?? found.text).split('\n\n', 1)[0];
-  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !/^Work model:/m.test(ownHeader);
+  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !found.workModel;
   const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
   // The same count the floor was applied to: added places and the work-model line do not raise it.
   const words = floorWordCount(found);

@@ -591,11 +591,14 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
       const out = join(dir, `o-${mode}.txt`);
       writeFileSync(out, pageText);
       let code = 0;
-      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000, env: { ...process.env, STUB_ATS: mode } }); }
+      let printed = '';
+      try { printed = execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000, env: { ...process.env, STUB_ATS: mode } }); }
       catch (e) { code = e.status; }
-      return { code, text: readFileSync(out, 'utf8') };
+      return { code, printed, text: readFileSync(out, 'utf8') };
     };
     const loc = go('loc');
+    if (loc.printed === `${pageText.split(/\s+/).length}\tlocation\n`) pass('CLI: the added Location line is not counted as page words');
+    else fail(`CLI location count: ${JSON.stringify(loc.printed)}`);
     if (loc.code === 0 && loc.text.startsWith('Location: 251 E. Huron, Chicago, IL\n\n') && loc.text.endsWith(pageText)) pass('CLI: a kept page text gets the structured Location line from the ATS API on top');
     else fail(`CLI location line missing: ${JSON.stringify({ code: loc.code, head: loc.text.slice(0, 60) })}`);
     const bare = go('none');
