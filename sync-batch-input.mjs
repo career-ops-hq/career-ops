@@ -58,8 +58,8 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride } from './path-resolver.mjs';
+import { entryLabels, isLabeledCell, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
@@ -88,19 +88,6 @@ export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
   const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
   return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
-}
-
-const SECTION_RE = /^##\s+/;
-const PENDING_ITEM_RE = /^- \[ \]\s+/;
-
-/**
- * Extract URL from a pipeline row body (first positional cell before " |").
- * @param {string} body - Raw pipeline row body after stripping the checkbox prefix.
- * @returns {string}
- */
-export function lineUrl(body) {
-  const i = body.indexOf(' |');
-  return (i >= 0 ? body.slice(0, i) : body).trim();
 }
 
 function parseIpv4Part(part) {
@@ -164,54 +151,16 @@ export function isSafePublicHttpUrl(raw) {
 }
 
 /**
- * Extract labeled segments from a pipeline row body ("| label: value").
- * @param {string} body - Raw pipeline row body.
- * @returns {{note?: string, trust?: string, yrs?: string, rank?: string, posted?: string}}
- */
-export function extractLabels(body) {
-  const labels = {};
-  const labelRe = /\|\s*(posted|trust|yrs|note|rank):\s*([^|]+)/g;
-  let m;
-  while ((m = labelRe.exec(body)) !== null) {
-    labels[m[1]] = m[2].trim();
-  }
-  return labels;
-}
-
-// A labeled segment (see extractLabels) is never a positional company or title cell.
-const LABEL_CELL_RE = /^(?:posted|trust|yrs|note|rank):/;
-
 /**
- * Extract the company name (positional 2nd cell) from a pipeline row body.
- * @param {string} body - Raw pipeline row body.
+ * The compensation (positional 5th cell, after location) that scan.mjs writes
+ * from a provider's structured salary, such as `120000-160000 USD`. '' when
+ * the row has none or the cell holds no figure.
+ * @param {{cells: string[]}} entry - A pipelineEntries / parsePipelineEntry entry.
  * @returns {string}
  */
-export function lineCompany(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  return parts.length > 1 && !LABEL_CELL_RE.test(parts[1]) ? parts[1] : '';
-}
-
-/**
- * Extract the job title (positional 3rd cell) from a pipeline row body.
- * @param {string} body - Raw pipeline row body.
- * @returns {string}
- */
-export function lineTitle(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  return parts.length > 2 && !LABEL_CELL_RE.test(parts[2]) ? parts[2] : '';
-}
-
-/**
- * Extract the compensation (positional 5th cell, after location) that scan.mjs
- * writes from a provider's structured salary, such as `120000-160000 USD`.
- * '' when the row has none or the cell holds no figure.
- * @param {string} body - Raw pipeline row body.
- * @returns {string}
- */
-export function lineCompensation(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  const comp = parts.length > 4 && !LABEL_CELL_RE.test(parts[4]) ? parts[4] : '';
-  return /\d/.test(comp) ? comp : '';
+export function entryCompensation(entry) {
+  const comp = entry.cells[4] ?? '';
+  return !isLabeledCell(comp) && /\d/.test(comp) ? comp : '';
 }
 
 /**
@@ -224,7 +173,8 @@ export function buildNotes(labels) {
 }
 
 /**
- * Parse pending entries out of raw pipeline.md text (mirrors reconcile-pipeline.mjs).
+ * Parse pending entries out of raw pipeline.md text: the open, live rows of the
+ * first Pending section whose first cell is the URL, as reconcile-pipeline.mjs reads them.
  * @param {string} text - Raw pipeline.md contents.
  * @param {{includeUnsafe?: boolean}} [options] - `includeUnsafe` keeps every
  *   parseable URL, including those the public-URL safety filter rejects; the
@@ -232,32 +182,26 @@ export function buildNotes(labels) {
  * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
 export function parsePending(text, { includeUnsafe = false } = {}) {
-  // A BOM on the first line would hide a `## Pending` heading placed there.
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  let pendStart = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (sectionKind(lines[i]) === 'pending') { pendStart = i; break; }
-  }
-  if (pendStart < 0) return [];
-
-  let pendEnd = lines.length;
-  for (let i = pendStart + 1; i < lines.length; i++) {
-    if (SECTION_RE.test(lines[i])) { pendEnd = i; break; }
-  }
+  const section = pipelineSection(text.split(/\r?\n/), 'pending');
+  if (!section) return [];
 
   const out = [];
-  for (let i = pendStart + 1; i < pendEnd; i++) {
-    if (!PENDING_ITEM_RE.test(lines[i])) continue;
-    const body = lines[i].replace(PENDING_ITEM_RE, '');
-    const raw = lineUrl(body);
+  for (const entry of pipelineEntries(text)) {
+    if (entry.index < section.start || entry.index >= section.end) continue;
+    if (entry.checked || entry.indented || entry.expired) continue;
+    const [raw, company = '', title = ''] = entry.cells;
     if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
     let url;
     try { url = new URL(raw).href; } catch { continue; }
     // The ATS salary rides in the notes as `ats_comp=<cell>`; batch-runner.sh
     // writes it into the report when the posting text states no pay.
-    const comp = lineCompensation(body);
-    const notes = [buildNotes(extractLabels(body)), comp && `ats_comp=${comp}`].filter(Boolean).join(' | ');
-    out.push({ url, company: lineCompany(body), title: lineTitle(body), notes });
+    const comp = entryCompensation(entry);
+    out.push({
+      url,
+      company: isLabeledCell(company) ? '' : company,
+      title: isLabeledCell(title) ? '' : title,
+      notes: [buildNotes(entryLabels(entry)), comp && `ats_comp=${comp}`].filter(Boolean).join(' | '),
+    });
   }
   return out;
 }
@@ -327,7 +271,7 @@ export function dropAggregatorDuplicates(pending) {
  * @returns {boolean}
  */
 export function hasPendingSection(text) {
-  return text.replace(/^\uFEFF/, '').split(/\r?\n/).some((line) => sectionKind(line) === 'pending');
+  return pipelineSection(text.split(/\r?\n/), 'pending') !== null;
 }
 
 /**
@@ -415,10 +359,8 @@ if (isMainModule(import.meta.url)) {
     return abs;
   }
 
-  const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
-    ? join(CAREER_OPS, 'data/pipeline.md')
-    : join(CAREER_OPS, 'pipeline.md');
-  const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline'), defaultPipeline, '--pipeline');
+  // CAREER_OPS_PIPELINE is an explicit path too: a lane inbox may sit outside the root.
+  const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline') ?? pipelineOverride(), defaultPipelinePath(CAREER_OPS), '--pipeline');
   const inputPath = resolveInsideRepo(argValue('--input'), join(CHECKOUT_ROOT, 'batch', 'batch-input.tsv'), '--input', CHECKOUT_ROOT);
   const INPUT_FILE = canonicalInputPath(inputPath);
   const STATE_FILE = resolveInsideRepo(argValue('--state'), join(CHECKOUT_ROOT, 'batch', 'batch-state.tsv'), '--state', CHECKOUT_ROOT);

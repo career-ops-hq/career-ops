@@ -29,15 +29,17 @@
  * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
  */
 
-import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, copyFileSync, lstatSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
+import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
-import { sectionKind, processedHeadingFor } from './lib/pipeline-sections.mjs';
+import { processedHeadingFor } from './lib/pipeline-sections.mjs';
+import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
@@ -70,9 +72,12 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
   let repoRoots, targetReal;
   try {
     repoRoots = roots.map(root => realpathSync(root));
-    // The target may not exist yet (e.g. a fresh --pipeline path); fall back to
-    // its parent directory so the symlink-resolved boundary check still applies.
-    targetReal = existsSync(abs) ? realpathSync(abs) : realpathSync(dirname(abs));
+    // The target may not exist yet (a fresh --pipeline path, or data/ itself
+    // missing in an empty data root); resolve its nearest existing ancestor so
+    // the symlink-resolved boundary check still applies.
+    let existing = abs;
+    while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+    targetReal = realpathSync(existing);
   } catch {
     console.error(`Invalid ${flag}: cannot resolve path (${abs})`);
     process.exit(1);
@@ -93,10 +98,12 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
   return abs;
 }
 
-const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
-  ? join(CAREER_OPS, 'data/pipeline.md')
-  : join(CAREER_OPS, 'pipeline.md');
-const PIPELINE_FILE = resolveInsideRepo(flagValue(args, '--pipeline'), defaultPipeline, '--pipeline');
+// CAREER_OPS_PIPELINE is the user's own lane configuration, which doctor.mjs
+// accepts outside the data root; only a --pipeline flag is held inside it.
+const pipelineFlag = flagValue(args, '--pipeline');
+const PIPELINE_FILE = !pipelineFlag && pipelineOverride()
+  ? resolvePipelinePath(CAREER_OPS)
+  : resolveInsideRepo(pipelineFlag, defaultPipelinePath(CAREER_OPS), '--pipeline');
 const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
@@ -108,6 +115,20 @@ if (!existsSync(STATE_FILE) && !REFILTER) {
 if (!existsSync(PIPELINE_FILE)) {
   console.log('No pipeline.md found — nothing to reconcile.');
   process.exit(0);
+}
+
+// A symlinked inbox (a lane file linked in) is written at its target: renaming
+// over the link would swap it for a copy and leave the inbox stale. Report links
+// are relative to that target, with the data root resolved the same way.
+// reconcile() calls this under the lock, so the read, the backup and the write
+// all use the target the link names at that moment, even if it was retargeted
+// after startup.
+function inboxTarget() {
+  const isLink = lstatSync(PIPELINE_FILE).isSymbolicLink();
+  return {
+    target: isLink ? realpathSync(PIPELINE_FILE) : PIPELINE_FILE,
+    linkRoot: isLink ? realpathSync(CAREER_OPS) : CAREER_OPS,
+  };
 }
 
 // Loaded only on --refilter: it pulls in scan.mjs and reads portals.yml.
@@ -213,14 +234,11 @@ function resolvePdf(reportFile) {
   return rep && (/[^\s]+\.pdf\b/i.test(rep) || rep.includes('✅')) ? '✅' : '❌';
 }
 
-// ---- parse pipeline.md ----
-const SECTION_RE = /^##\s+/;
-const PENDING_ITEM_RE = /^- \[ \]\s+/;
-
-function lineUrl(body) {
-  // "{url} | company | role"  ->  "{url}"
-  const i = body.indexOf(' |');
-  return (i >= 0 ? body.slice(0, i) : body).trim();
+// Open, live, unindented rows of the first Pending section, in file order.
+// "- [!]" fetch errors, checked rows and struck-out rows stay where they are.
+function pendingRows(text, section) {
+  return pipelineEntries(text).filter((e) =>
+    e.index >= section.start && e.index < section.end && !e.checked && !e.indented && !e.expired);
 }
 
 // The whole read → compute → write runs under the pipeline lock (#4895).
@@ -228,41 +246,35 @@ function lineUrl(body) {
 // bare read here followed by a bare write later silently dropped any offers
 // appended in between — and the .pre-reconcile.bak, copied before they
 // landed, did not have them either.
-function reconcile() {
-  const source = readFileSync(PIPELINE_FILE, 'utf-8');
+function reconcile(lockedPath = null) {
+  const { target, linkRoot } = inboxTarget();
+  // The lock guards the file the link named when it was taken. A link
+  // retargeted while this run waited would be written without that lock.
+  if (lockedPath !== null && canonicalLockPath(target) !== lockedPath) {
+    console.error(`❌ ${PIPELINE_FILE} now points somewhere else than when the lock was taken; nothing was changed. Re-run reconcile.`);
+    process.exitCode = 1;
+    return;
+  }
+  const source = readFileSync(target, 'utf-8');
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
 
-  let pendStart = -1, procStart = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const kind = sectionKind(lines[i]);
-    if (pendStart < 0 && kind === 'pending') pendStart = i;
-    else if (procStart < 0 && kind === 'processed') procStart = i;
-  }
-
-  if (pendStart < 0) {
+  const pending = pipelineSection(lines, 'pending');
+  if (!pending) {
     console.log('No "Pendientes" section in pipeline.md — nothing to reconcile.');
     return;
   }
-
-  function sectionEnd(start) {
-    for (let i = start + 1; i < lines.length; i++) {
-      if (SECTION_RE.test(lines[i])) return i;
-    }
-    return lines.length;
-  }
-  const pendEnd = sectionEnd(pendStart);
-  const procEnd = procStart >= 0 ? sectionEnd(procStart) : -1;
+  const processed = pipelineSection(lines, 'processed');
+  const pendStart = pending.heading;
+  const procStart = processed ? processed.heading : -1;
 
   // URLs already in Procesadas — guards against a double copy on re-runs.
   const procUrls = new Set();
-  if (procStart >= 0) {
-    for (let i = procStart + 1; i < procEnd; i++) {
-      const m = lines[i].match(/^- \[x\]\s+(.+)$/i);
-      if (!m) continue;
-      // "[num](path) | url | company | role | score | PDF x" — url is field 2
-      const parts = m[1].split('|').map(s => s.trim());
-      if (parts[1]) procUrls.add(urlKey(parts[1]));
+  if (processed) {
+    for (const e of pipelineEntries(source)) {
+      if (e.index < processed.start || e.index >= processed.end || !e.checked) continue;
+      const url = entryPostingRef(e);
+      if (url) procUrls.add(urlKey(url));
     }
   }
 
@@ -273,10 +285,9 @@ function reconcile() {
   const skippedNoReport = [];
   const refiltered = [];
 
-  for (let i = pendStart + 1; i < pendEnd; i++) {
-    if (!PENDING_ITEM_RE.test(lines[i])) continue; // blank lines, "- [!]" errors → keep
-    const body = lines[i].replace(PENDING_ITEM_RE, '');
-    const url = lineUrl(body);
+  for (const row of pendingRows(source, pending)) {
+    const i = row.index;
+    const [url, company = '', role = ''] = row.cells;
     const key = urlKey(url);
     const done = DONE.get(key);
     // With --refilter, a row batch reconcile cannot move leaves Pending when
@@ -302,8 +313,7 @@ function reconcile() {
     }
 
     if (done.dealbreaker) {
-      const [, company = '', role = ''] = body.split('|').map(s => s.trim());
-      movedProcLines.push(`- [x] SKIP | ${url} | ${company} | ${role} | N/A | PDF ❌`);
+      movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
       moved.push({ url, company, role, num: '-', score: 'SKIP, dealbreaker' });
       procUrls.add(key);
       removeIdx.add(i);
@@ -318,15 +328,12 @@ function reconcile() {
       continue;
     }
 
-    const parts = body.split('|').map(s => s.trim());
-    const company = parts[1] || '';
-    const role = parts[2] || '';
     const score = resolveScore(done.score, reportFile);
     const pdf = resolvePdf(reportFile);
     const num = parseInt(done.reportNum, 10);
 
-    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(PIPELINE_FILE), CAREER_OPS);
-    movedProcLines.push(`- [x] ${reportLink} | ${url} | ${company} | ${role} | ${score} | PDF ${pdf}`);
+    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(target), linkRoot);
+    movedProcLines.push(formatPipelineRow([reportLink, url, company, role, score, `PDF ${pdf}`], { checked: true }));
     moved.push({ url, company, role, num, score });
     procUrls.add(key);
     removeIdx.add(i);
@@ -367,15 +374,7 @@ function reconcile() {
 
   const newContent = out.join(eol);
 
-  const newCount = (() => {
-    let n = 0, inPend = false;
-    for (const l of out) {
-      if (sectionKind(l) === 'pending') { inPend = true; continue; }
-      if (SECTION_RE.test(l)) { inPend = false; continue; }
-      if (inPend && PENDING_ITEM_RE.test(l)) n++;
-    }
-    return n;
-  })();
+  const newCount = pendingRows(newContent, pipelineSection(out, 'pending')).length;
 
   const realMoves = moved.filter(m => !m.dup);
   if (realMoves.length || !REFILTER) {
@@ -407,8 +406,10 @@ function reconcile() {
       return;
     }
   }
-  copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
-  writeFileAtomic(PIPELINE_FILE, newContent);
+  copyFileSync(target, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The rename would otherwise give the inbox the writer's default mode, which
+  // can open a private lane file to other local users.
+  writeFileAtomic(target, newContent, { mode: statSync(target).mode & 0o777 });
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
   if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
 }
@@ -418,7 +419,8 @@ if (DRY_RUN) {
   reconcile();
 } else {
   try {
-    await withPipelineLock(PIPELINE_FILE, reconcile);
+    const lockedPath = canonicalLockPath(PIPELINE_FILE);
+    await withPipelineLock(lockedPath, () => reconcile(lockedPath));
   } catch (err) {
     if (!(err instanceof LockTimeoutError)) throw err;
     console.error(`❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`);
