@@ -59,6 +59,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { atomicWrite as atomicCaptureWrite, captureName } from './capture-jd.mjs';
 import { findCaptureForUrl } from './jd-capture.mjs';
 import { htmlToText } from './providers/_html-to-text.mjs';
+import { guardPosting } from './posting-guard.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
@@ -4842,7 +4843,9 @@ export function saveScanJds(offers, date, jdsDir) {
       counts.kept++;
       continue;
     }
-    const text = htmlToText(offer.description ?? '', { cap: Infinity }).trim();
+    // The guard drops hidden elements while the markup that marks them is still here.
+    const visible = typeof offer.description === 'string' ? guardPosting(offer.description).clean : '';
+    const text = htmlToText(visible).trim();
     if (text.length < MIN_SCAN_JD_CHARS) continue;
     try {
       const name = captureName({ company: offer.company, role: offer.title, url, date });
