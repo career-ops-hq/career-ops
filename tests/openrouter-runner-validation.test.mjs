@@ -19,6 +19,8 @@ const {
   getModelTimeoutMs,
 } = await import(pathToFileURL(join(ROOT, 'openrouter-runner.mjs')).href);
 
+const SCORE_SUMMARY = '---SCORE_SUMMARY---\nCOMPANY: Acme\nROLE: Platform Engineer\nSCORE: 4.2\nARCHETYPE: Platform\nLEGITIMACY: High Confidence\n---END_SUMMARY---';
+
 const VALID_EVALUATION = `
 **URL:** https://example.com/job/123
 **Score:** 4.2/5
@@ -463,7 +465,7 @@ test('cmdPipeline with { one: true } processes exactly one job without running s
           ok: true,
           status: 200,
           json: async () => ({
-            choices: [{ message: { content: VALID_EVALUATION } }],
+            choices: [{ message: { content: `${VALID_EVALUATION}\n${SCORE_SUMMARY}` } }],
             usage: { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 },
           }),
         };
@@ -480,6 +482,8 @@ test('cmdPipeline with { one: true } processes exactly one job without running s
       evaluation: 'Oferta context',
       cv: 'CV context',
       profile: 'Candidate: Test',
+      custom: '',
+      languageInstruction: 'Write all human-facing output in en.',
     };
 
     await runner.cmdPipeline(dummyCtx, { one: true });

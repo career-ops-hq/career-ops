@@ -91,10 +91,9 @@ export function parsePendingRows(text) {
     const posting = entryPosting({ ...entry, indented: false });
     if (!posting) continue;
     // On a short row a labeled segment sits where the company or title would be.
-    const urlIndex = entry.cells.indexOf(posting.url);
-    const [company, title] = entry.cells.slice(urlIndex + 1, urlIndex + 3).map(c => (LABELED_RE.test(c) ? '' : c));
+    const [company, title] = [posting.company, posting.role].map(c => (LABELED_RE.test(c) ? '' : c));
     const posted = entry.cells.find(c => /^posted:/i.test(c))?.replace(/^posted:\s*/i, '') ?? '';
-    rows.push({ url: posting.url, company: company ?? '', title: title ?? '', location: posting.location, posted });
+    rows.push({ url: posting.url, company, title, location: posting.location, posted });
   }
   return rows;
 }

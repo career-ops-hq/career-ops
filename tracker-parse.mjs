@@ -1015,8 +1015,9 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
 // `Applied - 2026-01-02`, `Applied: 2026-01-02`, `Applied (2026-01-02)`,
 // `Applied on 2026-01-02`. Group 1 is the text after it.
 const STATUS_DATE_RE = /\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?(.*)$/i;
-// The same date written ahead of the state: `2026-01-02 Applied`.
-const LEADING_STATUS_DATE_RE = /^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*/;
+// The same date written ahead of the state: `2026-01-02 Applied`, or in
+// parentheses, `(2026-01-02) Applied`. Group 1 or group 2 is the date.
+const LEADING_STATUS_DATE_RE = /^(?:\((\d{4}-\d{2}-\d{2})\)|(\d{4}-\d{2}-\d{2})\b)[\s,:–—-]*/;
 
 /** A Status cell without its bold or a leading date. */
 function withoutBoldOrLeadingDate(input) {
@@ -1057,7 +1058,7 @@ export function statusTextAfterDate(input) {
 export function statusDateInCell(input) {
   const raw = String(input ?? '').replace(/\*\*/g, '').trim();
   const leading = raw.match(LEADING_STATUS_DATE_RE);
-  if (leading) return leading[0].slice(0, 10);
+  if (leading) return leading[1] ?? leading[2];
   const matched = withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE);
   const date = matched?.[0].match(/\d{4}-\d{2}-\d{2}/);
   return date ? date[0] : '';

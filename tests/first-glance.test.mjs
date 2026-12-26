@@ -99,6 +99,9 @@ eq('a labeled segment is never read as the location',
 eq('a labeled segment is never read as the company or title',
   one('- [ ] https://x.com/j/5 | posted: 2026-06-30 | note: from a friend'),
   { url: 'https://x.com/j/5', company: '', title: '', location: '', posted: '2026-06-30' });
+eq('a URL the scanner escaped keeps its company and title',
+  one('- [ ] https://x.com/j?a=\\[1\\] | Acme | Backend Engineer | Berlin'),
+  { url: 'https://x.com/j?a=[1]', company: 'Acme', title: 'Backend Engineer', location: 'Berlin', posted: '' });
 eq('an indented row and a cached JD are kept',
   [one('  - [ ] https://x.com/j/6 | Acme | QA Engineer')?.url, one('- [ ] local:jds/acme.md | Acme | QA Engineer')?.url],
   ['https://x.com/j/6', 'local:jds/acme.md']);
