@@ -108,14 +108,14 @@ test("CV upload without a display name still sends the path", async () => {
 });
 
 /** A form whose resume input holds what was last set on it, unless it is `stuck`. */
-function liveResume({ stuck = false, replaced = false } = {}) {
+function liveResume({ stuck = false, replaced = false, swappedFor = null } = {}) {
   const live = { files: [], unreadable: false };
   const asFile = (file) => ({ name: typeof file === "string" ? file.split(/[/\\]/).pop() : file.name, size: 25, lastModified: 1 });
   const input = {
     setInputFiles: async (file) => {
       const next = Array.isArray(file) ? file.map(asFile) : [asFile(file)];
       if (!next.length && stuck) throw new Error("input is locked");
-      live.files = next;
+      live.files = next.length && swappedFor ? [swappedFor] : next;
     },
     evaluate: async (read) => {
       if (replaced || live.unreadable) throw new Error("input was replaced");
@@ -171,6 +171,27 @@ test("an upload that could not be read back is still reported when the field rea
     assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
     assert.deepEqual(namesOn(live), ["cv.pdf"]);
     assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+  });
+});
+
+test("a later upload does not settle one that could not be read back", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    live.unreadable = true;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.unreadable = false;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), []);
+  });
+});
+
+test("a file read back under another name is not taken for the upload", async () => {
+  const { live, frame, page } = liveResume({ swappedFor: { name: "my-own-choice.pdf", size: 40, lastModified: 2 } });
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["my-own-choice.pdf"]);
   });
 });
 

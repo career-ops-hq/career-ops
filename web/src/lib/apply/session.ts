@@ -598,19 +598,16 @@ export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Pro
   if (!s?.cvFiles?.size) return [];
   const ours = s.cvFiles;
   let removed = false;
-  // No résumé field to look at says nothing about the file either.
-  let unsure = !fieldsMeta.some(isResumeField);
+  // No résumé field to look at says nothing about the file either, and an upload
+  // that was never read back ("") is not settled by taking off another one.
+  let unsure = !fieldsMeta.some(isResumeField) || ours.has("");
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
     const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
     try {
       const before = await filesOn(input);
       if (!before.length) unsure = true;
-      if (!before.some((file) => ours.has(file))) {
-        // Our upload was never read back, so this file may be it.
-        if (ours.has("")) unsure = true;
-        continue;
-      }
+      if (!before.some((file) => ours.has(file))) continue;
       // Clearing takes every file off, so a field with the user's file stays.
       if (!before.every((file) => ours.has(file))) {
         unsure = true;
@@ -686,8 +683,10 @@ export async function fillSession(
         const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
         await input.setInputFiles(cvFile);
         ok = true;
-        // "" records an upload the input no longer shows.
-        const onForm = await filesOn(input).catch(() => []);
+        // "" records an upload the input does not show. A file under another
+        // name is not the one sent here.
+        const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
+        const onForm = (await filesOn(input).catch(() => [])).filter((file) => file.startsWith(`${sent}|`));
         for (const file of onForm.length ? onForm : [""]) (s.cvFiles ??= new Set()).add(file);
       } catch {
         // A replaced/missing resume control does not identify another upload.
