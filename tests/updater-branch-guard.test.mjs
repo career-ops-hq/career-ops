@@ -199,6 +199,15 @@ console.log('\n🧪 Testing updater branch guard (#3846)...');
   } else {
     fail(`commit command wrong: ${indexForm} / ${pathspecForm}`);
   }
+  // The command names the installed commit as the updater's own commit does.
+  const targetCommit = 'c'.repeat(40);
+  const withTarget = [updateCommitCommand('1.31.0', true, paths, { targetCommit }), updateCommitCommand('1.31.0', false, paths, { targetCommit, pathspecFile: 'list' })];
+  const messageArgs = `-m "chore: auto-update system files to v1.31.0" -m "Career-Ops-Update-Target: ${targetCommit}"`;
+  if (withTarget[0] === `git commit ${messageArgs}` && withTarget[1] === `git --literal-pathspecs commit ${messageArgs} "--pathspec-from-file=list" --pathspec-file-nul`) {
+    pass('the suggested commit command carries the installed commit in both forms');
+  } else {
+    fail(`commit command without the installed commit: ${JSON.stringify(withTarget)}`);
+  }
   const fallback = updateCommitCommand('1.31.0', false, paths, {
     git: () => { throw new Error('git directory is not writable'); },
   });

@@ -568,11 +568,13 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
 {
   const plain = updateCommitMessage('1.2.3');
   const merged = updateCommitMessage('1.2.3', ['b.mjs', 'a.mjs']);
+  const both = updateCommitMessage('1.2.3', ['a.mjs'], 'c'.repeat(40));
   if (plain === 'chore: auto-update system files to v1.2.3'
-      && merged === 'chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs","b.mjs"]') {
-    pass('update commit message: subject unchanged, merged overlays in a trailer');
+      && merged === 'chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs","b.mjs"]'
+      && both === `chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs"]\nCareer-Ops-Update-Target: ${'c'.repeat(40)}`) {
+    pass('update commit message: subject unchanged, merged overlays and the installed commit in trailers');
   } else {
-    fail(`unexpected messages: ${JSON.stringify([plain, merged])}`);
+    fail(`unexpected messages: ${JSON.stringify([plain, merged, both])}`);
   }
 }
 
@@ -660,7 +662,7 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
 
   const rollbackBody = source.slice(source.indexOf('function rollback() {'));
   // Saved bases are written before the restore, never discarded after it.
-  if (/try \{\s*(?:\/\/[^\n]*\n\s*)*settleOverlayBase\(\);\s*restoreOverlayBase\(latest, \{ keep: overlaySkipped \}\);\s*\} catch/.test(rollbackBody)
+  if (/try \{\s*(?:\/\/[^\n]*\n\s*)*settleOverlayBase\(\);\s*restoreOverlayBase\(recorded, \{ keep: overlaySkipped \}\);\s*\} catch/.test(rollbackBody)
       && !rollbackBody.includes('discardOverlayBaseRetry')
       && /const overlaySkipped = baseFiles \? leftAsUpdated\.filter\(\(file\) => baseFiles\.has\(file\)\) : leftAsUpdated;/.test(rollbackBody)
       && /let overlayBaseRestored = overlaySkipped\.length === 0;/.test(rollbackBody)

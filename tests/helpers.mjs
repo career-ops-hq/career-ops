@@ -1809,6 +1809,8 @@ export function makeUpdaterRepo({ prefix = 'co-updater-', includeRoot = false } 
   g('config', 'commit.gpgsign', 'false');
   g('config', 'core.excludesFile', emptyExcludes);
   g('config', 'core.hooksPath', emptyHooks);
+  // No repack in the background while a suite reads or removes the repository.
+  g('config', 'maintenance.auto', 'false');
   return { dir, g, ctx: includeRoot ? { git: g, root: dir } : { git: g } };
 }
 

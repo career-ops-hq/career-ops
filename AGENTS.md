@@ -78,7 +78,7 @@ On `main`, show `main` for v{remote}. The highlight and shortcut require `target
 
 Yes to this update → `node update-system.mjs apply --confirm --expect-ref {target_ref}`. On mismatch, recheck and ask again. No to this update → `node update-system.mjs dismiss --version {remote}`. If unclear, do neither.
 
-If `web.status` is `stale` (any core status), say `web/` stays at v{web.local}, behind v{web.remote}. Point to `docs/SCRIPTS.md` → update:check. Never run those steps.
+If `web.status` is `stale` (any core status), say `web/` stays at v{web.local}, behind v{web.remote}. Pass `--include-web` only if the user asks to update `web/`.
 
 For explicit checks (even after dismissal), updates, rollback or latest `main`, follow `modes/update.md`.
 

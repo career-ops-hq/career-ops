@@ -527,7 +527,9 @@ const twoPassManifestChecks = [
   },
   {
     name: 'rollback expands backup and target manifests to safe concrete tree files',
-    pattern: /const backupFiles = manifestTreeFiles\(restoreCandidates, latest,[\s\S]{0,1400}?targetFiles = manifestTreeFiles\(safeTargetPaths, targetRef/,
+    // latestCommit: the backup branch resolved to its commit once, so a branch
+    // moved mid-rollback cannot change what is restored.
+    pattern: /const backupFiles = manifestTreeFiles\(restoreCandidates, latestCommit,[\s\S]{0,1400}?targetFiles = manifestTreeFiles\(safeTargetPaths, targetRef/,
   },
   {
     name: 'rollback restores and stages only concrete backup files',
@@ -733,7 +735,7 @@ if (appearsInOrder(rollbackSource, [
   fail('rollback can derive target removals from a mutable or unpaired ref');
 }
 
-const completeBackupTree = /const backupTreeFiles = targetPairAvailable\s*\? gitRaw\('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--'\)/;
+const completeBackupTree = /const backupTreeFiles = targetPairAvailable\s*\? gitRaw\('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latestCommit, '--'\)/;
 const conflictFreeRemovals = /for \(const file of targetFiles\) \{\s*const conflict = backupTreeConflict\(file\);\s*if \(!conflict\) \{\s*removalCandidates\.push\(file\)/;
 if (completeBackupTree.test(rollbackSource) && conflictFreeRemovals.test(rollbackSource)) {
   pass('rollback removes only concrete target files absent from the complete backup tree');

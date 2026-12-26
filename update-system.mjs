@@ -34,12 +34,22 @@
  *                                     # the default branch (#3846). Without it
  *                                     # the update is applied and staged there,
  *                                     # and the commit is left to you.
+ *   node update-system.mjs apply --include-web --confirm
+ *                                     # …and replace web/ with the target's as
+ *                                     # one unit, then install and build it
+ *                                     # (#3269). Without it web/ is unchanged.
+ *   node update-system.mjs recover-web
+ *                                     # Restore the web/ an interrupted
+ *                                     # web/ update left (lib/update-web.mjs).
  *   node update-system.mjs rollback   # Rollback last update; refuses over
  *                                     # uncommitted edits to the files it
  *                                     # restores
  *   node update-system.mjs rollback --force
  *                                     # …and overwrite them, saving a copy in
  *                                     # .git/career-ops/rollback/<run>/
+ *   node update-system.mjs rollback --include-web --confirm
+ *                                     # …and restore web/ from the backup as
+ *                                     # one unit (#3269).
  *   node update-system.mjs dismiss [--version X.Y.Z]
  *                                     # Don't ask again about this release;
  *                                     # a newer one asks again
@@ -53,10 +63,10 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, rmdirSync, openSync, closeSync, fstatSync, fchmodSync, ftruncateSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
-import { tmpdir } from 'os';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { hostname, tmpdir } from 'os';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 // NOTE: this file must stay *self-loading* — no static (top-level) relative
@@ -119,13 +129,391 @@ const BACKUP_BRANCH_RE = /^backup-pre-update-\d+\.\d+\.\d+-\d{8}T\d{6}Z$/;
  * @returns {boolean} true when this run now holds the lock
  */
 export function claimUpdateLock(root) {
+  const path = join(root, '.update-lock');
+  // Line 1 stays the ISO timestamp older updaters wrote and read
+  // (legacyLockLooksLive); line 2 names the processes that hold the lock, so a
+  // lock they left behind when killed can be told from one still in use.
+  const content = `${new Date().toISOString()}\n${JSON.stringify({ pids: [process.pid], host: hostname() })}\n`;
   try {
-    writeFileSync(join(root, '.update-lock'), new Date().toISOString(), { flag: 'wx' });
+    writeFileSync(path, content, { flag: 'wx' });
     return true;
   } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false;
-    throw err;
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') throw err;
   }
+  return reclaimStaleUpdateLock(root, content);
+}
+
+/**
+ * Is a process with this id running? Only ESRCH says it is not: EPERM is a
+ * process under another user, and any other error (an id out of range) proves
+ * nothing, so it counts as running, which never removes a lock.
+ */
+function processRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err).code !== 'ESRCH';
+  }
+}
+
+/**
+ * What `.update-lock` says about its holder.
+ *
+ *   free     there is no lock
+ *   live     a process it names is running on this machine
+ *   stale    it names processes on this machine and none of them is running
+ *   unknown  it names no process (written by an updater from before this
+ *            record, or unreadable), or it was written on another machine
+ *
+ * Only `stale` licenses removing it: a process that holds the lock is one of
+ * the ids it names, and an id that is not running cannot be holding anything.
+ * An id reused by an unrelated process reads as live, the safe direction.
+ *
+ * @param {string} root
+ * @returns {{state: 'free'|'live'|'stale'|'unknown', started?: string, pids?: number[], host?: string}}
+ */
+export function updateLockState(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, '.update-lock'), 'utf8');
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return { state: 'free' };
+    return { state: 'unknown' };
+  }
+  return lockStateOf(text);
+}
+
+/** updateLockState() for lock content already read. */
+function lockStateOf(text) {
+  const [first = '', second = ''] = text.split(/\r?\n/);
+  const started = first.trim();
+  let owner;
+  try {
+    owner = JSON.parse(second);
+  } catch {
+    return { state: 'unknown', started };
+  }
+  const pids = Array.isArray(owner?.pids) ? owner.pids.filter((pid) => Number.isInteger(pid) && pid > 0) : [];
+  if (pids.length === 0 || typeof owner.host !== 'string') return { state: 'unknown', started };
+  if (owner.host !== hostname()) return { state: 'unknown', started, pids, host: owner.host };
+  return { state: pids.some(processRunning) ? 'live' : 'stale', started, pids, host: owner.host };
+}
+
+/**
+ * A guard that names no owner (its reclaimer was killed between creating it and
+ * writing the owner, a matter of microseconds) is taken as abandoned after
+ * this long. A guard that names its owner is abandoned only once that process
+ * is gone, however long it has been held.
+ */
+const UPDATE_LOCK_RECLAIM_GUARD_STALE_MS = 60_000;
+
+/** How many 50 ms tries a joining child gives a reclaimer to finish. */
+const JOIN_GUARD_TRIES = 40;
+
+/** This host, as a short tag that fits in a file name. */
+const GUARD_HOST_TAG = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
+
+/**
+ * The name of an owner record: `owner-<token>.<pid>.<host tag>`. Everything
+ * the record says is in its name, which an exclusive create makes appear
+ * whole: there is no record that a reader can catch half-written and that
+ * becomes another later. The token is a name no other holder shares, so a
+ * step aimed at one owner's record can never land on another's.
+ */
+export function guardRecordName(token, pid = process.pid, hostTag = GUARD_HOST_TAG) {
+  return `owner-${token}.${pid}.${hostTag}`;
+}
+
+function guardOwnerFile(guard, token) {
+  return join(guard, guardRecordName(token));
+}
+
+const GUARD_RECORD = /^owner-([0-9A-Za-z]+)\.([1-9][0-9]*)\.([0-9a-f]{16})$/;
+
+/**
+ * The owner records in the guard: `[{name, token, pid, hostTag}]`. A file of
+ * another shape (none this updater writes) names no process and is judged by
+ * its age, like a nameless guard.
+ */
+function guardOwners(guard) {
+  let names;
+  try {
+    names = readdirSync(guard);
+  } catch {
+    return [];
+  }
+  return names.filter((name) => name.startsWith('owner-')).map((name) => {
+    const match = GUARD_RECORD.exec(name);
+    if (match) return { name, token: match[1], pid: Number(match[2]), hostTag: match[3] };
+    let mtimeMs = Date.now();
+    try {
+      mtimeMs = statSync(join(guard, name)).mtimeMs;
+    } catch { /* gone meanwhile: young, so held */ }
+    return { name, token: name, mtimeMs };
+  });
+}
+
+/**
+ * Who holds the reclaim guard: 'live', 'fresh' (nameless and young), or 'dead'
+ * with the record names of the gone owners to clear (none for a nameless
+ * guard that has aged out).
+ */
+function guardHolder(guard) {
+  const owners = guardOwners(guard);
+  if (owners.length === 0) {
+    try {
+      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', records: [] } : { state: 'fresh' };
+    } catch {
+      return { state: 'fresh' };
+    }
+  }
+  // Two records come only from a reclaimer stalled for a minute between making
+  // the guard and naming itself; neither holder goes on with two. Held while
+  // any of them runs.
+  const gone = (owner) => (owner.pid
+    ? owner.hostTag === GUARD_HOST_TAG && !processRunning(owner.pid)
+    : Date.now() - owner.mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS);
+  return owners.every(gone) ? { state: 'dead', records: owners.map((owner) => owner.name) } : { state: 'live' };
+}
+
+/** True while `token`'s record is the guard's only owner record. */
+function ownsGuard(guard, token) {
+  const owners = guardOwners(guard);
+  return owners.length === 1 && owners[0].token === token;
+}
+
+/**
+ * Break the guard of owners that are gone, so this process can take it.
+ *
+ * Every step names what it removes, and each fails rather than touch anything
+ * else: a gone owner's record is unlinked by its own name (one breaker
+ * wins; a record already gone, or a live owner's, is never hit), and the guard
+ * directory is removed with rmdir, which refuses a directory a live reclaimer
+ * has meanwhile written its record into.
+ *
+ * One gone owner: its record is unlinked and this process writes its own into
+ * the same directory. Otherwise (nameless, or several gone owners) the records
+ * go, then the directory, and the caller takes a fresh guard.
+ *
+ * @returns {'held' | 'cleared' | 'lost'}
+ */
+export function breakDeadGuard(guard, deadRecords, token) {
+  if (deadRecords.length === 1) {
+    try {
+      unlinkSync(join(guard, deadRecords[0]));
+    } catch {
+      return 'lost';
+    }
+    try {
+      writeFileSync(guardOwnerFile(guard, token), '', { flag: 'wx' });
+    } catch {
+      return 'lost';
+    }
+    return ownsGuard(guard, token) ? 'held' : 'lost';
+  }
+  for (const dead of deadRecords) {
+    try {
+      unlinkSync(join(guard, dead));
+    } catch { /* another breaker removed it */ }
+  }
+  // Anything else left in an abandoned guard (an earlier format's `owner`
+  // file, a stray file) would keep rmdir from ever succeeding. Owner records
+  // are left: one there now is a live reclaimer's, and rmdir then refuses.
+  let leftovers = [];
+  try {
+    leftovers = readdirSync(guard).filter((name) => !name.startsWith('owner-'));
+  } catch { /* gone: rmdir says so */ }
+  for (const name of leftovers) {
+    try {
+      rmSync(join(guard, name), { recursive: true, force: true });
+    } catch { /* rmdir refuses below */ }
+  }
+  try {
+    rmdirSync(guard);
+  } catch {
+    return 'lost';
+  }
+  return 'cleared';
+}
+
+/**
+ * Replace a stale `.update-lock` with this process's claim. Reclaimers take a
+ * guard directory first, so two of them cannot both judge the same stale lock
+ * and one delete the claim the other has just written; the state is read again
+ * inside the guard. The guard names its owner: it is taken from a reclaimer
+ * only once that process is gone, never for having been held long, and the
+ * owner removes it only while it is still its own. A plain claim never deletes
+ * anything, so it needs no guard.
+ */
+export function reclaimStaleUpdateLock(root, content, { lockState = updateLockState, takeGuard = takeReclaimGuard } = {}) {
+  const path = join(root, '.update-lock');
+  if (lockState(root).state !== 'stale') return false;
+  const token = takeGuard(root);
+  if (!token) return false;
+  try {
+    // Ownership first, then the lock. Another reclaimer whose record shares
+    // the guard (it broke a guard taken for abandoned, as a wall clock that
+    // jumps ahead can make a young one look) takes its record out only after
+    // its own claim is written. So once this record is the only one, a lock
+    // read now shows that claim as live; read before, it could still look
+    // stale, and the claim would be deleted.
+    if (!ownsGuard(`${path}.reclaim`, token)) return false;
+    const stale = lockState(root);
+    if (stale.state !== 'stale') return false;
+    unlinkSync(path);
+    writeFileSync(path, content, { flag: 'wx' });
+    console.error(`Removed a stale .update-lock: the update that held it (process ${stale.pids.join(', ')}, started ${stale.started || 'at an unknown time'}) is no longer running.`);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    releaseReclaimGuard(root, token);
+  }
+}
+
+/**
+ * Take the reclaim guard (`.update-lock.reclaim`), breaking it only from owners
+ * that are gone. Held by reclaimers, and by a re-executed child while it adds
+ * itself to its parent's claim, so neither runs beside the other.
+ *
+ * @returns {string} this holder's token, or '' when the guard is held
+ */
+export function takeReclaimGuard(root, { clock = () => performance.now(), afterMake = () => {} } = {}) {
+  const guard = join(root, '.update-lock.reclaim');
+  const token = randomBytes(8).toString('hex');
+  const takeGuard = () => {
+    // The guard is made, then named. Until its record is written it is
+    // nameless, and another reclaimer takes a nameless guard for abandoned
+    // only once it is UPDATE_LOCK_RECLAIM_GUARD_STALE_MS old. So a take that
+    // finished well inside that window wrote its record into the guard it
+    // made. One that took longer (this process stalled between the two
+    // steps) may have written it into a guard another reclaimer made after
+    // breaking this one: its record comes back out, and the guard is not held.
+    const started = clock();
+    mkdirSync(guard);
+    afterMake();
+    writeFileSync(guardOwnerFile(guard, token), '', { flag: 'wx' });
+    if (clock() - started > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS / 2) {
+      try {
+        unlinkSync(guardOwnerFile(guard, token));
+      } catch { /* already gone with the guard it was in */ }
+      throw Object.assign(new Error('the reclaim guard took too long to name, so it may not be this process\'s'), { code: 'ESTALLED' });
+    }
+  };
+  try {
+    takeGuard();
+    return token;
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') return '';
+  }
+  const holder = guardHolder(guard);
+  if (holder.state !== 'dead') return '';
+  const broken = breakDeadGuard(guard, holder.records, token);
+  if (broken === 'held') return token;
+  if (broken === 'lost') return '';
+  try {
+    takeGuard();
+    return token;
+  } catch {
+    return '';
+  }
+}
+
+/** Give the guard up, only while it is still this holder's; otherwise take back only this holder's own record. */
+function releaseReclaimGuard(root, token) {
+  const guard = join(root, '.update-lock.reclaim');
+  try {
+    if (ownsGuard(guard, token)) rmSync(guard, { recursive: true, force: true });
+    else unlinkSync(guardOwnerFile(guard, token));
+  } catch { /* its owner (this process) is gone once this exits, so the next reclaimer removes it */ }
+}
+
+/**
+ * The re-executed child adds its own id to its parent's claim, so the lock
+ * stays live for as long as either runs: a child left running after its parent
+ * was killed still holds it. The child joins only a lock that names its parent
+ * (CAREER_OPS_UPDATE_LOCK_PID, else its parent process) while that parent is
+ * running: a parent already gone may have had its lock reclaimed by another
+ * update, and this run must then not go on beside it. A lock that names no
+ * process was written by an older parent, the one that started this child.
+ *
+ * @param {string} root
+ * @returns {boolean} false when the lock is not this run's
+ */
+export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid, write = writeSync } = {}) {
+  const path = join(root, '.update-lock');
+  if (parentPid === 1) return false;
+  // Under the reclaim guard, so no reclaimer judges the parent-only record
+  // stale and removes it while this child adds itself. A guard held by a live
+  // reclaimer for more than a moment: not joined, which stops this run.
+  let token = '';
+  for (let tries = 0; !token && tries < JOIN_GUARD_TRIES; tries++) {
+    token = takeReclaimGuard(root);
+    // Held only as the guard's sole record: a second record means another
+    // holder believes it holds it too.
+    if (token && !ownsGuard(join(root, '.update-lock.reclaim'), token)) {
+      releaseReclaimGuard(root, token);
+      token = '';
+    }
+    if (!token) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  if (!token) return false;
+  // One open file for the read, the check and the write, so the claim checked
+  // is the claim written to ('r+': never recreates a lock released meanwhile).
+  let fd;
+  try {
+    fd = openSync(path, 'r+');
+  } catch {
+    releaseReclaimGuard(root, token);
+    return false;
+  }
+  let original = null;
+  try {
+    const before = readFileSync(fd);
+    const text = before.toString('utf8');
+    if (!processRunning(parentPid)) return false;
+    const [first = ''] = text.split(/\r?\n/);
+    const lock = lockStateOf(text);
+    if (lock.pids && (lock.host !== hostname() || !lock.pids.includes(parentPid))) return false;
+    const all = [...new Set([...(lock.pids || []), parentPid, process.pid])];
+    // The record only gains ids, so it only grows and leaves no stale tail; a
+    // reader that catches it half-written reads "unknown", which removes nothing.
+    const record = Buffer.from(`${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`);
+    // A short write returns a count without throwing: anything less than the
+    // whole record is not a join, and the parent's record is put back below.
+    original = before;
+    if (write(fd, record, 0, record.length, 0) !== record.length) throw new Error('short write');
+    original = null;
+    // Reclaimed while this ran (the parent died between the read and the
+    // write): the write went to the file that was removed, and the lock at the
+    // path now is another update's. Not this run's, so it stops.
+    const written = fstatSync(fd);
+    const now = statSync(path);
+    return written.ino === now.ino && written.dev === now.dev;
+  } catch {
+    // Not recorded: if the parent died now, the lock would look stale while
+    // this child still works. Stop instead, with the parent's record as it
+    // was, so the lock stays the parent's and is reclaimed once it is gone.
+    if (original) restoreLockRecord(fd, original);
+    return false;
+  } finally {
+    closeSync(fd);
+    releaseReclaimGuard(root, token);
+  }
+}
+
+/** Put back the record a failed join began to overwrite. Best effort. */
+function restoreLockRecord(fd, original) {
+  try {
+    for (let off = 0; off < original.length;) {
+      const n = writeSync(fd, original, off, original.length - off, off);
+      if (n <= 0) return;
+      off += n;
+    }
+    ftruncateSync(fd, original.length);
+  } catch { /* the record is left as it is: a reader takes it as unknown, which removes nothing */ }
 }
 
 /**
@@ -138,6 +526,19 @@ export function releaseUpdateLock(root) {
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
   }
+}
+
+/** Why `.update-lock` could not be claimed, for the user. */
+export function updateLockBusyMessage(root) {
+  const lock = updateLockState(root);
+  if (lock.state === 'live') {
+    return `Update already in progress: process ${lock.pids.join(', ')} on this machine holds .update-lock (since ${lock.started || 'an unknown time'}).`;
+  }
+  if (lock.host) {
+    return `Update already in progress (.update-lock was written on ${lock.host}). If no update is running there, delete .update-lock.`;
+  }
+  return 'Update already in progress (.update-lock exists, and it does not name a process this updater can check). '
+    + 'If no update is running, delete .update-lock.';
 }
 
 /**
@@ -164,7 +565,8 @@ const LEGACY_REEXEC_FUTURE_SKEW_MS = 60_000;
  * @returns {boolean}
  */
 export function legacyLockLooksLive(lockText, now = Date.now()) {
-  const started = Date.parse(String(lockText ?? '').trim());
+  // The first line: later updaters add a second line naming the holder.
+  const started = Date.parse(String(lockText ?? '').trim().split(/\r?\n/)[0]);
   if (!Number.isFinite(started)) return false;
   const age = now - started;
   return age >= -LEGACY_REEXEC_FUTURE_SKEW_MS && age <= LEGACY_REEXEC_MAX_LOCK_AGE_MS;
@@ -241,6 +643,22 @@ export const REEXEC_BUFFER_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_
 // "finished, with a follow-up step for the user" from a child that failed
 // partway, which still needs the parent to put its updater files back.
 export const UPDATE_APPLIED_INSTALL_FAILED_EXIT = 3;
+// apply()'s exit code when the core update finished but the web/ update asked
+// for with --include-web did not (deferred, undone, or the dashboard service
+// did not start again). Like the code above, the parent reads it as "the child
+// committed", not as a failure to unwind. lib/update-web.mjs exports the same
+// value (WEB_UPDATE_INCOMPLETE_EXIT); it is repeated here because this file
+// must stay self-loading (see the note above), and a test keeps the two equal.
+export const WEB_UPDATE_INCOMPLETE_EXIT = 4;
+export const INCLUDE_WEB_FLAG = '--include-web';
+// Budgets for the opt-in web/ update (#3269): `npm ci` and `next build` in web/
+// take minutes, not the seconds the core's install does. Waiting for a running
+// scheduled scan to finish is bounded too; past it the web update is deferred.
+export const WEB_INSTALL_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_INSTALL_TIMEOUT_MS, 15 * 60_000);
+export const WEB_BUILD_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_BUILD_TIMEOUT_MS, 15 * 60_000);
+export const WEB_LOCK_WAIT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_LOCK_WAIT_MS, 10_000);
+// Stopping, starting and inspecting the dashboard service, and the swap itself.
+const WEB_SERVICE_BUDGET_MS = 2 * 60_000;
 
 // The only byte-exact files the system deliberately owns inside user-layer
 // directories. Keep this escape hatch small and reviewable: aliases, parents,
@@ -481,9 +899,18 @@ export function parseLocalPaths(text) {
  */
 export function localUserPaths(root = ROOT) {
   const file = join(root, LOCAL_PATHS_FILE);
-  if (!existsSync(file)) return [];
+  // Only a file that is known not to be there means "no declarations". One
+  // that cannot be reached (an unreadable config/, say) throws like one that
+  // cannot be read: taking it for absent would lift every protection it holds.
+  let text;
+  try {
+    text = readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return [];
+    throw err;
+  }
 
-  const declared = parseLocalPaths(readFileSync(file, 'utf-8'));
+  const declared = parseLocalPaths(text);
   const reject = (path, why) => {
     throw new Error(`${LOCAL_PATHS_FILE}: refusing "${path}" — ${why}`);
   };
@@ -593,6 +1020,10 @@ export const SYSTEM_OVERLAY_FILE = 'config/system-overlay.txt';
 // later read as local reverts. A file with no entry falls back to history.
 export const OVERLAY_BASE_REF = 'refs/career-ops/overlay-base';
 const OVERLAY_BASE_BACKUP_PREFIX = 'refs/backup-pre-update-overlay-base/';
+// The commit an update's core commit made, keyed by its backup; and, for a
+// second run of that update, the backup it continues (#3269 retry).
+const BACKUP_INSTALLED_PREFIX = 'refs/backup-pre-update-installed/';
+const BACKUP_CONTINUES_PREFIX = 'refs/backup-pre-update-continues/';
 // Marks an update commit that wrote merged content into these files, so the
 // history fallback in overlayBaseBlob() never mistakes it for upstream's blob.
 const OVERLAY_MERGED_TRAILER = 'Career-Ops-Overlay-Merged: ';
@@ -1364,12 +1795,18 @@ export function restoreOverlayCopies(overlays, ctx = {}) {
   return failed;
 }
 
-/** The update commit message, naming any file it merged an overlay into. */
-export function updateCommitMessage(version, overlayMerged = []) {
+// Names the commit a core update installed (coreUpdateCommitParent reads it
+// back). In the body, so a commit-message hook that rewrites the subject keeps it.
+const UPDATE_TARGET_TRAILER = 'Career-Ops-Update-Target: ';
+
+/** The update commit message, naming any file it merged an overlay into and the commit it installed. */
+export function updateCommitMessage(version, overlayMerged = [], targetCommit = '') {
+  const trailers = [
+    ...(overlayMerged.length > 0 ? [`${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`] : []),
+    ...(targetCommit ? [`${UPDATE_TARGET_TRAILER}${targetCommit}`] : []),
+  ];
   const subject = `chore: auto-update system files to v${version}`;
-  return overlayMerged.length > 0
-    ? `${subject}\n\n${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`
-    : subject;
+  return trailers.length > 0 ? `${subject}\n\n${trailers.join('\n')}` : subject;
 }
 
 function manifestPathSegments(path) {
@@ -2005,6 +2442,87 @@ export function refusalMessage(targetSha, reason, isReexec) {
   return `Refusing to update from ${targetSha.slice(0, 12)}: ${reason}.\n    ${state}`;
 }
 
+/**
+ * linkRetryBackup for apply(), called before the run's backup is paired with
+ * its target. A run that continues nothing goes on as an update of its own. A
+ * run known to continue an earlier one whose link could not be written stops,
+ * and so does one where git could not say whether it continues one: going on
+ * could finish the update with rollback pointed at this run's backup, taken
+ * after the first run. The backup is not paired by then.
+ *
+ * @param {string} backupBranch
+ * @param {string} targetCommit
+ * @param {boolean} isReexec - Whether this is the re-exec'd child.
+ * @returns {string} The backup this run continues, or ''.
+ */
+function linkRetryBeforePairing(backupBranch, targetCommit, isReexec) {
+  try {
+    const continued = linkRetryBackup(backupBranch, targetCommit);
+    if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
+    return continued;
+  } catch (err) {
+    if (!err?.continues) {
+      throw new Error(refusalMessage(
+        targetCommit,
+        `could not tell whether this run continues an earlier update (${err.message.split('\n')[0]}); run the same command again`,
+        isReexec,
+      ));
+    }
+    throw new Error(
+      `This run continues the update backed up in ${err.continues}, but that could not be recorded (${err.message}).\n` +
+      `    No system files were changed, and ${backupBranch} was not made a rollback point. Run the same command again.`,
+    );
+  }
+}
+
+/**
+ * `rollback --expect-backup <sha>`: refuse when the backup this run selected is
+ * not the commit the caller looked at. A caller that compares web/ with the
+ * backup before it asks whether to restore web/ too (modes/update.md Step 5)
+ * selects the backup itself, before rollback holds the update lock: an update
+ * or rollback in between changes which backup is restored, and the answer was
+ * given about another one.
+ *
+ * @param {string} backupCommit - Commit of the backup rollback selected.
+ * @param {string} backupBranch - Its branch, for the message.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedBackupRefusal(backupCommit, backupBranch, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-backup needs the full commit SHA of the backup';
+  }
+  if (expected.toLowerCase() !== backupCommit.toLowerCase()) {
+    return `the backup it would restore is now ${backupBranch} (${backupCommit.slice(0, 12)}), not the one expected (${expected.slice(0, 12)}): `
+      + 'an update or a rollback ran in this checkout meanwhile. Look at that backup and decide again';
+  }
+  return null;
+}
+
+/**
+ * `rollback --expect-head <sha>`: refuse when the checkout is no longer on the
+ * commit the caller compared the backup with. --expect-backup pins one side
+ * of that comparison only: a retry linked to the same backup can install
+ * another web/ in between, and the answer to "restore web/ too?" (or the
+ * decision not to ask) was about the web/ that was there before it.
+ *
+ * @param {string} headCommit - HEAD, read under the update lock.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedHeadRefusal(headCommit, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-head needs the full commit SHA of HEAD';
+  }
+  if (expected.toLowerCase() !== headCommit.toLowerCase()) {
+    return `this checkout is now on ${headCommit.slice(0, 12)}, not on the commit expected (${expected.slice(0, 12)}): `
+      + 'an update, a rollback or a commit happened here meanwhile. Compare the backup with it and decide again';
+  }
+  return null;
+}
+
 function updateBackupBranchName(version, date = new Date()) {
   const stamp = date.toISOString()
     .replace(/[-:]/g, '')
@@ -2035,11 +2553,12 @@ export function pruneStaleTargetRefs(ctx = {}) {
   );
   const pruned = [];
   // The overlay base a backup replaced (#4326) is paired the same way.
-  for (const prefix of ['refs/backup-pre-update-target/', OVERLAY_BASE_BACKUP_PREFIX]) {
+  // So are the retry links: a continues ref is named <backup>/<earlier backup>.
+  for (const prefix of ['refs/backup-pre-update-target/', OVERLAY_BASE_BACKUP_PREFIX, BACKUP_INSTALLED_PREFIX, BACKUP_CONTINUES_PREFIX]) {
     const targetRefs = runGit('for-each-ref', '--format=%(refname)', prefix)
       .split('\n').filter(Boolean);
     for (const targetRef of targetRefs) {
-      const backupBranch = targetRef.slice(prefix.length);
+      const backupBranch = targetRef.slice(prefix.length).split('/')[0];
       if (!BACKUP_BRANCH_RE.test(backupBranch)) continue;
       if (branches.has(`refs/heads/${backupBranch}`)) continue;
       runGit('update-ref', '-d', targetRef);
@@ -2089,9 +2608,8 @@ function backupTimestamp(branchName) {
   ) || 0;
 }
 
-function newestBackupBranch(branches, accept = () => true) {
+function orderedBackupBranches(branches) {
   const branchList = branches.split('\n').map(b => b.trim()).filter(Boolean);
-  if (branchList.length === 0) return null;
 
   // Prefer timestamped backup branches created by current versions. Older
   // backups are still accepted below for rollback compatibility.
@@ -2100,15 +2618,23 @@ function newestBackupBranch(branches, accept = () => true) {
     .filter(entry => entry.timestamp > 0)
     .sort((a, b) => b.timestamp - a.timestamp);
 
-  const ordered = timestamped.length > 0
+  return timestamped.length > 0
     ? timestamped.map(entry => entry.branch)
     : branchList;
+}
 
-  return ordered.find(accept) || null;
+function newestBackupBranch(branches, accept = () => true) {
+  return orderedBackupBranches(branches).find(accept) || null;
 }
 
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
+//
+// A backup linked to an earlier one (linkRetryBackup) was taken by a second run
+// of that same update (the --include-web retry after an updater that predates
+// the flag): it holds the core the first run installed. Rollback follows the
+// link back to the state before the first run, so it undoes the core update the
+// user confirmed. A backup with no link is a rollback point of its own.
 function rollbackBackupBranch(branches, runGit = git) {
   const paired = newestBackupBranch(branches, (branch) => {
     try {
@@ -2118,7 +2644,271 @@ function rollbackBackupBranch(branches, runGit = git) {
       // This backup has no paired target. Try the next older one.
     }
   });
-  return paired || newestBackupBranch(branches);
+  if (!paired) return newestBackupBranch(branches);
+  const present = new Set(orderedBackupBranches(branches));
+  let pick = paired;
+  const seen = new Set([pick]);
+  for (;;) {
+    const earlier = continuedBackup(pick, runGit);
+    if (!earlier || seen.has(earlier) || !present.has(earlier)) return pick;
+    seen.add(earlier);
+    pick = earlier;
+  }
+}
+
+/**
+ * The commits a rollback needs from the backup it chose, read once when it
+ * starts: an update in another checkout of this repository (it has a lock of
+ * its own) can prune the branch and its refs, and any git command can move it.
+ */
+function pinBackup(branch, commit, runGit = git) {
+  // targetRefForBackup() throws for a legacy or manual name, which has no pairing.
+  const strict = BACKUP_BRANCH_RE.test(branch);
+  return {
+    branch,
+    commit,
+    target: strict ? overlayRefTarget(targetRefForBackup(branch), runGit) : null,
+    overlayBase: strict ? overlayRefTarget(overlayBaseRefForBackup(branch), runGit) : null,
+  };
+}
+
+/**
+ * Make the backup a rollback is about to restore the newest paired one, by
+ * recording it again under a new name when it is not. The rollback puts back
+ * the backup's updater, and if it is cut short after that, that updater
+ * finishes the job: one from before the links takes the newest paired backup,
+ * which could be a retry's, holding the core the first run installed. Nothing
+ * is removed, so every other backup keeps its own target. The backups are
+ * listed again here, for one made or pruned since the rollback started.
+ *
+ * @param {{branch: string, commit: string, target: ?string, overlayBase: ?string}} pinned - pinBackup().
+ * @returns {string} The branch that now holds the backup.
+ */
+function recordBackupAgain(pinned, runGit = git) {
+  // Not paired itself: it was not chosen over the others by its pairing.
+  if (!pinned.target) return pinned.branch;
+  const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+  const paired = new Set(runGit('for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-target/').split('\n'));
+  const newest = newestBackupBranch(branches, (branch) => BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch)));
+  if (newest === pinned.branch) return pinned.branch;
+  const version = pinned.branch.match(/^backup-pre-update-(.+)-\d{8}T\d{6}Z$/)[1];
+  const present = new Set(orderedBackupBranches(branches));
+  let time = Math.max(Date.now(), (newest ? backupTimestamp(newest) : 0) + 1000);
+  while (present.has(updateBackupBranchName(version, new Date(time)))) time += 1000;
+  const again = updateBackupBranchName(version, new Date(time));
+  // One transaction: a branch left without its pairing would be no rollback
+  // point, yet count toward the backups a later update keeps.
+  const refs = [[`refs/heads/${again}`, pinned.commit], [targetRefForBackup(again), pinned.target]];
+  if (pinned.overlayBase) refs.push([overlayBaseRefForBackup(again), pinned.overlayBase]);
+  execFileSync('git', ['update-ref', '--stdin'], {
+    cwd: ROOT, input: refs.map(([ref, commit]) => `create ${ref} ${commit}\n`).join(''), encoding: 'utf-8', timeout: gitTimeoutMs(['update-ref']),
+  });
+  console.log(`Recorded ${pinned.branch} again as ${again}, so that running rollback again returns to it too.`);
+  return again;
+}
+
+/** The backup `branch` continues (a second run of the same update), or ''. Throws when git cannot list the links. */
+function continuedBackup(branch, runGit = git) {
+  const refs = runGit('for-each-ref', '--format=%(refname)', `${BACKUP_CONTINUES_PREFIX}${branch}/`).split('\n').filter(Boolean);
+  const earlier = refs.length === 1 ? refs[0].slice(`${BACKUP_CONTINUES_PREFIX}${branch}/`.length) : '';
+  return BACKUP_BRANCH_RE.test(earlier) ? earlier : '';
+}
+
+/**
+ * The commit `ref` (a full ref name) names, or '' when there is no such ref.
+ * Anything else is thrown, so a ref git could not read is never taken for one
+ * that is not there. rev-parse alone cannot tell: it exits 1 for a missing
+ * ref, for one whose object is missing and for a malformed ref file.
+ */
+function commitAtRefOrEmpty(ref, ctx = {}) {
+  const runGit = ctx.git || git;
+  try {
+    return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
+  } catch (err) {
+    if (err?.status !== 1) throw err;
+  }
+  // The listing shows a ref whose object is missing, packed or not, but skips a
+  // malformed one with a warning: that one is a file of its own (packed-refs
+  // with a bad line fails every command), so the file is looked for. git's own
+  // `show-ref --exists` needs 2.43.
+  let there = runGit('for-each-ref', '--format=%(refname)', ref).split('\n').includes(ref);
+  if (!there) {
+    try {
+      there = !lstatSync(resolve(ctx.root || ROOT, runGit('rev-parse', '--git-path', ref))).isDirectory();
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+    }
+  }
+  if (!there) return '';
+  // A broken ref stays broken: the message says how to get past it. git deletes
+  // one whose object is missing, but not one whose file is malformed.
+  throw new Error(`git could not read the commit at ${ref}; if that repeats, the ref is broken: delete it `
+    + `(\`git update-ref -d ${ref}\`, or the file of that name in the git directory) to update without that backup's record`);
+}
+
+/** The web/ tree of `commit`, or '' when it has none. Throws when git cannot read the commit's tree. */
+function webTreeOrEmpty(commit, runGit) {
+  return runGit('ls-tree', '--full-tree', commit, '--', 'web').split(/\s+/)[2] || '';
+}
+
+/**
+ * Link this run's backup to the one it continues: the newest earlier backup
+ * paired with the same target, whose run committed the very commit this run
+ * starts from (its installed ref: that run's core commit, or its web/ commit
+ * on top; or that web/ commit itself where the run died before recording it,
+ * told by its parent: the commit that run recorded, or the one its backup
+ * holds when its core update had nothing to commit).
+ * That is a second run of the same update, with nothing of anyone
+ * else's committed in between; anything else is an update of its own.
+ * The link names the first run's backup, following that backup's own link.
+ * Throws, with `continues` set to that backup, when the run is such a second
+ * run and the link could not be written; and without it when git failed while
+ * this was being worked out, so the answer is not known.
+ * @returns {string} The backup linked to, or ''.
+ */
+export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
+  const runGit = ctx.git || git;
+  const commitOf = (ref) => commitAtRefOrEmpty(ref, ctx);
+  const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+  // That listing skips a branch whose ref file is malformed. Its paired target
+  // still names it, and reading it throws; a deleted branch reads as ''.
+  const listed = new Set(branches.split('\n'));
+  const paired = 'refs/backup-pre-update-target/';
+  for (const ref of runGit('for-each-ref', '--format=%(refname)', paired).split('\n').filter(Boolean)) {
+    const branch = ref.slice(paired.length);
+    if (!listed.has(branch)) commitOf(`refs/heads/${branch}`);
+  }
+  const start = commitOf(`refs/heads/${backupBranch}`);
+  if (!start) return '';
+  // A run records its web/ commit only once the web/ step has returned. One
+  // that died after that commit was made and kept (during cleanup, with
+  // recover-web then finishing it, or while the dashboard was starting) left
+  // its installed ref on the core commit, one below where this run starts.
+  // The commit graph says the same thing the ref would have: this run starts
+  // on the update's own web/ commit for this target, made right on the commit
+  // that run installed.
+  const webCommitOn = webUpdateCommitParent(start, targetCommit, runGit);
+  // The same for a core commit that was never recorded: where the update's
+  // own core commit (this run's start, or the one under its web/ commit) was made.
+  const coreCommitOn = coreUpdateCommitParent(webCommitOn || start, targetCommit, runGit);
+  // The newest backup that is both: an attempt in between that never
+  // committed (refused, or to another target) does not hide it.
+  const earlier = newestBackupBranch(branches, (branch) => {
+    if (branch === backupBranch || !BACKUP_BRANCH_RE.test(branch) || commitOf(targetRefForBackup(branch)) !== targetCommit) return false;
+    const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`);
+    if (installed) return installed === start || installed === webCommitOn;
+    // No commit recorded at all. Either that run's core update had nothing to
+    // commit (the target changed only web/), so it left HEAD on the commit its
+    // backup holds and made its web/ commit right there. Or it made its core
+    // commit and stopped before the ref was written (killed, or the write
+    // failed): the core commit then sits right on the commit the backup holds,
+    // under this run's start or under the web/ commit this run starts on. A
+    // commit of anyone's in between puts either on another parent, and nothing
+    // is linked.
+    const backedUp = commitOf(`refs/heads/${branch}`);
+    return (webCommitOn !== '' && backedUp === webCommitOn) || (coreCommitOn !== '' && backedUp === coreCommitOn);
+  });
+  if (!earlier) return '';
+  // Linked to the first run's backup, not the previous retry's: every link is
+  // one step, so pruning the backups in between cannot break a chain.
+  const present = new Set(orderedBackupBranches(branches));
+  let first = earlier;
+  for (const seen = new Set([first]); ;) {
+    const before = continuedBackup(first, runGit);
+    if (!before || seen.has(before) || !present.has(before)) break;
+    seen.add(before);
+    first = before;
+  }
+  try {
+    runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${first}`, `refs/heads/${first}`);
+  } catch (err) {
+    // Already there (a re-exec's parent wrote it): nothing was left to record.
+    if (continuedBackup(backupBranch, runGit) === first) return first;
+    // Recognised and not recorded: the caller must not go on as if this run
+    // were an update of its own, so the error says which backup it continues.
+    throw Object.assign(new Error(err.message.split('\n')[0]), { continues: first });
+  }
+  return first;
+}
+
+// The trailer lib/update-web.mjs ends its web/ commit with (RUN_TRAILER there:
+// that file is not imported here, since an updater from before --include-web
+// has none). tests/updater-retry-link-web-commit.test.mjs keeps the two in step.
+const WEB_RUN_TRAILER = 'Career-Ops-Web-Update: ';
+
+/**
+ * The parent of `commit` when `commit` is the updater's own web/ commit for
+ * `targetCommit`: one parent, the run trailer the web/ update signs its commit
+ * with, the target's web/ as its web/, and nothing outside web/ changed. ''
+ * for any other commit, a commit of the user's included.
+ */
+function webUpdateCommitParent(commit, targetCommit, runGit = git) {
+  const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+  if (parents.length !== 1) return '';
+  const message = runGit('log', '-1', '--format=%B', commit);
+  if (!message.split('\n').some((line) => line.startsWith(`${WEB_RUN_TRAILER}run-`))) return '';
+  const web = webTreeOrEmpty(commit, runGit);
+  if (!web || web !== webTreeOrEmpty(targetCommit, runGit)) return '';
+  const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
+  return outside === '' ? parents[0] : '';
+}
+
+/**
+ * The parent of `commit` when `commit` is the core commit of an update to
+ * `targetCommit`: one parent, and the trailer the updater commits with
+ * (updateCommitMessage), which the command it prints for the user to commit
+ * with carries too. '' for any other commit, an update to another target
+ * included. The subject is not read: it names a version, which two targets can
+ * share, and a commit-message hook may rewrite it.
+ */
+function coreUpdateCommitParent(commit, targetCommit, runGit = git) {
+  const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+  if (parents.length !== 1) return '';
+  const message = runGit('log', '-1', '--format=%B', commit);
+  return message.split('\n').some((line) => line.trim() === `${UPDATE_TARGET_TRAILER}${targetCommit}`) ? parents[0] : '';
+}
+
+/**
+ * Record the commit this run left HEAD on, for linkRetryBackup: the one its
+ * core update made, then the web/ commit on top of it when --include-web made one.
+ */
+function recordInstalledCommit(backupBranch, commit, ctx = {}) {
+  const runGit = ctx.git || git;
+  runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, commit);
+}
+
+/**
+ * What an apply can change in the checkout, to tell whether a failed one put
+ * everything back: HEAD, the tracked files and the index (`git stash create`
+ * prints nothing when both are HEAD's), the names of the untracked files other
+ * than the .bak copies the updater saves, and the contents of those the target
+ * ships, ignored ones included: an untracked file it overwrote and could not
+ * restore keeps its name.
+ */
+function checkoutState(targetCommit) {
+  const list = (...args) => gitRaw(...args).split('\0').filter(Boolean);
+  const wip = git('stash', 'create');
+  const trees = wip ? git('rev-parse', `${wip}^{tree}`, `${wip}^2^{tree}`) : '';
+  const untracked = gitStatusEntries().filter((entry) => entry.code === '??' && !entry.path.endsWith('.bak')).map((entry) => entry.path).sort();
+  const tracked = new Set(list('ls-files', '-z'));
+  const shipped = list('ls-tree', '-r', '--name-only', '-z', targetCommit)
+    .filter((file) => !tracked.has(file) && lstatSync(join(ROOT, file), { throwIfNoEntry: false }))
+    .map((file) => [file, gitQuiet('hash-object', '--no-filters', '--', file)]);
+  return JSON.stringify([git('rev-parse', 'HEAD'), trees, untracked, shipped]);
+}
+
+/**
+ * HEAD, read right after a commit, when it is the commit just made on
+ * `parent`; '' otherwise (a commit of someone else's in between, or HEAD
+ * unreadable), so a commit this run did not make is never recorded as its own.
+ */
+function commitMadeOn(parent) {
+  try {
+    const made = git('rev-parse', 'HEAD');
+    return made !== parent && git('rev-parse', `${made}^`) === parent ? made : '';
+  } catch {
+    return '';
+  }
 }
 
 export function parsePositiveInt(value, fallback) {
@@ -2130,7 +2920,12 @@ export function gitTimeoutMs(args) {
   return args[0] === 'fetch' ? DEFAULT_GIT_FETCH_TIMEOUT_MS : DEFAULT_GIT_TIMEOUT_MS;
 }
 
-export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRAP_PATHS.length) {
+export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRAP_PATHS.length, { includeWeb = false } = {}) {
+  // The child runs the web/ update too when asked (#3269): a budget that ignored
+  // it would kill the child in the middle of `npm ci` or the build.
+  const web = includeWeb
+    ? WEB_INSTALL_TIMEOUT_MS + WEB_BUILD_TIMEOUT_MS + WEB_LOCK_WAIT_MS + WEB_SERVICE_BUDGET_MS
+    : 0;
   return Math.max(
     120000,
     DEFAULT_GIT_FETCH_TIMEOUT_MS +
@@ -2139,7 +2934,8 @@ export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRA
       NPM_INSTALL_TIMEOUT_MS +
       PLAYWRIGHT_INSTALL_TIMEOUT_MS +
       DASHBOARD_REBUILD_TIMEOUT_MS +
-      REEXEC_BUFFER_TIMEOUT_MS,
+      REEXEC_BUFFER_TIMEOUT_MS +
+      web,
   );
 }
 
@@ -2314,7 +3110,7 @@ const UPDATE_BRANCH = 'main';
 // branch rollback restores, the VERSION check reads and the marker dismiss
 // writes. All four have to agree on one checkout, or check keeps offering an
 // update that apply installed somewhere else.
-const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'dismiss']);
+const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'rollback-pinned', 'dismiss', 'recover-web']);
 
 /**
  * Parse `git worktree list --porcelain` into one record per worktree.
@@ -2458,7 +3254,8 @@ function redirectToMainCheckout(cmd, argv = process.argv, env = process.env) {
   // here, so refuse while it carries tracked edits rather than build on them.
   // Untracked files are left out: the user layer lives there, and a direct
   // run in that checkout never refuses over them either.
-  if (cmd === 'apply' || cmd === 'rollback') {
+  const commits = cmd === 'apply' || cmd === 'rollback' || cmd === 'rollback-pinned';
+  if (commits) {
     const dirty = gitIn(target.path, 'status', '--porcelain', '--untracked-files=no');
     if (dirty) {
       throw new Error(
@@ -2468,7 +3265,7 @@ function redirectToMainCheckout(cmd, argv = process.argv, env = process.env) {
   }
 
   // check's stdout is one JSON object; keep it that way.
-  const chatty = cmd === 'apply' || cmd === 'rollback';
+  const chatty = commits;
   if (chatty) {
     console.log(`This is a linked git worktree on branch '${target.branch}'. Running ${cmd} in the ${UPDATE_BRANCH} checkout at ${target.path} instead.`);
   }
@@ -5357,6 +6154,11 @@ function argvFlagValue(argv, flag) {
   return argv[idx + 1] ?? null;
 }
 
+/** Whether `flag` was given more than once, in either form: argvFlagValue reads only one of them. */
+function argvFlagRepeated(argv, flag) {
+  return argv.filter((a) => a === flag || (typeof a === 'string' && a.startsWith(`${flag}=`))).length > 1;
+}
+
 /**
  * Which channel apply() should fetch from: the `--channel` flag wins over
  * CAREER_OPS_UPDATE_CHANNEL (the re-exec'd child's copy of the parent's
@@ -5526,7 +6328,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
   // normal channel resolution so the flag can never select a tag to install.
   const expected = argvFlagValue(argv, '--expect-ref');
   if (expected !== undefined) {
-    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+    if (argvFlagRepeated(argv, '--expect-ref')) {
       throw new Error('Supply --expect-ref only once.');
     }
     if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
@@ -5647,10 +6449,11 @@ function readDismissMarker() {
 //
 // web/ is a release component of its own (the `web` package in
 // release-please-config.json, tagged web-vX.Y.Z) and is deliberately in no
-// updater manifest, so apply() never touches it: an install keeps the web/ it
-// was cloned with while the core moves on, and the scheduled-scan service keeps
-// running that web/'s runner. Updating web/ is a separate decision. check()
-// only reports it, by comparing the version in the installed web/package.json
+// updater manifest, so a plain apply() never touches it: an install keeps the
+// web/ it was cloned with while the core moves on, and the scheduled-scan service
+// keeps running that web/'s runner. Updating web/ is a separate decision, made
+// with `apply --include-web --confirm` (lib/update-web.mjs). check() only
+// reports it, by comparing the version in the installed web/package.json
 // with the one the target ref ships. release-please writes that field for each
 // web release, so it names the web release, unlike VERSION or HEAD.
 
@@ -5745,8 +6548,335 @@ export function webStaleNotice(result) {
   const web = result?.web;
   if (web?.status !== 'stale') return '';
   return `career-ops update check: web/ is behind. Installed web ${web.local}; ${web.ref} ships web ${web.remote}.\n` +
-    `update-system.mjs apply does not update web/, so it stays at ${web.local} after an update too (#3269).\n` +
-    'How to bring it up to date: docs/SCRIPTS.md, section update:check.\n';
+    `A plain update-system.mjs apply leaves web/ at ${web.local} (#3269); \`apply --include-web --confirm\` updates it too.\n` +
+    'Details: docs/SCRIPTS.md, sections update:check and update.\n';
+}
+
+// ── WEB/ COMPONENT UPDATE (opt-in) ──────────────────────────────
+//
+// `apply --include-web --confirm` and `rollback --include-web --confirm`
+// replace web/ as one unit (#3269). The work is in lib/update-web.mjs, imported
+// only when one of them asks for it (or for `recover-web`), so a plain apply
+// loads none of it and changes nothing under web/.
+
+/**
+ * The journal an interrupted web/ update left in the git directory, or ''.
+ * Read without importing lib/update-web.mjs: on an upgrade to the release that
+ * adds it, the child checks this before that file is checked out.
+ *
+ * @param {string} [root]
+ * @returns {string}
+ */
+/** The record of a dashboard start a web/ update still owes, or ''. */
+export function pendingDashboardRestart(root = ROOT) {
+  try {
+    const path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'restart-pending.json');
+    return existsSync(path) ? path : '';
+  } catch {
+    return '';
+  }
+}
+
+export function pendingWebUpdateJournal(root = ROOT) {
+  let path;
+  try {
+    path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'journal.json');
+  } catch {
+    // No git dir to read: apply and rollback stop on their own git calls.
+    return '';
+  }
+  try {
+    lstatSync(path);
+    return path;
+  } catch (err) {
+    // Only a journal that is not there is absent. One that cannot be checked
+    // (a folder without permission) might be there: report it as pending, so
+    // apply and rollback stop before writing anything.
+    return /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT' || /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOTDIR' ? '' : path;
+  }
+}
+
+/**
+ * apply and rollback do not start while an interrupted web/ update is pending:
+ * web/ may be missing or hold the new tree uncommitted, and building on that
+ * would make it harder to put back. recover-web restores it first.
+ *
+ * @param {string} cmd
+ * @param {string} [note] - Added after the retry instruction.
+ */
+function assertNoPendingWebUpdate(cmd, note = '') {
+  const journal = pendingWebUpdateJournal();
+  if (!journal) return;
+  throw new Error(
+    `An interrupted web/ update was found (${journal}). Nothing was changed. `
+    + 'Run `node update-system.mjs recover-web` to restore the web/ you had before it, '
+    + `then run ${cmd} again.${note}`,
+  );
+}
+
+/**
+ * The line a plain apply prints when it leaves web/ behind the target, or ''.
+ * Text only; the behaviour of a plain apply is unchanged.
+ *
+ * @param {string} targetCommit
+ * @param {{legacyParent?: boolean, root?: string}} [options]
+ * @returns {string}
+ */
+export function webLeftBehindNotice(targetCommit, { legacyParent = false, root = ROOT } = {}) {
+  const installed = installedWebVersion(root);
+  if (!installed.present || !installed.version) return '';
+  let remote = '';
+  try {
+    remote = webPackageVersion(gitShowRaw(`${targetCommit}:${WEB_PACKAGE_JSON}`));
+  } catch {
+    return '';
+  }
+  if (!remote || compareVersions(installed.version, remote) >= 0) return '';
+  const lines = [
+    `web/ was not updated: it is at web ${installed.version}, and the target ships web ${remote}.`,
+    `To update it too: node update-system.mjs apply ${INCLUDE_WEB_FLAG} --confirm (docs/SCRIPTS.md, section update).`,
+  ];
+  if (legacyParent) {
+    lines.push(`The updater that started this run predates ${INCLUDE_WEB_FLAG}, so the flag, if you gave it, did not reach this step.`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * The line a plain rollback prints when the backup's web/ differs from HEAD's,
+ * or ''. Text only; a plain rollback leaves web/ alone.
+ *
+ * @param {string} backupBranch
+ * @param {string} [root]
+ * @returns {string}
+ */
+export function webRollbackNotice(backupBranch, root = ROOT) {
+  try {
+    const head = gitIn(root, 'rev-parse', '--verify', '--quiet', 'HEAD:web');
+    const backup = gitIn(root, 'rev-parse', '--verify', '--quiet', `${backupBranch}:web`);
+    if (head === backup) return '';
+  } catch {
+    // One side has no web/ tree: nothing a notice can point at.
+    return '';
+  }
+  // The updater this rollback just restored is the one a second command runs:
+  // one from before --include-web cannot restore web/, so it is not offered.
+  let restoredKnowsFlag = true;
+  try {
+    restoredKnowsFlag = readFileSync(join(root, 'update-system.mjs'), 'utf8').includes(INCLUDE_WEB_FLAG);
+  } catch { /* unreadable: the command is still the one to name */ }
+  if (!restoredKnowsFlag) {
+    return `web/ was left as it is, and the updater restored from ${backupBranch} predates ${INCLUDE_WEB_FLAG}, so it cannot restore web/. `
+      + `web/ stays at its newer version until an update with ${INCLUDE_WEB_FLAG} brings it in step.`;
+  }
+  return `web/ was left as it is. To restore it from ${backupBranch} too: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`;
+}
+
+/** The context lib/update-web.mjs works through, for this checkout. */
+async function webUpdateContext(dataRoot) {
+  const mod = await import('./lib/update-web.mjs');
+  const ctx = mod.createWebUpdateContext({
+    root: ROOT,
+    dataRoot,
+    env: process.env,
+    locallyModified: (paths, ref) => locallyModifiedSystemFiles(paths, ref),
+    // The user layer, with what this install declares in LOCAL_PATHS_FILE: a
+    // path in it under web/ is never deleted or replaced by the web/ step.
+    userPaths: () => effectiveUserPaths(),
+    installTimeoutMs: WEB_INSTALL_TIMEOUT_MS,
+    buildTimeoutMs: WEB_BUILD_TIMEOUT_MS,
+    lockWaitMs: WEB_LOCK_WAIT_MS,
+  });
+  return { mod, ctx };
+}
+
+/** The data root apply() resolves, for the commands that do not resolve one themselves. */
+async function resolvedDataRoot() {
+  try {
+    const { getCareerOpsRoot } = await import('./path-resolver.mjs');
+    return getCareerOpsRoot();
+  } catch (err) {
+    if (err?.name === 'UnsafeDataRootError') throw err;
+    return ROOT;
+  }
+}
+
+/**
+ * Run the web/ transaction and report it. Never throws: it runs after a
+ * committed core update (or rollback), which an exception must not unwind.
+ *
+ * @param {{source: string, coreVersion: string, dataRoot: string, label: string, rollbackFrom?: string, rollback?: boolean}} options
+ * @returns {Promise<boolean>} true when web/ ended where it was asked to be.
+ */
+async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom = '', rollback = false }) {
+  console.log('');
+  console.log(rollbackFrom ? `Restoring web/ from ${rollbackFrom}...` : 'Updating web/ as one unit...');
+  let result;
+  try {
+    const { mod, ctx } = await webUpdateContext(dataRoot);
+    result = await mod.updateWebComponent(ctx, {
+      source,
+      label,
+      rollback,
+      message: (plan) => mod.webCommitMessage({ coreVersion, from: plan.from, to: plan.to, rollbackFrom }),
+    });
+  } catch (err) {
+    result = { status: 'deferred', reason: `the web/ update could not start (${err.message})` };
+  }
+  // The commit is the one the transaction made and kept: an update it undid,
+  // or refused because HEAD had moved, names none.
+  return { ok: reportWebResult(result), commit: result.status === 'updated' ? result.commit || '' : '' };
+}
+
+/** The web/ files were put back, but HEAD moved on from the web/ commit and was left alone. */
+function webHeadNote(note, commit) {
+  console.error(`HEAD was not changed back: ${note}.`);
+  if (commit) {
+    console.error(`The web/ commit ${commit.slice(0, 12)} stays in history, so web/ now shows as changed (git status -- web/).`);
+    console.error(`To drop it: git revert ${commit.slice(0, 12)}. To keep it: git checkout HEAD -- web, then install and build it`);
+    console.error('(node web/scripts/web-service.mjs restart for the service, or npm ci && npm run build in web/).');
+  }
+}
+
+// The start a web/ update owes is kept on record (restart-pending.json) until
+// the service runs, and recover-web makes it the way the update does: it checks
+// the installed definition still runs this checkout's web/, then loads and
+// starts it. `web-service.mjs restart` only restarts a job the manager still
+// has, and on macOS the update unloaded it (launchctl bootout).
+const DASHBOARD_START_HINT = 'Once the cause is fixed, start it with: node update-system.mjs recover-web';
+
+/**
+ * Print what the web/ transaction did, in the terms the user acts on.
+ *
+ * @param {{status: string, reason?: string, from?: string, to?: string, saved?: string, carried?: string[], serviceError?: string,
+ *   plan?: {localChanges?: string[], untrackedCollisions?: string[], userOwned?: string[]}}} result
+ * @returns {boolean} true when complete.
+ */
+export function reportWebResult(result) {
+  const version = (v) => (v ? `web ${v}` : 'no web/');
+  const listed = (label, files = []) => {
+    if (files.length === 0) return;
+    console.error(`  ${label}:`);
+    for (const file of files.slice(0, 20)) console.error(`    ${file}`);
+    if (files.length > 20) console.error(`    … and ${files.length - 20} more`);
+  };
+  switch (result.status) {
+    case 'current':
+      console.log(result.reason ? `web/ left as it is: ${result.reason}.` : `web/ is already what the target ships (${version(result.to)}).`);
+      if (result.serviceError) {
+        console.error(`An earlier web/ update stopped the dashboard service, and it could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+        return false;
+      }
+      return true;
+    case 'updated':
+      console.log(`web/ updated: ${version(result.from)} → ${version(result.to)}.`);
+      if (result.carried?.length) console.log(`Kept ${result.carried.length} untracked or ignored file(s) you had under web/ (for example ${result.carried[0]}).`);
+      if (result.saved) console.log(`Ignored files the new web/ ships in their place were saved in ${result.saved}.`);
+      if (result.cleanupError) console.error(`Cleaning up after the update failed: ${result.cleanupError}. It can be deleted once you have checked web/.`);
+      if (result.settleError) {
+        console.error(`web/ is updated and committed, but its update journal could not be removed (${result.settleError}).`);
+        console.error('Run `node update-system.mjs recover-web` to finish it: it keeps the new web/ and only cleans up.');
+        return false;
+      }
+      if (result.serviceError) {
+        console.error(`The dashboard service was running before the update and could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+        return false;
+      }
+      return true;
+    case 'deferred':
+      console.error(`web/ was not updated: ${result.reason}. Nothing under web/ was changed.`);
+      listed('Local changes the update would replace', result.plan?.localChanges);
+      listed('Untracked files where the target ships files', result.plan?.untrackedCollisions);
+      if (result.plan?.localChanges?.length || result.plan?.untrackedCollisions?.length) {
+        console.error('web/ is replaced as one unit, so these cannot be kept. Commit them somewhere else or remove them');
+        console.error('(git status -- web/ lists them), then run the same command again.');
+      }
+      listed(`Paths declared as yours (${LOCAL_PATHS_FILE}) that the update would delete or replace`, result.plan?.userOwned);
+      if (result.plan?.userOwned?.length) {
+        console.error('web/ is replaced as one unit: a tracked file becomes the target\'s (or goes where the target has none), install and build');
+        console.error('output is deleted with the old tree, and an ignored file is replaced where the target ships one.');
+        console.error('Move these out of there, or remove the declaration of a file the target ships, then run the same command again.');
+      }
+      if (result.serviceError) {
+        // A start an earlier run still owed, tried here and failed: it stays on
+        // record, and recover-web makes it.
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+      }
+      return false;
+    case 'rolled-back':
+      console.error(`web/ update failed and was undone: ${result.reason}`);
+      console.error(`web/ is back at ${version(result.from)}, with the dependencies and build it had before.`);
+      if (result.headNote) webHeadNote(result.headNote, result.commit);
+      if (result.serviceError) {
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+      }
+      console.error('Fix the cause and run the same command again.');
+      return false;
+    default:
+      console.error(`web/ update failed and could not be undone: ${result.reason}`);
+      console.error('Run `node update-system.mjs recover-web` to restore the web/ you had before it.');
+      return false;
+  }
+}
+
+/**
+ * `update-system.mjs recover-web`: restore the web/ an interrupted update left,
+ * and start the dashboard service again if that update stopped it. Changes
+ * nothing else, and needs no network. Refuses before changing anything while a
+ * scheduled scan, the dashboard service (whose state must be readable) or any
+ * process working in web/ may be using it (lib/update-web.mjs recoverWebUpdate).
+ */
+async function recoverWeb() {
+  assertOwnGitToplevel();
+  if (!claimUpdateLock(ROOT)) {
+    console.error(updateLockBusyMessage(ROOT));
+    process.exit(1);
+  }
+  try {
+    const { mod, ctx } = await webUpdateContext(await resolvedDataRoot());
+    const result = mod.recoverWebUpdate(ctx);
+    if (result.status === 'restarted') {
+      console.log(result.serviceError
+        ? 'No interrupted web/ update was found, but an earlier one had stopped the dashboard service and was interrupted before starting it again.'
+        : `No interrupted web/ update was found. An earlier one had stopped the dashboard service and was interrupted before starting it again: ${
+          result.restarted ? 'started it' : result.dropped ? 'this checkout has no dashboard service left to start, so nothing was started' : 'it is running again'}.`);
+      if (result.serviceError) {
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+        process.exitCode = 1;
+      }
+    }
+    if (result.status === 'none' || result.status === 'restarted') {
+      if (result.status === 'none') console.log('No interrupted web/ update was found. Nothing to recover.');
+      if (result.leftovers?.length) {
+        // No journal names them, so nothing here deletes them: one may hold
+        // the only copy of a file of the user's.
+        console.log(`${result.leftovers.length} folder(s) from an earlier web/ update are left, with no journal to say what they hold:`);
+        for (const dir of result.leftovers) console.log(`  ${dir}`);
+        console.log('A previous/ folder in one is web/ as it was before that update; failed/ and stage/ hold the new web/ it tried. Move anything you want into web/, then delete them.');
+      }
+      return;
+    }
+    const { journal } = result;
+    if (result.status === 'finished') {
+      console.log(`The interrupted web/ update had finished (web ${journal.to}); cleaned up what it left.`);
+    } else {
+      console.log(`Restored the web/ you had before the interrupted update (${journal.from ? `web ${journal.from}` : 'no web/'}).`);
+      console.log('The core files were not changed. Run the update again when you are ready.');
+      if (result.headNote) webHeadNote(result.headNote, journal.newCommit);
+    }
+    if (result.serviceError) {
+      console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+      console.error(DASHBOARD_START_HINT);
+      process.exitCode = 1;
+    }
+  } finally {
+    releaseUpdateLock(ROOT);
+  }
 }
 
 // ── CHECK ───────────────────────────────────────────────────────
@@ -6036,6 +7166,12 @@ async function check() {
   console.log(JSON.stringify(result));
   const webNotice = webStaleNotice(result);
   if (webNotice) writeSync(process.stderr.fd, webNotice);
+  // stderr only, like the notice above: the JSON contract is unchanged.
+  const webJournal = pendingWebUpdateJournal();
+  if (webJournal) {
+    writeSync(process.stderr.fd, `career-ops update check: an interrupted web/ update was found (${webJournal}). `
+      + 'Run `node update-system.mjs recover-web` to restore the web/ you had before it.\n');
+  }
 }
 
 // ── .gitignore RECONCILE ────────────────────────────────────────
@@ -6315,12 +7451,14 @@ export function shellQuoteArg(value) {
  * @param {string} version - Target version for the commit message.
  * @param {boolean} usedIndexCommit - Whether the index form is safe here.
  * @param {string[]} expandedPathsToStage - Concrete staged file list.
- * @param {{git?: Function, root?: string, pathspecFile?: string}} [ctx] - Reuse a failed commit's file, or configure the shared writer.
+ * @param {{git?: Function, root?: string, pathspecFile?: string, targetCommit?: string}} [ctx] - Reuse a failed commit's file, or configure the shared writer; the commit being installed, for the message's trailer.
  * @returns {string} A runnable git command.
  */
 export function updateCommitCommand(version, usedIndexCommit, expandedPathsToStage, ctx = {}) {
-  const message = `chore: auto-update system files to v${version}`;
-  if (usedIndexCommit) return `git commit -m "${message}"`;
+  // The target trailer in a second -m, which git sets apart as updateCommitMessage does.
+  const message = [updateCommitMessage(version), ...(ctx.targetCommit ? [`${UPDATE_TARGET_TRAILER}${ctx.targetCommit}`] : [])]
+    .map((part) => `-m "${part}"`).join(' ');
+  if (usedIndexCommit) return `git commit ${message}`;
   // --literal-pathspecs is a GLOBAL git option (commitPathspecs passes it the
   // same way): ahead of the subcommand, so an expanded filename holding
   // brackets can never glob-match a different tracked file. Behind `commit`
@@ -6336,7 +7474,7 @@ export function updateCommitCommand(version, usedIndexCommit, expandedPathsToSta
     // Match main's recovery fallback if the git directory is not writable.
     pathspecArgs = `-- ${expandedPathsToStage.map(p => `'${p.replace(/'/g, "'\\''")}'`).join(' ')}`;
   }
-  return `${literal} -m "${message}" ${pathspecArgs}`;
+  return `${literal} ${message} ${pathspecArgs}`;
 }
 
 /**
@@ -6485,6 +7623,12 @@ async function apply() {
   const commitOnBranch = commitOnBranchOptIn();
   const updateConfirmed = process.argv.includes('--confirm') ||
     (isReexec && (process.env.CAREER_OPS_UPDATE_CONFIRM === '1' || legacyReexec));
+  // The opt-in web/ update (#3269) is requested on the command line only: the
+  // parent forwards the flag to the child in argv. The environment twin never
+  // requests it; it only tells a child whether its parent knew the flag, so a
+  // child started by an older updater can say the flag did not reach it.
+  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
+  const legacyWebParent = isReexec && process.env.CAREER_OPS_UPDATE_WEB_REQUEST === undefined;
   const initialStatusEntries = gitStatusEntries();
   const initialStatusPaths = new Set(initialStatusEntries.map(entry => entry.path));
   // The pre-update index entry for every staged path, so a failed update can
@@ -6500,7 +7644,7 @@ async function apply() {
   if (!updateConfirmed) {
     throw new Error(
       `Installation requires explicit confirmation. Re-run with ` +
-      `\`node update-system.mjs apply${updateForce ? ' --force' : ''} --confirm\`. ` +
+      `\`node update-system.mjs apply${updateForce ? ' --force' : ''}${includeWeb ? ` ${INCLUDE_WEB_FLAG}` : ''} --confirm\`. ` +
       'A scheduled update check never installs files.',
     );
   }
@@ -6528,16 +7672,30 @@ async function apply() {
   if (olderTarget) {
     console.log(`Installed v${local} is newer than the latest release v${olderTarget}. Nothing to install.`);
     console.log('To install the latest commit on main instead (one-off; checks keep following releases): node update-system.mjs apply --channel main --confirm');
+    if (includeWeb) console.log('web/ was not changed either: there is no newer target to take it from.');
     return;
   }
 
   // Claim the lock atomically: two concurrent applies must not both win.
   if (!isReexec && !claimUpdateLock(ROOT)) {
-    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    console.error(updateLockBusyMessage(ROOT));
+    process.exit(1);
+  }
+  // The child runs under its parent's claim: it adds itself, so a child left
+  // running after its parent was killed keeps the lock live.
+  if (isReexec && !joinUpdateLock(ROOT)) {
+    console.error('The updater that started this run no longer holds .update-lock, so this run stops before changing anything.');
+    console.error(updateLockBusyMessage(ROOT));
     process.exit(1);
   }
 
   try {
+    // An interrupted web/ update is put back before anything else changes.
+    // The retry repeats what was asked: --include-web too, when it was given.
+    assertNoPendingWebUpdate(includeWeb
+      ? `\`node update-system.mjs apply ${INCLUDE_WEB_FLAG} --confirm\``
+      : '`node update-system.mjs apply --confirm`');
+
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
     // invisible to `git branch` and can be lost if the update aborts.
@@ -6624,14 +7782,32 @@ async function apply() {
       console.log(`Recorded the overlay merge bases the last update could not (${OVERLAY_BASE_REF}).`);
     }
 
-    // Pair the attempted target with this run's backup as soon as it is pinned.
-    // Rollback reads this durable ref; FETCH_HEAD is process-global and any
-    // later fetch can move it. A re-exec inherits its parent's commit, so it
-    // re-pairs the same one.
-    git('update-ref', pairedTargetRef, targetCommit);
-    // And with the overlay merge base in force before it (#4326), before
-    // anything can make rollback select this backup.
-    pairOverlayBase(backupBranch);
+    // A second run of the update that just installed this target's core (the
+    // --include-web retry) is linked to that run's backup, so rollback goes
+    // back to before the first run. Without the link it is an update of its own.
+    // The link is written before this backup is paired: rollback selects only
+    // a paired backup, so a run that stops anywhere before the pairing (killed,
+    // or the link could not be written) leaves a backup rollback passes over,
+    // and one that got as far as the pairing is already linked. Paired first,
+    // a run killed in between would leave rollback pointed at this backup,
+    // which was taken after the first run.
+    const continuedBranch = linkRetryBeforePairing(backupBranch, targetCommit, isReexec);
+
+    // Pair the target with this run's backup. Rollback reads this durable ref;
+    // FETCH_HEAD is process-global and any later fetch can move it. With the
+    // overlay merge base in force before it (#4326), before anything can make
+    // rollback select this backup.
+    //
+    // Rollback selects the newest paired backup, so pairing says that this run
+    // supersedes the update before it. A target refused below has not: the
+    // parent pairs right before it writes its first file. A re-exec starts with
+    // files already written and inherits its parent's commit, so it re-pairs
+    // the same one here (its parent may be an updater that paired nothing).
+    const pairBackup = () => {
+      git('update-ref', pairedTargetRef, targetCommit);
+      pairOverlayBase(backupBranch);
+    };
+    if (isReexec) pairBackup();
 
     // 2b. Verify the target before touching a single file, on both axes.
     //
@@ -6750,12 +7926,30 @@ async function apply() {
     );
 
     if (!isReexec) {
-      const timeout = reexecTimeoutMs();
+      // The child installs and builds web/ when asked to; its budget covers that.
+      const timeout = reexecTimeoutMs(undefined, { includeWeb });
+      // Whether the target's updater knows --include-web. One that does not
+      // ignores the flag and reports nothing about web/, so this process does,
+      // once the child has returned.
+      let targetKnowsWeb = true;
+      if (includeWeb) {
+        try {
+          targetKnowsWeb = gitShowRaw(`${targetCommit}:update-system.mjs`).includes(INCLUDE_WEB_FLAG);
+        } catch {
+          // Unreadable: the child reports for itself.
+          targetKnowsWeb = true;
+        }
+        if (!targetKnowsWeb) {
+          console.log(`The target updater predates ${INCLUDE_WEB_FLAG}: this update leaves web/ as it is.`);
+        }
+      }
       // The .bak copies of updater files this install had edited, for the catch:
       // restoring from HEAD alone would leave those edits only in the .bak.
       const bootstrapBackups = [];
       // The same for overlaid updater files (#4326), copied under the git dir.
       const overlayCopies = [];
+      // The checkout right before the first write, or '' when it could not be read.
+      let startState = '';
       // What this process checked out for the child, declared outside the try so
       // the catch can put it back: a child that fails would otherwise leave the
       // target's updater files in place over the old system files.
@@ -6831,6 +8025,12 @@ async function apply() {
             throw new Error(`Could not save your overlaid ${file} before loading the new updater (${err.message}). Nothing was changed.`);
           }
         }
+        try {
+          startState = checkoutState(targetCommit);
+        } catch {
+          // Not known: a failure below leaves the backup a rollback point.
+        }
+        pairBackup();
         checkedOutForReexec = reexecFiles;
         git('--literal-pathspecs', 'checkout', targetCommit, '--', ...reexecFiles);
         const marker = createReexecMarker();
@@ -6841,6 +8041,8 @@ async function apply() {
           ...(updateForce ? ['--force'] : []),
           // Forward opt-in to the committing child; the env twin covers older targets.
           ...(commitOnBranch ? [COMMIT_ON_BRANCH_FLAG] : []),
+          // The web/ opt-in survives the self-refresh the same way (#3269).
+          ...(includeWeb ? [INCLUDE_WEB_FLAG] : []),
         ], {
           cwd: ROOT,
           stdio: 'inherit',
@@ -6861,11 +8063,21 @@ async function apply() {
             CAREER_OPS_UPDATE_OVERLAY_SOURCES: JSON.stringify(overlaySources),
             ...(updateForce ? { CAREER_OPS_UPDATE_FORCE: '1' } : {}),
             ...(commitOnBranch ? { CAREER_OPS_UPDATE_COMMIT_ON_BRANCH: '1' } : {}),
+            // Tells the child this parent knows --include-web; it requests nothing.
+            CAREER_OPS_UPDATE_WEB_REQUEST: includeWeb ? '1' : '0',
+            // The process that holds .update-lock for this run: the child joins its claim only.
+            CAREER_OPS_UPDATE_LOCK_PID: String(process.pid),
             // Keep the legacy confirmation channel for older target updaters;
             // this process still requires the authenticated marker above.
             CAREER_OPS_UPDATE_CONFIRM: '1',
           },
         });
+        // The core update finished and the web/ update asked for never ran:
+        // the same exit as any other web/ step left undone.
+        if (includeWeb && !targetKnowsWeb) {
+          console.error(`web/ was not updated: the target's updater predates ${INCLUDE_WEB_FLAG}. Nothing under web/ was changed.`);
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+        }
         return;
       } catch (err) {
         // The child committed the update and already said what is left to do.
@@ -6875,7 +8087,22 @@ async function apply() {
           process.exitCode = UPDATE_APPLIED_INSTALL_FAILED_EXIT;
           return;
         }
+        // Likewise when the core update was committed and only web/ is left.
+        if (err?.status === WEB_UPDATE_INCOMPLETE_EXIT) {
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+          return;
+        }
         const timedOut = isTimeoutLikeError(err);
+        if (pendingWebUpdateJournal()) {
+          // A web/ journal is written only after the child committed the core
+          // update: the updater files on disk are the committed ones, and the
+          // restores below would copy the pre-update versions over them.
+          console.error('The core update was applied, but the web/ update was interrupted.');
+          console.error('Run `node update-system.mjs recover-web` to restore the web/ you had before it.');
+          if (timedOut) console.error(`(The updater timed out after ${timeoutSeconds(timeout)}s.)`);
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+          return;
+        }
         if (timedOut) {
           console.error(`Updater self-reexec timed out after ${timeoutSeconds(timeout)}s.`);
         } else {
@@ -6900,7 +8127,20 @@ async function apply() {
         if (timedOut) {
           // A killed child may have stopped between two checkouts without
           // restoring anything of its own.
-          console.error('Run `node update-system.mjs rollback` to return every system file to the version before this update.');
+          console.error('Run `node update-system.mjs rollback` to return every system file to the version before '
+            + (continuedBranch ? `the first run of this update (${continuedBranch}).` : 'this update.'));
+        } else if (startState !== '') {
+          // Everything was put back: this run installed nothing, so its backup
+          // must not hide the one of the update before it. Anything left
+          // different keeps the pairing, and rollback undoes it.
+          try {
+            if (checkoutState(targetCommit) === startState) {
+              git('update-ref', '-d', pairedTargetRef);
+              console.error('This attempt changed nothing: everything was put back, so there is nothing of it to roll back, and its backup is not recorded as a rollback point.');
+            }
+          } catch {
+            // Not known to be as it was: the backup stays a rollback point.
+          }
         }
         throw err;
       }
@@ -7554,6 +8794,8 @@ async function apply() {
     let usedIndexCommit = false;
     // Keep the closing summary consistent with a withheld commit.
     let skippedBranchCommit = false;
+    // The commit this update's core commit made, read right after it.
+    let coreCommit = '';
 
     // The staging and scoped-commit paths must use the same concrete file list.
     // Passing a manifest directory to `git commit -- <dir>` reads matching
@@ -7619,17 +8861,21 @@ async function apply() {
           currentBranch: branchDecision.currentBranch,
           defaultBranch: branchDecision.defaultBranch,
           version: remote,
-          commitCommand: updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage),
+          commitCommand: updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { targetCommit }),
           unrelatedStaged: unrelated,
           unrelatedUnstaged: unstagedPathsOutside(
             [...expandedPathsToStage, ...materializedSkillEntrypoints], preservedPaths,
           ),
         }));
       } else if (branchDecision.commit && usedIndexCommit) {
-        git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file)));
+        const parent = git('rev-parse', 'HEAD');
+        git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file), targetCommit));
+        coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       } else if (branchDecision.commit) {
-        commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file)), expandedPathsToStage, { literal: true });
+        const parent = git('rev-parse', 'HEAD');
+        commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file), targetCommit), expandedPathsToStage, { literal: true });
+        coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       }
     } catch (e) {
@@ -7651,7 +8897,7 @@ async function apply() {
         // pathspec form after the index form was selected would tell the user to
         // run the very thing that drops the staged mode bits — a recovery step
         // that quietly reintroduces the bug it is recovering from.
-        const recovery = updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { pathspecFile: e.pathspecFile });
+        const recovery = updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { pathspecFile: e.pathspecFile, targetCommit });
         throw new Error(
           `Update commit failed (files may be staged but not committed).\n` +
           `    Error: ${e.message.split('\n')[0]}\n` +
@@ -7660,6 +8906,19 @@ async function apply() {
         );
       }
       // Otherwise, genuinely nothing to commit (already up to date)
+    }
+
+    // Recorded now, before any exit below that asks for a second run (a
+    // dependency install that failed, a manifest the old updater missed): that
+    // run is linked to this backup by it. Only a commit this run made.
+    if (coreCommit) {
+      try {
+        recordInstalledCommit(backupBranch, coreCommit);
+      } catch (err) {
+        // Only a later retry's link needs it, and that retry still finds this
+        // commit by its place in the graph (coreUpdateCommitParent).
+        console.error(`Updater warning: could not record the commit this update made (${err.message}).`);
+      }
     }
 
     // Record each overlaid file's next merge ancestor (#4326): the target's
@@ -7703,6 +8962,7 @@ async function apply() {
       console.error('\nThis happens when the installed updater predates the paths the target adds.');
       console.error('Run `node update-system.mjs apply --confirm` again — the updater itself is now current,');
       console.error('so the second pass uses the target manifest and picks up what this one missed.');
+      if (includeWeb) console.error(`web/ was not updated: the core update is incomplete. The second pass with ${INCLUDE_WEB_FLAG} updates it.`);
       process.exit(1);
     }
 
@@ -7716,6 +8976,7 @@ async function apply() {
       console.error('Scripts can fail to load until node_modules matches package.json.');
       console.error('Run `npm install`, then `node doctor.mjs`.');
       console.error('Rollback available: node update-system.mjs rollback');
+      if (includeWeb) console.error(`web/ was not updated: the core dependencies must install first. Run the same command again once they do.`);
       process.exitCode = UPDATE_APPLIED_INSTALL_FAILED_EXIT;
       return;
     }
@@ -7733,6 +8994,66 @@ async function apply() {
     } catch (err) {
       // Retention housekeeping must not turn a finished update into a failed one.
       console.error(`Updater warning: could not remove old backup branches (${err.message}).`);
+    }
+
+    // web/ (#3269): replaced as one unit only on request, after the core update
+    // is committed, in a commit of its own. Every outcome from here exits 0 or
+    // WEB_UPDATE_INCOMPLETE_EXIT, never 1: the core update stands either way,
+    // and the parent must not restore updater files over it.
+    if (includeWeb) {
+      try {
+        const webBranch = resolveUpdateCommitBranch(ROOT, { optIn: commitOnBranch });
+        let deferral = '';
+        if (skippedBranchCommit || !webBranch.commit) {
+          deferral = `HEAD is on ${webBranch.currentBranch}, not ${webBranch.defaultBranch}, and the web/ update is committed `
+            + `only where the core update is (run it from ${webBranch.defaultBranch}, or add ${COMMIT_ON_BRANCH_FLAG})`;
+        }
+        let webOk;
+        if (deferral) {
+          webOk = reportWebResult({ status: 'deferred', reason: deferral });
+        } else {
+          const web = await runWebUpdate({
+            source: targetCommit,
+            coreVersion: remote,
+            dataRoot,
+            label: `apply v${remote}`,
+          });
+          webOk = web.ok;
+          if (webOk) console.log(`To undo web/ as well: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`);
+          // The web/ commit is this update's as well, and HEAD now sits on it:
+          // the same command run again from here (after a dashboard that did not
+          // start, or just repeated) is a second run of this update, linked to
+          // this backup like one that starts from the core commit. Only the
+          // commit the transaction itself made, and only while it is still
+          // HEAD: a commit of the user's made meanwhile is never recorded as
+          // this update's, so a retry after it stays a rollback point of its own.
+          let webCommit = '';
+          try {
+            if (web.commit && git('rev-parse', 'HEAD') === web.commit) webCommit = web.commit;
+          } catch {
+            // HEAD unreadable: nothing is recorded.
+          }
+          if (webCommit) {
+            try {
+              recordInstalledCommit(backupBranch, webCommit);
+            } catch (err) {
+              // Only a later retry's link needs it: that retry stays a rollback point of its own.
+              console.error(`Updater warning: could not record the web/ commit this update made (${err.message}).`);
+            }
+          }
+        }
+        if (!webOk) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      } catch (err) {
+        console.error(`web/ was not updated: ${err.message}`);
+        process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      }
+    } else {
+      try {
+        const notice = webLeftBehindNotice(targetCommit, { legacyParent: legacyWebParent });
+        if (notice) console.log(`\n${notice}`);
+      } catch {
+        // A notice only; never a reason to fail a finished update.
+      }
     }
 
   } finally {
@@ -8001,15 +9322,80 @@ export function saveRollbackBackups(files, ctx = {}) {
   return { dir, saved };
 }
 
-function rollback() {
+/**
+ * `rollback-pinned` is `rollback` with both pins required. It is a command of
+ * its own because an updater from before the pins ignores flags it does not
+ * know: a caller that checked this file first could still reach such an
+ * updater, put back by another rollback in between, and get an unpinned
+ * rollback. That updater answers a command it does not know with its usage and
+ * exit code 1, and changes nothing.
+ */
+async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  const pinFlags = ['--expect-backup', '--expect-head'];
+  const pinned = process.argv[2] === 'rollback-pinned';
+  for (const flag of pinFlags) {
+    const problem = argvFlagRepeated(process.argv, flag) ? `supply ${flag} only once`
+      : pinned && argvFlagValue(process.argv, flag) === undefined ? `rollback-pinned needs ${flag}` : '';
+    if (problem) {
+      console.error(`Rollback refused: ${problem}. Nothing was changed.`);
+      process.exit(1);
+    }
+  }
+  // The command a message below tells the operator to run again keeps the pins
+  // this one was given: without them the retry would restore whatever backup is
+  // selected by then. HEAD can have moved for a reason of the rollback's own (a
+  // web/ commit made or undone), and then the old pin is rightly refused.
+  const pins = pinFlags.map((flag) => [flag, argvFlagValue(process.argv, flag)]).filter(([, value]) => value !== undefined)
+    .map(([flag, value]) => ` ${flag} ${value ?? ''}`).join('');
+  // --force too: files it saved and did not get to overwrite are still edited.
+  const force = process.argv.includes('--force') ? ' --force' : '';
+  const thisRollback = (web) => `\`node update-system.mjs ${process.argv[2]}${web ? ` ${INCLUDE_WEB_FLAG} --confirm` : ''}${pins}${force}\``;
+  const pinsNote = pins ? ' If it refuses because the backup or HEAD is no longer the one expected (restoring or recovering web/ can move HEAD), compare the two again and decide again.' : '';
+  // `rollback --include-web --confirm` (#3269) also puts web/ back as one unit.
+  // Without --confirm the flag is refused before anything changes; a plain
+  // rollback is unchanged and leaves web/ alone.
+  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
+  if (includeWeb && !process.argv.includes('--confirm')) {
+    console.error(`Rollback failed: ${INCLUDE_WEB_FLAG} replaces web/ and requires explicit confirmation. `
+      + `Re-run with ${thisRollback(true)}.${pinsNote} Nothing was changed.`);
+    process.exit(1);
+  }
+  // Every rollback runs under the update lock, taken before anything is read,
+  // like apply: a rollback must not restore and commit core files while an
+  // apply, recover-web or another rollback is changing the same checkout.
+  // Only --include-web lets it replace web/.
+  if (!claimUpdateLock(ROOT)) {
+    console.error(updateLockBusyMessage(ROOT));
+    process.exit(1);
+  }
+  // rollback() leaves through process.exit, which skips finally blocks.
+  process.once('exit', () => releaseUpdateLock(ROOT));
   try {
+    assertNoPendingWebUpdate(includeWeb || pins ? thisRollback(includeWeb) : 'the rollback', pinsNote);
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
       console.error('No backup branches found. Nothing to rollback.');
+      process.exit(1);
+    }
+    // The backup as a commit, read once: every read of it below, the checkout
+    // and the web/ transaction use the same commit even if the branch moves
+    // meanwhile (recover-web acts only on a commit id). The branch name is kept
+    // for messages and for the refs named after it.
+    const latestCommit = git('rev-parse', '--verify', `${latest}^{commit}`);
+    const pinned = pinBackup(latest, latestCommit);
+    const notExpected = expectedBackupRefusal(latestCommit, latest, argvFlagValue(process.argv, '--expect-backup'));
+    if (notExpected) {
+      console.error(`Rollback refused: ${notExpected}. Nothing was changed.`);
+      process.exit(1);
+    }
+    const expectHead = argvFlagValue(process.argv, '--expect-head');
+    const headMoved = expectHead === undefined ? null : expectedHeadRefusal(git('rev-parse', '--verify', 'HEAD^{commit}'), expectHead);
+    if (headMoved) {
+      console.error(`Rollback refused: ${headMoved}. Nothing was changed.`);
       process.exit(1);
     }
 
@@ -8029,8 +9415,8 @@ function rollback() {
     // current+bootstrap coverage still gives a conservative restore set.
     let backupManifestPaths = [];
     try {
-      const backupSource = git('show', `${latest}:update-system.mjs`);
-      const { file: backupManifestFile, paths: backupSystemPaths } = manifestSystemPathsAt(latest);
+      const backupSource = git('show', `${latestCommit}:update-system.mjs`);
+      const { file: backupManifestFile, paths: backupSystemPaths } = manifestSystemPathsAt(latestCommit);
       const backupBootstrapPaths = extractArrayFromSource(backupSource, 'BOOTSTRAP_PATHS');
       if (backupSystemPaths.length === 0) throw new Error(`SYSTEM_PATHS in ${backupManifestFile} is missing or empty`);
       backupManifestPaths = filterSafeManifestPaths(
@@ -8044,7 +9430,7 @@ function rollback() {
 
     const restoreCandidates = mergePathLists(safeCurrentPaths, backupManifestPaths);
     const concreteWarnings = warnRejected('tree');
-    const backupFiles = manifestTreeFiles(restoreCandidates, latest, userPaths, {
+    const backupFiles = manifestTreeFiles(restoreCandidates, latestCommit, userPaths, {
       onRejected: concreteWarnings,
     });
 
@@ -8085,7 +9471,7 @@ function rollback() {
     // is conservative across file/directory transitions: if either tree has a
     // leaf where the other has descendants, that path was not wholly new.
     const backupTreeFiles = targetPairAvailable
-      ? gitRaw('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--')
+      ? gitRaw('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latestCommit, '--')
         .split('\0')
         .filter(Boolean)
       : [];
@@ -8143,14 +9529,21 @@ function rollback() {
     // Why rollback leaves a path untouched, read before anything is written,
     // so the dirty check below counts only files rollback will change.
     const skipReasons = new Map();
-    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
-      try {
-        const reason = rollbackSkipReason(file);
-        if (reason) skipReasons.set(file, reason);
-      } catch (err) {
-        throw new Error(`could not inspect ${file}: ${err.message}`);
+    // Adds a reason for each path that has none yet. A path already skipped
+    // stays skipped: it was left out of the dirty check below, so it must not
+    // become writable later in the same run.
+    const readSkipReasons = (when = '') => {
+      for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+        if (skipReasons.has(file)) continue;
+        try {
+          const reason = rollbackSkipReason(file);
+          if (reason) skipReasons.set(file, reason);
+        } catch (err) {
+          throw new Error(`could not inspect ${file}${when}: ${err.message}`);
+        }
       }
-    }
+    };
+    readSkipReasons();
     const willTouch = (file) => !skipReasons.has(file);
 
     // Checkout and `git rm` replace uncommitted edits without a word, so stop
@@ -8161,17 +9554,35 @@ function rollback() {
     // differently; status already reports that file's changes.
     const restoreTargets = restoreFiles.filter(willTouch);
     const trackedFolded = new Set([...trackedFileSet].map(foldedPath));
-    const untrackedOnDisk = restoreTargets
-      .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
-      .map((path) => ({ code: '!!', path }));
     // An update apply left staged is uncommitted too, and undoing it is what
     // rollback is for: only changes made on top of it block.
-    const dirty = rollbackDirtyFiles(
-      [...gitStatusEntries(), ...untrackedOnDisk],
+    const dirtyNow = () => rollbackDirtyFiles(
+      [
+        ...gitStatusEntries(),
+        ...restoreTargets
+          .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
+          .map((path) => ({ code: '!!', path })),
+      ],
       restoreTargets,
       removalCandidates.filter(willTouch),
       stagedUpdateOwnedFiles(),
     );
+    const dirty = dirtyNow();
+    // What each was when it was saved: one edited again during the web/ step
+    // is saved again, so its newest contents are kept too.
+    // The executable bit counts too: checkout overwrites a mode-only edit as
+    // well. Git's: the owner's (a group or other bit alone is not executable to it).
+    const printOf = (file) => {
+      const path = join(ROOT, ...file.split('/'));
+      try {
+        const info = lstatSync(path);
+        if (info.isSymbolicLink()) return `link:${readlinkSync(path)}`;
+        return `file:${info.mode & 0o100 ? 'x' : '-'}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+      } catch {
+        return 'missing';
+      }
+    };
+    const savedPrints = new Map(dirty.map((file) => [file, printOf(file)]));
     if (dirty.length > 0) {
       if (!process.argv.includes('--force')) {
         throw new Error(
@@ -8183,8 +9594,103 @@ function rollback() {
       console.log(`Saved ${saved.length} file(s) with uncommitted changes to ${dir} before overwriting them.`);
     }
 
+    // web/ first, before any core file is written. Restoring the core can put
+    // back an updater from before --include-web and remove lib/update-web.mjs,
+    // and with them recover-web: the web/ transaction runs while this updater,
+    // which can finish or recover it, is still the one installed.
+    // Whether the backup's updater has recover-web (and --include-web).
+    let backupHasRecoverWeb = true;
+    try {
+      gitQuiet('cat-file', '-e', `${latestCommit}:lib/update-web.mjs`);
+    } catch {
+      backupHasRecoverWeb = false;
+    }
+    let webOk = true;
+    if (includeWeb) {
+      ({ ok: webOk } = await runWebUpdate({
+        source: latestCommit,
+        coreVersion: localVersion(),
+        dataRoot: await resolvedDataRoot(),
+        label: `rollback ${latest}`,
+        rollbackFrom: latest,
+        rollback: true,
+      }));
+      if (pendingWebUpdateJournal()) {
+        throw new Error('the web/ step left its update journal in place (see above), so the core files were left as they are. '
+          + `Run \`node update-system.mjs recover-web\`, then ${thisRollback(true)} again.${pinsNote}`);
+      }
+      // The core restore would put back an updater with no recover-web or
+      // --include-web while web/ still needs one (not restored, or a dashboard
+      // start owed): the core is left as it is, and the same command retries.
+      if (!backupHasRecoverWeb && (!webOk || pendingDashboardRestart())) {
+        console.error('The core files were left as they are: the backup\'s updater has no recover-web or --include-web, and web/ is not settled yet (see above).');
+        console.error(`Fix what is reported (or run \`node update-system.mjs recover-web\`), then run ${thisRollback(true)} again; `
+          + `or run ${thisRollback(false)} to restore only the core files and leave web/ as it is.${pinsNote}`);
+        process.exit(WEB_UPDATE_INCOMPLETE_EXIT);
+      }
+      // The web/ step can take minutes (npm ci, a build), and the path guards
+      // above were read before it. A parent directory replaced by a symlink
+      // meanwhile, or a file by a directory, must stop the save, the checkout
+      // and the removal below from reaching through it, --force or not: read
+      // them again, and leave such a path untouched like any other.
+      readSkipReasons(' after the web/ step (web/ is restored and settled; the core files were left as they are)');
+      // Likewise a system file edited meanwhile, or edited again after it was
+      // saved, is not overwritten without --force, which saves its current
+      // contents first.
+      const dirtyLater = dirtyNow()
+        .filter(willTouch)
+        .filter((file) => !savedPrints.has(file) || savedPrints.get(file) !== printOf(file));
+      if (dirtyLater.length > 0) {
+        if (!process.argv.includes('--force')) {
+          throw new Error(
+            `uncommitted changes to ${dirtyLater.length} system file(s) appeared while web/ was being restored: ${dirtyLater.join(', ')}. `
+            + `web/ is restored and settled; the core files were left as they are. Commit or stash them, then run the same command again, `
+            + `or add --force to save a copy of each and roll back anyway.${pinsNote}`,
+          );
+        }
+        const { dir, saved } = saveRollbackBackups(dirtyLater);
+        console.log(`Saved ${saved.length} file(s) changed during the web/ restore to ${dir} before overwriting them.`);
+      }
+    } else if (pendingDashboardRestart() && !backupHasRecoverWeb) {
+      // A plain rollback is unchanged, but the start an earlier web/ update
+      // still owes would outlive the recover-web that makes it. On macOS the
+      // update unloaded the job (bootout): a restart (kickstart) cannot find
+      // it, so the definition is loaded again instead. The record is the
+      // checkout's own (its git directory, not always .git/), and is removed
+      // by hand only once the dashboard runs, or a later recover-web would
+      // start it again.
+      // The service name is per user, not per checkout: another checkout may
+      // have installed its own dashboard under it since. Its working folder
+      // says whose it is, so that is checked before the start and before the
+      // record goes; a manager's "running" alone says nothing about this debt.
+      // On macOS the plist is not that check while a job is loaded: launchd
+      // runs the job as it was when loaded, a restart and the status both act
+      // on that job by its label, and an interrupted install can leave this
+      // checkout's plist beside another checkout's loaded job. So the loaded
+      // job's own folder is read, and the plist only when none is loaded.
+      const record = pendingDashboardRestart();
+      const ownerCheck = {
+        darwin: '`launchctl print gui/$(id -u)/io.career-ops.web | sed -n \'s/^[[:space:]]*working directory = //p\'` '
+          + '(the job launchd has loaded, which is the one a restart and the status act on; only when launchctl answers that there is no such job, '
+          + 'the check is `plutil -extract WorkingDirectory raw ~/Library/LaunchAgents/io.career-ops.web.plist` instead)',
+        linux: '`systemctl --user show -p WorkingDirectory career-ops-web.service`',
+        win32: '`powershell -NoProfile -Command "(Get-ScheduledTask -TaskName \'career-ops web\').Actions[0].WorkingDirectory"`',
+      }[process.platform] || 'the dashboard service definition\'s working folder';
+      console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
+        + `Once the rollback is done, first check that the dashboard service still runs this checkout's web/: ${ownerCheck} must print ${join(ROOT, 'web')}. `
+        + `If the check fails or prints no folder, keep ${record} and run the check again later. `
+        + `If it prints another checkout's web/, that dashboard is not this one's: do not start or restart it, and remove ${record}, since the start it records was for this checkout's dashboard. `
+        + 'If it prints this checkout\'s web/, '
+        + (process.platform === 'darwin'
+          ? 'start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` when no job is loaded, '
+            + 'or with `node web/scripts/web-service.mjs restart` when one is (the check then read that job\'s folder).'
+          : 'start the dashboard with `node web/scripts/web-service.mjs restart`.')
+        + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
+    }
+
+    const recorded = recordBackupAgain(pinned);
     const restored = [];
-    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latestCommit, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
     for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
       const batch = [];
@@ -8310,11 +9816,11 @@ function rollback() {
       // the base its content has. That also removes the retry file before the
       // restore, so no later apply can write it over the restored ref.
       settleOverlayBase();
-      restoreOverlayBase(latest, { keep: overlaySkipped });
+      restoreOverlayBase(recorded, { keep: overlaySkipped });
     } catch (err) {
       overlayBaseRestored = false;
-      console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${latest} (${err.message}).`);
-      console.error(`Before the next update, set it to ${overlayBaseRefForBackup(latest)}, or delete it if that ref does not exist,`);
+      console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${recorded} (${err.message}).`);
+      console.error(`Before the next update, set it to ${overlayBaseRefForBackup(recorded)}, or delete it if that ref does not exist,`);
       let retryFile = OVERLAY_BASE_RETRY_FILE;
       try {
         retryFile = join(overlayArtifactRoot(), OVERLAY_BASE_RETRY_FILE);
@@ -8343,6 +9849,16 @@ function rollback() {
       process.exitCode = 1;
     }
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
+
+    if (includeWeb) {
+      // The core's own failure (exit 1) outranks web/'s (exit 4).
+      if (!webOk && !process.exitCode) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      // Not "was not restored": web/ may be restored with only the dashboard start owed.
+      if (!webOk) console.error('The web/ step is incomplete (see the web/ lines above); the core rollback went ahead.');
+    } else {
+      const notice = webRollbackNotice(recorded);
+      if (notice) console.log(notice);
+    }
   } catch (err) {
     console.error('Rollback failed:', err.message);
     process.exit(1);
@@ -8448,10 +9964,12 @@ if (isCli) {
       case 'check': await check(); break;
       case 'status': console.log(`career-ops v${formatLocalVersion()}`); break;
       case 'apply': await apply(); break;
-      case 'rollback': rollback(); break;
+      case 'rollback':
+      case 'rollback-pinned': await rollback(); break;
+      case 'recover-web': await recoverWeb(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA] [--expect-head SHA]|rollback-pinned --expect-backup SHA --expect-head SHA [--force] [--include-web --confirm]|recover-web|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {
