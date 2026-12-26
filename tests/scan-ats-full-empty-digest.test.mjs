@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { listTree } from '../lib/walk-tree.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -207,10 +208,10 @@ test('a digest with matches says when part of the search is missing', () => {
 test('a continued sweep names the date window it searched', () => {
   withSweep(({ sweep, out, dir }) => {
     assert.equal(sweep().outageCheckpointWritten, true);
-    const file = readdirSync(join(dir, 'data'), { recursive: true }).map(String).find((name) => /checkpoint.*\.json$/.test(name));
-    const checkpoint = JSON.parse(readFileSync(join(dir, 'data', file), 'utf8'));
+    const [file] = listTree(join(dir, 'data'), { match: /checkpoint.*\.json$/ });
+    const checkpoint = JSON.parse(readFileSync(file, 'utf8'));
     for (const days of [10, 0.25]) {
-      writeFileSync(join(dir, 'data', file), JSON.stringify({ ...checkpoint, cutoffMs: Date.now() - days * 86_400_000 }));
+      writeFileSync(file, JSON.stringify({ ...checkpoint, cutoffMs: Date.now() - days * 86_400_000 }));
       const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
       assert.equal(summary.resumed, true);
       const digest = join(out, `${summary.date}.md`);
