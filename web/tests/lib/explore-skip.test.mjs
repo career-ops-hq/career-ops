@@ -162,6 +162,58 @@ test('a posting already in the pipeline under another spelling of its link close
   assert.equal(text.split('\n').filter((line) => line.includes('greenhouse.io/acme/jobs/2')).length, 1, 'no second row for the same posting');
 }));
 
+test('a posting whose offer URL carries | closes the row stored with %7C in its place', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] https://example.com/jobs/a%7Cb | Acme | Engineer | Madrid', '',
+    '## Processed', '',
+  ].join('\n'));
+  // The row stores the URL the way sanitizePipelineUrl writes it, | as %7C;
+  // the offer arrives with the plain |. The lookup keys both spellings alike.
+  const result = call(root, { offers: [{ company: 'Acme', title: 'Engineer', location: 'Madrid', source: 'fixture', url: 'https://example.com/jobs/a|b' }] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the %7C row'));
+  const out = assertSkipped(result, 1, ['https://example.com/jobs/a%7Cb']);
+  assert.equal(out.rows[0].row, '- [x] https://example.com/jobs/a%7Cb | Acme | Engineer | Madrid');
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/example\.com\/jobs\/a%7Cb \| Acme \| Engineer \| Madrid$/m);
+  assert.equal(text.split('\n').filter((line) => line.includes('jobs/a%7Cb')).length, 1, 'the row closes in place, no second row');
+}));
+
+test('a posting whose offer URL carries | is appended closed when it has no row yet', () => withRoot((root) => {
+  const url = 'https://example.com/jobs/a|b';
+  const result = call(root, { offers: [offer('12', { url, company: 'Acme', title: 'Engineer' })] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip appends and closes the %7C row'));
+  const out = assertSkipped(result, 1, ['https://example.com/jobs/a%7Cb']);
+  assert.equal(out.rows[0].row, '- [x] https://example.com/jobs/a%7Cb | Acme | Engineer');
+  const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/example\.com\/jobs\/a%7Cb \| Acme \| Engineer$/m);
+  assert.equal(text.split('\n').filter((line) => line.includes('jobs/a%7Cb')).length, 1, 'one row, stored with %7C and closed');
+}));
+
+test('a failed Skip leaves an existing row in place when the append wrote nothing', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  const before = [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] https://example.com/jobs/a | Acme | Engineer | Madrid', '',
+    '## Processed', '',
+  ].join('\n');
+  fs.writeFileSync(platform, before);
+  // The writer reads the URL as its first token (https://example.com/jobs/a),
+  // so the append finds the existing row a duplicate and writes nothing; the
+  // lookup keyed the whole URL and proposed the same line. Nothing was
+  // written, so the failed Skip must not take the existing row back out.
+  const result = call(root, { offers: [{ company: 'Acme', title: 'Engineer', location: 'Madrid', source: 'fixture', url: 'https://example.com/jobs/a extra' }] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip reports the missing Pending row'));
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.skipped, 0);
+  assert.match(out.error, /no Pending pipeline row to close/);
+  assert.deepEqual(out.rows, []);
+  assert.equal(fs.readFileSync(platform, 'utf8'), before, 'the existing row is left byte-identical');
+}));
+
 test('a row already closed, ticked or struck through, counts as skipped and the file is left alone', () => withRoot((root) => {
   fs.mkdirSync(path.join(root, 'data'));
   const platform = path.join(root, 'data/pipeline.md');
