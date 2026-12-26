@@ -25,6 +25,10 @@ test('a "+" after the figure does not separate it from its period', () => {
   assert.deepEqual(read('£30,000+ pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
   assert.deepEqual(read('£500+ pd'), [130000, null, 'GBP', 'year', 'day']);
   assert.deepEqual(read('£12.50+ph'), [12.5, null, 'GBP', 'hour', 'hour']);
+  // More than one blank behind the plus.
+  assert.deepEqual(read('£500+  pd'), [130000, null, 'GBP', 'year', 'day']);
+  assert.deepEqual(read('£30,000+   pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('$120,000 +  a year, paid monthly'), [120000, null, 'USD', 'year', 'year']);
   // A range closes at its top figure, "+" or not.
   assert.deepEqual(read('$100,000 - $120,000+ a year, paid monthly'), [100000, 120000, 'USD', 'year', 'year']);
   // Nor is the maximum after a code: only the period is read through "USD+".
@@ -58,7 +62,7 @@ test('"pm" and "pw" take the "+" as well', () => {
 test('a plus that introduces the next item leaves the figure its own period', () => {
   // Read as "per day", the training days of a teaching post made it 11,700,000 a year.
   for (const text of [
-    '£45,000 + PD days', '£45,000+ PD days', '£45,000 PD days', '£45,000 P.D. days', '£45,000 + PD budget', '£45,000 + PH',
+    '£45,000 + PD days', '£45,000+ PD days', '£45,000 +  PD days', '£45,000+  PD days', '£45,000+\n\nPD budget', '£45,000 PD days', '£45,000 P.D. days', '£45,000 + PD budget', '£45,000 + PH',
     '45,000 GBP PD days', '45,000 GBP + PD days', '£45,000 + pm tools',
   ]) {
     const pay = parseCompText(text);
