@@ -15,6 +15,13 @@ nothing leaves your machine until you press Submit yourself).
 
 <!-- ENTRIES -->
 
+<!-- hire n=27 level=role role="Senior Backend Developer - AI Customer Service / Desenvolvedor(a) Backend Sênior" weeks=13 link="https://github.com/career-ops-hq/career-ops/issues/9424" -->
+### Hire #27
+
+> My search took about 13 weeks on career-ops, from the first job in my tracker to being hired for a senior backend role working with AI, 100% remote. For this one I generated a tail
+
+**Senior Backend Developer - AI Customer Service / Desenvolvedor(a) Backend Sênior** · 13 weeks · [story →](https://github.com/career-ops-hq/career-ops/issues/9424)
+
 <!-- hire n=26 level=role role="Mern stack Developer" sector="Startups remote" geo="India remote" weeks=1 link="https://github.com/career-ops-hq/career-ops/issues/7470" -->
 ### Hire #26
 

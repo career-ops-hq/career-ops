@@ -1376,9 +1376,11 @@ update_state_retrying() {
   return "$status"
 }
 
+# A 429 counts only when it stands alone. Inside a longer number or an id,
+# such as "#14291" or "req_8a429b", it is not a rate limit.
 is_rate_limit_log() {
   local log_file="$1"
-  grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
+  grep -Eiq '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
 # True when the log shows a Claude Code session or usage limit, such as
