@@ -9,7 +9,8 @@ import { useT } from "@/components/i18n-provider";
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
 // tracker.mjs delete), behind a confirm. The soft option (status → Discarded) lives
 // in StatusSelect and stays for real-but-passed applications.
-// `rowIdentity` is the hash of the row the page shows, computed when it rendered.
+// `rowIdentity` is the hash of the row the page shows, computed when it rendered, or
+// null when that row couldn't be found in the tracker.
 export function DeleteFromTracker({ n, rowIdentity }: { n: string; rowIdentity: string | null }) {
   const router = useRouter();
   const t = useT();
@@ -55,9 +56,10 @@ export function DeleteFromTracker({ n, rowIdentity }: { n: string; rowIdentity: 
         return;
       }
       setOrphan(d.orphanReport ?? null);
-      if (typeof d.expectRow !== "string") {
-        // No hash means the row couldn't be parsed; deleting it unpinned could hit another row.
-        setErr(t("This row can’t be read, so it can’t be removed from here."));
+      if (typeof d.expectRow !== "string" || rowIdentity === null) {
+        // Either the CLI couldn't parse the row, or the page couldn't tell which row it
+        // shows. Deleting it unpinned could hit another row.
+        setErr(t("This page can’t be matched to a row in your tracker, so nothing can be removed from here. Reload the page and try again."));
         return;
       }
       if (d.expectRow !== rowIdentity) {

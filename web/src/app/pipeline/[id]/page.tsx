@@ -32,7 +32,7 @@ export default async function ReportPage({ params, searchParams }: {
   const disk = await readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum);
   const pdfFileReady = disk.exists;
   const canDelete = trackerCanDelete();
-  const rowIdentity = app && canDelete ? await displayedRowIdentity(id) : null;
+  const rowIdentity = app && canDelete ? await displayedRowIdentity(app) : null;
   return (
     <ReportView
       id={id}

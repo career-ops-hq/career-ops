@@ -30,6 +30,12 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+async function load() {
+  const { displayedRowIdentity } = await import("@/lib/displayed-row-identity.ts");
+  const { findApplication } = await import("@/lib/career-ops.ts");
+  return { displayedRowIdentity, findApplication };
+}
+
 function previewIdentity() {
   const r = spawnSync(process.execPath, [join(REPO, "tracker.mjs"), "delete", "--num", "42", "--dry-run"], {
     encoding: "utf-8",
@@ -41,23 +47,44 @@ function previewIdentity() {
 }
 
 test("the page's hash is the one the delete preview prints for the same row", async () => {
-  const { displayedRowIdentity } = await import("@/lib/displayed-row-identity.ts");
+  const { displayedRowIdentity, findApplication } = await load();
   writeFileSync(tracker, HEADER + ACME);
-  const shown = await displayedRowIdentity("42");
+  const shown = await displayedRowIdentity(findApplication("42"));
   assert.match(shown, /^[a-f0-9]{64}$/);
   assert.equal(previewIdentity(), shown);
 });
 
 test("a page opened on one duplicate does not match the row left after cleanup", async () => {
-  const { displayedRowIdentity } = await import("@/lib/displayed-row-identity.ts");
+  const { displayedRowIdentity, findApplication } = await load();
   writeFileSync(tracker, HEADER + ACME + BETA);
-  const shown = await displayedRowIdentity("42");
+  const shown = await displayedRowIdentity(findApplication("42"));
   writeFileSync(tracker, HEADER + BETA);
   assert.notEqual(previewIdentity(), shown);
 });
 
-test("no row with the number means no hash", async () => {
-  const { displayedRowIdentity } = await import("@/lib/displayed-row-identity.ts");
+test("a row replaced between the page's two reads gets no hash", async () => {
+  const { displayedRowIdentity, findApplication } = await load();
   writeFileSync(tracker, HEADER + ACME);
-  assert.equal(await displayedRowIdentity("99"), null);
+  const app = findApplication("42");
+  assert.equal(app.company, "Acme");
+  writeFileSync(tracker, HEADER + BETA);
+  assert.equal(await displayedRowIdentity(app), null);
+  writeFileSync(tracker, HEADER);
+  assert.equal(await displayedRowIdentity(app), null);
+});
+
+// The web reader doesn't fold a pipe typed in Notes, so with Notes left of # it
+// reads Acme as #43 while the core parser reads Beta.
+test("a page showing a different row than the core finds gets no hash", async () => {
+  const { displayedRowIdentity, findApplication } = await load();
+  writeFileSync(tracker, [
+    "| Company | Role | Notes | # | Date | Score | Status | PDF | Report |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| Acme | SRE | C|43 | 42 | 2026-09-01 | 4.0/5 | Applied | ❌ | — |",
+    "| Beta | SRE | b | 43 | 2026-09-02 | 4.1/5 | Applied | ❌ | — |",
+    "",
+  ].join("\n"));
+  const app = findApplication("43");
+  assert.equal(app.company, "Acme");
+  assert.equal(await displayedRowIdentity(app), null);
 });
