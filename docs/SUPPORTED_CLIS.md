@@ -14,7 +14,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Qwen | `AGENTS.md` | Interactive: `qwen`. Headless/Batch: `qwen -p "prompt"` |
 | Kimi Code CLI | `KIMI.md` | Interactive: `kimi`. Web read-only workers: `kimi -p "prompt"`. Batch: unsupported. See [Kimi Code CLI](#kimi-code-cli) |
 | GitHub Copilot CLI | `AGENTS.md` | Headless/Batch: `copilot -p "prompt"` |
-| Gemini | `GEMINI.md` | Legacy wrapper redirecting to `AGENTS.md` (transitioned to Antigravity CLI). |
+| Gemini CLI | `GEMINI.md` (tells the agent to read `AGENTS.md`) | Interactive: `gemini`. Headless/Batch: `gemini -p "prompt"`. Needs a paid API key or a Gemini Code Assist Standard or Enterprise license: Google [moved free, AI Pro and Ultra accounts to Antigravity CLI](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) on 2026-06-18 |
 | Hermes Agent | `AGENTS.md` | Interactive: `hermes` (then ask for a career-ops task). Web read-only workers: `hermes chat -q "prompt" --oneshot -Q --no-restore-cwd`. Batch ranking: unsupported. |
 | Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
 | DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |

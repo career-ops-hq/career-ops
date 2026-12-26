@@ -9,7 +9,7 @@ Two layers (full list in `DATA_CONTRACT.md`):
 
 **THE RULE:** Facts and targeting the user asks to customize (archetypes, narrative, negotiation scripts, proof points, location policy, comp targets) go in `modes/_profile.md` or `config/profile.yml`. Procedural house rules, custom workflows, output preferences and automations go in `modes/_custom.md` (copy it from `modes/_custom.template.md` if missing). NEVER edit `modes/_shared.md` for user-specific content: a system update overwrites it.
 
-**Read `modes/_custom.md` (if it exists) after `modes/_profile.md` and honor its house rules in every mode, every language and every batch item.** It can override workflow, style and procedural defaults, but it never introduces factual claims about the candidate.
+**Read `modes/_custom.md` (if it exists) after `modes/_profile.md` and honor its house rules in every mode, every language and every batch item (`--mode match` reads neither).** It can override workflow, style and procedural defaults, but it never introduces factual claims about the candidate.
 
 **Data root:** the User Layer lives under the data root, which `node doctor.mjs --json` reports as `data_root`. `DATA_CONTRACT.md` → "Custom Data Directory" has how it resolves (`CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR`, the `.career-ops-data` marker, the plugin-install default) and where the tracker is read and written (`{DATA_ROOT}/data/applications.md`, or `CAREER_OPS_TRACKER`). A new script resolves both through `path-resolver.mjs`, never `__dirname`: see `modes/_files.md` → "Data root in scripts".
 
@@ -157,16 +157,18 @@ language:
 | Pastes JD or URL | auto-pipeline (evaluate + report + PDF + tracker) |
 | Asks to evaluate offer | `oferta` |
 | Asks to compare offers | `ofertas` |
+| Wants an application calibrated for a European SWE role | `eu-swe`: advisory |
 | Wants LinkedIn outreach to a hiring manager, recruiter or team peer | `contacto` |
 | Wants a formal application email | `email`: draft only; never sends, submits or clicks anything |
 | Wants a job or Upwork proposal drafted | `proposal`: draft only; never submits |
-| Wants to pitch a role that doesn't exist yet at a target company | `gambit`: `Evaluated` first, `Speculative` only after the user confirms the pitch was sent |
+| Wants to pitch a company a role that doesn't exist yet | `gambit`: `Evaluated` first, `Speculative` only after the user confirms the pitch was sent |
 | Asks for company research | `deep` |
 | Preps for interview at specific company | `interview-prep` |
-| Wants a time-blocked prep plan for an upcoming interview | `interview/plan` |
+| Wants a time-blocked interview prep plan | `interview/plan` |
 | Wants practice interview questions with feedback | `interview/practice` |
 | Wants to debrief after a real interview and close gaps | `interview/debrief` |
 | Wants a red-flag check on a company before joining | `interview-redflag` |
+| Wants to be interviewed to build their CV and profile | `interview`: confirm-before-write |
 | Wants to generate CV/PDF | `pdf` |
 | Wants to build, import, review or validate a source-backed Master Career Profile | `master-profile` |
 | Wants to check a generated CV is ATS-friendly, or prepare a render payload for an ATS parser | `ats` |
@@ -176,15 +178,16 @@ language:
 | Wants their own hand-tuned `.tex` CV tailored in place (opt-in; cv.md stays the default) | `latex-tex` |
 | Wants a tailored CV as markdown, not a PDF | `text` |
 | Wants a cover letter | `cover` |
-| Wants to add a role to the tracker by hand, with no evaluation | `tracker`: a tracker-addition TSV with the `N/A` score sentinel |
-| Wants to discover CV competencies they forgot to write down | `expand` |
+| Wants to add a tracker row by hand, with no evaluation | `tracker`: a tracker-addition TSV with the `N/A` score sentinel |
+| Wants to find CV competencies they forgot to write down | `expand` |
 | Evaluates a course/cert | `training` |
 | Evaluates portfolio project | `project` |
-| Wants project or certification ideas that would close a specific JD's skill gaps | `ideas` — runs `upskill.mjs --url-text` for a zero-LLM gap list, proposes small buildable project ideas (scored with `project`'s own matrix) plus free/paid certifications with verified links tied to each gap; never writes `cv.md`/`article-digest.md`/`config/profile.yml` |
+| Wants project or certification ideas to close a JD's skill gaps | `ideas`: proposals only; never writes the CV, digest or profile |
 | Asks about application status | `tracker` |
 | Fills out application form | `apply` |
 | Searches for new offers | `scan` |
-| Wants to turn company names into scannable ATS boards in `portals.yml`, or to share one with the registry | `discover` |
+| Wants company names turned into ATS boards in `portals.yml`, or one shared with the registry | `discover` |
+| Wants a posting saved to the inbox, not evaluated | `capture` |
 | Processes pending URLs | `pipeline` |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |

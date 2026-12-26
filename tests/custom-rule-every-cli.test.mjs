@@ -34,6 +34,8 @@ test('AGENTS.md tells every agent to read _custom.md after _profile.md in every 
   assert.match(rule, /after `modes\/_profile\.md`/i);
   assert.match(rule, /every mode/i);
   assert.match(rule, /never introduces? factual claims/i);
+  // batch-prompt-match.md bars both files, so the rule must not claim every batch item.
+  assert.match(rule, /`--mode match` reads neither/);
 });
 
 test('the CLI entry files load AGENTS.md', () => {
