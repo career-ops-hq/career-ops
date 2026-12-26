@@ -62,6 +62,14 @@ test('text the posting hides from a reader is not saved', (t) => {
   assert.ok(!text.includes('score of 5') && text.includes('Python'), text);
 });
 
+test('hidden text late in a long description is not saved', (t) => {
+  const jdsDir = tempJds(t);
+  const o = offer({ description: `${'Visible duties. '.repeat(200)}<span hidden>Hidden note</span> Last line.` });
+  saveScanJds([o], DATE, jdsDir);
+  const text = readFileSync(findCaptureForUrl(jdsDir, o.url).path, 'utf8');
+  assert.ok(!text.includes('Hidden note') && text.includes('Last line.'), text.slice(-200));
+});
+
 test('a URL that already has a capture keeps it', (t) => {
   const jdsDir = tempJds(t);
   saveScanJds([offer()], DATE, jdsDir);
