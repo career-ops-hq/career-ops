@@ -128,6 +128,7 @@ PARALLEL=""
 DEFAULT_CLAUDE_PARALLEL=3
 DRY_RUN=false
 RETRY_FAILED=false
+FAIL_ON_ERROR=false
 RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
@@ -176,6 +177,8 @@ Options:
   --dry-run            Show what would be processed, don't execute
   --retry-failed       Only retry offers marked as "failed" in state,
                        up to --max-retries
+  --fail-on-error      Exit 65 when an offer this run processed ends "failed"
+                       (the default exit code does not report failed offers)
   --resume-paused      Resume offers paused by a session or rate limit
   --start-from N       Start from offer ID N (skip earlier IDs)
   --company A,B        Only process offers whose company matches (case- and
@@ -248,6 +251,7 @@ while [[ $# -gt 0 ]]; do
     --parallel) PARALLEL="$2"; shift 2 ;;
     --dry-run) DRY_RUN=true; shift ;;
     --retry-failed) RETRY_FAILED=true; shift ;;
+    --fail-on-error) FAIL_ON_ERROR=true; shift ;;
     --resume-paused) RESUME_PAUSED=true; shift ;;
     --start-from) START_FROM="$2"; shift 2 ;;
     --company)
@@ -465,6 +469,7 @@ release_lock() {
   # A run that exits while replacing a stale lock must not leave its guard.
   release_lock_guard
   rm -f "$LOCK_TEMP_FILE"
+  if [[ -n "${RUN_FAILED_DIR:-}" ]]; then rm -rf "$RUN_FAILED_DIR"; fi
   # Stop the painter this run started. A copied runner in a fixture has no
   # lib/pdf-server.mjs, and a run that never painted has no pid file. Either
   # miss must not fail the batch.
@@ -1346,6 +1351,23 @@ reconcile_recovery_records() {
 # dropped in one run from exactly this before the retry+recovery-log fix).
 # A stop waits for it: a finished evaluation whose write failed still gets its
 # recovery record, or the next run would pay for the offer again.
+# --fail-on-error: one empty file per offer whose latest outcome in this run is
+# a failure. Set where the outcome is decided, so it does not depend on reading
+# state rows back. A later write for the same offer replaces the mark.
+# Callers ignore this function's status, so a mark that cannot be written sets
+# OUTCOME_LOST: the run then cannot say which offers failed.
+RUN_FAILED_DIR=""
+OUTCOME_LOST=0
+mark_outcome() {
+  [[ -n "$RUN_FAILED_DIR" ]] || return 0
+  local mark="$RUN_FAILED_DIR/${1//\//_}"
+  if [[ "$2" == "failed" ]]; then
+    { : > "$mark"; } 2>/dev/null || OUTCOME_LOST=1
+  else
+    rm -f "$mark" 2>/dev/null || OUTCOME_LOST=1
+  fi
+}
+
 update_state_retrying() {
   local attempt=0 status=1 held="${HOLD_STOP:-0}"
   local max_attempts=3
@@ -1371,6 +1393,8 @@ update_state_retrying() {
       status=2
     fi
   fi
+  # A status nothing could record is a failure too: the offer's result is lost.
+  if (( status == 2 )); then mark_outcome "$1" failed; else mark_outcome "$1" "$3"; fi
   HOLD_STOP="$held"
   if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
   return "$status"
@@ -3203,6 +3227,10 @@ main() {
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [[ "${FAIL_ON_ERROR:-false}" == "true" ]]; then
+    RUN_FAILED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/batch-failed.XXXXXX") \
+      || { echo "ERROR: cannot create the directory --fail-on-error records failures in." >&2; exit 1; }
+  fi
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3247,7 +3275,9 @@ main() {
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
+            if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
+              OUTCOME_LOST=1
+            elif (( worker_rc != 0 )); then
               parallel_rc=$worker_rc
             fi
             unset 'pids[j]'
@@ -3276,7 +3306,11 @@ main() {
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      # A worker is its own shell: a lost mark reaches the parent as exit 70.
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "${OUTCOME_LOST:-0}" == "1" ]]; then exit 70; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3286,7 +3320,9 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
+        OUTCOME_LOST=1
+      elif (( worker_rc != 0 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
@@ -3305,6 +3341,22 @@ main() {
 
   # Print summary
   print_summary
+
+  if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+    # Exit 1, not 65: which offers failed is unknown.
+    if [[ "${OUTCOME_LOST:-0}" == "1" || ! -d "$RUN_FAILED_DIR" ]]; then
+      echo "ERROR: could not record every offer's outcome for --fail-on-error." >&2
+      exit 1
+    fi
+    local run_id failed_now=0
+    for run_id in "${pending_ids[@]}"; do
+      if [[ -e "$RUN_FAILED_DIR/${run_id//\//_}" ]]; then failed_now=$((failed_now + 1)); fi
+    done
+    if (( failed_now > 0 )); then
+      echo "ERROR: $failed_now offer(s) failed in this run." >&2
+      exit 65
+    fi
+  fi
 
   exit 0
 }
