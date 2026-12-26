@@ -143,7 +143,8 @@ function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
     child.once("close", gemini.cleanup);
   }
   child.stdin?.end();
-  armCliStop(child, { ...spawnOptions, windowsHide: true, detached });
+  const stopRequested = armCliStop(child, { ...spawnOptions, windowsHide: true, detached });
+  closeOutputAfterExit(child, stopRequested);
   // After armCliStop, so its kill reaches the whole group.
   if (gemini) watchGeminiPolicyLoad(child);
   if (opencode) watchOpencodeAgent(child);
@@ -158,9 +159,11 @@ const CLI_STOP_GRACE_MS = 5_000;
 /**
  * @param {import("node:child_process").ChildProcess} child
  * @param {import("node:child_process").SpawnOptionsWithoutStdio} [options]
+ * @returns {() => boolean} whether a stop was requested
  */
 function armCliStop(child, options) {
-  if (typeof child.kill !== "function") return;
+  let stopRequested = false;
+  if (typeof child.kill !== "function") return () => stopRequested;
   const originalKill = child.kill.bind(child);
   /** @type {ReturnType<typeof setTimeout> | null} */
   let force = null;
@@ -182,6 +185,7 @@ function armCliStop(child, options) {
   };
 
   child.kill = (code) => {
+    stopRequested = true;
     const name = code == null ? "SIGTERM" : code;
     if (name === "SIGKILL" || name === 9) {
       if (force) clearTimeout(force);
@@ -206,4 +210,59 @@ function armCliStop(child, options) {
     }
     return sent;
   };
+  return () => stopRequested;
+}
+
+// Every route takes the child's "close" as the end of a run, and "close" also
+// waits for each process that inherited stdout or stderr. A helper the CLI left
+// running (an MCP server, a dev server) kept a finished run open, its report
+// unsaved. So once the CLI has exited by itself and its output has been quiet
+// for a moment, close our end: "close" then fires with the CLI's exit code.
+// On POSIX the helper is stopped too. It used to end with the run's time limit,
+// whose timer the routes clear on "close".
+const CLI_OUTPUT_QUIET_MS = 1_000;
+// For a helper that keeps printing.
+const CLI_OUTPUT_MAX_MS = 5_000;
+
+/**
+ * @param {import("node:child_process").ChildProcess} child
+ * @param {() => boolean} stopRequested
+ */
+function closeOutputAfterExit(child, stopRequested) {
+  child.once?.("exit", () => {
+    // After a stop, the process that exited can be a launcher whose CLI is still
+    // writing. The run route keeps the tracker locked until "close" for that
+    // case, so leave it to the real one. A stop that comes after
+    // this exit does not count: closing the tab sends one, and a helper outside the
+    // CLI's group would hold the tracker again.
+    if (stopRequested()) return;
+    const outputs = [child.stdout, child.stderr];
+    const end = () => {
+      for (const output of outputs) output?.destroy();
+      child.kill?.("SIGTERM"); // what is left of the CLI's process group
+    };
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let quiet;
+    /** @type {ReturnType<typeof setImmediate> | undefined} */
+    let last;
+    /** @type {ReturnType<typeof setImmediate> | undefined} */
+    let forced;
+    const wait = () => {
+      clearTimeout(quiet);
+      clearImmediate(last);
+      // Node runs a due timer before it reads the pipe. The extra step lets
+      // output that arrived while the event loop was busy be read first.
+      quiet = setTimeout(() => { last = setImmediate(end); }, CLI_OUTPUT_QUIET_MS);
+    };
+    // The same extra step, with its own handle: new output must not call this off.
+    const max = setTimeout(() => { forced = setImmediate(end); }, CLI_OUTPUT_MAX_MS);
+    for (const output of outputs) output?.on("data", wait);
+    wait();
+    child.once("close", () => {
+      clearTimeout(max);
+      clearTimeout(quiet);
+      clearImmediate(last);
+      clearImmediate(forced);
+    });
+  });
 }

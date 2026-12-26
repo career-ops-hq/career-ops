@@ -243,16 +243,11 @@ export async function POST(req: Request) {
     }
   };
 
+  // On POSIX the launcher's own kill reaches the whole process group. A direct
+  // signal to the group would hide the stop from the launcher, which would then
+  // close the output of this run while a descendant is still writing the answer
+  // (spawn-cli.mjs).
   const signalChild = (signal: NodeJS.Signals): boolean => {
-    if (useCodexProcessGroup && child.pid) {
-      try {
-        process.kill(-child.pid, signal);
-        return true;
-      } catch {
-        /* group may already be gone; fall back to the direct child */
-      }
-    }
-
     try {
       return child.kill(signal);
     } catch {
