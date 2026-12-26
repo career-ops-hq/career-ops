@@ -152,6 +152,8 @@ const AGGREGATOR_SUPPLEMENT = [
   // are different identity schemes, not evidence of different requisitions.
   'app.welcometothejungle.com', // board with opaque /jobs/{id} URLs
   'welcometothejungle.com', // both www and app boards; providers/wttj.mjs (#8844)
+  // Before its parent for the same reason: an item ID, not a company job slug.
+  'news.ycombinator.com', // "Who is hiring?" comments: a comment's own item URL when it links no job page; providers/hackernews.mjs
   'ycombinator.com', // portfolio-company jobs, not YC's own employer board (#8844)
   'getro.com',       // hosted multi-employer boards; vanity domains come from portals.yml (#8844)
   // Boards this repository's own scanner reads (#3652). Each host is emitted by
@@ -177,7 +179,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'landing.jobs',       // multi-employer board, board-controlled URLs; providers/landingjobs.mjs
-  'news.ycombinator.com', // "Who is hiring?" comments: a comment's own item URL when it links no job page; providers/hackernews.mjs
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
