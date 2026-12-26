@@ -186,3 +186,12 @@ test('resolveCliLaunch routes claude through the wrapper only when a fallback to
   assert.deepEqual(resolveCliLaunch('claude', ['-p', 'x'], { platform: 'linux', env: {} }), { command: 'claude', args: ['-p', 'x'] });
   assert.deepEqual(resolveCliLaunch('codex', ['x'], { platform: 'linux', env: { CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 't' } }), { command: 'codex', args: ['x'] });
 });
+
+test('a second limit on the fallback still leaves a line the batch pauses on', { skip }, () => {
+  const f = fixture();
+  try {
+    const r = f.run({ CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'fallback-token', FAKE_ALWAYS_LIMIT: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /both accounts hit a usage limit/);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
