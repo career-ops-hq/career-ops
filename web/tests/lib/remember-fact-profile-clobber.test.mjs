@@ -25,6 +25,9 @@
 // The unreadable file is a DIRECTORY in its place: readFileSync answers EISDIR,
 // which reproduces as a non-root user on every platform the suite runs on,
 // unlike chmod 000. web/tests/lib/whats-new-read-failure.test.mjs does the same.
+//
+// The tests at the end cover the opposite mistake: answering "already saved"
+// for a fact that is not.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -54,7 +57,7 @@ const REAL_PROFILE = [
 
 const DRIVER = `
 const { rememberFact } = await import("@/lib/career-ops.ts");
-console.log(JSON.stringify({ result: rememberFact("a fact worth keeping") }));
+console.log(JSON.stringify({ result: rememberFact(process.argv[2]) }));
 `;
 
 const roots = [];
@@ -67,12 +70,12 @@ function makeRoot(prepare) {
 }
 
 /** rememberFact()'s answer, from a child with the alias loader registered. */
-function callRememberFact(root) {
+function callRememberFact(root, fact = "a fact worth keeping") {
   const driver = join(root, "driver.mjs");
   writeFileSync(driver, DRIVER);
   const out = execFileSync(
     process.execPath,
-    ["--experimental-strip-types", "--import", LOADER, driver],
+    ["--experimental-strip-types", "--import", LOADER, driver, fact],
     {
       cwd: WEB,
       encoding: "utf8",
@@ -121,6 +124,59 @@ test("no profile at all is still a first run, not an error", () => {
 
   const after = readFileSync(join(root, "modes", "_profile.md"), "utf8");
   assert.match(after, /a fact worth keeping/);
+});
+
+const NOTES = (...facts) => [
+  "",
+  "## Notes from the web assistant",
+  "<!-- co-web-notes:start -->",
+  ...facts.map((fact) => `- ${fact}`),
+  "<!-- co-web-notes:end -->",
+  "",
+].join("\n");
+
+/** Save `fact` over a profile holding `profile`; the answer and the file after. */
+function rememberOver(profile, fact) {
+  const root = makeRoot((dir) => writeFileSync(join(dir, "modes", "_profile.md"), profile));
+  const { result } = callRememberFact(root, fact);
+  return { result, after: readFileSync(join(root, "modes", "_profile.md"), "utf8") };
+}
+
+test("a fact that is only part of a saved note is still saved", () => {
+  // The saved note says the opposite, so "already saved" would drop a correction.
+  const { result, after } = rememberOver(REAL_PROFILE + NOTES("I do not prefer remote work"), "prefer remote work");
+  assert.equal(result, "ok");
+  assert.equal(after, REAL_PROFILE + NOTES("I do not prefer remote work", "prefer remote work"));
+});
+
+test("text the user wrote by hand does not count as a saved note", () => {
+  for (const line of ["I do not prefer remote work", "prefer remote work"]) {
+    const { result, after } = rememberOver(`${REAL_PROFILE}- ${line}\n`, "prefer remote work");
+    assert.equal(result, "ok", line);
+    assert.ok(after.startsWith(`${REAL_PROFILE}- ${line}\n`), "the user's own lines are unchanged");
+    assert.ok(after.endsWith(NOTES("prefer remote work")), "and the fact is in the notes");
+  }
+});
+
+test("the same note is not saved twice", () => {
+  // Cut at 300 characters, this fact ends in a space that an editor may strip.
+  const long = `${"x".repeat(299)} and more`;
+  const saved = REAL_PROFILE + NOTES("prefer remote work", "x".repeat(299));
+  for (const profile of [saved, saved.replaceAll("\n", "\r\n")]) {
+    for (const fact of ["prefer remote work", "  prefer   remote work ", long]) {
+      const { result, after } = rememberOver(profile, fact);
+      assert.equal(result, "deduped", fact);
+      assert.equal(after, profile, "and the file is left alone");
+    }
+  }
+});
+
+test("a stray end marker above the notes does not make every save add the note again", () => {
+  const first = rememberOver(`${REAL_PROFILE}<!-- co-web-notes:end -->\n`, "prefer remote work");
+  assert.equal(first.result, "ok");
+  const second = rememberOver(first.after, "prefer remote work");
+  assert.equal(second.result, "deduped");
+  assert.equal(second.after, first.after);
 });
 
 process.on("exit", () => {
