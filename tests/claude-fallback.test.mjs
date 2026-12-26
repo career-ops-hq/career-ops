@@ -195,3 +195,7 @@ test('a second limit on the fallback still leaves a line the batch pauses on', {
     assert.match(r.stderr, /both accounts hit a usage limit/);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
+
+test('a reset time is read across a daylight-saving change', () => {
+  assert.equal(parseResetMs('resets 3am (America/New_York)', Date.UTC(2027, 2, 14, 5)), Date.UTC(2027, 2, 14, 7));
+});
