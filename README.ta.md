@@ -573,6 +573,17 @@ Go dashboard TUI, Node.js ஸ்கிரிப்ட்கள், AI ஏஜெ�
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
 </p>
 
+## career-ops-ஐ உருவாக்க உதவும் நிறுவனங்கள்
+
+career-ops இலவசம். இந்த நிறுவனங்கள் தாங்கள் உருவாக்குவதை எங்களுக்கு வழங்கி உதவுகின்றன. இதனால் திட்டவரைபடத்தில் அவர்களுக்கு எந்த உரிமையும் கிடைக்காது.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## மேலும் Open Source திட்டங்கள்
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)**: AI chatbot, LLMOps dashboard, case studies கொண்ட portfolio இணையதளம் (santifer.io). உங்கள் வேலை தேடலுடன் காட்ட ஒரு portfolio தேவைப்பட்டால், fork செய்து உங்களுடையதாக்குங்கள்.

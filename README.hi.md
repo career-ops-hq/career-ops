@@ -578,6 +578,17 @@ Go डैशबोर्ड TUI, Node.js स्क्रिप्ट और AI �
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
 </p>
 
+## career-ops बनाने में मदद करने वाली कंपनियाँ
+
+career-ops मुफ़्त है। ये कंपनियाँ अपने बनाए प्रोडक्ट हमें देकर मदद करती हैं। इससे उन्हें रोडमैप में कोई दखल नहीं मिलता।
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## Also Open Source
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)**: पोर्टफ़ोलियो वेबसाइट (santifer.io) AI चैटबॉट, LLMOps डैशबोर्ड और केस स्टडी के साथ। अगर आपको अपनी जॉब सर्च के साथ दिखाने के लिए पोर्टफ़ोलियो चाहिए, तो इसे fork करें और अपना बना लें।
