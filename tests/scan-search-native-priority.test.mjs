@@ -103,3 +103,22 @@ tracked_companies:
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// A failed claude run is named by how it ended: Node's own message repeats the
+// command line, and that holds the search text.
+if (process.platform !== 'win32') {
+  const { makeWebsearchProvider } = await import('../lib/websearch-queries.mjs');
+  const saved = { bin: process.env.CAREER_OPS_CLAUDE_BIN, fail: process.env.CO_TEST_CLAUDE_FAIL };
+  process.env.CAREER_OPS_CLAUDE_BIN = join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs');
+  process.env.CO_TEST_CLAUDE_FAIL = 'not logged in';
+  try {
+    const target = { name: 'search: x', searchName: 'x', query: 'private search words' };
+    const message = await makeWebsearchProvider({ log: () => {} }).fetch(target).then(() => 'no error', (err) => err.message);
+    if (/exit code 1/.test(message) && !message.includes('private search words')) pass('a failed search does not repeat the search text');
+    else fail(`a failed search reports ${JSON.stringify(message)}`);
+  } finally {
+    for (const [name, value] of [['CAREER_OPS_CLAUDE_BIN', saved.bin], ['CO_TEST_CLAUDE_FAIL', saved.fail]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+}
