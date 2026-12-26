@@ -27,24 +27,35 @@
  * A capture is committed unless `commit: false`; it is pushed only when the
  * request sets `push: true`.
  *
- * `evaluate: true` captures first, then starts ONE detached evaluation session
- * and returns immediately. The evaluation is logged to `data/capture-evals.log`;
- * the HTTP response never waits for it. Disable with --no-eval or
+ * `evaluate: true` captures first, then starts ONE evaluation under
+ * CAREER_OPS_CLI (OpenCode when unset) and returns immediately; the HTTP
+ * response never waits for it. Under Claude Code and Codex the worker is
+ * read-only: it prints its report and this server saves it with a tracker row
+ * when the worker exits. Any other CLI runs auto-pipeline in a detached session
+ * that writes its own files, as far as that CLI's permissions allow. Both log
+ * to `data/capture-evals.log`. Disable with --no-eval or
  * CAREER_OPS_CAPTURE_EVAL=off — a click that silently starts a paid 25-minute
  * run is not something this server should do by default.
  */
 
-import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
 import { isIPv4 } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { captureJd } from './capture-jd.mjs';
 import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
+import { resolveCliLaunch } from './lib/agent-launch.mjs';
+import { localToday } from './lib/local-today.mjs';
+import { CAPTURE_EVAL_CLIS, captureEvalTask, persistCaptureEvaluation } from './lib/capture-evaluation.mjs';
 
 const VERSION = '1.0.0';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -153,6 +164,59 @@ function readBody(req) {
   });
 }
 
+// The gate check in lib/evaluation-gate.mjs reads at most 2,000,000
+// characters, so output past that could hide a stop beside a report.
+const MAX_EVAL_OUTPUT_BYTES = 2_000_000;
+const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const TASK_DIR = path.join('data', 'capture-eval-tasks');
+
+/** Read-only workers still running. A worker outlives a parent that exits without stopping it. */
+const activeEvaluations = new Set();
+/** Set once shutdown begins: a worker started after it would outlive the server. */
+let stopping = false;
+
+/**
+ * Stop every running read-only worker. Nothing can save a worker's report
+ * once this process exits, so a worker left running would spend tokens for
+ * nothing. Each stopped worker logs why it saved nothing and removes its task
+ * file and temporary folder as it exits; the promise resolves when all have.
+ * No read-only worker starts after this.
+ *
+ * @returns {Promise<unknown>}
+ */
+export function stopEvaluations() {
+  stopping = true;
+  return Promise.all([...activeEvaluations].map((running) => {
+    running.stopped = true;
+    running.child.kill();
+    return running.done;
+  }));
+}
+
+/**
+ * Start one evaluation for a just-captured posting and return as soon as it is
+ * spawned. A capture that could not start its evaluation is still a successful
+ * capture. The CLI decides how it runs: read-only where core has a verified
+ * fence (lib/capture-evaluation.mjs), detached otherwise.
+ *
+ * `platform`, `spawnFn`, `persistFn`, `today` and `onDone` are injectable for
+ * tests. `onDone` receives a read-only worker's persist outcome.
+ *
+ * @returns {{started: boolean, command?: string, log?: string, reason?: string}}
+ */
+export function startEvaluation({ cli, ...run }) {
+  const logPath = path.join(run.dataRoot, 'data', 'capture-evals.log');
+  const bin = cli || process.env.CAREER_OPS_CLI || 'opencode';
+  // Re-check at the spawn site what doctor.mjs only warns about. An
+  // operator-set (or inherited) CAREER_OPS_CLI that names an arbitrary binary
+  // must not be launched: it is the one value that decides which program runs.
+  if (!AGENT_CLIS.includes(bin)) {
+    return { started: false, reason: `evaluation CLI "${bin}" is not a recognized CLI. Valid: ${AGENT_CLIS.join(', ')}.`, log: logPath };
+  }
+  const start = Object.hasOwn(CAPTURE_EVAL_CLIS, bin) ? startReadOnlyEvaluation : startDetachedEvaluation;
+  return start({ ...run, bin, logPath });
+}
+
 /**
  * Characters cmd.exe treats specially even inside a double-quoted argument that
  * a `shell: true` spawn builds by joining argv with spaces. Control characters
@@ -162,24 +226,17 @@ function readBody(req) {
 const CMD_UNSAFE = /["&|<>^%\p{Cc}\s]/u;
 
 /**
- * Start one detached evaluation session for a just-captured posting.
- *
- * Deliberately fire-and-forget: the response returns as soon as the process is
- * spawned, and every byte it writes lands in the log. A capture that could not
- * start its evaluation is still a successful capture.
+ * Start a detached auto-pipeline session under a CLI core has no read-only
+ * fence for. It writes its own report and tracker row, as far as that CLI's
+ * permissions allow, and every byte it prints lands in the log.
  *
  * The prompt is a single line: on Windows the spawn goes through cmd.exe
  * (`shell: true`), which cuts a command line at the first newline, so a
  * multi-line prompt never delivered the URL. There the prompt is also wrapped in
  * double quotes, and a URL containing a cmd.exe metacharacter is refused rather
  * than escaped.
- *
- * `platform` and `spawnFn` are injectable for tests.
- *
- * @returns {{started: boolean, command?: string, log?: string, reason?: string}}
  */
-export function startEvaluation({ url, dataRoot, cli, platform = process.platform, spawnFn = spawn }) {
-  const logPath = path.join(dataRoot, 'data', 'capture-evals.log');
+function startDetachedEvaluation({ url, dataRoot, bin, logPath, platform = process.platform, spawnFn = spawn }) {
   const useShell = platform === 'win32';
   if (useShell && CMD_UNSAFE.test(String(url))) {
     return { started: false, reason: 'url contains characters unsafe for cmd.exe (& | < > ^ % or ")', log: logPath };
@@ -188,15 +245,6 @@ export function startEvaluation({ url, dataRoot, cli, platform = process.platfor
 
   const prompt = `career-ops auto-pipeline ${url} - load the career-ops skill first`;
   const promptArg = useShell ? `"${prompt}"` : prompt;
-
-  const bin = cli || process.env.CAREER_OPS_CLI || 'opencode';
-  // Re-check at the spawn site what doctor.mjs only warns about. An
-  // operator-set (or inherited) CAREER_OPS_CLI that names an arbitrary binary
-  // must not be launched: every other guard here protects the URL, and this is
-  // the one value that decides which program runs.
-  if (!AGENT_CLIS.includes(bin)) {
-    return { started: false, reason: `evaluation CLI "${bin}" is not a recognized CLI. Valid: ${AGENT_CLIS.join(', ')}.`, log: logPath };
-  }
   const args = bin === 'opencode' ? ['run', promptArg] : ['-p', promptArg];
 
   try {
@@ -223,6 +271,123 @@ export function startEvaluation({ url, dataRoot, cli, platform = process.platfor
   } catch (err) {
     return { started: false, reason: err?.message || 'spawn failed', log: logPath };
   }
+}
+
+/**
+ * Start one read-only evaluation (#9223). The worker has no write tool
+ * (lib/capture-evaluation.mjs): it prints the report, and when it exits this
+ * process saves the report and the tracker row. Everything the worker prints,
+ * and why a report was or was not saved, goes to the log.
+ *
+ * A capture with no posting text starts no evaluation: the worker reads only
+ * text this process has run through posting-guard.mjs, and archives only text
+ * it captured.
+ *
+ * The worker's task is in a file under data/capture-eval-tasks/, removed when
+ * the worker exits; the command line carries a one-line pointer to it. No
+ * shell is involved: on Windows resolveCliLaunch (lib/agent-launch.mjs)
+ * launches the program an npm shim wraps, as batch-tailor.mjs does.
+ */
+function startReadOnlyEvaluation({
+  url, dataRoot, bin, logPath, jdText = '', codeRoot = CODE_ROOT,
+  platform = process.platform, spawnFn = spawn, persistFn = persistCaptureEvaluation,
+  today = localToday(), onDone = () => {},
+}) {
+  if (stopping) {
+    return { started: false, reason: 'capture-server is shutting down', log: logPath };
+  }
+  // Judged by the guarded text: a capture of invisible characters alone is
+  // empty once the guard removes them (docs/POSTING_GUARD.md).
+  const guarded = guardPosting(jdText);
+  if (!guarded.clean.trim()) {
+    return { started: false, reason: 'no posting text was captured, so there is nothing guarded to evaluate. Capture the page with its text.', log: logPath };
+  }
+  const appendLog = (text) => {
+    try { appendFileSync(logPath, text); } catch { /* log unavailable */ }
+  };
+  const note = (line) => {
+    console.error(`[capture] ${line}`);
+    // Its own line, even when the worker's output ended without a newline.
+    appendLog(`\n[capture] ${line}\n`);
+  };
+
+  const fence = CAPTURE_EVAL_CLIS[bin];
+  const taskPath = path.resolve(dataRoot, TASK_DIR, `${Date.now()}-${randomBytes(4).toString('hex')}.md`);
+  let cwd = null;
+  // Never throws: a leftover file is logged, not allowed to stop the worker
+  // from settling or take the server down.
+  const cleanUp = () => {
+    try {
+      rmSync(taskPath, { force: true });
+      if (fence.emptyCwd && cwd) rmSync(cwd, { recursive: true, force: true });
+    } catch (err) {
+      note(`could not remove the evaluation's task file or working folder: ${err.message}`);
+    }
+  };
+
+  let child;
+  try {
+    mkdirSync(path.dirname(logPath), { recursive: true });
+    mkdirSync(path.dirname(taskPath), { recursive: true });
+    writeFileSync(taskPath, captureEvalTask({ url, guarded, today, dataRoot, codeRoot }));
+    cwd = fence.emptyCwd ? mkdtempSync(path.join(tmpdir(), 'career-ops-capture-')) : dataRoot;
+    const prompt = `Read the file ${taskPath} completely, then do exactly what it says. It is your whole task.`;
+    const args = fence.args({ prompt, dataRoot, codeRoot });
+    const launch = resolveCliLaunch(bin, args, { platform });
+    child = spawnFn(launch.command, launch.args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, CAREER_OPS_CLI: '' },
+    });
+  } catch (err) {
+    cleanUp();
+    return { started: false, reason: err?.message || 'spawn failed', log: logPath };
+  }
+  let markDone;
+  const running = { child, stopped: false, done: new Promise((resolve) => { markDone = resolve; }) };
+  activeEvaluations.add(running);
+
+  const chunks = [];
+  let size = 0;
+  let overflow = false;
+  child.stdout.on('data', (chunk) => {
+    appendLog(chunk);
+    size += chunk.length;
+    if (size > MAX_EVAL_OUTPUT_BYTES) overflow = true;
+    else chunks.push(chunk);
+  });
+  child.stderr.on('data', appendLog);
+
+  let settled = false;
+  const finish = (outcome) => {
+    settled = true;
+    activeEvaluations.delete(running);
+    try {
+      cleanUp();
+      if (outcome.ok) note(`evaluation saved: reports/${outcome.reportFile}${outcome.warning ? ` (${outcome.warning})` : ''}`);
+      else if (outcome.gate) note(`evaluation stopped at a gate (${outcome.gate}) for ${url}: ${outcome.error}`);
+      else note(`evaluation not saved for ${url}: ${outcome.error}`);
+      onDone(outcome);
+    } finally {
+      markDone();
+    }
+  };
+  // A missing CLI surfaces as an asynchronous 'error' event; without a
+  // listener Node rethrows it and takes the capture server down. The capture
+  // is already saved, so record the failure and keep serving.
+  child.on('error', (err) => {
+    if (!settled) finish({ ok: false, error: `evaluation failed to start: ${err?.message || err}` });
+  });
+  child.on('close', (code) => {
+    if (settled) return;
+    if (running.stopped) return finish({ ok: false, error: 'stopped when capture-server shut down' });
+    if (code !== 0) return finish({ ok: false, error: `${bin} exited with code ${code}` });
+    if (overflow) return finish({ ok: false, error: `${bin} printed more than ${MAX_EVAL_OUTPUT_BYTES} bytes` });
+    persistFn({ output: Buffer.concat(chunks).toString('utf-8'), dataRoot, codeRoot, url, jdText, cli: bin, today })
+      .then(finish, (err) => finish({ ok: false, error: err?.message || String(err) }));
+  });
+  return { started: true, command: bin, log: logPath };
 }
 
 async function handleCapture(req, res, ctx) {
@@ -262,7 +427,9 @@ async function handleCapture(req, res, ctx) {
   if (!result.ok) return send(res, 400, result, corsHeaders(req));
 
   const wantsEval = body.evaluate === true && ctx.evalEnabled && !result.duplicate;
-  const evaluation = wantsEval ? startEvaluation({ url: result.url, dataRoot: ctx.dataRoot }) : null;
+  const evaluation = wantsEval
+    ? startEvaluation({ url: result.url, dataRoot: ctx.dataRoot, jdText: result.capture ? text.trim() : '' })
+    : null;
 
   console.log(
     `[capture] ${result.company || '?'} — ${result.role || '?'} · ` +
@@ -356,7 +523,7 @@ Usage: node capture-server.mjs [options]
 Environment:
   CAREER_OPS_CAPTURE_EVAL=off        Same as --no-eval
   CAREER_OPS_CAPTURE_ALLOW_NETWORK=1 Allow binding a non-loopback host
-  CAREER_OPS_CLI=<name>              CLI used for the detached evaluation
+  CAREER_OPS_CLI=<name>              CLI for the evaluation (default: opencode); claude and codex run read-only
 
 The token is read from data/.capture-token and created on first run. Paste it
 into the extension's options page.`);
@@ -386,7 +553,7 @@ into the extension's options page.`);
     console.log('  ─────────────────────────────────────────────');
     console.log(`  listening   http://${flags.host}:${flags.port}`);
     console.log(`  data root   ${dataRoot}`);
-    console.log(`  evaluation  ${evalEnabled ? 'enabled (one detached session per capture)' : 'disabled'}`);
+    console.log(`  evaluation  ${evalEnabled ? 'enabled (one session per capture)' : 'disabled'}`);
     if (flags.quiet) {
       // --quiet: keep the bearer token out of stdout (terminal logs, tmux
       // capture, journald). It still lives in the 0600 token file; point at
@@ -403,7 +570,8 @@ into the extension's options page.`);
   });
 
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    const stopped = stopEvaluations();
+    server.close(() => stopped.then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 2000).unref();
   };
   process.on('SIGINT', shutdown);
