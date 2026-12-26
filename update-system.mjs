@@ -2663,15 +2663,40 @@ function rollbackBackupBranch(branches, runGit = git) {
  * the newest paired backup, which could be a retry's, holding the core the
  * first run installed. Newest last, so that one cut short in here still leads
  * to `latest` through the newest one's link.
+ *
+ * @returns {() => void} Pairs them again, for a rollback that failed with this
+ *   updater still in place. Newest first, for the same reason. Never throws.
  */
 function unpairNewerBackups(latest, branches, runGit = git) {
-  const paired = new Set(runGit('for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-target/').split('\n'));
+  const paired = new Map(runGit('for-each-ref', '--format=%(refname) %(objectname)', 'refs/backup-pre-update-target/')
+    .split('\n').filter(Boolean).map((line) => line.split(' ')));
+  const unpaired = [];
+  const pairAgain = () => {
+    try {
+      while (unpaired.length > 0) {
+        const ref = unpaired[unpaired.length - 1];
+        runGit('update-ref', ref, paired.get(ref));
+        unpaired.pop();
+      }
+    } catch (err) {
+      console.error(`Rollback warning: could not put back ${unpaired.map((ref) => `${ref} (${paired.get(ref)})`).join(', ')}: ${err.message}`);
+    }
+  };
   // Not paired itself: it was not chosen over the others by its pairing.
-  if (!paired.has(targetRefForBackup(latest))) return;
+  if (!paired.has(targetRefForBackup(latest))) return pairAgain;
   const ordered = orderedBackupBranches(branches);
-  for (const branch of ordered.slice(0, ordered.indexOf(latest)).reverse()) {
-    if (BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch))) runGit('update-ref', '-d', targetRefForBackup(branch));
+  try {
+    for (const branch of ordered.slice(0, ordered.indexOf(latest)).reverse()) {
+      const ref = targetRefForBackup(branch);
+      if (!BACKUP_BRANCH_RE.test(branch) || !paired.has(ref)) continue;
+      runGit('update-ref', '-d', ref);
+      unpaired.push(ref);
+    }
+  } catch (err) {
+    pairAgain();
+    throw err;
   }
+  return pairAgain;
 }
 
 /** The backup `branch` continues (a second run of the same update), or ''. Throws when git cannot list the links. */
@@ -9654,7 +9679,15 @@ async function rollback() {
         + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
     }
 
-    unpairNewerBackups(latest, branches);
+    const updaterOnDisk = () => {
+      try {
+        return readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8');
+      } catch {
+        return null;
+      }
+    };
+    const runningUpdater = updaterOnDisk();
+    const pairAgain = unpairNewerBackups(latest, branches);
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latestCommit, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
@@ -9672,6 +9705,9 @@ async function rollback() {
       try {
         git(...checkoutArgs, ...batch);
       } catch (err) {
+        // This updater follows the links, so while it is the one on disk the
+        // next rollback needs no pairing removed to choose the same backup.
+        if (runningUpdater !== null && updaterOnDisk() === runningUpdater) pairAgain();
         throw new Error(`could not restore checkout batch: ${err.message}`);
       }
       restored.push(...batch);
