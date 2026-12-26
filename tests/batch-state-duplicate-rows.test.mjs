@@ -14,7 +14,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n';
 const row = (id, status, retries) => `${id}\thttp://localhost/jobs/${id}\t${status}\t2026-09-01T00:00:00Z\t2026-09-01T00:01:00Z\t-\t-\t-\t${retries}\n`;
 
-function run(t, state, args) {
+function run(t, state, args, files = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-state-rows-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const batch = join(root, 'batch');
@@ -26,6 +26,10 @@ function run(t, state, args) {
   // localhost is refused by the JD prefetch guard before curl connects.
   writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\tfirst\n');
   writeFileSync(join(batch, 'batch-state.tsv'), HEADER + state);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(batch, name, '..'), { recursive: true });
+    writeFileSync(join(batch, name), text);
+  }
   writeFileSync(join(root, 'reserve-report-num.mjs'), "console.log('001');\n");
   for (const name of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
     writeFileSync(join(root, name), '// stub: the merge steps are not under test\n');
@@ -70,4 +74,11 @@ test('a state update leaves one row per offer and drops lines that are not offer
   const { out, rows } = run(t, `${row(1, 'failed', 0)}${row(1, 'failed', 0)}${junk}${row(7, 'completed', '')}`, ['--retry-failed']);
   assert.deepEqual(rows.map((r) => [r.split('\t')[0], r.split('\t')[2]]), [['1', 'failed'], ['7', 'completed']], JSON.stringify(rows));
   assert.match(out, /WARN: dropped a batch-state\.tsv line that is not an offer/);
+});
+
+test('a finished or held row wins over an earlier failed row for the same offer', (t) => {
+  for (const status of ['completed', 'needs_confirmation']) {
+    const { out } = run(t, row(1, 'failed', 0) + row(1, status, 0), ['--dry-run', '--retry-failed']);
+    assert.match(out, /No offers to process/, status);
+  }
 });

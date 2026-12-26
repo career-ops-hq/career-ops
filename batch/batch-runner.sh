@@ -807,6 +807,18 @@ run_with_state_flock() {
   return "$status"
 }
 
+# The state file with one row per offer. A finished or held row wins over its
+# duplicates (same states as recovery_record_is_superseded), else the first row.
+effective_state_rows() {
+  awk -F'\t' '
+    { key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR
+      final = ($3 ~ /^(completed|skipped|needs_confirmation)\r?$/)
+      if (!(key in row)) { order[++n] = key; row[key] = $0; kept[key] = final }
+      else if (final && !kept[key]) { row[key] = $0; kept[key] = 1 } }
+    END { for (i = 1; i <= n; i++) print row[order[i]] }
+  ' "$STATE_FILE"
+}
+
 # Get status of an offer from state file
 get_status() {
   local id="$1"
@@ -815,8 +827,7 @@ get_status() {
     return
   fi
   local status
-  # One answer when an offer has two rows: a two-line status equals none of them.
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3; exit }' "$STATE_FILE")
+  status=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $3 }')
   echo "${status:-none}"
 }
 
@@ -828,7 +839,7 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9; exit }' "$STATE_FILE")
+  retries=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $9 }')
   retries="${retries%$'\r'}"
   # Callers use this in (( )), which stops the run on text and reads 08 as octal.
   if [[ -n "$retries" && ! "$retries" =~ ^[0-9]+$ ]]; then
