@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { linkedInOffers, planLinkedInImport } from './lib/linkedin-import.mjs';
+import { decodeBase64Parts, linkedInOffers, planLinkedInImport } from './lib/linkedin-import.mjs';
 import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 
 const USAGE = `Paste a LinkedIn job alert into your pipeline. No Google account.
@@ -58,6 +58,8 @@ async function main() {
       process.exit(0);
     }
   }
+
+  text = decodeBase64Parts(text);
 
   const root = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(root);

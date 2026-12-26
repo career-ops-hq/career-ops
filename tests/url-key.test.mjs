@@ -293,6 +293,18 @@ ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts'
   assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
   assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
 });
+ok('Jobspresso: the /job/{slug}/ WordPress slug is the posting id', () => {
+  // WordPress keeps a post slug unique (a repeat title gets -2), so the slug
+  // names one listing. Without it two listings at one title read as UNKNOWN.
+  assert.deepEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics/'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.deepEqual(aggregatorPostingId('https://www.jobspresso.co/job/Customer-Success-Manager-Acme-Analytics'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.notEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics-2/').id,
+    'customer-success-manager-acme-analytics');
+  assert.equal(aggregatorPostingId('https://jobspresso.co/remote-customer-support-jobs/'), null);
+  assert.equal(aggregatorPostingId('https://jobspresso.co/job/'), null);
+});
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
     { domain: 'indeed.com', id: 'abc123' });
@@ -330,6 +342,12 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // A slug-only path or a bare number is not the feed's shape: UNKNOWN.
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
+});
+ok('Jobspresso is an aggregator: providers/jobspresso.mjs emits jobspresso.co URLs', () => {
+  // A row the scanner found on Jobspresso carries the board's URL, not the
+  // employer's, so it says nothing about which posting the employer runs.
+  assert.equal(isAggregatorUrl('https://jobspresso.co/job/customer-success-manager-acme-analytics/'), true);
+  assert.equal(isAggregatorUrl('https://www.jobspresso.co/job/senior-support-engineer-example-labs-2/'), true);
 });
 ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
   // providers/builtin.mjs reads the same trailing number as the job id.

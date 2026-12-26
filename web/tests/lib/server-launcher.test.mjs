@@ -413,6 +413,21 @@ console.log(process.env.NEXT_TELEMETRY_DISABLED ?? "");`],
   assert.equal(result.stdout.trim(), "1");
 });
 
+test("next dev is told to leave the tracked web/AGENTS.md alone", () => {
+  // Given the two settings that default to `next dev` writing its own block into AGENTS.md
+  // When next loads the config (in a child: importing it here would set this run's telemetry variable)
+  const config = pathToFileURL(join(WEB_ROOT, "next.config.mjs")).href;
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `const { default: c } = await import(${JSON.stringify(config)});
+console.log(JSON.stringify([c.agentRules, c.experimental?.agentUpgrade]));`],
+    { encoding: "utf8", timeout: 30_000, env: { PATH: process.env.PATH } },
+  );
+  // Then both are off, so starting the app leaves that file unchanged
+  assert.equal(result.status, 0, `importing next.config.mjs failed: ${result.stderr}`);
+  assert.equal(result.stdout.trim(), "[false,false]");
+});
+
 test("the bypass check actually fires", () => {
   // Given the shapes it exists to catch, and one it must not
   // When each is tested

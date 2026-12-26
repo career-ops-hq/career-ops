@@ -94,11 +94,14 @@ try {
     } else {
       fail(`the drift warning does not point to the migration: ${JSON.stringify(warning)}`);
     }
-    const at = warning.indexOf('migrate-scan-runs.mjs');
-    if (at >= 0 && at < warning.indexOf('aside')) {
+    // The warning prints the file's path and the code root's, and a folder name can contain "aside":
+    // compare the order in the advice itself, without the two paths.
+    const advice = warning.replaceAll(file, 'scan-runs.tsv').replaceAll(ROOT, '');
+    const at = advice.indexOf('migrate-scan-runs.mjs');
+    if (at >= 0 && at < advice.indexOf('aside')) {
       pass('the warning offers the migration before moving the file aside');
     } else {
-      fail('the warning still leads with moving the file aside');
+      fail(`the warning does not offer the migration before moving the file aside: ${JSON.stringify(warning)}`);
     }
 
     const before = computeRunStats(readFileSync(file, 'utf-8'));

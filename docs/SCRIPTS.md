@@ -94,7 +94,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run build:dashboard` | `build-dashboard.mjs` | Build the Go TUI dashboard binary cross-platform |
 | `npm run manifesto` | `manifesto.mjs` | Print the manifesto couplet and open the signing page in a browser |
 | `node community-asks.mjs next` | `community-asks.mjs` | The one-time community asks (star, then manifesto): prints at most one line, never in CI or headless runs; `off` turns them off |
-| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the newest old release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
+| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the pinned baseline release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
 | `node linkedin-join.mjs` | `linkedin-join.mjs` | Warm-intro finder — join a LinkedIn `Connections.csv` export against tracker + `portals.yml` companies to answer "do I know anyone here?" (offline, zero-token, read-only; see [LINKEDIN_JOIN.md](LINKEDIN_JOIN.md)) |
 
 ---
@@ -244,12 +244,13 @@ one the PR ships, not the one already installed.
 Two modes:
 
 ```bash
-node upgrade-tests.mjs --pr-gate    # newest release tag that is an ancestor of HEAD -> this commit
+node upgrade-tests.mjs --pr-gate    # BASELINE_TAG -> this commit
 node upgrade-tests.mjs --canary     # plant a user-file clobber; the harness MUST report it
 ```
 
-`--pr-gate` picks the newest release tag that is an ancestor of `HEAD`, seeds an
-install from that era's fixture state, and upgrades it to the commit under
+`--pr-gate` starts from `BASELINE_TAG` in `upgrade-tests.mjs`, a pinned release
+tag, so cutting a release does not change what an open PR tests. It seeds an
+install from that era's fixture state and upgrades it to the commit under
 review. The leg is red unless all of it holds: `apply` exits 0; a system file
 that genuinely changed between the two revisions now carries the target's blob
 (the non-vacuity oracle — VERSION is never used, since `apply` has no version
@@ -266,8 +267,9 @@ report that clobber. A canary that comes back green means the harness detected
 the planted damage; a red canary means the gate is incapable of failing and its
 green runs are worthless.
 
-Both modes run on every PR that changes more than docs, as the `upgrade-gate`
-job in `.github/workflows/test.yml`.
+Both modes run on every PR that changes more than docs and in the merge queue,
+as the `upgrade-gate` job in `.github/workflows/test.yml`. Move `BASELINE_TAG`
+forward in a PR of its own.
 
 ---
 
@@ -1241,7 +1243,7 @@ If a parser writes full extraction artifacts for debugging or audit, store them 
 
 When the ATS provider's list API returns a description, each new offer is fingerprinted for cross-listing detection. See [Cross-listing detection](#cross-listing-detection) under `scan:full` for details.
 
-**Company blacklist (#1742):** if `data/blacklist.md` exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically.
+**Company blacklist (#1742):** if the candidate's do-not-apply list exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. The list is `data/blocklist.md` when that file is present and `data/blacklist.md` otherwise, `CAREER_OPS_BLOCKLIST` or `CAREER_OPS_BLACKLIST` names a file outside the data root, and when both files exist `data/blocklist.md` is the one read: an entry that sits only in `data/blacklist.md` does not filter. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` (or `--include-blocklisted`, the same flag) to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically.
 
 ```bash
 npm run scan

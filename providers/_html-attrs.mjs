@@ -21,8 +21,11 @@
 export function attrsOf(tag) {
   /** @type {Record<string, string>} */
   const attrs = {};
-  const re = /([a-zA-Z_:][-\w:.]*)\s*=\s*(["'])((?:(?!\2)[\s\S])*)\2/g;
+  // The second and third alternatives step over a name with no value, or a
+  // stray character, so a long run of letters is scanned once, not once per
+  // starting position.
+  const re = /([a-zA-Z_:][-\w:.]*)\s*=\s*(["'])((?:(?!\2)[\s\S])*)\2|[a-zA-Z_:][-\w:.]*|[\s\S]/g;
   let m;
-  while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = m[3];
+  while ((m = re.exec(tag))) if (m[1] !== undefined) attrs[m[1].toLowerCase()] = m[3];
   return attrs;
 }

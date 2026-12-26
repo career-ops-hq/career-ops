@@ -1250,6 +1250,28 @@ test("persistEvaluation: with two additions waiting and the newer report gone, t
   assert.ok(run.rows()[0].includes(again.reportFile));
 });
 
+test("persistEvaluation: an interrupted save of a company with an accent in its name is finished, also under its old file name", { timeout: 60_000 }, async (t) => {
+  const accented = (markdown) => markdown.replaceAll("Acme AI", "Škoda Auto");
+  for (const slug of ["skoda-auto", "koda-auto"]) {
+    const run = interruptedSave(t);
+    await run.stop({ markdown: accented(REPORT) });
+    assert.deepEqual(run.reports(), ["001-skoda-auto-2026-08-04.md"]);
+    // Until accents were folded, the file name lost the letter.
+    const additions = join(run.root, "batch", "tracker-additions");
+    const addition = readFileSync(join(additions, "001-skoda-auto.tsv"), "utf8").replace("001-skoda-auto", `001-${slug}`);
+    renameSync(join(run.root, "reports", "001-skoda-auto-2026-08-04.md"), join(run.root, "reports", `001-${slug}-2026-08-04.md`));
+    rmSync(join(additions, "001-skoda-auto.tsv"));
+    writeFileSync(join(additions, `001-${slug}.tsv`), addition);
+
+    const again = await run.save({ markdown: accented(AGAIN) });
+    assert.equal(again.reportFile, `001-${slug}-2026-08-04.md`, again.error);
+    assert.deepEqual(run.reports(), [`001-${slug}-2026-08-04.md`]);
+    assert.deepEqual(run.waiting(), []);
+    assert.equal(run.rows().length, 1);
+    assert.match(run.rows()[0], new RegExp(`Škoda Auto .*4\\.2/5.*001-${slug}-2026-08-04\\.md`));
+  }
+});
+
 test("persistEvaluation: an addition that cannot be read does not lose this run's report", { timeout: 60_000 }, async (t) => {
   const run = interruptedSave(t);
   mkdirSync(join(run.root, "batch", "tracker-additions", "001-unreadable.tsv"), { recursive: true });
@@ -1257,4 +1279,11 @@ test("persistEvaluation: an addition that cannot be read does not lose this run'
   assert.equal(result.ok, false, "merge-tracker.mjs cannot read it either");
   assert.match(result.error, /The report was saved but merge-tracker\.mjs failed/);
   assert.equal(run.reports().length, 1);
+});
+
+test("reportSlug: folds accents instead of dropping the letters", async () => {
+  const { reportSlug } = await import("../../src/lib/report-persist.mjs");
+  assert.equal(reportSlug("Škoda Auto", null), "skoda-auto");
+  assert.equal(reportSlug("Nestlé", null), "nestle");
+  assert.equal(reportSlug("?", "Müller Personal"), "confidential-muller-personal");
 });
