@@ -174,28 +174,33 @@ function answerBlock(text) {
     if (m.groups.close) {
       pairs.push({ opened, at: opened ? opened.at : m.index, end, mentioned });
       opened = null;
-    } else if (!opened || (opened.mentioned && !mentioned)) {
-      // "I use <think> tags" only names the tag. "Plan: <think> thought" can name it or open reasoning.
-      opened = { at: m.index, mentioned, unclear: /:[ \t]$/.test(tagged.slice(Math.max(0, m.index - 2), m.index)) };
+    } else {
+      // "I use <think> tags" only names the tag. "Plan: <think> thought" can name it or open reasoning,
+      // so it counts before one that is only named.
+      const unclear = mentioned && /:[ \t]$/.test(tagged.slice(Math.max(0, m.index - 2), m.index));
+      if (!opened || (opened.mentioned && (!mentioned || (unclear && !opened.unclear)))) opened = { at: m.index, mentioned, unclear };
     }
   }
   // Reasoning that never ends holds no answer.
   let kept = opened && !opened.mentioned ? tagged.slice(0, opened.at) : tagged;
   const hasBlock = (start, end) => tagged.slice(start, end).includes('---SCORE_SUMMARY---');
-  // An answer's block has an end too: a sentence can name the marker.
-  const hasWholeBlock = (start, end) => {
-    const part = tagged.slice(start, end);
-    const at = part.indexOf('---SCORE_SUMMARY---');
-    return at >= 0 && part.includes('---END_SUMMARY---', at);
-  };
   // From the last pair to the first: two tags that read as mentions hold reasoning only when an answer
   // is left behind them, and that depends on the pairs further on.
   let from = 0;
   let next = kept.length;
   let answered = false;
+  let ended = false;
+  // An answer's block has an end too, since a sentence can name the start marker. A mention inside
+  // the block splits it, so the end can stand in a part that was read before.
+  const readKept = (start, end) => {
+    const part = tagged.slice(start, end);
+    const at = part.indexOf('---SCORE_SUMMARY---');
+    answered ||= at >= 0 && (ended || part.includes('---END_SUMMARY---', at));
+    ended ||= part.includes('---END_SUMMARY---');
+  };
   const reasoning = [];
   for (const pair of pairs.reverse()) {
-    answered ||= hasWholeBlock(pair.end, next);
+    readKept(pair.end, next);
     next = pair.at;
     const drafted = hasBlock(pair.at, pair.end);
     let isReasoning = false;
@@ -212,7 +217,7 @@ function answerBlock(text) {
       from = pair.end;
       break;
     } else {
-      answered ||= hasWholeBlock(pair.at, pair.end);
+      readKept(pair.at, pair.end);
     }
   }
   let done = 0;

@@ -148,7 +148,13 @@ test('the failed checks of a recorded case are read from its block', () => {
     assert.match(reasoned('`</think>`').out, /expect FAILED: `<\/think>`/);
     // Reasoning behind the answer that opens in the middle of a line and ends on a line of its own.
     for (const reply of [`${RIGHT}\nPlan: <think> thought\n</think>\nThe original verdict stands.`,
-      `I use <think> tags.\n${RIGHT}\nSome models end with </think> here.\nPlan: <think>draft\n${WRONG}\n</think>\nIt stands.`]) {
+      `I use <think> tags.\n${RIGHT}\nSome models end with </think> here.\nPlan: <think>draft\n${WRONG}\n</think>\nIt stands.`,
+      `I left the tags (<think>) out.\n${RIGHT}\nPlan: <think> thought\n${WRONG}\n</think>\nIt stands.`]) {
+      assert.match(replay(reply).out, /✅ case-0: .*score 4\.4 vs 4\.4/, reply);
+    }
+    // A tag named inside the answer's block does not hide it from the drafts in front.
+    const naming = RIGHT.replace('ROLE: Engineer', 'ROLE: Engineer, some models end with </think> here');
+    for (const reply of [naming, `${WRONG}\nPlan: <think> thought\n</think>\n${naming}`, `${WRONG}\nI use <think> tags.\n</think>\n${naming}\nIt starts with ---SCORE_SUMMARY---`]) {
       assert.match(replay(reply).out, /✅ case-0: .*score 4\.4 vs 4\.4/, reply);
     }
     // An empty value does not take the next line for one.
