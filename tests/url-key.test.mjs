@@ -366,6 +366,33 @@ ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () =>
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs/4881145-qa-engineer'), null);
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs'), null);
 });
+ok('Landing.jobs: /at/{company}/{job} is the posting id', () => {
+  // providers/landingjobs.mjs emits every job URL in this shape.
+  assert.deepEqual(aggregatorPostingId('https://landing.jobs/at/example/devops-engineer-in-lisbon-2026'),
+    { domain: 'landing.jobs', id: 'example/devops-engineer-in-lisbon-2026' });
+  assert.deepEqual(aggregatorPostingId('https://landing.jobs/at/Example/DevOps-Engineer-In-Lisbon-2026/'),
+    { domain: 'landing.jobs', id: 'example/devops-engineer-in-lisbon-2026' });
+  // Two jobs at one company, or one job slug at two companies, are two postings.
+  assert.notEqual(aggregatorPostingId('https://landing.jobs/at/example/sre-lisbon').id,
+    aggregatorPostingId('https://landing.jobs/at/example/devops-lisbon').id);
+  assert.notEqual(aggregatorPostingId('https://landing.jobs/at/example/devops').id,
+    aggregatorPostingId('https://landing.jobs/at/other/devops').id);
+  // A company page, a bare host or another path carries no posting: UNKNOWN.
+  assert.equal(aggregatorPostingId('https://landing.jobs/at/example'), null);
+  assert.equal(aggregatorPostingId('https://landing.jobs/jobs'), null);
+  assert.equal(aggregatorPostingId('https://landing.jobs/'), null);
+});
+ok('Hacker News: /item?id={n} is the posting id', () => {
+  // providers/hackernews.mjs falls back to this URL for a comment with no job link.
+  assert.deepEqual(aggregatorPostingId('https://news.ycombinator.com/item?id=41234567'),
+    { domain: 'news.ycombinator.com', id: '41234567' });
+  assert.notEqual(aggregatorPostingId('https://news.ycombinator.com/item?id=41234568').id, '41234567');
+  // No id, a non-numeric id, or another page is not a posting: UNKNOWN.
+  assert.equal(aggregatorPostingId('https://news.ycombinator.com/item'), null);
+  assert.equal(aggregatorPostingId('https://news.ycombinator.com/item?id=abc'), null);
+  assert.equal(aggregatorPostingId('https://news.ycombinator.com/jobs'), null);
+  assert.equal(aggregatorPostingId('https://news.ycombinator.com/'), null);
+});
 ok('the updater ships himalayas-posting.mjs, which url-key.mjs now imports', () => {
   // url-key.mjs is a system file: an upgraded install whose updater had no entry
   // for the resolver would check out a url-key.mjs that cannot load.

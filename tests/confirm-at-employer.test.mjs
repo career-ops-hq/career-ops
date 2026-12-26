@@ -254,6 +254,18 @@ test('step 1: listings from boards the scanner itself reads are not the employer
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 
+test('step 1: Landing.jobs postings and Hacker News hiring comments are not the employer', async () => {
+  for (const url of [
+    'https://landing.jobs/at/example/devops-engineer-in-lisbon-2026',
+    'https://news.ycombinator.com/item?id=41234567',
+  ]) {
+    const r = await confirmAtEmployer({ url, company: '', title: 'DevOps Engineer' }, { checkLiveness: noLiveness });
+    assert.equal(r.verdict, 'unidentified', url);
+  }
+  const lookalike = await confirmAtEmployer({ url: 'https://jobs.notlanding.jobs/devops/1', company: '', title: 'DevOps Engineer' }, { checkLiveness: async () => ({ result: 'active' }) });
+  assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
+});
+
 test('every verdict the function returns is a declared one', () => {
   assert.deepEqual([...VERDICTS].sort(), ['board_without_role', 'employer_url', 'found', 'no_board', 'unidentified']);
 });
