@@ -27,6 +27,8 @@ import {
   loadPrivacyGuard,
   bypassRequested,
   getPrivacyConfigPath,
+  getDefaultGuard,
+  resetDefaultGuard,
 } from '../lib/privacy-guard.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import {
@@ -38,6 +40,8 @@ import {
 import {
   wrapFetch,
   redactModeEnabled,
+  installPiiInterceptor,
+  uninstallPiiInterceptor,
 } from '../lib/pii-interceptor.mjs';
 
 // Fictional values only. None of these belong to a real person.
@@ -935,5 +939,53 @@ test('privacy-status error message reflects actual reason for top-level non-mapp
     assert.equal(parsed.state, 'config-error');
     assert.match(parsed.error, /must be a YAML mapping at the top level, got a list/);
     assert.ok(parsed.error.includes(path));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 13. Installing the interceptor on a clean target wraps its fetch, and
+// uninstalling restores the exact original function.
+//
+// Importing pii-interceptor.mjs already auto-installs over `globalThis`, so
+// these install/uninstall tests drive a plain-object target with its own
+// fetch: the install is exercised from a not-yet-wrapped base, and the restore
+// is checked against that very function, not merely "a different function".
+// ---------------------------------------------------------------------------
+test('13. installPiiInterceptor wraps a clean target and uninstall restores its fetch', () => {
+  const guard = fakeGuard();
+  const originalFetch = async () => ({ ok: true, text: async () => '{}', json: async () => ({}) });
+  const target = { fetch: originalFetch };
+
+  const wrapped = installPiiInterceptor({ target, guard });
+  assert.equal(target.fetch, wrapped, 'install sets the target fetch to the wrapper');
+  assert.notEqual(wrapped, originalFetch, 'the wrapper is not the base fetch');
+  assert.equal(installPiiInterceptor({ target, guard }), wrapped, 'second install returns the same wrapper');
+
+  assert.equal(uninstallPiiInterceptor({ target }), true, 'uninstall reports the removal');
+  assert.equal(target.fetch, originalFetch, 'uninstall restores the exact original fetch');
+  assert.equal(uninstallPiiInterceptor({ target }), false, 'a second uninstall is a no-op');
+});
+
+// ---------------------------------------------------------------------------
+// 14. resetDefaultGuard drops the memoized process-wide guard, so the next
+// getDefaultGuard() reloads from config. Pointed at a real temp config file
+// (via CAREER_OPS_PRIVACY) so the test never depends on the developer's own
+// privacy config.
+// ---------------------------------------------------------------------------
+test('14. resetDefaultGuard drops the memoized process-wide guard', () => {
+  withConfigFile('protected:\n  name: "Jordan A. Placeholder"\n', (path) => {
+    const priorPrivacy = process.env.CAREER_OPS_PRIVACY;
+    process.env.CAREER_OPS_PRIVACY = path;
+    try {
+      const g1 = getDefaultGuard();
+      resetDefaultGuard();
+      const g2 = getDefaultGuard();
+      assert.notEqual(g1, g2, 'reset forces a fresh guard instance');
+      assert.ok(g2.inspect(FAKE.name).length > 0, 'the reloaded guard carries the temp config value');
+    } finally {
+      if (priorPrivacy === undefined) delete process.env.CAREER_OPS_PRIVACY;
+      else process.env.CAREER_OPS_PRIVACY = priorPrivacy;
+      resetDefaultGuard();
+    }
   });
 });
