@@ -45,6 +45,7 @@ import { captureJd } from './capture-jd.mjs';
 import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
+import { headlessCommand } from './lib/headless-launch.mjs';
 
 const VERSION = '1.0.0';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -197,11 +198,18 @@ export function startEvaluation({ url, dataRoot, cli, platform = process.platfor
   if (!AGENT_CLIS.includes(bin)) {
     return { started: false, reason: `evaluation CLI "${bin}" is not a recognized CLI. Valid: ${AGENT_CLIS.join(', ')}.`, log: logPath };
   }
-  const args = bin === 'opencode' ? ['run', promptArg] : ['-p', promptArg];
+  let launch;
+  try {
+    launch = headlessCommand({ worker: 'evaluate', cli: bin, prompt: promptArg });
+  } catch (err) {
+    if (err?.code !== 'ERR_HEADLESS_LAUNCH') throw err;
+    return { started: false, reason: err.message, log: logPath };
+  }
+  const { bin: command, args } = launch;
 
   try {
     const fd = openSync(logPath, 'a');
-    const child = spawnFn(bin, args, {
+    const child = spawnFn(command, args, {
       cwd: dataRoot,
       detached: true,
       stdio: ['ignore', fd, fd],
@@ -219,7 +227,7 @@ export function startEvaluation({ url, dataRoot, cli, platform = process.platfor
     });
     child.unref();
     closeSync(fd);
-    return { started: true, command: `${bin} ${args[0]}`, log: logPath };
+    return { started: true, command: `${command} ${args[0]}`, log: logPath };
   } catch (err) {
     return { started: false, reason: err?.message || 'spawn failed', log: logPath };
   }

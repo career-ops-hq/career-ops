@@ -1,7 +1,7 @@
 // tests/batch-runner-lock-release.test.mjs — only the run that holds
 // batch-runner.pid may remove it. The EXIT trap also fires for a run that was
 // refused the lock and for --status / --watch / --dry-run, which never take it.
-import { pass, fail, rmSync, getBash } from './helpers.mjs';
+import { pass, fail, rmSync, getBash, installHeadlessLaunch } from './helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -23,6 +23,7 @@ if (!bash) {
     mkdirSync(batchDir);
     mkdirSync(binDir);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batchDir, 'batch-runner.sh'));
+    installHeadlessLaunch(work);
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Test prompt');
     // A real CLI must never run, even if a broken lock lets a run through.
     writeFileSync(join(binDir, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
