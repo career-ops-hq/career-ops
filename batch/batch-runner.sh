@@ -1738,35 +1738,6 @@ process_offer() {
   local retries
   retries=$(get_retries "$id")
 
-  # Aggregator gate: an aggregator row is held before a report number, a worker
-  # or any artifact exists, the same needs_confirmation hold the blacklist gate
-  # below uses. The row may be the user's own pick (sync-batch-input.mjs --url),
-  # so the user decides. A check that cannot run leaves the offer pending.
-  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
-  # fixtures).
-  local aggregator_site=""
-  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
-    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
-    return 1
-  fi
-  if [[ -n "$aggregator_site" ]]; then
-    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
-    local aggregator_rc=0
-    # A failed earlier attempt can leave a report and tracker addition; the hold
-    # row replaces the failed report number that kept them unmerged.
-    local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts aggregator-hold
-    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
-    echo "    Needs confirmation: $url — $aggregator_hold"
-    if (( aggregator_rc == 2 )); then
-      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
-      return 2
-    fi
-    return 0
-  fi
-
   # Blacklist gate (#8735, the batch side of #1742). A posting on the
   # candidate's data/blacklist.md is held before a report number, a worker or
   # any artifact exists, the same needs_confirmation hold an agency posting
@@ -1792,6 +1763,42 @@ process_offer() {
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
+  # Aggregator gate: an aggregator row is held before a report number, a worker
+  # or any artifact exists, the same needs_confirmation hold the blacklist gate
+  # above uses. The row may be the user's own pick (sync-batch-input.mjs --url),
+  # so the user decides. A check that cannot run leaves the offer pending. It
+  # runs second, so a row on both lists is held with the user's own rule.
+  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
+  # fixtures).
+  local aggregator_site=""
+  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
+    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$aggregator_site" ]]; then
+    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
+    local aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the hold
+    # row replaces the failed report number that kept them unmerged.
+    local report_num keep_report=false
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    # As for an ordinary rerun below, a report another offer holds or the
+    # tracker links to stays where it is.
+    if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+      report_num="none"
+    elif report_in_tracker "$report_num"; then
+      keep_report=true
+    fi
+    quarantine_attempt_artifacts aggregator-hold
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
+    echo "    Needs confirmation: $url — $aggregator_hold"
+    if (( aggregator_rc == 2 )); then
+      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
       return 2
     fi
     return 0

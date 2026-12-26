@@ -178,6 +178,49 @@ test('a hold moves aside what an earlier failed attempt left, so the merge canno
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('a hold keeps a report another offer holds, and one the tracker links to', () => {
+  const url = 'https://illinoisjoblink.illinois.gov/jobs/1000004';
+  for (const owner of ['another offer', 'the tracker']) {
+    const f = runnerFixture({ url });
+    try {
+      const other = owner === 'another offer' ? '2\thttp://localhost/jobs/2\tcompleted\ts\te\t042\t4.0\t-\t0\n' : '';
+      writeFileSync(join(f.workBatch, 'batch-state.tsv'),
+        'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+        + `1\t${url}\tfailed\ts\te\t042\t-\tworker crashed\t1\n${other}`);
+      mkdirSync(join(f.root, 'reports'));
+      const report = join(f.root, 'reports', '042-fabrikam-2026-01-31.md');
+      writeFileSync(report, '# Fictional report\n');
+      mkdirSync(join(f.root, 'data'));
+      writeFileSync(join(f.root, 'data', 'applications.md'), '# Applications Tracker\n\n'
+        + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n'
+        + (owner === 'the tracker' ? '| 1 | 2026-01-31 | Fabrikam | Lab Technician | 4.0/5 | Evaluated | - | [042](reports/042-fabrikam-2026-01-31.md) | - |\n' : ''));
+      mkdirSync(join(f.batch, 'tracker-additions'));
+      writeFileSync(join(f.batch, 'tracker-additions', '1.tsv'), 'fictional row\n');
+      const result = f.run('--retry-failed', '--max-retries', '9');
+      assert.equal(result.status, 0, describeSpawn(result));
+      assert.equal(stateRow(f.state(), 1)[2], 'needs_confirmation');
+      assert.equal(existsSync(report), true, `the report of ${owner} was moved aside`);
+      assert.equal(existsSync(join(f.batch, 'tracker-additions', '1.tsv')), false);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test('an aggregator row that is also blacklisted is held with the blacklist reason', () => {
+  const f = runnerFixture({ url: 'https://www.indeed.com/viewjob?jk=abc' });
+  try {
+    writeFileSync(join(f.workBatch, 'batch-input.tsv'),
+      'id\turl\tsource\tnotes\n1\thttps://www.indeed.com/viewjob?jk=abc\ttest\tFabrikam - Lab Technician\n');
+    mkdirSync(join(f.root, 'data'));
+    writeFileSync(join(f.root, 'data', 'blacklist.md'),
+      '| Fabrikam | 2026-01-31 | company | fictional reason |\n');
+    const result = f.run();
+    assert.equal(result.status, 0, describeSpawn(result));
+    const row = stateRow(f.state(), 1);
+    assert.equal(row[2], 'needs_confirmation');
+    assert.match(row[7], /^blacklist "Fabrikam"/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('an employer URL is not blocked by the gate: the runner goes on to reserve a report number', () => {
   const f = runnerFixture({ url: 'http://localhost/jobs/1' });
   try {
