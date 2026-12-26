@@ -894,18 +894,25 @@ function existingFileMode(path) {
 }
 
 /**
- * Copy `filePath` onto `filePath.bak` without exposing a partial backup.
+ * Copy `filePath` onto `filePath + suffix` without exposing a partial backup.
  *
- * A direct copy onto `.bak` truncates that file first. A failure mid-copy
+ * Each tool passes its own suffix (`.pre-merge.bak`, `.pre-dedup.bak`, ...),
+ * so running a second tool never replaces the copy the first one saved.
+ *
+ * A direct copy onto the backup truncates that file first. A failure mid-copy
  * removes the previous recovery file, and a reader can observe a short one.
- * The copy lands in a sibling temp file. The rename replaces `.bak` only
+ * The copy lands in a sibling temp file. The rename replaces the backup only
  * after that copy finishes, so a failure leaves the previous backup alone.
  *
  * @param {string} filePath - The file to copy.
- * @returns {void}
+ * @param {string} suffix - The tool's backup suffix; must end in `.bak`.
+ * @returns {string} The backup path.
  */
-export function backupFileAtomically(filePath) {
-  const bak = `${filePath}.bak`;
+export function backupFileAtomically(filePath, suffix) {
+  if (typeof suffix !== 'string' || !/^\.[\w-]+\.bak$/.test(suffix)) {
+    throw new TypeError(`backupFileAtomically: suffix must look like ".pre-<tool>.bak", got ${JSON.stringify(suffix)}`);
+  }
+  const bak = `${filePath}${suffix}`;
   const tmpPath = join(dirname(bak), `.${basename(bak)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     copyFileSync(filePath, tmpPath);
@@ -914,6 +921,7 @@ export function backupFileAtomically(filePath) {
     rmSync(tmpPath, { force: true });
     throw err;
   }
+  return bak;
 }
 
 /**

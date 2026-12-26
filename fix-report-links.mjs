@@ -20,9 +20,9 @@
  * Run: node fix-report-links.mjs [--dry-run]
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor } from './tracker-utils.mjs';
+import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -171,10 +171,11 @@ if (DRY_RUN) {
 } else if (result.changed.length > 0) {
   // Backup first. Written from the bytes this run parsed (read inside the
   // lock), next to the transaction's canonical path: copying APPS_FILE again
-  // would follow a CAREER_OPS_TRACKER symlink and put the .bak beside the
-  // link, or capture an edit made by a writer that bypasses the lock.
-  const backupPath = `${trackerTransaction.path}.bak`;
-  writeFileSync(backupPath, content);
+  // would follow a CAREER_OPS_TRACKER symlink and put the backup beside the
+  // link, or capture an edit made by a writer that bypasses the lock. It takes
+  // the tracker's mode: a chmod 600 tracker must not leave a world-readable copy.
+  const backupPath = `${trackerTransaction.path}.pre-fix-links.bak`;
+  writeFileAtomic(backupPath, content, { mode: statSync(trackerTransaction.path).mode & 0o777 });
   trackerTransaction.replace(result.lines.join('\n'));
   console.log(`✅ Written to ${trackerTransaction.path} (backup: ${backupPath})`);
 } else {

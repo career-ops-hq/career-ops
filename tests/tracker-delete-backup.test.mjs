@@ -1,11 +1,11 @@
 // tests/tracker-delete-backup.test.mjs — `tracker.mjs delete` backs the tracker
 // up before it removes a row.
 //
-// Every other tracker writer leaves a `.bak` of what it replaced
-// (normalize-statuses, dedup-tracker, fix-report-links, and this script's own
-// `export --out`). `delete` did not, and it is the one that cannot be redone: the
-// row's status, report link and notes exist nowhere else, so a delete of the
-// wrong number was unrecoverable.
+// Every other tracker writer leaves a backup of what it replaced, each under
+// its own name (normalize-statuses, dedup-tracker, fix-report-links, and this
+// script's own `export --out`). `delete` did not, and it is the one that cannot
+// be redone: the row's status, report link and notes exist nowhere else, so a
+// delete of the wrong number was unrecoverable.
 //
 // Each case runs the real CLI against its own temp tracker and asserts on the
 // files afterwards, because the bytes left on disk are what the user can restore.
@@ -57,14 +57,14 @@ ok('delete --num 42 removes the row and leaves a .bak of the pre-delete tracker'
   const after = readFileSync(tracker, 'utf-8');
   assert.ok(!after.includes('| 42 |'), 'row 42 is still in the tracker');
   assert.ok(after.includes('| 41 | 2026-09-01 | Acme |'), 'row 41 was lost');
-  assert.ok(existsSync(`${tracker}.bak`), 'no .bak was written');
-  assert.equal(readFileSync(`${tracker}.bak`, 'utf-8'), TRACKER, 'the .bak is not the pre-delete tracker');
-  assert.ok(r.all.includes(`${tracker}.bak`), 'the output does not say where the backup is');
+  assert.ok(existsSync(`${tracker}.pre-delete.bak`), 'no .bak was written');
+  assert.equal(readFileSync(`${tracker}.pre-delete.bak`, 'utf-8'), TRACKER, 'the .bak is not the pre-delete tracker');
+  assert.ok(r.all.includes(`${tracker}.pre-delete.bak`), 'the output does not say where the backup is');
 }));
 
 ok('restoring the .bak brings the deleted row back byte for byte', () => sandbox(({ tracker, cli }) => {
   cli(tracker, '--num', '42');
-  writeFileSync(tracker, readFileSync(`${tracker}.bak`));
+  writeFileSync(tracker, readFileSync(`${tracker}.pre-delete.bak`));
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER);
 }));
 
@@ -73,7 +73,7 @@ ok('a delete that finds no such row writes no .bak', () => sandbox(({ tracker, c
   assert.equal(r.status, 1, describeSpawn(r));
   assert.match(r.all, /No application numbered 99/);
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER, 'the tracker was modified');
-  assert.ok(!existsSync(`${tracker}.bak`), 'a .bak was written although nothing was deleted');
+  assert.ok(!existsSync(`${tracker}.pre-delete.bak`), 'a .bak was written although nothing was deleted');
 }));
 
 ok('delete --dry-run writes no .bak', () => sandbox(({ tracker, cli }) => {
@@ -81,7 +81,7 @@ ok('delete --dry-run writes no .bak', () => sandbox(({ tracker, cli }) => {
   assert.equal(r.status, 0, describeSpawn(r));
   assert.match(r.all, /Would remove application 42/);
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER, 'the tracker was modified');
-  assert.ok(!existsSync(`${tracker}.bak`), 'a preview wrote a .bak');
+  assert.ok(!existsSync(`${tracker}.pre-delete.bak`), 'a preview wrote a .bak');
 }));
 
 ok('a second delete replaces the .bak with the tracker as it was before THAT delete', () => sandbox(({ tracker, cli }) => {
@@ -89,7 +89,7 @@ ok('a second delete replaces the .bak with the tracker as it was before THAT del
   const afterFirst = readFileSync(tracker, 'utf-8');
   const r = cli(tracker, '--num', '41');
   assert.equal(r.status, 0, describeSpawn(r));
-  assert.equal(readFileSync(`${tracker}.bak`, 'utf-8'), afterFirst);
+  assert.equal(readFileSync(`${tracker}.pre-delete.bak`, 'utf-8'), afterFirst);
 }));
 
 // A tracker reached through a symlink (a CAREER_OPS_TRACKER pointing at a link)
@@ -105,7 +105,7 @@ ok('a symlinked tracker gets its .bak beside the real file', () => sandbox(({ di
   }
   const r = cli(link, '--num', '42');
   assert.equal(r.status, 0, describeSpawn(r));
-  assert.ok(existsSync(`${tracker}.bak`), 'no .bak beside the real tracker');
-  assert.equal(readFileSync(`${tracker}.bak`, 'utf-8'), TRACKER);
-  assert.ok(!existsSync(`${link}.bak`), 'a .bak was written beside the symlink');
+  assert.ok(existsSync(`${tracker}.pre-delete.bak`), 'no .bak beside the real tracker');
+  assert.equal(readFileSync(`${tracker}.pre-delete.bak`, 'utf-8'), TRACKER);
+  assert.ok(!existsSync(`${link}.pre-delete.bak`), 'a .bak was written beside the symlink');
 }));
