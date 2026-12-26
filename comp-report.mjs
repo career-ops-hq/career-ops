@@ -117,7 +117,7 @@ function renderMarkdown(a, dateStr) {
   parts.push('');
   parts.push('## Headline');
   parts.push('');
-  parts.push(`- **Profile comp floor:** ${usd(a.floor)} TC (from \`config/profile.yml\` → \`compensation.minimum\`).`);
+  parts.push(`- **Profile comp floor:** ${usd(a.floor)} TC (from \`config/profile.yml\` → \`compensation.minimum\`, else the low end of \`compensation.target_range\`).`);
   parts.push(`- **Market median (comp_mid across all scored roles):** ${usd(a.overallMedian)}.`);
   parts.push(`- **High-fit but under-floor (fit-yes / comp-no):** ${a.fitYesCompNo.length} role${a.fitYesCompNo.length === 1 ? '' : 's'} — roles worth pursuing on fit whose best-case comp still cannot clear ${usd(a.floor)}.`);
   parts.push('');
@@ -155,7 +155,7 @@ function printSummary(a) {
   line('');
   line('Compensation Market Analysis');
   line('============================');
-  line(`Floor (profile minimum):   ${usd(a.floor)} TC`);
+  line(`Floor (minimum or target_range): ${usd(a.floor)} TC`);
   line(`Scored roles:              ${a.total} (${a.withCompCount} with posted pay)`);
   line(`Market median comp_mid:    ${usd(a.overallMedian)}`);
   line('');

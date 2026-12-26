@@ -111,3 +111,16 @@ test('importing the module writes nothing and does not exit', () => {
   assert.equal(r.stdout, 'imported');
   assert.equal(existsSync(join(root, 'documents')), false);
 });
+
+test('the report names both sources of the floor', () => {
+  const root = mkdtempSync(join(tmpdir(), 'comp-report-floor-'));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'data', 'features.json'), JSON.stringify(ROWS));
+  writeFileSync(join(root, 'config', 'profile.yml'), 'compensation:\n  target_range: "$150,000 - $180,000"\n');
+  const r = spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const [file] = readdirSync(join(root, 'documents'));
+  assert.match(readFileSync(join(root, 'documents', file), 'utf8'), /`compensation\.minimum`, else the low end of `compensation\.target_range`/);
+  assert.match(r.stdout, /^Floor \(minimum or target_range\):/m);
+});
