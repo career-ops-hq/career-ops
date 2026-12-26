@@ -96,6 +96,8 @@ const PHONE_SORTS = [
   { value: "changed:-1", label: "Last status change (newest)" },
   { value: "changed:1", label: "Last status change (oldest)" },
   { value: "company:1", label: "Company, A to Z" },
+  { value: "role:1", label: "Role, A to Z" },
+  { value: "tracker:-1", label: "Number, highest first" },
   { value: "status:1", label: "Status" },
 ] as const;
 
@@ -1232,7 +1234,7 @@ export function PipelineView({
       <PipelineAddUrl />
 
       {visibleTab !== "INBOX" && displayMode === "table" && (
-        <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
+        <p className="mt-2 text-xs text-faint max-sm:hidden">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
       {visibleTab === "INBOX" ? (
@@ -1289,7 +1291,7 @@ export function PipelineView({
             aria-label={t("Tracked applications")}
             aria-rowcount={filtered.length + 1}
             className={cn(
-              "w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
+              "w-full text-sm sm:min-w-[44rem] min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
               // The commute column sits before the resume column, so the resume width
               // sits after the Posted and Reposted columns. Fixed widths are laid out first and company and role
               // split what is left, so the new column's width comes out of those two.
@@ -1313,8 +1315,11 @@ export function PipelineView({
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
-                      "whitespace-nowrap px-4 py-2.5 font-medium",
+                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-1.5",
                       (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
+                      // On a phone the role sits under the company and the row
+                      // number is on that same line.
+                      (k === "tracker" || k === "role") && "max-sm:hidden",
                     )}
                   >
                     <button
@@ -1328,7 +1333,7 @@ export function PipelineView({
                   </th>
                 ))}
                 {commuteOn && <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("commute")}</th>}
-                <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("resume")}</th>
+                <th className="whitespace-nowrap px-4 py-2.5 font-medium max-sm:hidden">{t("resume")}</th>
               </tr>
             </thead>
             {/* Keep editors mounted while query navigation is pending: sorting
@@ -1448,7 +1453,7 @@ const TrackerRow = memo(function TrackerRow({
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
-    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
+    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40 max-sm:[&>td]:px-1.5 max-sm:[&>td:first-child]:pl-3", isCursor && "bg-brand-soft/60")}>
       <td className="w-8 px-3 py-3">
         <input
           type="checkbox"
@@ -1460,18 +1465,40 @@ const TrackerRow = memo(function TrackerRow({
           }}
         />
       </td>
-      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
+      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums max-sm:hidden">
         <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
           #{r.n}
         </Link>
       </td>
-      <td className="px-4 py-3 font-medium">
+      <td className="px-4 py-3 font-medium max-sm:max-w-0 max-sm:w-full">
         <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
-          <CompanyLogo name={company.logoName} size={20} />
-          <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+          <span className="shrink-0 max-sm:hidden"><CompanyLogo name={company.logoName} size={20} /></span>
+          <span className="min-w-0 max-sm:flex-1 max-sm:[&>span]:max-w-none">
+            <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+            <span className="block truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
+          </span>
         </Link>
+        <span className="block text-[11px] font-normal text-faint tabular-nums sm:hidden">
+          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
+            #{r.n}
+          </Link>
+          {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
+          {r.postedAt ? ` · ${t("Posted {date}", { date: r.postedAt })}` : ""}
+          {r.closesAt ? ` · ${t("Closes {date}", { date: r.closesAt })}` : ""}
+        </span>
+        {(isReposted(r) || posting) && (
+          <span className="flex min-w-0 items-center gap-2 text-xs font-normal sm:hidden">
+            {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
+            {posting && (
+              <a href={posting} target="_blank" rel="noreferrer" title={posting} className="inline-flex min-w-0 items-center gap-1 text-brand-text hover:underline">
+                <span className="truncate">{postingLabel(posting)}</span>
+                <ExternalLink className="size-3 shrink-0" />
+              </a>
+            )}
+          </span>
+        )}
       </td>
-      <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
+      <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
           {r.closesAt ? (
@@ -1519,7 +1546,7 @@ const TrackerRow = memo(function TrackerRow({
       {commute !== undefined && (
         <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
       )}
-      <td className="whitespace-nowrap px-4 py-3">
+      <td className="whitespace-nowrap px-4 py-3 max-sm:hidden">
         {hasCv ? (
           <a
             href={`/api/cv-pdf?application=${encodeURIComponent(r.n)}`}

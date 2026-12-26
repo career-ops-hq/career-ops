@@ -228,6 +228,8 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Company engaged": "Engasjert selskap",
   "Company logos": "Firma-logoer",
   "Company, A to Z": "Bedrift, A til Å",
+  "Role, A to Z": "Rolle, A til Å",
+  "Number, highest first": "Nummer, høyeste først",
   "Compare": "Sammenlign",
   "Compensation": "Lønn",
   "Compensation. Unknown when the posting states no pay.": "Lønn. Ukjent når stillingsannonsen angir «ingen lønn».",
