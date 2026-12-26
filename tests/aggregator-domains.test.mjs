@@ -1,4 +1,5 @@
 // tests/aggregator-domains.test.mjs — tests for aggregator domain parsing and detection (#3577).
+import { fileURLToPath } from 'node:url';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -79,11 +80,21 @@ try {
   }
 
   // 5. Test loading actual data-static/aggregator-domains.txt file
-  const realDomainsMap = loadAggregatorDomains();
+  // The shipped file, whatever CAREER_OPS_AGGREGATOR_DOMAINS points at.
+  const realDomainsMap = loadAggregatorDomains(fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url)));
   if (realDomainsMap.size >= 15 && realDomainsMap.has('recruit.net') && realDomainsMap.has('zippia.com')) {
     pass('loadAggregatorDomains successfully loads data-static/aggregator-domains.txt');
   } else {
     fail('loadAggregatorDomains loaded unexpected size or missing keys: size=' + realDomainsMap.size);
+  }
+
+  // Boards that repost employer listings warn; a lookalike host does not.
+  const reposters = ['betterteam.com', 'capjeff.com', 'example.jobboardly.com', 'nodegree.com', 'recruiter.com', 'vaia.com'];
+  const silent = reposters.filter((host) => checkAggregatorRepost({ url: `https://${host}/job/1` }, realDomainsMap) === null);
+  if (silent.length === 0 && checkAggregatorRepost({ url: 'https://acmerecruiter.com/job/1' }, realDomainsMap) === null) {
+    pass('the shipped list flags the added repost boards and not a lookalike host');
+  } else {
+    fail('the shipped list misses repost boards or flags a lookalike: ' + JSON.stringify(silent));
   }
 
   if (checkAggregatorRepost(indeedOffer, realDomainsMap) === null) {

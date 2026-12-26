@@ -165,6 +165,7 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://app.resuminder.com/j/3',
     'https://jobs.chicagobusiness.com/job/4',
     'https://www.builtinchicago.org/job/5',
+    'https://www.builtinchicago.com/job/5',
     'https://jobs.lever.co/jobgether/abc',
     'https://jobs.eu.lever.co/Jobgether/abc',
     'https://joblink.delaware.gov/job/6',
@@ -214,6 +215,12 @@ ok('the shared aggregator list feeds isAggregatorUrl', () => {
     'https://recruit.net/job/x',
     'https://lensa.com/job/x',
     'https://jora.com/job/x',
+    'https://betterteam.com/job/x',
+    'https://capjeff.com/job/x',
+    'https://example.jobboardly.com/job/x',
+    'https://nodegree.com/job/x',
+    'https://www.recruiter.com/job/x',
+    'https://vaia.com/job/x',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must come from the shared list`);
 });
 
@@ -567,4 +574,8 @@ ok('no key, no lossiness', () => {
   assert.equal(isLossyPostingKey(''), false);
   assert.equal(isLossyPostingKey('N/A'), false);
   assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
+});
+
+ok('the Built In .com city host carries the same posting id as the .org host', () => {
+  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.com', id: '123' });
 });

@@ -22,3 +22,9 @@ jobg8.com # aggregator, job distribution network and aggregator
 geebo.com # aggregator, job aggregator scraping third-party postings
 careerbuilder.com # aggregator, aggregates third-party syndication listings
 monster.com # aggregator, aggregates third-party syndication listings
+betterteam.com # aggregator, job distribution site that reposts employer listings
+capjeff.com # aggregator, scrapes and reposts job listings
+jobboardly.com # aggregator, hosts white-label boards that scrape listings
+nodegree.com # aggregator, scrapes and reposts job listings
+recruiter.com # aggregator, reposts employer and recruiter listings
+vaia.com # aggregator, talent platform that reposts employer listings

@@ -180,6 +180,7 @@ const AGGREGATOR_SUPPLEMENT = [
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
+  'builtinchicago.com',   // board (the same site's .com host)
   'builtinnyc.com',       // board (Built In city site)
   'builtinseattle.com',   // board (Built In city site)
   'builtincharlotte.com', // board (Built In city site)
@@ -393,7 +394,7 @@ const AGGREGATOR_POSTING_ID = {
   // number providers/builtin.mjs reads as the job id. Without it two requisitions
   // at one title read as UNKNOWN and could fold into one tracker row.
   ...Object.fromEntries(
-    ['builtin.com', 'builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+    ['builtin.com', 'builtinchicago.org', 'builtinchicago.com', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
       .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
   ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
