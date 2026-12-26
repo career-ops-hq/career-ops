@@ -39,6 +39,15 @@ test('--limit 1 selects one of two pending offers', () => {
   assert.deepEqual(pendingOfferIndices(pipeline, parseBatchArgs([]).limit), [2, 3]);
 });
 
+test('an indented row is not a pending offer, as in the OpenRouter runner', () => {
+  const pipeline = [
+    '## Pending', '',
+    '- [ ] https://jobs.example.test/a | Kestrelwood Analytics | Data Analyst',
+    '  - [ ] https://jobs.example.test/b | Pondmere Health | Analytics Engineer',
+  ];
+  assert.deepEqual(pendingOfferIndices(pipeline, 0), [2]);
+});
+
 test('no flags keep the defaults', () => {
   assert.deepEqual(parseBatchArgs([]), { limit: 0, concurrency: 2, model: undefined });
 });

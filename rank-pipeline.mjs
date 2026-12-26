@@ -40,15 +40,15 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { scorePosting } from './lib/inbox-rank.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { readRememberedCli } from './lib/agent-cli.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
 import { SCORE_MAX, SCORE_MIN } from './lib/score-action.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLabels, pipelineEntries, pipelineSection, setEntryChecked } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
-const PIPELINE_PATH = join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const CV_PATH = join(DATA_ROOT, 'cv.md');
 
 const DEFAULT_LIMIT = 20;
@@ -183,25 +183,20 @@ export function heuristicSegment(entry, targets) {
 
 /**
  * Pending, not-yet-ranked rows, in file order. `- [x]` rows (already processed)
- * are structurally excluded, and a row already carrying `| rank: ` is skipped so
- * re-runs are idempotent without any state file.
+ * and struck-out rows (expired postings) are excluded, and a row already
+ * carrying `| rank: ` is skipped so re-runs are idempotent without any state file.
  */
 export function parsePendingEntries(text) {
-  const out = [];
-  const lines = String(text ?? '').split('\n');
-  lines.forEach((raw, index) => {
-    if (!raw.startsWith('- [ ] ')) return;
-    if (raw.includes(RANK_LABEL)) return;
-    const cells = raw.slice(6).split('|').map(c => c.trim());
-    out.push({
+  return pipelineEntries(text)
+    .filter(entry => !entry.checked && !entry.indented && !entry.expired
+      && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
+    .map(({ index, line, cells }) => ({
       index,
-      raw,
-      url: cells[0] ?? '',
+      raw: line,
+      url: cells[0],
       company: cells[1] ?? '',
       title: cells[2] ?? '',
-    });
-  });
-  return out;
+    }));
 }
 
 /**
@@ -242,7 +237,7 @@ export function applyAnnotations(text, pending, originalText = text) {
       // A ranked CRLF row keeps its CR after the segment; the key keeps it too,
       // so it matches the same row before it was ranked.
       const cr = line.includes(` ${RANK_LABEL}`) && line.endsWith('\r') ? '\r' : '';
-      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ') + cr;
+      const raw = setEntryChecked(line.split(` ${RANK_LABEL}`)[0], false) + cr;
       if (!groups.has(raw)) groups.set(raw, []);
       groups.get(raw).push(index);
     });
@@ -274,16 +269,14 @@ export function applyAnnotations(text, pending, originalText = text) {
 
 /**
  * Line range of the first Pending section: from its heading to the next `##`
- * heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
+ * or `#` heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
  * A file with no Pending heading is one plain list, so every line counts.
  * Only --url reads through it: a run without --url ranks every unchecked row,
  * which is what the web inbox lists.
  */
 export function pendingSection(lines) {
-  const heading = lines.findIndex(line => sectionKind(line) === 'pending');
-  if (heading < 0) return { start: 0, end: lines.length };
-  const next = lines.findIndex((line, i) => i > heading && /^##\s/.test(line));
-  return { start: heading + 1, end: next < 0 ? lines.length : next };
+  const { start, end } = pipelineSection(lines, 'pending') ?? { start: 0, end: lines.length };
+  return { start, end };
 }
 
 /**
