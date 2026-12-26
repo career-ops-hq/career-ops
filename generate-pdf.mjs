@@ -1874,7 +1874,7 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // fixtures also ship no cv.md, so the gate is never entered there. If the
   // module is genuinely missing in a real workspace this throws and the render
   // fails, which is the correct direction to fail for a fact gate.
-  const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
+  const { assertFacts, printFactWarnings, namesStrictSource } = await import('./verify-cv-facts.mjs');
   const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
   const inputs = factGateInputs();
   // The voice check allows wording the CV, voice-dna.md, and the cv-facts
@@ -1886,7 +1886,9 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   if (voiceError) throw new Error(voiceError);
   const dashWarning = voiceDashWarning(found, label);
   if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
-  const factCheck = assertFacts(html, { label, ...inputs, allowAsk });
+  // A variant run's HTML says cv.md is its only source: the check `verify-cv-facts --source cv.md --strict-source` runs (#6792).
+  const policy = namesStrictSource(rawHtml) ? { sourcePaths: [cvPath], strictSource: true } : {};
+  const factCheck = assertFacts(html, { label, ...inputs, ...policy, allowAsk });
   // Ahead of the verdict, because it qualifies it: with no config the phrase
   // lists are empty, so a "passed" below covers metrics and facts only.
   if (factCheck.configMissing) {
@@ -1894,7 +1896,7 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   }
   if (factCheck.verdict === 'warn') {
     console.warn(`⚠️  CV fact check warning: ${label}`);
-    printFactWarnings(factCheck, console.warn);
+    printFactWarnings(factCheck, console.warn, policy);
     // Same output either way; only the exit differs. Thrown AFTER the warnings
     // print, so a CI log carries the reason the render stopped.
     // The unverifiable-count note is not a finding the strict flag can stand
@@ -1940,6 +1942,20 @@ function factGateInputs() {
  */
 function warnFactGateNotRun() {
   console.warn(`⚠️  Fact check did not run: no cv.md at ${resolve(workspaceRoot, 'cv.md')} — this CV was not checked against your sources.`);
+}
+
+/**
+ * With no cv.md the gate cannot run, and a variant run's HTML is never printed
+ * unchecked (#6792). A plain name match, not verify-cv-facts' namesStrictSource:
+ * a workspace with no cv.md never loads that module (see runFactGate).
+ *
+ * @param {string} html - HTML before ATS normalization.
+ * @throws {Error} When the HTML names a fact policy.
+ */
+function refuseUncheckedVariant(html) {
+  if (/career-ops-fact-policy/i.test(html)) {
+    throw new Error(`This CV was built from a content variant, so it needs cv.md to be checked against, and ${resolve(workspaceRoot, 'cv.md')} is missing or empty. Restore it and render again.`);
+  }
 }
 
 /**
@@ -2269,7 +2285,10 @@ async function generatePDF() {
   // Fact gate, on the normalized HTML: the document that actually prints.
   if (!skipFactCheck) {
     if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk });
-    else warnFactGateNotRun();
+    else {
+      refuseUncheckedVariant(rawHtml);
+      warnFactGateNotRun();
+    }
   }
 
   const result = await renderHtmlToPdf(html, outputPath, {
@@ -2483,6 +2502,7 @@ async function runBatchFromManifest(manifestPath, globals) {
       // Same gate, same guard and same place as the single render. A blocked
       // entry throws into the catch below: it is recorded as failed and never
       // reaches Chromium, and the rest of the batch still renders.
+      if (!globals.skipFactCheck && !cvMarkdown) refuseUncheckedVariant(rawHtml);
       if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [] });
       const entryBudget = pageBudgetFor(resolveArtifactKind(entryKind, entryOutput).kind, globals.flagBudget, globals.profileBudget);
 

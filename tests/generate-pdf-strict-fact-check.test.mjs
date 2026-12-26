@@ -183,6 +183,69 @@ try {
   } else {
     fail(`contradictory flags: status=${contradiction.status} pdf=${rendered('out/contradiction.pdf')}\n${contradiction.output.trim()}`);
   }
+
+  // A variant run's HTML names its fact policy, so a later render (CV Studio,
+  // the dashboard, --batch) keeps cv.md as the only source (#6792).
+  writeFileSync(join(sandbox, 'article-digest.md'), '# Digest\n\n- Led a team of 40 engineers and cut p95 latency by 30%.\n', 'utf-8');
+  writeFileSync(join(sandbox, 'digest-only-variant.html'), cvDoc('Led a team of 40 engineers and cut p95 latency by 30%.')
+    .replace('<html>', '<html>\n  <head><meta name="career-ops-fact-policy" content="strict-source"></head>'), 'utf-8');
+  const plain = run(['inflated.html', 'out/digest-plain.pdf']);
+  const variant = run(['digest-only-variant.html', 'out/digest-variant.pdf']);
+  if (plain.status === 0 && rendered('out/digest-plain.pdf')
+      && variant.status === 1 && !rendered('out/digest-variant.pdf')
+      && /--strict-source accepts no config exceptions/.test(variant.output)) {
+    pass('HTML marked strict-source renders only what cv.md backs; unmarked HTML still reads article-digest.md (#6792)');
+  } else {
+    fail(`fact policy: plain=${plain.status} variant=${variant.status}\n${plain.output.trim()}\n${variant.output.trim()}`);
+  }
+  const policyManifest = join(sandbox, 'policy-manifest.json');
+  writeFileSync(policyManifest, JSON.stringify([
+    { input: 'inflated.html', output: 'policy/plain.pdf' },
+    { input: 'digest-only-variant.html', output: 'policy/variant.pdf' },
+  ]), 'utf-8');
+  const policyBatch = run([`--batch=${policyManifest}`]);
+  if (policyBatch.status === 1 && rendered('policy/plain.pdf') && !rendered('policy/variant.pdf')) {
+    pass('--batch keeps the fact policy of each entry (#6792)');
+  } else {
+    fail(`batch fact policy: status=${policyBatch.status}\n${policyBatch.output.trim()}`);
+  }
+
+  // A later render also keeps an entry hidden only in article-digest.md out.
+  const savedCv = readFileSync(join(sandbox, 'cv.md'), 'utf-8');
+  writeFileSync(join(sandbox, 'cv.md'), `${savedCv}- Built Project Falcon for billing.\n`, 'utf-8');
+  writeFileSync(join(sandbox, 'falcon.html'), cvDoc('Built Project Falcon for billing.')
+    .replace('<html>', '<html>\n  <head><meta name="career-ops-fact-policy" content="strict-source"></head>'), 'utf-8');
+  rmSync(join(sandbox, 'article-digest.md'), { force: true });
+  const shown = run(['falcon.html', 'out/falcon-shown.pdf']);
+  writeFileSync(join(sandbox, 'article-digest.md'), '# Digest\n\n## Project Falcon\n<!-- visibility: hidden -->\n\n- Built Project Falcon.\n', 'utf-8');
+  const hidden = run(['falcon.html', 'out/falcon-hidden.pdf']);
+  if (shown.status === 0 && rendered('out/falcon-shown.pdf')
+      && hidden.status === 1 && !rendered('out/falcon-hidden.pdf') && /hidden=Project Falcon/.test(hidden.output)) {
+    pass('marked HTML naming an entry hidden in article-digest.md is refused (#6792)');
+  } else {
+    fail(`hidden digest entry: shown=${shown.status} hidden=${hidden.status}\n${shown.output.trim()}\n${hidden.output.trim()}`);
+  }
+
+  // With no cv.md there is nothing to check a variant against. An ordinary CV
+  // renders with a warning; a marked one must not render (#6792).
+  for (const state of ['empty', 'missing']) {
+    if (state === 'empty') writeFileSync(join(sandbox, 'cv.md'), '', 'utf-8');
+    else rmSync(join(sandbox, 'cv.md'));
+    writeFileSync(policyManifest, JSON.stringify([
+      { input: 'inflated.html', output: `${state}/plain.pdf` },
+      { input: 'digest-only-variant.html', output: `${state}/variant.pdf` },
+    ]), 'utf-8');
+    // Upper case, which namesStrictSource reads too.
+    writeFileSync(join(sandbox, 'upper.html'), readFileSync(join(sandbox, 'digest-only-variant.html'), 'utf-8').replace('career-ops-fact-policy', 'CAREER-OPS-FACT-POLICY'), 'utf-8');
+    const single = run(['upper.html', `${state}/single.pdf`]);
+    const both = run([`--batch=${policyManifest}`]);
+    if (single.status === 1 && /needs cv\.md/.test(single.output) && !rendered(`${state}/single.pdf`)
+        && both.status === 1 && rendered(`${state}/plain.pdf`) && !rendered(`${state}/variant.pdf`)) {
+      pass(`with cv.md ${state}, marked HTML is refused and unmarked HTML still renders (#6792)`);
+    } else {
+      fail(`cv.md ${state}: single=${single.status} batch=${both.status}\n${single.output.trim()}\n${both.output.trim()}`);
+    }
+  }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

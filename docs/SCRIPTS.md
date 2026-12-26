@@ -392,7 +392,7 @@ npm run sync-check
 
 ## cv:verify-facts
 
-Checks a generated CV (HTML, Markdown, or `.tex`) against the user's own source files. It reports quantified claims that do not appear in those sources. It does not edit the CV. Default sources are `cv.md` and `article-digest.md` in the data root; `--source` replaces that list (repeatable) and `--config` points at a different `config/cv-facts.json`.
+Checks a generated CV (HTML, Markdown, or `.tex`) against the user's own source files. It reports quantified claims that do not appear in those sources. It does not edit the CV. Default sources are `cv.md` and `article-digest.md` in the data root; `--source` replaces that list (repeatable), `--config` points at a different `config/cv-facts.json`, and `--strict-source` ignores that config's `allow_metrics`, `allow_facts` and `allow_swaps` so only the sources support a claim (the forbidden and advisory phrase checks still run; variant runs use it). With `--strict-source`, an HTML target must come from a `build-cv-html.mjs` payload with `"strict_source": true`: that records the policy in the HTML, and `generate-pdf.mjs` applies it on every later render, including a CV Studio save. Hidden and ask-first entries in the `article-digest.md` beside a source still apply, but nothing in it counts as evidence unless it is a source itself (variant runs pass only `--source cv.md`).
 
 ```bash
 npm run cv:verify-facts -- output/cv.html
