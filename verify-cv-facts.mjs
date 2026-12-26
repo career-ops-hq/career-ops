@@ -1227,8 +1227,33 @@ function awardClaimValue(raw) {
   return normalizeFact(raw);
 }
 
+// The issuer and the year of a certification or an award sit in spans beside
+// its title. Flattened to spaces, "Data Science Using Python" ran on into
+// "Example Institute" and claimed a tool that neither field names.
+const CREDENTIAL_TITLE = '(?:cert|award)-title';
+const CREDENTIAL_DETAIL = '(?:cert|award)-(?:org|year)';
+
+/**
+ * End the sentence after a title that one of those fields follows directly, as
+ * a block boundary does. Anywhere else the field is left alone: a break in
+ * front of "Built with <span class="cert-org">" would hide what follows it.
+ */
+function separateCredentialTitles(text) {
+  const raw = String(text);
+  const detail = new RegExp(String.raw`\s*${classedElementRe(CREDENTIAL_DETAIL).source}`, 'iy');
+  let result = '';
+  let lastIndex = 0;
+  for (const { elementEnd } of findBalancedElements(raw, classedElementRe(CREDENTIAL_TITLE))) {
+    detail.lastIndex = elementEnd;
+    if (!detail.test(raw)) continue;
+    result += `${raw.slice(lastIndex, elementEnd)}. `;
+    lastIndex = elementEnd;
+  }
+  return result + raw.slice(lastIndex);
+}
+
 export function factClaims(text, sourceNormalized = null) {
-  const clean = stripMarkup(text);
+  const clean = stripMarkup(separateCredentialTitles(text));
   const claims = [];
   const patterns = [
     // The TRIGGER is case-insensitive, the CAPTURE is not. Both patterns used
