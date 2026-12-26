@@ -41,6 +41,21 @@ test('an offer the board still publishes under this address is active', async ()
   }
 });
 
+test('the board address keeps a scanned language only when the offer has several', async () => {
+  const board = 'https://acmegmbh.recruitee.com/o/engineer-1';
+  const page = 'https://acme.example/o/engineer-1';
+  for (const [query, translations, expected] of [
+    ['?lang=en', { de: {}, en: {} }, `${board}?lang=en`],
+    ['?lang=en', { en: {} }, board], // the board redirects this one to the bare page
+    ['?lang=fr', { de: {}, en: {} }, board],
+    ['', { de: {}, en: {} }, board],
+    ['?lang=en', undefined, board],
+  ]) {
+    const { verdict } = await recheck(page + query, () => json(offer({ translations })));
+    assert.equal(verdict?.postingUrl, expected, `${query} ${JSON.stringify(translations)}`);
+  }
+});
+
 test('an offer that carries only `url` matches, as it does in the provider', async () => {
   const respond = () => json(offer({ careers_url: undefined, url: 'https://acme.example/o/engineer-1' }));
   assert.equal((await recheck(PAGE, respond)).verdict?.result, 'active');
@@ -52,7 +67,6 @@ test('the expired verdict stands when the board does not list the offer', async 
     () => json(offer({ status: 'closed' })),
     () => json(offer({ careers_url: 'https://other.example/o/engineer-1' })),
     () => json(offer({ careers_url: 'https://acme.example/o/engineer-2' })),
-    () => json({}),
   ]) {
     assert.equal((await recheck(PAGE, respond)).verdict, null);
   }
@@ -62,6 +76,8 @@ test('a board that cannot answer gives uncertain, not expired', async () => {
   for (const respond of [
     () => json({}, 429),
     () => json({}, 503),
+    () => json({}),
+    () => json({ offer: null }),
     () => new Response('<html>', { status: 200 }),
     () => { throw new TypeError('fetch failed'); },
   ]) {

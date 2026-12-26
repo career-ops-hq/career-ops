@@ -115,11 +115,31 @@ export function createRecruiteeApiLookup(paths) {
 }
 
 /**
+ * The board's own page for a posting. A scanned `?lang=` picks one of several
+ * translations and is kept; for an offer in one language the board redirects
+ * it away, which a reader would take for another page, so it is left out.
+ *
+ * @param {string} api
+ * @param {string} slug
+ * @param {string} scannedUrl
+ * @param {any} offer
+ * @returns {string}
+ */
+function boardPage(api, slug, scannedUrl, offer) {
+  const page = new URL(`https://${new URL(api).hostname}/o/${slug}`);
+  const lang = new URL(scannedUrl).searchParams.get('lang')?.toLowerCase();
+  const codes = Object.keys(offer.translations ?? {});
+  const code = codes.length > 1 ? codes.find((c) => c.toLowerCase() === lang) : undefined;
+  if (code) page.searchParams.set('lang', code);
+  return page.href;
+}
+
+/**
  * Ask the tenant's own board about a posting its custom domain no longer serves.
  *
  * `active` only when the board publishes this offer under this very address.
  * A board that does not list the offer (404) changes nothing. A board that
- * could not answer gives `uncertain`, because an `expired` verdict is written
+ * could not answer, or answered without an offer, gives `uncertain`, because an `expired` verdict is written
  * to scan history and the next sweep can ask again. So does a scan history
  * that could not be read.
  *
@@ -149,10 +169,14 @@ export async function recheckRecruiteeOffer(url, apisFor) {
       unanswered = true;
       continue;
     }
+    if (!offer || typeof offer !== 'object') {
+      unanswered = true; // not the API's answer for a missing offer, which is a 404
+      continue;
+    }
     // The provider's own order: `careers_url`, then `url`.
-    const listed = customDomainOffer(offer?.careers_url) ?? customDomainOffer(offer?.url);
-    if (offer?.status === 'published' && listed?.host === page.host && listed.slug === page.slug) {
-      const postingUrl = `https://${new URL(api).hostname}/o/${page.slug}`;
+    const listed = customDomainOffer(offer.careers_url) ?? customDomainOffer(offer.url);
+    if (offer.status === 'published' && listed?.host === page.host && listed.slug === page.slug) {
+      const postingUrl = boardPage(api, page.slug, url, offer);
       return {
         result: 'active',
         code: 'recruitee_board_open',

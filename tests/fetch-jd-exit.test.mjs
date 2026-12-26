@@ -16,7 +16,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const POSTING = 'https://job-boards.greenhouse.io/fictional-employer/jobs/12345';
 
-function runFetchJd(preloadBody, extraArgs = [], posting = POSTING, livenessLog = '') {
+function runFetchJd(preloadBody, extraArgs = [], posting = POSTING, { livenessLog = '', pages = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fetch-jd-exit-'));
   try {
     const preload = join(dir, 'preload.mjs');
@@ -33,7 +33,7 @@ ${preloadBody}`);
     return spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'fetch-jd.mjs'), posting, ...extraArgs],
       // Either variable set in the caller's shell makes the page fetch miss
       // before the stubbed status is read.
-      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '', CAREER_OPS_LIVENESS_LOG: log } });
+      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '', CAREER_OPS_LIVENESS_LOG: log, MOCK_PAGES: JSON.stringify(pages) } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -75,23 +75,26 @@ test('the JD of a posting whose own page is gone is read from the address the li
   const gone = 'https://careers.example.com/o/engineer-1';
   const board = 'https://acmegmbh.recruitee.com/o/engineer-1';
   const ld = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Engineer', description: '<p>' + 'You will design and run production services. '.repeat(30) + '</p>' })}</script>`;
-  const stub = `globalThis.fetch = async (url) => String(url?.url ?? url) === ${JSON.stringify(board)}
-  ? new Response(${JSON.stringify(`<html><head>${ld}</head><body></body></html>`)}, { status: 200, headers: { 'content-type': 'text/html' } })
-  : new Response('', { status: 404 });`;
+  // Every address answers 404 except the ones in MOCK_PAGES (address -> HTML).
+  const stub = `const pages = JSON.parse(process.env.MOCK_PAGES);
+globalThis.fetch = async (url) => {
+  const html = pages[String(url?.url ?? url)];
+  return new Response(html ?? '', { status: html ? 200 : 404, headers: { 'content-type': 'text/html' } });
+};`;
+  const pages = { [board]: `<html><head>${ld}</head><body></body></html>` };
   const row = (result, address) => `url\tchecked_at\tresult\tposting_url\n${gone}\t2026-12-26\t${result}\t${address}\n`;
 
-  const found = runFetchJd(stub, [], gone, row('active', board));
+  const found = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages });
   assert.equal(found.status, 0, describeSpawn(found));
   assert.match(found.stdout, /design and run production services/);
 
-  for (const log of ['', row('active', ''), row('expired', board), row('active', 'http://acmegmbh.recruitee.com/o/engineer-1')]) {
-    const closed = runFetchJd(stub, [], gone, log);
+  for (const livenessLog of ['', row('active', ''), row('expired', board), row('active', 'http://acmegmbh.recruitee.com/o/engineer-1')]) {
+    const closed = runFetchJd(stub, [], gone, { livenessLog, pages });
     assert.equal(closed.status, 3, describeSpawn(closed));
   }
 
   // The page is back and says the role is filled: that outranks the stored address.
   const filled = '<html><body><main><h1>Engineer</h1><p>This position has been filled.</p></main></body></html>';
-  const back = runFetchJd(stub.replace(`new Response('', { status: 404 })`,
-    `new Response(${JSON.stringify(filled)}, { status: 200, headers: { 'content-type': 'text/html' } })`), [], gone, row('active', board));
+  const back = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages: { ...pages, [gone]: filled } });
   assert.equal(back.status, 3, describeSpawn(back));
 });
