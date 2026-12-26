@@ -40,6 +40,7 @@ import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
+import { parseReportVerdict } from './lib/tracker-addition.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
@@ -485,7 +486,12 @@ console.log(evaluationText);
 // ---------------------------------------------------------------------------
 // Parse score summary
 // ---------------------------------------------------------------------------
-const summary    = parseScoreSummary(evaluationText);
+const block      = parseScoreSummary(evaluationText);
+const summary    = block ?? parseReportVerdict(evaluationText, `${postingUrl}\n${jdText}`);
+if (summary && !block) {
+  console.log(`\nℹ️   The reply has no SCORE_SUMMARY block, so ${summary.company ? 'company, role' : 'role'} and score were read from the report.`);
+  if (!summary.company) console.log('    The posting does not name the company the report gives, so that was left out.');
+}
 const company    = summary?.company    || 'unknown';
 const role       = summary?.role       || 'unknown';
 const score      = summary?.score      || '?';
@@ -541,7 +547,7 @@ ${evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').tri
     console.log(`\n✅  Report saved: reports/${filename}`);
 
     if (!trackable) {
-      console.warn(`\n⚠️   The reply has no ${summary ? 'company and role in its SCORE_SUMMARY' : 'SCORE_SUMMARY block'}, so no tracker row was written.`);
+      console.warn(`\n⚠️   The reply has no ${block ? 'company and role in its SCORE_SUMMARY' : 'SCORE_SUMMARY block'}, so no tracker row was written.`);
       console.warn('    Re-run the evaluation, or use a model that follows the report format.');
     } else {
       // AGENTS.md Pipeline Integrity rule 1: never hand the user a row to paste
