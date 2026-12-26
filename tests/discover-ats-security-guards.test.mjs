@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI = join(ROOT, 'discover-ats.mjs');
@@ -124,8 +124,13 @@ test('discover-ats follows symlinked --in and portals.yml, and refuses a directo
   // A symlinked --in is read, and a symlinked portals.yml is read (and written
   // through, below) instead of refused.
   const symIn = join(dir, 'sym-in.yml');
+  // Offline: the resolver would otherwise query every board it finds in the
+  // linked file, and this test is about the link, not about the network
+  // (santifer on #8673).
+  const offline = join(dir, 'offline.mjs');
+  writeFileSync(offline, "globalThis.fetch = async () => { throw new Error('offline test: no network'); };\n");
   if (canSymlink(outsideFile, symIn)) {
-    const rSymIn = spawnSync(process.execPath, [CLI, '--in', symIn], {
+    const rSymIn = spawnSync(process.execPath, ['--import', pathToFileURL(offline).href, CLI, '--in', symIn], {
       cwd: dir,
       encoding: 'utf-8',
       timeout: 60_000,

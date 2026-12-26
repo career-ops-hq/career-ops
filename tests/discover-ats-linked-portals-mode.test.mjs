@@ -52,7 +52,11 @@ test('--write through a linked portals.yml keeps the target mode', (t) => {
   }
 });
 
-test('--write refuses a linked portals.yml that resolves outside the workspace', (t) => {
+test('--write follows a linked portals.yml that resolves outside the workspace', (t) => {
+  // The user layer is often linked to a private repo outside the workspace, and
+  // that is supported on purpose: a workspace boundary here stopped --write for
+  // exactly the people who link the file (santifer on #8673). The write follows
+  // the link, so the file behind it changes and the link stays a link.
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-linked-portals-escape-'));
   const outside = mkdtempSync(join(tmpdir(), 'career-ops-linked-portals-target-'));
   t.after(() => {
@@ -83,13 +87,38 @@ test('--write refuses a linked portals.yml that resolves outside the workspace',
     env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: link },
   });
   assert.equal(r.status, 0, r.stderr);
-  const said = r.stdout + r.stderr;
-  assert.match(said, /--write skipped/);
-  assert.ok(said.includes(link), `the warning must name the link: ${said}`);
-  assert.ok(said.includes(target), `the warning must name the target: ${said}`);
-  assert.ok(said.includes(dir), `the warning must name the workspace: ${said}`);
-  assert.equal(readFileSync(target, 'utf8'), initial, 'the file outside the workspace was written');
-  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link was replaced');
+  assert.doesNotMatch(r.stdout + r.stderr, /--write skipped/);
+  assert.match(readFileSync(target, 'utf8'), /- name: Alpha/, 'the file behind the link was not written');
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link was replaced by a regular file');
+});
+
+test('--write leaves a read-only portals.yml alone', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('a read-only mode is not enforced the same way on Windows');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-readonly-portals-'));
+  t.after(() => {
+    chmodSync(join(dir, 'portals.yml'), 0o644);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  });
+  const portals = join(dir, 'portals.yml');
+  writeFileSync(portals, initial);
+  chmodSync(portals, 0o444);
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+    import greenhouse from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers/greenhouse.mjs')).href)};
+    greenhouse.fetch = async () => [{ title: 'Engineer', url: 'https://example.test/job' }];
+  `);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+  const r = spawnSync(NODE, ['--import', pathToFileURL(preload).href,
+    join(ROOT, 'discover-ats.mjs'), 'Alpha', '--vendors', 'gh', '--write'], {
+    cwd: dir, encoding: 'utf-8', timeout: 30000,
+    env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout + r.stderr, /--write skipped/);
+  assert.equal(readFileSync(portals, 'utf8'), initial, 'a read-only portals.yml was written');
 });
 
 test('--write to a plain portals.yml still writes in place', (t) => {

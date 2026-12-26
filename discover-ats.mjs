@@ -32,23 +32,17 @@
  */
 
 import {
-  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
   openSync,
-  lstatSync,
   readSync,
-  realpathSync,
   statSync,
-  writeFileSync,
-  rmSync,
 } from 'fs';
-import { randomUUID } from 'crypto';
-import { dirname, join, resolve, sep } from 'path';
+import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 
 import { makeHttpCtx, isRefusedRedirectError } from './providers/_http.mjs';
@@ -74,28 +68,6 @@ const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
 
-// A linked portals.yml is followed and written through, but only inside the
-// workspace the file belongs to: a link that resolves outside DATA_ROOT would
-// let `--write` replace a file anywhere the process can reach, which is a path
-// escape rather than a private copy of the tracker. A plain (unlinked) path is
-// the user's own choice and is left alone.
-function linkEscapeTarget(linkPath, resolvedPath) {
-  let linked = false;
-  try {
-    linked = lstatSync(linkPath).isSymbolicLink();
-  } catch {
-    return null;
-  }
-  if (!linked) return null;
-  let root = DATA_ROOT;
-  try {
-    root = realpathSync(DATA_ROOT);
-  } catch {
-    // A workspace root that does not resolve is compared lexically.
-  }
-  const within = resolvedPath === root || resolvedPath.startsWith(root.endsWith(sep) ? root : root + sep);
-  return within ? null : root;
-}
 const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
@@ -1442,40 +1414,19 @@ async function main() {
     if (opts.write && fresh.length && currentPortals !== null) {
       const next = insertIntoTrackedCompanies(currentPortals, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
-        // Write through the link: portals.yml may be a symlink into a private
-        // repo, so the temp file and the rename name its real path, and the
-        // file keeps its own mode. Renaming onto the lexical path would replace
-        // the link with a regular file. agent-inbox.mjs writes its queue the
-        // same way.
-        let writePath = PORTALS_PATH;
-        let writeMode = 0o600;
-        let escapedRoot = null;
+        // Written through the shared helper: it follows the link chain, so a
+        // linked portals.yml stays a link and the file behind it is the one that
+        // changes; it keeps the file's own mode, writes through a temp file on
+        // the same filesystem, and refuses a read-only file the way an in-place
+        // write would. There is no workspace boundary here on purpose: the user
+        // layer is often linked to a private repo outside the workspace, and a
+        // boundary would stop --write for exactly the people who link the file
+        // (santifer on #8673).
         try {
-          writePath = realpathSync(PORTALS_PATH);
-          writeMode = statSync(writePath).mode & 0o7777;
-          escapedRoot = linkEscapeTarget(PORTALS_PATH, writePath);
-        } catch {
-          // Not resolvable: fall back to the lexical path and the default mode.
-        }
-        if (escapedRoot !== null) {
-          // The link leads out of the workspace: keep the file as it is and
-          // print the entries, rather than writing through the link.
-          warnings.push(`--write skipped — ${PORTALS_PATH} is a symlink to ${writePath}, which is outside ${escapedRoot}; the link is followed for reading only and the file is unchanged, so the entries are shown in pendingEntries to add by hand`);
-          return { fresh, duplicates, snippets, written };
-        }
-        // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
-        // prevents predictable-path races and ensures cleanup on failure.
-        const tmpPath = `${writePath}.tmp-${process.pid}-${randomUUID()}`;
-        try {
-          writeFileSync(tmpPath, next, { encoding: 'utf-8', mode: writeMode, flag: 'wx', flush: true });
-          // `mode` above is masked by the process umask, so a 0664 portals.yml
-          // would come back as 0644. Set the mode explicitly, before the rename,
-          // so writing through the link keeps the file's own permissions.
-          if (process.platform !== 'win32') chmodSync(tmpPath, writeMode);
-          renameSyncWithRetry(tmpPath, writePath);
+          replaceUserFile(PORTALS_PATH, next);
           written = true;
-        } finally {
-          rmSync(tmpPath, { force: true });
+        } catch (err) {
+          warnings.push(`--write skipped — ${PORTALS_PATH} could not be written (${err.message}); the file is unchanged and the entries are shown in pendingEntries to add by hand`);
         }
       } else {
         // A text splice cannot cover every way tracked_companies can be written.
