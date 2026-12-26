@@ -27,7 +27,7 @@ test('a monthly band in another language is annualised', () => {
 test('weekly and hourly words in another language set the period too', () => {
   assert.deepEqual(range('1.000 - 1.200 € por semana'), [52000, 62400, 'EUR', 'year']);
   const hourly = parseCompText('€25 - €30 pro Stunde');
-  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [25, 30, 'hour', false]);
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [25, 30, 'hour']);
 });
 
 test('an annual word in another language keeps the figure as it is', () => {
@@ -86,7 +86,8 @@ test('a schedule is not the pay period on the English path, or with an adverb', 
   // The top of a pay band right before the schedule stays with the band.
   assert.deepEqual(range('$60,000 - $70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
   assert.deepEqual(range('$60,000 - 70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
-  assert.deepEqual(range('$60 - $70 - 40 hours/week'), [60, 70, 'USD', 'hour']);
+  // No pay period is stated, so the fork's posted-only parser keeps it unknown.
+  assert.deepEqual(range('$60 - $70 - 40 hours/week'), [60, 70, 'USD', null]);
   assert.deepEqual(range('$500 - $ 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
   assert.deepEqual(range('USD 500 - USD 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
   // A yearly count of hours is a schedule too, however it is grouped.
@@ -96,9 +97,9 @@ test('a schedule is not the pay period on the English path, or with an adverb', 
   assert.deepEqual(range('$6,000 - $7,000 per month - 1500 - 1800 hours per year'), [72000, 84000, 'USD', 'year']);
   assert.deepEqual(range('€60.000 - €70.000 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
   assert.deepEqual(range('€3,000 - €4,500 per month - 38,5 - 40 Std. wöchentlich'), [36000, 54000, 'EUR', 'year']);
-  // A small band with only a schedule is an hourly rate, as with no period at all.
+  // A small band with only a schedule has no stated period, as with no period at all.
   const hourly = parseCompText('$25 - $30, 40 hours per week');
-  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [25, 30, 'hour', true]);
+  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodUnstated], [25, 30, null, true]);
   // The pay period itself still counts.
   assert.deepEqual(range('$1,000 weekly'), [52000, 52000, 'USD', 'year']);
   assert.deepEqual(range('€1.000 wöchentlich'), [52000, 52000, 'EUR', 'year']);

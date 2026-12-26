@@ -157,8 +157,8 @@ const cases = [
   // Formats seen in postings.
   { name: 'hourly words on both bounds', md: report({ adv: '"$17.25 hourly – $28 hourly"' }),
     want: { comp_min: 17.25, comp_max: 28, comp_period: 'hour' } },
-  { name: 'bare dollar range with no period is hourly', md: report({ adv: '"$30.00-$35.00"' }),
-    want: { comp_min: 30, comp_max: 35, comp_period: 'hour' } },
+  { name: 'bare dollar range with no period keeps period unknown', md: report({ adv: '"$30.00-$35.00"' }),
+    want: { comp_min: 30, comp_max: 35, comp_period: null } },
   { name: 'ISO code before each bound', md: report({ adv: '"USD 101,120.00 - USD 139,040.00"' }),
     want: { comp_min: 101120, comp_max: 139040, comp_currency: 'USD', comp_period: 'year' } },
   { name: 'ISO code after each bound', md: report({ adv: '"136,000.00 USD - 170,000.00 USD"' }),

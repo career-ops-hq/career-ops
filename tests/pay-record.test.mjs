@@ -71,16 +71,102 @@ test('an unknown posting currency is not recorded as USD', () => {
   assert.equal(clearsFloor(r, 120000), null);
 });
 
-test('provider pay carries USD bounds for a known currency', () => {
+test('provider pay without a stated period keeps posted figures and no annual comparison', () => {
   const usd = providerPay({ min: '95000', max: '125000', currency: 'USD' });
-  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [95000, 125000, 110000]);
-  assert.equal(clearsFloor(usd, 110000), true);
-  assert.equal(clearsFloor(usd, 130000), false);
+  assert.deepEqual([usd.pay_min, usd.pay_max, usd.pay_mid], [95000, 125000, 110000]);
+  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [null, null, null]);
+  assert.equal(usd.period_original, '');
+  assert.equal(clearsFloor(usd, 110000), null);
+  assert.equal(clearsFloor(usd, 130000), null);
   const cad = providerPay({ min: 100000, max: 140000, currency: 'CAD' }, { derivedOn: '2026-10-22' });
-  assert.deepEqual([cad.pay_usd_min, cad.pay_usd_max], [72000, 100800]);
-  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['static table', '2026-10-22']);
+  assert.deepEqual([cad.pay_min, cad.pay_max, cad.pay_usd_min, cad.pay_usd_max], [100000, 140000, null, null]);
+  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['', '']);
   const unknown = providerPay({ min: 100000, max: 140000, currency: '' });
   assert.deepEqual([unknown.pay_usd_min, unknown.pay_usd_max], [null, null]);
   const floor = providerPay({ min: 120000, currency: 'USD' });
-  assert.deepEqual([floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null]);
+  assert.deepEqual([floor.pay_min, floor.pay_max, floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null, null, null]);
+});
+
+test('a range with no currency keeps the period the figure was read in', () => {
+  const r = payRecord(fields({ comp_currency: null, comp_min: 4000, comp_max: 5000 }),
+    { text: 'Yearly bonus plus posted base range 4k - 5k per month', statedPeriod: 'month' });
+  assert.equal(r.period_original, 'month');
+});
+
+test('a range with no currency still records base+bonus', () => {
+  const r = payRecord(fields({ comp_currency: null }), { text: '100k-140k per year plus bonus' });
+  assert.equal(r.pay_type, 'base+bonus');
+  assert.equal(payRecord(fields({ comp_currency: null }), { text: '100k-140k per year' }).pay_type, 'base');
+});
+
+test('a range beside an ISO code with no period stays unknown', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['30-35 USD', 'USD 30 - 35', '30 to 35 EUR']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.period, parsed?.periodUnstated], [30, 35, null, true], text);
+  }
+  // Only the range beside the code is pay, not another small range in the text.
+  for (const text of ['Team of 10-15. USD 30-35', 'Team of 10-15. $30-35']) {
+    const local = parseCompText(text);
+    assert.deepEqual([local?.min, local?.max, local?.periodUnstated], [30, 35, true], text);
+  }
+  // A larger unmarked range is not pay either, and a range marked by a
+  // currency word still widens the band.
+  for (const text of ['Office of 1000-1500 staff. USD 30-35', 'Office of 1000-1500 staff. $30-35']) {
+    const near = parseCompText(text);
+    assert.deepEqual([near?.min, near?.max, near?.periodUnstated], [30, 35, true], text);
+  }
+  const euros = parseCompText('€30-35; 40-45 euros');
+  assert.deepEqual([euros.min, euros.max, euros.period], [30, 45, null]);
+  // An ISO code elsewhere does not turn another range into pay.
+  const salary = parseCompText('Team of 10-15. USD 150,000 - 180,000');
+  assert.deepEqual([salary.min, salary.max, salary.period], [150000, 180000, 'year']);
+});
+
+test('a euro word marks only the range beside it', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Team of 10-45. €30-35; 40-45 euros', 'Team of 10-45. €30-35; euros 40-45']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 45, true], text);
+  }
+});
+
+test('an ISO code after each bound marks the range', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['30 USD - 35 USD', '30 USD to 35 USD', 'USD 30 - USD 35']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 35, true], text);
+  }
+  for (const text of ['USD 30-35; USD 1000 - USD 1500', 'USD 30-35; USD 1000 and up to USD 1500']) {
+    assert.equal(parseCompText(text)?.max, 1500, text);
+  }
+});
+
+test('a code that is not beside the range does not mark it', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Team of 10 to 15. Salary paid in USD', '10 people - 15 USD budget holders']) {
+    assert.equal(parseCompText(text)?.periodUnstated ?? false, false, text);
+    assert.notEqual(parseCompText(text)?.min, 10, text);
+  }
+});
+
+test('a small marked range beside a salary range does not unstate the period', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Equipment 600-700 USD. Base salary 120,000-150,000 USD',
+    'Equipment 60-70 USD. Base salary $120k-150k', 'Equipment $600-700. Base salary $120,000']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.period, parsed?.periodUnstated], [120000, 'year', false], text);
+  }
+  // With no salary-sized range the small one is still pay with no stated period.
+  const alone = parseCompText('Office of 1000-1500 staff. 60-70 USD');
+  assert.deepEqual([alone?.min, alone?.max, alone?.periodUnstated], [60, 70, true]);
+  assert.notEqual(parseCompText('Equipment 600-700 USD')?.min, 600);
+});
+
+test('a salary range that is rejected does not suppress the small range beside it', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['USD 30-35; USD 1500-1000', '$30-35; $150k-100k']) {
+    const p = parseCompText(text);
+    assert.deepEqual([p?.min, p?.max, p?.period], [30, 35, null], text);
+  }
 });

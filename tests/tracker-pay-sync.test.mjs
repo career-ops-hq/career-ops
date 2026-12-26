@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
-import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+import { COMP_FIELDS, compFromReport, parseCompText } from '../lib/comp-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -66,6 +66,18 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   const { rows: r, err } = await rows(ws);
   assert.match(err, /index stale/);
   assert.equal(r[0].pay_min, 150000);
+});
+
+test('an index that stored an annual value for an unstated period is rebuilt', async () => {
+  const ws = workspace('unstated', { reports: { '001-acme.md': summary('"$30-$35"', 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n') } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '7' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET salary_min = 62400, salary_max = 72800');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.equal(r[0].salary_min, null);
 });
 
 test('an index stamped before the shared Machine Summary reader rereads a four-backtick report', async () => {
@@ -150,6 +162,21 @@ test('a Block D line keeps the period of the range it was read from', () => {
   assert.deepEqual([p.pay_min, p.pay_max, p.period_original], [48000, 60000, 'month']);
 });
 
+test('a stored period stays when Block D states it for the same range', () => {
+  const stored = 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n';
+  const blockD = (line) => summary('"$30-$35"', stored).replace('Nothing posted beyond the summary.', line);
+  const ws = workspace('stored-period', { reports: {
+    '001-stated.md': blockD('The JD lists a posted range of $30-$35 per hour.'),
+    '002-silent.md': blockD('Nothing posted beyond the summary.'),
+    '003-other.md': blockD('The JD lists a posted range of $50-$60 per hour.'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const pay = (f) => payOf(payForReport(`[1](../reports/${f})`, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  const stated = pay('001-stated.md');
+  assert.deepEqual([stated.comp_period, stated.salary_min, stated.period_original], ['hour', 62400, 'hour']);
+  for (const f of ['002-silent.md', '003-other.md']) assert.deepEqual([pay(f).comp_period, pay(f).salary_min], [null, null], f);
+});
+
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });
@@ -213,4 +240,53 @@ test('sync reads the profile once, so the fingerprint and the salary rows share 
   assert.match(sync, /payInputsHash\(apps\.map\(\(a\) => a\.report\), ctx\.mdPath, payProfile\)/);
   assert.match(sync, /const payCtx = \{ profile: payProfile,/);
   assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
+});
+
+test('a posted summary with an unstated period drops the stored hour and gets no annual value', () => {
+  const report = summary('"$30-$35"', 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n');
+  const ws = workspace('unstated-hour', { reports: { '001-acme.md': report } });
+  const r = payOf(payForReport('[001](../reports/001-acme.md)', { mdPath: ws.mdPath }), ws);
+  assert.deepEqual([r.comp_min, r.comp_max, r.comp_period], [30, 35, null]);
+  assert.deepEqual([r.salary_min, r.salary_max], [null, null]);
+});
+
+test('a range with a period and no currency keeps the posted bounds', () => {
+  const ws = workspace('monthly', { reports: { '001-acme.md': summary('null').replace('Nothing posted beyond the summary.', 'The JD lists a posted range of 4k - 5k per month.') } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-acme.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.pay_mid, p.period_original, p.pay_usd_min], [4000, 5000, 4500, 'month', null]);
+});
+
+test('a stored period stays when Block D writes the currency code before the range', () => {
+  const report = summary('"$30-$35"', 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n')
+    .replace('Nothing posted beyond the summary.', 'JD salary: USD 30-35 per hour.');
+  const ws = workspace('block-d-code', { reports: { '001-acme.md': report } });
+  const r = payOf(payForReport('[001](../reports/001-acme.md)', { mdPath: ws.mdPath }), ws);
+  assert.deepEqual([r.comp_min, r.comp_max, r.comp_period], [30, 35, 'hour']);
+});
+
+test('a posted summary with a period and no currency keeps the posted bounds', () => {
+  const ws = workspace('monthly-structured', { reports: { '001-acme.md': summary('"4k - 5k per month"', 'comp_source: "jd_stated"\ncomp_min: 48000\ncomp_max: 60000\ncomp_currency: null\ncomp_period: "year"\ncomp_type: "base"\n') } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-acme.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.pay_mid, p.period_original, p.salary_min, p.pay_usd_min], [4000, 5000, 4500, 'month', null, null]);
+});
+
+test('a small non-pay range does not replace the one posted salary', () => {
+  const salary = parseCompText('Equipment 30–35 USD; base salary 120,000 USD');
+  assert.deepEqual([salary?.min, salary?.max], [120000, 120000]);
+  const rate = parseCompText('30–35 USD; sign-on bonus 5,000 USD');
+  assert.deepEqual([rate?.min, rate?.max], [30, 35]);
+});
+
+test('a bonus the size of a salary does not replace the posted rate', () => {
+  for (const text of ['Base $30-$35; annual bonus $20,000', 'Base $30-$35; $25,000 sign-on bonus']) {
+    const got = parseCompText(text);
+    assert.deepEqual([got?.min, got?.max, got?.period], [30, 35, null], text);
+  }
+});
+
+test('a code before a range that parses without it is still read', () => {
+  const found = compFromReport('# Report\n\n## D) Comp and Demand\n\nJD salary: EUR 4000-5k per month.\n\n## E) Next\n');
+  assert.equal(found.fields?.comp_currency, 'EUR');
 });

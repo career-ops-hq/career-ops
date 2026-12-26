@@ -73,7 +73,7 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, parseCompText, readProfileTarget, withoutUnstatedPeriod,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
@@ -170,8 +170,10 @@ const SCHEMA_FIELDS = {
 // row records its own # cell in `num_cell`, which tells a duplicate row from
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
-// can hold it as Evaluated.
-const SCHEMA_VERSION = '7';
+// can hold it as Evaluated. 8: a pay period or currency the report does not
+// state is stored as unknown, so an index stamped 7 can hold an annual value or
+// a currency that was assumed.
+const SCHEMA_VERSION = '8';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -371,7 +373,10 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   const ms = md ? loadMachineSummary(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  // A posted summary skips compFromReport, so clear a stored period its text does not state.
+  fields = withoutUnstatedPeriod(fields, text, md);
   let statedPeriod;
+  let posted;
   // The scorer writes advertised_comp but not always comp_source: read the
   // posted figure with the report parser. Market figures never become pay.
   if (md && !(fields && isPosted(fields.comp_source))) {
@@ -381,11 +386,17 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
       text = text || found.evidence?.[0] || '';
       // The evidence can be a whole line; keep the period of the range the parser chose.
       statedPeriod = found.statedPeriod ?? null;
+      posted = found.posted;
     }
+  }
+  // comp_* hold the annual figure; the record of a range with no currency shows it as posted.
+  if (fields && !posted) {
+    const adv = parseCompText(text);
+    if (adv && adv.min === fields.comp_min && adv.max === fields.comp_max) posted = adv.posted;
   }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
-  const pay = (fields && payRecord(fields, { text, statedPeriod, derivedOn: localToday() })) || NO_PAY;
+  const pay = (fields && payRecord(fields, { text, statedPeriod, posted, derivedOn: localToday() })) || NO_PAY;
   return [
     ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
     salary ? salary.min : null,

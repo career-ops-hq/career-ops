@@ -22,7 +22,7 @@ test('a dot between groups of three is a thousands separator', () => {
 
 test('a dot-thousands range is never read as an hourly rate', () => {
   const p = parseCompText('€45.000 - 60.000');
-  assert.deepEqual([p.min, p.max, p.period, p.periodInferred], [45000, 60000, 'year', false]);
+  assert.deepEqual([p.min, p.max, p.period], [45000, 60000, 'year']);
 });
 
 test('an apostrophe is a thousands separator too', () => {
@@ -123,7 +123,7 @@ test('US and Indian groupings are untouched', () => {
 });
 
 test('nothing changes for text without the notation', () => {
-  assert.deepEqual(range('$30-$35'), [30, 35, 'USD', 'hour']);
+  assert.deepEqual(range('$30-$35'), [30, 35, 'USD', null]);
   assert.equal(parseCompText('1.5 hours'), null);
   assert.equal(parseCompText('$120,000-$140,000 per year; $30-$35 per hour for training'), null);
   assert.equal(normalizeEuropeanAmounts('no amounts here'), 'no amounts here');
