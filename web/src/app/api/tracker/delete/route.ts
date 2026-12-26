@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
-import { rootScript, trackerCanDelete } from "@/lib/career-ops";
+import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
+import { keptReportFiles, removeReportFile, reportInUse, reportLinksInRow, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
+import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -20,7 +22,7 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; deleteReport?: boolean; report?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
@@ -50,6 +52,20 @@ export async function POST(req: Request) {
     return Response.json({ error: "Another delete is already in progress — try again in a moment." }, { status: 409 });
   }
   if (!dryRun) deleting = true;
+
+  // Read the row's own report links before it goes: the CLI names only the
+  // Report cell, so a second report linked from another cell of the same row
+  // would otherwise stay behind unmentioned.
+  let rowReports: string[] = [];
+  if (!dryRun) {
+    try {
+      rowReports = reportLinksInRow(readTrackerFile(careerOpsRoot()), num, {
+        roots: [careerOpsRoot(), resolveCodeRoot(process.cwd(), process.env)],
+      });
+    } catch {
+      rowReports = [];
+    }
+  }
 
   const args = [rootScript("tracker"), "delete", "--num", num];
   if (dryRun) args.push("--dry-run");
@@ -125,7 +141,54 @@ export async function POST(req: Request) {
         { status: notFound ? 404 : 400 },
       );
     }
-    return Response.json({ ok: true, dryRun, orphanReport: parseOrphanReport(result.err) });
+    // #9760: the delete keeps the report on purpose, and verify-pipeline then
+    // warns about it on every run with only CLI fixes to offer. The confirm
+    // dialog can ask for the file to go too, off by default, so a web-only user
+    // can leave the tracker clean without touching the CLI.
+    const orphan = parseOrphanReport(result.err);
+    // Consent is bound to the report the dialog previewed, and only the boolean
+    // true asks for the removal at all (see reportRemovalDecision).
+    const decision = reportRemovalDecision({ orphan, previewed: body.report, deleteReport: body.deleteReport });
+    let removed: { removed: boolean; reason?: string } | null = null;
+    if (!dryRun && decision) {
+      const root = careerOpsRoot();
+      // The row is already gone. A tracker that cannot be read after that is not
+      // a failed delete: the report is kept and the reason is reported, because
+      // deleting a file another row might use is the worse outcome.
+      let inUse = false;
+      let unreadable = false;
+      try {
+        // readTrackerFile answers null for a missing tracker instead of throwing,
+        // and an unreadable tracker is not an empty one: keep the report.
+        const tracker = readTrackerFile(root);
+        if (trackerUnreadable(tracker)) unreadable = true;
+        else inUse = !!orphan && reportInUse(tracker, orphan, root);
+      } catch {
+        unreadable = true;
+      }
+      if (!decision.remove) removed = { removed: false, reason: decision.reason ?? "changed" };
+      // Another row can point at the same report (a re-application to the same
+      // posting). The row is gone from the file by now, so any remaining link is
+      // someone else's and the file stays.
+      else if (orphan && inUse) removed = { removed: false, reason: "in-use" };
+      else if (orphan && unreadable) removed = { removed: false, reason: "tracker-unreadable" };
+      else if (orphan) removed = removeReportFile(root, orphan);
+    }
+    // What stayed on disk from that row: everything it linked, minus the one
+    // report this request removed.
+    const normalize = (value: string) => value.trim().replace(/^(?:\.\.\/)+/, "");
+    const gone = removed?.removed && orphan ? normalize(orphan) : "";
+    // Only files that still exist under reports/: a row can also link a PDF, an
+    // http page or a report that is already gone, and none of those was kept.
+    const reportsKept = dryRun ? [] : keptReportFiles(careerOpsRoot(), rowReports.filter((link) => normalize(link) !== gone));
+    return Response.json({
+      ok: true,
+      dryRun,
+      orphanReport: orphan,
+      reportRemoved: removed?.removed ?? false,
+      reportRemoveReason: removed?.reason,
+      reportsKept,
+    });
   } finally {
     if (!dryRun) deleting = false;
   }
