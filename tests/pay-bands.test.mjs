@@ -200,3 +200,9 @@ for (const note of ['(thousands)', '(thousand)', '(k)', '(in thousands)']) {
   const read = parsePayBands('New York, NY: $180,000 - $200,000; CA: $150,000 - $160,000 USD');
   check(pickPayBand(read, homePlace('San Francisco, CA'))?.min === 150000, 'the state band is used when every label is readable');
 }
+
+{
+  const any = parsePayBands('Anywhere $150,000 - $170,000 California; New York, NY $180,000 - $200,000');
+  check(pickPayBand(any, AUSTIN) === null, 'Anywhere beside California does not apply in Texas');
+  check(pickPayBand(any, homePlace('Fresno, CA'))?.min === 150000, 'Anywhere beside California applies in California');
+}
