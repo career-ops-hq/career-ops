@@ -7,7 +7,7 @@
 export const NOT_STATED = "not stated";
 // The values lib/shift-fields.mjs writes.
 export const SHIFT_CLASSES = ["day", "evening", "night", "rotating"];
-export const WEEKEND_WORK = ["none", "required", "every other", "every 3rd"];
+export const WEEKEND_WORK = ["none", "required", "every other", "every 3rd", "every 4th", "every 5th", "every 6th", "every 7th", "every 8th", "every 9th"];
 export const EMPLOYMENT_TYPES = ["FT", "PT", "per diem"];
 
 /** "07:00" -> "7a", "15:30" -> "3:30p". @param {string | null | undefined} hhmm */
@@ -36,7 +36,10 @@ function weekendLabel(t, value) {
     case "required": return t("weekends");
     case "every other": return t("every other weekend");
     case "every 3rd": return t("every 3rd weekend");
-    default: return "";
+    default: {
+      const nth = /^every (\d+th)$/.exec(value)?.[1];
+      return nth ? t("every {nth} weekend", { nth }) : "";
+    }
   }
 }
 

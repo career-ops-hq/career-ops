@@ -78,3 +78,12 @@ test("the Pipeline row and the report page show the shift through t", () => {
   assert.match(src("components/report-view.tsx"), /shiftLabel\(t, shift\)/);
   assert.match(src("app/pipeline/page.tsx"), /linkedShiftReader\(\)/);
 });
+
+test("every weekend value the core writes is shown", async () => {
+  const { parseShiftFields } = await import("../../../lib/shift-fields.mjs");
+  for (const [text, value] of [["every fourth weekend", "every 4th"], ["every 5th weekend", "every 5th"], ["1 in 6 weekends", "every 6th"]]) {
+    assert.equal(parseShiftFields(text).shift_weekend, value);
+    const md = `## Machine Summary\n\n\`\`\`yaml\nshift_class: day\nshift_weekend: "${value}"\n\`\`\`\n`;
+    assert.match(shiftLabel(makeT("en"), reportShift(md)), new RegExp(`${value} weekend`));
+  }
+});

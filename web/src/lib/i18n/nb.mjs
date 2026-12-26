@@ -376,6 +376,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Evenings": "Kveldsvakter",
   "every 3rd weekend": "hver tredje helg",
   "every other weekend": "annenhver helg",
+  "every {nth} weekend": "hver {nth} helg",
   "Every role is scored <b>1.0 to 5.0</b> from five dimensions. The global score is that judgment. It is not a sixth input.": "Hver rolle blir vurdert på en skala <b>fra 1,0 til 5,0</b> ut fra fem dimensjoner. Den samlede poengsummen er resultatet av denne vurderingen. Det er ikke et sjette innspill.",
   "Exactly what gets attached — review before sending ↓": "Nøyaktig hva som legges ved – sjekk før du sender ↓",
   "Exclude": "Ekskluder",
