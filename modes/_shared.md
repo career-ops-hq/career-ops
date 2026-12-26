@@ -95,6 +95,7 @@ The evaluation scores five dimensions, integrated into one global score of 1-5. 
 - 5 = the posted midpoint is at or above the target line.
 - 3 = otherwise, the top of the posted range is at or above the floor.
 - 1 = the top of the posted range is below the floor.
+- One figure only: "from X" is 5 when X is at or above the target line, 3 when at or above the floor, else unknown. "up to X" is 3 when X is at or above the floor, else 1.
 - Unknown = no posted pay, a posting that states no period or no currency, a currency with no rate, or a profile with no floor. Unknown compensation does not move the global score.
 
 Never use market, typical or third-party figures, and never fill in a period, a currency or a pay component the posting does not state.
