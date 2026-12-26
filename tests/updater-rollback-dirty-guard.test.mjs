@@ -276,6 +276,80 @@ function seed(prefix, backup, target) {
   }
 }
 
+// ── 3d. Real CLI: the backups change while the rollback runs ──
+//    An update in another checkout of the repository has a lock of its own. It
+//    can record a newer backup, prune the chosen one or, like any git command,
+//    move its branch. A git shim does that after the rollback made its choice.
+if (process.platform !== 'win32') {
+  const first = 'backup-pre-update-1.2.3-20260907T120000Z';
+  const other = 'backup-pre-update-1.2.3-20260909T120000Z';
+  for (const [what, change] of [
+    ['pruned', `"$G" update-ref -d refs/heads/${first} && "$G" update-ref -d ${targetRefForBackup(first)} && "$G" update-ref -d ${overlayBaseRefForBackup(first)}`],
+    ['moved', `"$G" update-ref refs/heads/${first} HEAD`],
+  ]) {
+    const { dir, g } = seed('co-rollback-concurrent-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': 'target\n' });
+    try {
+      const commit = g('rev-parse', first);
+      const target = g('rev-parse', targetRefForBackup(first));
+      g('update-ref', overlayBaseRefForBackup(first), commit);
+      const shimDir = join(dir, '.git', 'git-shim');
+      mkdirSync(shimDir);
+      const realGit = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+      writeFileSync(join(shimDir, 'git'), [
+        '#!/bin/sh',
+        `G="${realGit}"`,
+        `if [ "$*" = "ls-files -z" ] && [ ! -e "${shimDir}/done" ]; then`,
+        `  : > "${shimDir}/done"`,
+        `  { "$G" update-ref refs/heads/${other} HEAD && "$G" update-ref ${targetRefForBackup(other)} ${commit} && ${change}; } >&2 || exit 1`,
+        'fi',
+        'exec "$G" "$@"',
+        '',
+      ].join('\n'));
+      chmodSync(join(shimDir, 'git'), 0o755);
+      const result = runRollbackWith({ PATH: `${shimDir}${delimiter}${process.env.PATH}` }, dir);
+      const again = (result.output.match(/Recorded \S+ again as (\S+),/) || [])[1];
+      const at = (ref) => g('for-each-ref', '--format=%(objectname)', ref);
+      check(
+        result.status === 0 && result.output.includes(`Rolling back to: ${first}`) && read(dir, 'system/a.txt') === 'backup\n'
+          && again !== undefined && again.slice(-16) > other.slice(-16) && at(`refs/heads/${again}`) === commit && at(targetRefForBackup(again)) === target
+          && at(overlayBaseRefForBackup(again)) === commit && at('refs/career-ops/overlay-base') === commit && at(targetRefForBackup(other)) === commit,
+        `the chosen backup is ${what} and a newer one is made during the rollback: the commit, target and overlay base read at the start are restored and recorded again`,
+        `${what}: status ${result.status}, again ${again}, output ${JSON.stringify(result.output)}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+// ── 3e. Real CLI: recording the backup again fails ──
+//    The pairing is refused here (a reference-transaction hook). The branch is
+//    not left behind either: a later update would count it among those it keeps.
+{
+  const { dir, g } = seed('co-rollback-record-fails-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': 'target\n' });
+  try {
+    const first = 'backup-pre-update-1.2.3-20260907T120000Z';
+    const retry = 'backup-pre-update-1.2.3-20260909T120000Z';
+    g('branch', retry, 'HEAD');
+    g('update-ref', targetRefForBackup(retry), 'HEAD');
+    g('update-ref', `refs/backup-pre-update-continues/${retry}/${first}`, first);
+    const refs = () => g('for-each-ref');
+    const before = refs();
+    put(dir, '.git/test-hooks/reference-transaction', '#!/bin/sh\n[ "$1" = prepared ] || exit 0\nif grep -q refs/backup-pre-update-target/; then echo "fixture: refused" >&2; exit 1; fi\nexit 0\n');
+    chmodSync(join(dir, '.git', 'test-hooks', 'reference-transaction'), 0o755);
+    g('config', 'core.hooksPath', join(dir, '.git', 'test-hooks').replaceAll('\\', '/'));
+    const result = runRollback(dir);
+    check(
+      result.status === 1 && /Rollback failed/.test(result.output) && /fixture: refused/.test(result.output)
+        && refs() === before && read(dir, 'system/a.txt') === 'target\n' && g('status', '--porcelain') === '',
+      'a backup that cannot be recorded again stops the rollback before it writes a file, and leaves no branch behind',
+      `record refused: status ${result.status}, refs ${JSON.stringify(refs())}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ── 3c. Real CLI: backup names the pairing does not know ──
 //    Only backup-pre-update-<version>-<timestamp> can be paired. A newer
 //    branch with another name is ignored, and one can itself be the backup.

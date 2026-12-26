@@ -2657,30 +2657,54 @@ function rollbackBackupBranch(branches, runGit = git) {
 }
 
 /**
+ * The commits a rollback needs from the backup it chose, read once when it
+ * starts: an update in another checkout of this repository (it has a lock of
+ * its own) can prune the branch and its refs, and any git command can move it.
+ */
+function pinBackup(branch, commit, runGit = git) {
+  // targetRefForBackup() throws for a legacy or manual name, which has no pairing.
+  const strict = BACKUP_BRANCH_RE.test(branch);
+  return {
+    branch,
+    commit,
+    target: strict ? overlayRefTarget(targetRefForBackup(branch), runGit) : null,
+    overlayBase: strict ? overlayRefTarget(overlayBaseRefForBackup(branch), runGit) : null,
+  };
+}
+
+/**
  * Make the backup a rollback is about to restore the newest paired one, by
  * recording it again under a new name when it is not. The rollback puts back
  * the backup's updater, and if it is cut short after that, that updater
  * finishes the job: one from before the links takes the newest paired backup,
  * which could be a retry's, holding the core the first run installed. Nothing
- * is removed, so every other backup keeps its own target. Paired last: until
- * then the choice is made as before.
+ * is removed, so every other backup keeps its own target. The backups are
+ * listed again here, for one made or pruned since the rollback started.
+ *
+ * @param {{branch: string, commit: string, target: ?string, overlayBase: ?string}} pinned - pinBackup().
+ * @returns {string} The branch that now holds the backup.
  */
-function recordBackupAgain(latest, branches, runGit = git) {
+function recordBackupAgain(pinned, runGit = git) {
+  // Not paired itself: it was not chosen over the others by its pairing.
+  if (!pinned.target) return pinned.branch;
+  const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
   const paired = new Set(runGit('for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-target/').split('\n'));
-  // targetRefForBackup() throws for a legacy or manual name, which has no pairing.
-  const isPaired = (branch) => BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch));
-  const newest = newestBackupBranch(branches, isPaired);
-  if (!isPaired(latest) || newest === latest) return;
-  const version = latest.match(/^backup-pre-update-(.+)-\d{8}T\d{6}Z$/)[1];
+  const newest = newestBackupBranch(branches, (branch) => BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch)));
+  if (newest === pinned.branch) return pinned.branch;
+  const version = pinned.branch.match(/^backup-pre-update-(.+)-\d{8}T\d{6}Z$/)[1];
   const present = new Set(orderedBackupBranches(branches));
-  let time = Math.max(Date.now(), backupTimestamp(newest) + 1000);
+  let time = Math.max(Date.now(), (newest ? backupTimestamp(newest) : 0) + 1000);
   while (present.has(updateBackupBranchName(version, new Date(time)))) time += 1000;
   const again = updateBackupBranchName(version, new Date(time));
-  runGit('branch', again, `refs/heads/${latest}^{commit}`);
-  const overlayBase = overlayRefTarget(overlayBaseRefForBackup(latest), runGit);
-  if (overlayBase) runGit('update-ref', overlayBaseRefForBackup(again), overlayBase);
-  runGit('update-ref', targetRefForBackup(again), targetRefForBackup(latest));
-  console.log(`Recorded ${latest} again as ${again}, so that running rollback again returns to it too.`);
+  // One transaction: a branch left without its pairing would be no rollback
+  // point, yet count toward the backups a later update keeps.
+  const refs = [[`refs/heads/${again}`, pinned.commit], [targetRefForBackup(again), pinned.target]];
+  if (pinned.overlayBase) refs.push([overlayBaseRefForBackup(again), pinned.overlayBase]);
+  execFileSync('git', ['update-ref', '--stdin'], {
+    cwd: ROOT, input: refs.map(([ref, commit]) => `create ${ref} ${commit}\n`).join(''), encoding: 'utf-8', timeout: gitTimeoutMs(['update-ref']),
+  });
+  console.log(`Recorded ${pinned.branch} again as ${again}, so that running rollback again returns to it too.`);
+  return again;
 }
 
 /** The backup `branch` continues (a second run of the same update), or ''. Throws when git cannot list the links. */
@@ -9362,6 +9386,7 @@ async function rollback() {
     // meanwhile (recover-web acts only on a commit id). The branch name is kept
     // for messages and for the refs named after it.
     const latestCommit = git('rev-parse', '--verify', `${latest}^{commit}`);
+    const pinned = pinBackup(latest, latestCommit);
     const notExpected = expectedBackupRefusal(latestCommit, latest, argvFlagValue(process.argv, '--expect-backup'));
     if (notExpected) {
       console.error(`Rollback refused: ${notExpected}. Nothing was changed.`);
@@ -9663,7 +9688,7 @@ async function rollback() {
         + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
     }
 
-    recordBackupAgain(latest, branches);
+    const recorded = recordBackupAgain(pinned);
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latestCommit, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
@@ -9791,11 +9816,11 @@ async function rollback() {
       // the base its content has. That also removes the retry file before the
       // restore, so no later apply can write it over the restored ref.
       settleOverlayBase();
-      restoreOverlayBase(latest, { keep: overlaySkipped });
+      restoreOverlayBase(recorded, { keep: overlaySkipped });
     } catch (err) {
       overlayBaseRestored = false;
-      console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${latest} (${err.message}).`);
-      console.error(`Before the next update, set it to ${overlayBaseRefForBackup(latest)}, or delete it if that ref does not exist,`);
+      console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${recorded} (${err.message}).`);
+      console.error(`Before the next update, set it to ${overlayBaseRefForBackup(recorded)}, or delete it if that ref does not exist,`);
       let retryFile = OVERLAY_BASE_RETRY_FILE;
       try {
         retryFile = join(overlayArtifactRoot(), OVERLAY_BASE_RETRY_FILE);
@@ -9831,7 +9856,7 @@ async function rollback() {
       // Not "was not restored": web/ may be restored with only the dashboard start owed.
       if (!webOk) console.error('The web/ step is incomplete (see the web/ lines above); the core rollback went ahead.');
     } else {
-      const notice = webRollbackNotice(latest);
+      const notice = webRollbackNotice(recorded);
       if (notice) console.log(notice);
     }
   } catch (err) {
