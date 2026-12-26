@@ -84,17 +84,57 @@ function parseNumberFlag(args, flag) {
 }
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
-const finite = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+const absent = (v) => v == null || (typeof v === 'string' && v.trim() === '');
 const CURRENT_KEYS = { base: 'base', bonus_pct: 'bonusPct', match_pct: 'matchPct', pto_days: 'ptoDays', commute_days: 'commuteDays' };
+const PERCENT_KEYS = new Set(['bonus_pct', 'match_pct', 'match_baseline_pct']);
+
+// parseAmount reads some text holding two figures as one amount: a range with
+// equal ends ("$140K-$140K"), a figure before a bullet it cuts away
+// ("$140K • $20K"), a monthly salary times months ("月薪 10k·12薪"). A base
+// must be one figure, with only a label, currency or "per year" around it.
+// The separators are the ones parseAmount groups by, and digits are counted
+// after NFKC, the form its Chinese reader normalizes full-width digits to.
+// NFKC also turns a full-width comma or space into one a figure groups by,
+// so a month count ("10000，12薪") is checked for on its own.
+const FIGURE_RE = /\d(?:[.,'’ʼ \u00a0\u2009\u202f]?\d)*/g;
+const oneFigure = (text) => {
+  const t = text.normalize('NFKC');
+  return !t.includes('•') && !/\d\s*薪/.test(t) && (t.match(FIGURE_RE) || []).length === 1;
+};
+
+// A profile figure may be written the way the neighbouring compensation
+// fields are ("$140,000", "10%"). A value that is present but still does not
+// read as one number throws: treating it as missing would compare against a
+// package the user never described.
+function profileFigure(value, key) {
+  if (absent(value)) return null;
+  let n = NaN;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && key === 'base') {
+    // A plain number ("140000.000") keeps its JavaScript reading; only a
+    // formatted one goes to parseAmount, which would read ".000" as grouping.
+    n = Number(value);
+    const amount = Number.isFinite(n) || !oneFigure(value) ? null : parseAmount(value);
+    if (amount && amount.min === amount.max) n = amount.mid;
+  } else if (typeof value === 'string') {
+    const text = value.trim();
+    const figure = PERCENT_KEYS.has(key) && text.endsWith('%') ? text.slice(0, -1).trim() : text;
+    if (figure !== '') n = Number(figure);
+  }
+  if (!Number.isFinite(n)) {
+    const field = key in CURRENT_KEYS ? `compensation.current.${key}` : `compensation.${key}`;
+    throw new Error(`config/profile.yml ${field} value ${JSON.stringify(value)} is not a single ${key === 'base' ? 'annual amount' : 'number'}`);
+  }
+  return n;
+}
 
 /** `compensation.current` and `match_baseline_pct`; a figure nobody gave is null. */
 export function resolvePackageConstants(compensation) {
   const c = isObj(compensation) ? compensation : {};
   const cur = isObj(c.current) ? c.current : {};
-  return {
-    current: Object.fromEntries(Object.entries(CURRENT_KEYS).map(([k, key]) => [key, finite(cur[k]) ? Number(cur[k]) : null])),
-    matchBaselinePct: finite(c.match_baseline_pct) ? Number(c.match_baseline_pct) : (finite(cur.match_pct) ? Number(cur.match_pct) : null),
-  };
+  const current = Object.fromEntries(Object.entries(CURRENT_KEYS).map(([k, key]) => [key, profileFigure(cur[k], k)]));
+  const baseline = profileFigure(c.match_baseline_pct, 'match_baseline_pct');
+  return { current, matchBaselinePct: baseline ?? current.matchPct };
 }
 
 // Only a missing profile means "no current package". A malformed one throws:
@@ -286,7 +326,12 @@ function main() {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (hasFlag(args, '--self-test')) { selfTest(); return; }
-  const result = buildResult(args);
+  let result;
+  try {
+    result = buildResult(args);
+  } catch (err) {
+    fail(err.message);
+  }
   if (hasFlag(args, '--summary')) printSummary(result);
   else console.log(JSON.stringify(result, null, 2));
 }
