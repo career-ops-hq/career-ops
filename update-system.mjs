@@ -3150,25 +3150,54 @@ export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles,
 }
 
 /**
+ * The modules the template pack installer locks with. The first update that
+ * brings the installer runs before they are on disk, and a killed one can leave
+ * them missing or half-written, so they are read from `ref` first. They import
+ * only node builtins, so a copy loads from a folder of its own.
+ *
+ * @param {string} ref - Commit whose copies to use; the ones on disk are used if it has none.
+ * @returns {Promise<{tryAcquireDirLockSync: Function, releaseOrWarn: Function, canonicalLockPath: Function} | null>}
+ *   null when neither loads: the installer imports them too, so it cannot run either.
+ */
+async function templateLockModules(ref) {
+  const names = ['dir-lock.mjs', 'lock-path.mjs'];
+  let dir = '';
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'career-ops-lock-'));
+    for (const name of names) writeFileSync(join(dir, name), gitShowRaw(`${ref}:lib/${name}`));
+    const [dirLock, lockPath] = await Promise.all(names.map((name) => import(pathToFileURL(join(dir, name)).href)));
+    return { ...dirLock, ...lockPath };
+  } catch {
+    // Not in that commit.
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+  try {
+    return { ...await import('./lib/dir-lock.mjs'), ...await import('./lib/lock-path.mjs') };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Take the lock `templates.mjs add` and `remove` hold on this checkout
  * (acquireLocks() in lib/templates-install.mjs), so no pack file can appear
- * between reading templates.lock and the end of the checkout and prune. They
- * always hold the checkout's own lock, wherever the data root is, so that one
- * is enough, and it is only tried, never waited for.
+ * between reading templates.lock and the last write. They always hold the
+ * checkout's own lock, wherever the data root is, so that one is enough, and it
+ * is only tried, never waited for.
  *
+ * @param {string} ref - See templateLockModules().
+ * @param {string} busy - What to say when another process holds it.
  * @returns {Promise<() => void>} releases it; safe to call twice
  */
-async function lockTemplateInstalls() {
-  // An install from before template packs has no installer to lock out.
-  if (!existsSync(join(ROOT, 'lib', 'templates-install.mjs'))) return () => {};
-  const { tryAcquireDirLockSync, releaseOrWarn } = await import('./lib/dir-lock.mjs');
-  const { canonicalLockPath } = await import('./lib/lock-path.mjs');
+async function lockTemplateInstalls(ref, busy) {
+  const modules = await templateLockModules(ref);
+  if (!modules) return () => {};
+  const { tryAcquireDirLockSync, releaseOrWarn, canonicalLockPath } = modules;
   const lockDir = `${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`;
-  /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
   let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
   if (!held) {
-    throw new Error('A template pack is being installed or removed, or a backup is copying one, so the update stopped. '
-      + `Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
+    throw new Error(`${busy} Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
   }
   return () => {
     if (held) releaseOrWarn(held);
@@ -7119,7 +7148,10 @@ async function apply() {
     // keep, and one no record names is a local file like any other (3b). After a
     // self-bootstrap the updater's own files are already the target's here; the
     // parent puts them back when this throws.
-    releaseTemplateInstalls = await lockTemplateInstalls();
+    releaseTemplateInstalls = await lockTemplateInstalls(
+      targetCommit,
+      'A template pack is being installed or removed, or a backup is copying one, so the update stopped.',
+    );
     const packFiles = installedPackFiles({ dataRoot });
     const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));
     const packPreserved = [...packProtected.existing, ...packProtected.aliases];

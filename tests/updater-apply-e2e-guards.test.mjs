@@ -17,6 +17,7 @@
  *     "Update incomplete", not "Update complete" (#1998)
  *   - a kept local edit to a system file stays out of the update commit (#2337)
  *   - `--force` does not overwrite a file templates.lock records for a template pack (#5951)
+ *   - the first update that brings the pack installer already locks it out (#5951)
  *
  * Same harness as updater-expect-sha-e2e.test.mjs: the installation is a copy
  * of this tree, the upstream is a local bare repository reached through
@@ -132,6 +133,8 @@ try {
   //                         checkout that names a file under templates/ runs.
   //   CO_TEST_REMOVE_PACK   if set, a script that removes a pack, run in
   //                         another process, while dependencies install.
+  //   CO_TEST_ADD_PACK      if set, a script that adds a pack, run in another
+  //                         process once, after the checkout and before the prune.
   const mockLog = join(base, 'mock-calls.log');
   const refShaFile = join(base, 'ref-sha');
   const preload = join(base, 'mock-child-process.cjs');
@@ -160,6 +163,13 @@ cp.execFileSync = function (file, args) {
   const drop = process.env.CO_TEST_DROP_FILE;
   const specs = Array.isArray(args) && args.includes('checkout') ? args.slice(args.indexOf('--') + 1) : [];
   if (process.env.CO_TEST_PACK_LOCK && specs.some((s) => s.startsWith('templates/'))) log('pack lock held: ' + fs.existsSync(process.env.CO_TEST_PACK_LOCK));
+  // The prune reads the target's file list with exactly these arguments.
+  const pruning = file === 'git' && Array.isArray(args) && args.length === 4 && args.slice(0, 3).join(' ') === 'ls-tree -r --name-only';
+  if (process.env.CO_TEST_ADD_PACK && pruning && !globalThis.coTestAdded) {
+    globalThis.coTestAdded = true;
+    const r = cp.spawnSync(process.execPath, ['--input-type=module', '-e', process.env.CO_TEST_ADD_PACK], { encoding: 'utf-8', env: { ...process.env, NODE_OPTIONS: '' } });
+    log('add during update: ' + (r.stdout + r.stderr).trim());
+  }
   const out = realExecFileSync.apply(this, arguments);
   if (drop && file === 'git' && specs.some((s) => s === drop || drop.startsWith(s.endsWith('/') ? s : s + '/'))) {
     fs.rmSync(path.join(process.cwd(), drop), { force: true });
@@ -371,6 +381,56 @@ cp.execSync = function (command) {
       } else {
         fail(`a pack was removed under a running update (${JSON.stringify(removal)}, status ${r.status}) ${tail(r)}`);
       }
+      rmSync(join(inst, 'templates.lock'), { force: true });
+      rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+      reset(inst);
+    }
+
+    // The first update that brings the installer: neither it nor the modules it
+    // locks with are on disk when the update starts. The pack holds a path
+    // upstream retired and git still tracks, which is what the prune deletes.
+    {
+      git(work, 'rm', '-q', '-r', PACK_DIR);
+      git(work, 'commit', '-q', '-m', `release ${next}, with nothing in the pack folder`);
+      git(work, 'push', '-q', '--force', 'origin', 'HEAD:refs/heads/main');
+      const installerFiles = ['templates.mjs', 'lib/templates-install.mjs', 'lib/dir-lock.mjs', 'lib/lock-path.mjs'];
+      git(inst, 'rm', '-q', ...installerFiles);
+      git(inst, 'commit', '-q', '-m', 'a release from before template packs');
+      rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+      const pack = join(base, 'pack');
+      for (const [rel, body] of Object.entries({
+        'pack.json': JSON.stringify({
+          packVersion: 1, id: 'e2e-pack', name: 'career-ops-template-e2e-pack', displayName: 'E2E', description: 'd', author: 'a', license: 'MIT', version: '0.1.0',
+          templates: [{ id: 'retired', displayName: 'R', kind: 'cv', ats: true, atsRisk: 'none', files: { cv: 'templates/cv-template.retired.html' }, previews: { cv: 'previews/a.png' } }],
+        }),
+        'templates/cv-template.retired.html': '<html><body><h1>{{NAME}}</h1><h2>{{SECTION_EXPERIENCE}}</h2>{{EXPERIENCE}}<h2>{{SECTION_EDUCATION}}</h2>{{EDUCATION}}</body></html>',
+        'previews/a.png': 'x',
+      })) {
+        mkdirSync(dirname(join(pack, rel)), { recursive: true });
+        writeFileSync(join(pack, rel), body);
+      }
+      // Only once the update has checked the installer out. This tree's copy of
+      // it runs, because the fixture has no node_modules for its own to import.
+      const addScript = `import { cpSync, existsSync, mkdtempSync } from 'node:fs';
+        if (!existsSync(${JSON.stringify(join(inst, 'lib/templates-install.mjs'))})) { console.log('no installer yet'); process.exit(); }
+        const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
+        const clone = () => { const d = mkdtempSync(${JSON.stringify(join(base, 'clone-'))}); cpSync(${JSON.stringify(pack)}, d, { recursive: true }); return d; };
+        try { installPack(${JSON.stringify(inst)}, { repoUrl: 'https://github.com/someone/career-ops-template-e2e-pack', sha: ${JSON.stringify('b'.repeat(40))}, clone }); console.log('added'); } catch (err) { console.log('refused: ' + err.message); }`;
+      const r = run(inst, ['apply', '--force', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: inst, CAREER_OPS_DATA_DIR: '', CO_TEST_ADD_PACK: addScript });
+      const added = readFileSync(mockLog, 'utf-8').match(/add during update: .*/)?.[0] || '';
+      if (/^add during update: refused: .*in use by another/.test(added) && r.status === 0 && (r.stdout + r.stderr).includes('Update complete')
+        && installerFiles.every((f) => existsSync(join(inst, f))) && !existsSync(packLock)) {
+        pass('a pack cannot be added while the first update that brings the installer runs (#5951)');
+      } else {
+        fail(`the first update did not lock out the installer it brought (${JSON.stringify(added)}, pack file: ${existsSync(join(inst, RETIRED_PACK_FILE))}, status ${r.status}) ${tail(r)}`);
+      }
+      const after = spawnSync(process.execPath, ['--input-type=module', '-e', addScript], { encoding: 'utf-8', env: { ...process.env, NODE_OPTIONS: '' } });
+      if (after.stdout.trim() === 'added' && existsSync(join(inst, RETIRED_PACK_FILE))) {
+        pass('the same pack can be added once that update has finished (#5951)');
+      } else {
+        fail(`the pack could not be added after the first update: ${after.stdout}${after.stderr}`);
+      }
+      git(work, 'push', '-q', '--force', 'origin', `${target}:refs/heads/main`);
       rmSync(join(inst, 'templates.lock'), { force: true });
       rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
       reset(inst);
