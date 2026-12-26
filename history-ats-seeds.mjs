@@ -34,7 +34,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'careerpuck', 'comeet', 'csod', 'darwinbox', 'deel', 'gem', 'homerun',
   'inhire', 'inrecruiting', 'jazzhr', 'jobvite', 'join', 'keka', 'kula', 'manatal', 'mokahr','oraclecloud', 'paycom',
-  'paylocity', 'personio', 'pinpoint', 'polymer',
+  'paylocity', 'peopleforce', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'varbi', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -42,7 +42,7 @@ const HTTPS_VENDORS = new Set([
 // Vendors whose provider reads the board from the tenant subdomain alone, so
 // every posting on one board reduces to the same origin.
 const TENANT_ORIGIN_VENDORS = new Set([
-  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
+  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'peopleforce', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
   'turbohire', 'varbi', 'zoho-recruit',
 ]);
@@ -204,7 +204,9 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     //   {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}, the tenant in the path
     // A posting link keeps the board form it came from. A link copied from the
     // browser starts with a locale (/en-US/recruiting/...), which the seed
-    // drops: the provider reads a myworkdaysite board only without one.
+    // drops so every seed for the same board is spelled one way — the board
+    // form the entry names, which providers/workday.mjs reads with or without
+    // the locale (#9544).
     const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
     if (u.hostname.toLowerCase().endsWith('.myworkdaysite.com')) {
       if (segments[0] !== 'recruiting' || !/^[\w-]+$/.test(segments[1] || '') || !segments[2]) return null;

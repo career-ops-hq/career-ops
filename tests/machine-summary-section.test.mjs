@@ -3,6 +3,7 @@
 // it, so a first-match reader would read whatever block the posting carries.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -14,6 +15,7 @@ import { parseMachineSummary } from '../analyze-patterns.mjs';
 import { extractJobFacts } from '../evaluation-cache.mjs';
 import { parseReportGaps } from '../upskill.mjs';
 import { parseReport } from '../evals/record-claude.mjs';
+import { writeShiftFields } from '../lib/shift-fields.mjs';
 
 // A core-only checkout has no web/, so its readers load only when it is there (#3269).
 const WEB = existsSync(join(ROOT, 'web', 'src'));
@@ -118,6 +120,7 @@ const READERS = {
   'upskill parseReportGaps': (r) => (parseReportGaps(r).hasMachineSummary ? 'Northwind' : null),
   'evaluation-cache extractJobFacts': (r) => extractJobFacts(r)?.company ?? null,
   'evals parseReport': (r) => (parseReport(r).score === 3.1 ? 'Northwind' : null),
+  'shift-fields writeShiftFields': (r) => (writeShiftFields(r, {}) === null ? null : 'Northwind'),
 };
 const WEB_READERS = {
   'web readMachineSummary': (r) => (readMachineSummary(r)?.decision === 'Skip' ? 'Northwind' : null),
@@ -256,4 +259,15 @@ test('a fence the posting opens hides a heading in the JD in a CRLF report too',
   const report = HEADER + '## Job Description (archived verbatim)\n\nWe build things.\n\n```\n' + FAKE;
   assert.equal(machineSummaryStart(report), -1);
   assert.equal(machineSummaryStart(report.replace(/\n/g, '\r\n')), -1);
+});
+
+test('no shipped module matches the Machine Summary fence with a pattern of its own', () => {
+  // A fence pattern opens a tag group after the backticks (```(?:yaml|yml)? or
+  // ```ya?ml); fixture strings in self-tests do not. A new reader calls
+  // machineSummaryFence() or loadMachineSummary() instead.
+  const tracked = execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', '*.mjs', '*.js', '*.ts', '*.tsx'], { encoding: 'utf8' })
+    .split('\0')
+    .filter((p) => p && !p.startsWith('tests/') && !p.startsWith('web/tests/') && p !== 'test-all.mjs');
+  const offenders = tracked.filter((p) => /Machine Summary[^\n]*```(?:\(\?:|ya\?ml)/.test(readFileSync(join(ROOT, p), 'utf8')));
+  assert.deepEqual(offenders, []);
 });

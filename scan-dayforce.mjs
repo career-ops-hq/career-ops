@@ -605,7 +605,7 @@ export async function scanBoard(page, boardCfg, filters = {}, { debug = false } 
       if (!filters.contentFilter(listDescription, [], { titleMissed: true })) { titleSkipped.push(skipped); continue; }
     } else if (!filters.contentFilter(listDescription, filters.matchedTitleKeywords(title))) { contentSkipped.push(skipped); continue; }
     if (!filters.countryEligibilityFilter(listDescription)) { countryEligibilitySkipped.push(skipped); continue; }
-    if (!filters.visaFilter(listDescription)) { visaSkipped.push(skipped); continue; }
+    if (!filters.visaFilter(listDescription, listLocation)) { visaSkipped.push(skipped); continue; }
 
     shortlisted.push({ jobPostingId, title, listLocation, listDescription, url });
   }

@@ -13,6 +13,7 @@ import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
+import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
@@ -206,7 +207,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const score = typeof kit.matchScore === "number" && Number.isFinite(kit.matchScore)
     ? `${kit.matchScore}/5`
     : "";
-  const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "application";
+  const slug = companySlug(company)?.slug || "application";
   const marker = kitMarker(String(kit.id));
   const appsPath = resolveTrackerPath(root);
 

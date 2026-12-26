@@ -12,6 +12,12 @@ test("a date borrowed from the scan reads as Found", () => {
   assert.equal(ageChipText(t, "today", true), "Found today");
 });
 
+test("a date borrowed from the scan is left out when the row already says when it was found", () => {
+  assert.equal(ageChipText(t, "today", true, true), null);
+  assert.equal(ageChipText(t, "today", true, false), "Found today");
+  assert.equal(ageChipText(t, "3d ago", false, true), "3d ago", "a real posting age stays");
+});
+
 test("no age shows nothing", () => {
   assert.equal(ageChipText(t, "", true), null);
   assert.equal(ageChipText(t, null, false), null);

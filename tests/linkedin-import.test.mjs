@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  decodeBase64Parts,
   linkedInJobsFromText,
   planLinkedInImport,
   linkedInOffers,
@@ -518,6 +519,82 @@ test('the CLI writes canonical rows and a second run does not duplicate them', (
     assert.equal(again.added, 0);
     const after = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
     assert.equal(after, pipeline);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a pasted email source with a base64 part yields its jobs, with the title kept', () => {
+  const plain = `Staff Analyst\nNorthwind\n\nhttps://www.linkedin.com/comm/jobs/view/${A}?trk=eml\n`;
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const part = (type, body) => [
+    '--b1',
+    `Content-Type: ${type}; charset=UTF-8`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    ...Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g),
+    '',
+  ];
+  const lines = [
+    'Subject: Jobs for you at Northwind',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="b1"',
+    '',
+    ...part('text/plain', plain),
+    ...part('text/html', html),
+    '--b1--',
+    '',
+  ];
+  // A browser text box hands over \n; a saved .eml keeps \r\n.
+  for (const eol of ['\n', '\r\n']) {
+    const root = sandbox();
+    try {
+      const result = runCli(root, ['--json'], lines.join(eol));
+      assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+      assert.equal(JSON.parse(result.stdout).added, 2);
+      const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${A}.*Northwind.*Staff Analyst`));
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${B}`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a base64 part with blank lines between its lines still yields its jobs', () => {
+  const body = `Staff Analyst\nNorthwind\n\nhttps://www.linkedin.com/comm/jobs/view/${A}?trk=eml\n\nData Engineer\nContoso\n\nhttps://www.linkedin.com/comm/jobs/view/${B}?trk=eml\n`;
+  const source = (after) => [
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g).join('\n\n'),
+    '',
+    after,
+  ].join('\n');
+  const decoded = decodeBase64Parts(source('Jobs'));
+  assert.deepEqual(linkedInJobsFromText(decoded).map((job) => job.id), [A, B]);
+  // A word below the part is text, not one more base64 line.
+  assert.match(decoded, /\nJobs$/);
+});
+
+test('a transfer-encoding header is not taken as the job title', () => {
+  const link = `https://www.linkedin.com/comm/jobs/view/${B}?trk=eml`;
+  const text = ['Content-Type: text/html', 'Content-Transfer-Encoding: base64', '', Buffer.from(`<a href="${link}">Analyst</a>`, 'utf8').toString('base64')].join('\n');
+  const decoded = decodeBase64Parts(text);
+  const [offer] = linkedInOffers(linkedInJobsFromText(decoded), decoded);
+  assert.doesNotMatch(offer.title, /transfer-encoding/i);
+});
+
+test('a paste over the size limit is still refused as too large', () => {
+  const root = sandbox();
+  try {
+    const link = `https://www.linkedin.com/jobs/view/${A}`;
+    // The second one is cut to its leading spaces before the size is checked.
+    for (const paste of [`${link}\n${'x'.repeat(2_000_000)}`, `${' '.repeat(2_000_001)}${link}`]) {
+      const result = runCli(root, ['--json'], paste);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(JSON.parse(result.stdout).error, 'too-large');
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
