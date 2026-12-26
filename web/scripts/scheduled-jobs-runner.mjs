@@ -462,7 +462,8 @@ function runScan(root, job, options) {
               rolesFound,
               durationMs: Date.now() - startedAt,
               message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.${
-                parsed.reportError ? ` The digest was not written: ${parsed.reportError}` : ""
+                parsed.reportError ? ` The digest was not written: ${parsed.reportError}`
+                  : parsed.incompleteSearch ? " The search was incomplete: a company list or seed portfolio could not be loaded." : ""
               }`,
             };
           }
