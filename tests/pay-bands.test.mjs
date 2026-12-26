@@ -215,3 +215,7 @@ for (const text of [
   const got = reportToObservation(report(text), '009', '2026-11-01', SPRINGFIELD).observation;
   check(got.parsed === null && !got.note.includes('band:'), `two currencies give no band: ${text} (got ${show(got.parsed)})`);
 }
+
+check(parsePayBands('In Thousand Oaks, CA: $150,000 - $170,000; New York, NY: $160,000 - $180,000 USD').length === 2,
+  'a "Thousand Oaks" location label is not a scale note');
+check(parsePayBands('New York, NY: $150 - $170; Ohio: $140 - $160 (in thousands)').length === 0, 'an "in thousands" note still leaves the bands unread');
