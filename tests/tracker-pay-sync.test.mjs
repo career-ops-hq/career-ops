@@ -285,3 +285,8 @@ test('a bonus the size of a salary does not replace the posted rate', () => {
     assert.deepEqual([got?.min, got?.max, got?.period], [30, 35, null], text);
   }
 });
+
+test('a code before a range that parses without it is still read', () => {
+  const found = compFromReport('# Report\n\n## D) Comp and Demand\n\nJD salary: EUR 4000-5k per month.\n\n## E) Next\n');
+  assert.equal(found.fields?.comp_currency, 'EUR');
+});
