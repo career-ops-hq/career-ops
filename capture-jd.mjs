@@ -49,7 +49,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, copyFileSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync,
+  closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync,
   mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -73,7 +73,8 @@ const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
  * reader sees either the old file or the new one, never a truncated mix.
  * Pipeline writes intentionally follow existing symlinks; JD outputs opt out.
  * With `replace: false` an existing file is kept and the call throws EEXIST,
- * also when another process wrote it a moment ago.
+ * also when another process wrote it a moment ago. Without a hard link it
+ * can only check the name before the rename, which may be retried briefly.
  */
 export function atomicWrite(filePath, text, { followSymlinks = true, replace = true } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
@@ -98,8 +99,9 @@ export function atomicWrite(filePath, text, { followSymlinks = true, replace = t
     try {
       linkSync(tempPath, targetPath);
     } catch (err) {
-      if (err.code === 'EEXIST') throw err;
-      copyFileSync(tempPath, targetPath, constants.COPYFILE_EXCL); // no hard links here; not atomic, but never replaces
+      if (lstatSync(targetPath, { throwIfNoEntry: false })) throw Object.assign(err, { code: 'EEXIST' });
+      renameSyncWithRetry(tempPath, targetPath); // no hard link possible
+      return;
     }
     try { unlinkSync(tempPath); } catch { /* saved; only the temp name is left */ }
   } catch (err) {

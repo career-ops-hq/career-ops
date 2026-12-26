@@ -276,18 +276,23 @@ for (const links of [true, false]) {
   });
 }
 
-test('text is saved on a disk without hard links', async () => {
+test('on a disk without hard links the text is saved whole, never copied to its final name', async () => {
   const root = scratch();
   const url = 'https://acme.test/jobs/no-links';
   await captureJd({ url, dataRoot: root });
-  const { linkSync } = fs;
+  const { linkSync, copyFileSync } = fs;
   fs.linkSync = () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  // A copy that stops halfway leaves a cut-off file that lookup takes for the saved text.
+  fs.copyFileSync = (from, to) => {
+    writeFileSync(to, readFileSync(from, 'utf-8').slice(0, 20));
+    throw Object.assign(new Error('copy interrupted'), { code: 'EIO' });
+  };
   syncBuiltinESMExports();
   let result;
   try {
     result = await captureJd({ url, text: 'later text', dataRoot: root });
   } finally {
-    Object.assign(fs, { linkSync });
+    Object.assign(fs, { linkSync, copyFileSync });
     syncBuiltinESMExports();
   }
   assert.ok(readFileSync(result.capture, 'utf-8').includes('later text'));
