@@ -169,9 +169,19 @@ export function buildListUrl(entry, page) {
 export function parsePostedAt(text) {
   const m = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(String(text ?? '').trim());
   if (!m) return undefined;
-  const [, d, mo, y] = m;
-  const ms = Date.parse(`${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}T00:00:00+07:00`);
-  return Number.isFinite(ms) ? ms : undefined;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  // Reject a day the month does not have rather than letting Date.parse roll
+  // 31-02 into 3 March. Build the UTC calendar day first, then apply the
+  // board's UTC+7 local-midnight offset.
+  const dayUtc = new Date(0);
+  dayUtc.setUTCFullYear(year, month - 1, day);
+  if (dayUtc.getUTCFullYear() !== year || dayUtc.getUTCMonth() !== month - 1 || dayUtc.getUTCDate() !== day) {
+    return undefined;
+  }
+  return dayUtc.getTime() - 7 * 3_600_000;
 }
 
 /**
