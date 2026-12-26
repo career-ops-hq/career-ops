@@ -40,7 +40,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Agent instructions and the skill router: `CLAUDE.md`, `AGENTS.md`, `CODEX.md`, `OPENCODE.md`, `GEMINI.md`, `KIMI.md`, `.agents/skills/career-ops/SKILL.md`, `modes/_community-asks.md`, `modes/_files.md`, `modes/_headless.md`, `modes/_markets.md`, `modes/_offer-verification.md`, `modes/_onboarding.md`, `modes/_tracker-tsv.md`
 - Scoring and the data contract: `modes/_shared.md`, `DATA_CONTRACT.md`
 - The self-updater: `update-system.mjs`, `lib/update-manifest.mjs`, `updater-migration-tests.mjs`
-- Plugin governance: `plugins-registry/`, `validate-plugin-registry.mjs`, `plugin-install.mjs`, `plugin-audit.mjs`, `plugins/_engine.mjs`, `plugins/_lock.mjs`, `plugins/_net.mjs`, `plugins/_registry.mjs`, `.github/workflows/`, `docs/PLUGIN_REVIEW.md`
+- Plugin governance: `plugins-registry/`, `validate-plugin-registry.mjs`, `plugin-install.mjs`, `plugin-audit.mjs`, `plugins/_engine.mjs`, `plugins/_lock.mjs`, `plugins/_net.mjs`, `plugins/_registry.mjs`, `.github/workflows/`, `.github/scripts/`, `docs/PLUGIN_REVIEW.md`
 - Template governance: `templates-registry/`, `validate-template-registry.mjs`, `lib/templates-registry.mjs`
 - The employer registry: `employers/`, `seeds/employers-validate.mjs`, `lib/ats-board-url.mjs`
 - The web UI: `web/`
@@ -234,7 +234,9 @@ section inside `test-all.mjs`. Anything matching `tests/**/*.test.mjs` is
 auto-discovered, so there is nothing to register and no section number to pick.
 A new file also collides with nobody: several contributors adding sections to
 `test-all.mjs` at the same time all edit its final lines, and each merge forces
-a rebase on the rest.
+a rebase on the rest. A bug class that already has a contract suite is the
+exception: add a row to that suite's table instead. "Adding a test" in
+[`tests/README.md`](tests/README.md#adding-a-test) lists them.
 
 **Adding a scanner provider?** See
 [`providers/ADDING_A_PROVIDER.md`](providers/ADDING_A_PROVIDER.md) — the full

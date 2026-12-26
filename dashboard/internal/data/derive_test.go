@@ -29,6 +29,46 @@ func TestDeriveNoteFields(t *testing.T) {
 			last:     "2026-06-05",
 		},
 		{
+			name: "Workday work from home label is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "Applied via Workday; Location: Work from Home, United States",
+			},
+			location: "Work From Home, United States",
+			workMode: "Remote",
+		},
+		{
+			name: "WFH next to a city is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "WFH, Austin, TX",
+			},
+			location: "Austin, TX",
+			workMode: "Remote",
+		},
+		{
+			name: "telecommute next to a city is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "Telecommute; Denver, CO",
+			},
+			location: "Denver, CO",
+			workMode: "Remote",
+		},
+		{
+			name: "work from home with office days stays hybrid",
+			app: model.CareerApplication{
+				Notes: "Hybrid: 2 days work from home; Austin, TX",
+			},
+			location: "Austin, TX",
+			workMode: "Hybrid",
+		},
+		{
+			name: "a word containing wfh letters is not a remote label",
+			app: model.CareerApplication{
+				Notes: "Location: Cardiff, UK; team wfhq",
+			},
+			location: "Cardiff, UK",
+			workMode: "Full",
+		},
+		{
 			name: "labelled location outside the city list",
 			app: model.CareerApplication{
 				Notes: "Location: Cardiff, UK; via company site",

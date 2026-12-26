@@ -118,6 +118,10 @@ const PREFERRED_HEADER_TERMS = [
   'valorizamos(?=\\s*:?\\s*$)', 'valoriza-se', '(?:ser[aá]\\s+)?valorizad[oa]',
   'diferenciais', 'diferencial', 'mais[- ]valia',
   'fa(?:c)?tores?\\s+de\\s+prefer[eê]ncia',
+  // French. "Atout", "Un plus" and "Les plus" also open sentences ("Atout
+  // majeur : la curiosité"), so each counts only as a whole heading line.
+  'atouts?(?=\\s*:?\\s*$)', '(?:les|un)\\s+plus(?=\\s*:?\\s*$)', 'serait\\s+un\\s+plus(?=\\s*:?\\s*$)',
+  'comp[eé]tences\\s+appr[eé]ci[eé]es',
 ];
 // Japanese has no word boundary for \b to find, and these labels also open
 // ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
@@ -232,6 +236,20 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?' + PT_LABEL_END,
     'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?' + PT_LABEL_END,
     'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?' + PT_LABEL_END,
+    // French (modes/fr/) requirement headers. A word that ends in an accented
+    // letter keeps that letter optional ("recherch(?:[eé]e?)?"): the list ends
+    // in \\b, which needs an ASCII word character before it, so "recherché"
+    // matches as "recherch" + "é". "Profil", "Compétences", "Vous avez" and
+    // "Nous recherchons" also open sentences, so they count only as a whole
+    // heading line or before a separator, as the Portuguese labels above do.
+    '(?:le\\s+)?profil\\s+(?:recherch(?:[eé]e?)?|souhait(?:[eé]e?)?|requis|attendu|id[eé]al|du\\s+candidat|de\\s+la\\s+candidate)',
+    'votre\\s+profil', '(?:le\\s+)?profil(?=\\s*:?\\s*$)',
+    'ce\\s+que\\s+nous\\s+recherchons', 'qui\\s+recherchons[- ]nous', 'nous\\s+recherchons(?=\\s*:?\\s*$)',
+    'comp[eé]tences(?:\\s+(?:requises|techniques|attendues|recherch[eé]es|cl[eé]s|n[eé]cessaires))?' + PT_LABEL_END,
+    'connaissances(?:\\s+(?:requises|techniques|n[eé]cessaires))?' + PT_LABEL_END,
+    'exigences(?:\\s+(?:du\\s+poste|requises))?' + PT_LABEL_END,
+    'pr[eé][- ]?requis',
+    'vous\\s+(?:avez|poss[eé]dez|[eê]tes)(?=\\s*:?\\s*$)',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN requirement headers.
     // 104 / 1111 / CakeResume / Yourator all use variants of these headings.
@@ -323,6 +341,16 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',
     'processo\\s+de\\s+(?:recrutamento|sele[cç][aã]o)',
     'igualdade\\s+de\\s+oportunidades',
+    // French closing headers. "Missions", "Responsabilités", "Candidature" and
+    // "Le poste" also open sentences, so they close the block only as a whole
+    // heading line.
+    'avantages', 'ce\\s+que\\s+nous\\s+(?:offrons|proposons)', 'nous\\s+(?:offrons|proposons)', 'notre\\s+offre',
+    'r[eé]mun[eé]ration', 'salaire',
+    '(?:vos\\s+|nos\\s+)?missions(?:\\s+principales)?(?=\\s*:?\\s*$)',
+    '(?:vos\\s+|principales\\s+)?responsabilit[eé]s(?=\\s*:?\\s*$)',
+    '[aà]\\s+propos', 'qui\\s+sommes[- ]nous', 'pourquoi\\s+nous\\s+rejoindre',
+    '(?:comment|pour)\\s+postuler', 'candidature(?=\\s*:?\\s*$)',
+    'processus\\s+de\\s+(?:recrutement|s[eé]lection)', 'descri(?:ption|ptif)\\s+du\\s+poste', 'le\\s+poste(?=\\s*:?\\s*$)',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN closing headers — drops \b for the same CJK reason.
     '\u5DE5\u4F5C\u5167\u5BB9',   // 工作內容

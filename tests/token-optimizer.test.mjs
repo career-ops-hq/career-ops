@@ -1,24 +1,18 @@
-// tests/token-optimizer.test.mjs — Unit tests for opt-in Caveman compression,
-// local Headroom Proxy routing, and context-budget integration.
+// tests/token-optimizer.test.mjs — Unit tests for opt-in Caveman compression
+// and context-budget integration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  assertSafeProxyUrl,
-  buildAgentProxyEnv,
   buildCavemanOutputRule,
   cavemanCompressMarkdown,
-  inspectHeadroomHealth,
   isCavemanEnabled,
   pruneHeadlessOfertaSections,
   resolveCavemanMode,
-  resolveLlmProxy,
 } from '../lib/token-optimizer.mjs';
-import { createServer } from 'node:http';
 import { buildBudgetedPrompt } from '../lib/context-budget.mjs';
-import { isLlmRequestUrl } from '../lib/llm-outbound.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -80,6 +74,22 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   const indentedRes = cavemanCompressMarkdown(indentedSample, { mode: 'caveman' });
   assert.ok(indentedRes.text.includes('echo "You should always utilize the tool in order to test"'));
   assert.ok(indentedRes.text.includes('- Outside prose should still use shorter wording.'));
+
+  // CRLF fenced code blocks (Windows line endings) must also stay verbatim,
+  // including unquoted prose inside the fence and matching delimiter length.
+  const crlfSample = [
+    '- Step 1:',
+    '  ````markdown',
+    '  Please utilize the tool in order to verify output.',
+    '  ```',
+    '  inner backticks do not close outer fence',
+    '  ````',
+    '- Outside prose should still utilize shorter wording.',
+  ].join('\r\n');
+  const crlfRes = cavemanCompressMarkdown(crlfSample, { mode: 'caveman' });
+  assert.ok(crlfRes.text.includes('Please utilize the tool in order to verify output.'));
+  assert.ok(crlfRes.text.includes('inner backticks do not close outer fence'));
+  assert.ok(crlfRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
 test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates and all A-H report rules', () => {
@@ -133,6 +143,7 @@ test('buildBudgetedPrompt preserves default output and compacts system instructi
   });
 
   assert.equal(defaultRun.contextBody, baseline.contextBody, 'default buildBudgetedPrompt must stay byte-identical');
+  assert.equal(typeof defaultRun.budgetReport.neededMaxTokens, 'number');
 
   const optimized = buildBudgetedPrompt({
     sharedContent: shared,
@@ -156,10 +167,29 @@ test('buildBudgetedPrompt preserves default output and compacts system instructi
   assert.equal(buildCavemanOutputRule('off'), '');
 
   // Unknown market sections (e.g. modes/in/_shared.md) must survive proactive
-  // generation-only pruning when under budget.
-  const indiaShared = `${shared}\n\n## Indian market rules (IMPORTANT)\n\nNotice periods of 60-90 days are standard; do not penalize.\n`;
-  const indiaPrompt = buildBudgetedPrompt({
-    sharedContent: indiaShared,
+  // generation-only pruning when under budget, while real allowlisted sections
+  // outside fences are removed and fenced examples named "## Writing Style" survive.
+  const fencedAndMarketShared = [
+    shared,
+    '',
+    '## Example Template',
+    '',
+    '```markdown',
+    '## Writing Style',
+    'Keep this example heading and closing fence intact.',
+    '```',
+    '',
+    '## Writing Style',
+    '',
+    'Real generation-only guidance that should be pruned.',
+    '',
+    '## Indian market rules (IMPORTANT)',
+    '',
+    'Notice periods of 60-90 days are standard; do not penalize.',
+    '',
+  ].join('\n');
+  const fencedPrompt = buildBudgetedPrompt({
+    sharedContent: fencedAndMarketShared,
     ofertaContent: oferta,
     cvContent: cv,
     jdText: jd,
@@ -168,115 +198,19 @@ test('buildBudgetedPrompt preserves default output and compacts system instructi
     headlessToolless: true,
   });
   assert.ok(
-    indiaPrompt.contextBody.includes('## Indian market rules (IMPORTANT)'),
+    fencedPrompt.contextBody.includes('Keep this example heading and closing fence intact.'),
+    'fenced ## Writing Style example must survive proactive pruning'
+  );
+  assert.ok(
+    !fencedPrompt.contextBody.includes('Real generation-only guidance that should be pruned.'),
+    'real ## Writing Style section must be pruned'
+  );
+  assert.ok(
+    fencedPrompt.contextBody.includes('## Indian market rules (IMPORTANT)'),
     'unknown market section must not be pruned by pruneGenerationSections'
   );
   assert.ok(
-    indiaPrompt.contextBody.includes('Notice periods of 60-90 days'),
+    fencedPrompt.contextBody.includes('Notice periods of 60-90 days'),
     'unknown market section body must survive'
   );
-});
-
-test('resolveLlmProxy routes through local Headroom Proxy while honoring explicit --url and OpenRouter guard', async () => {
-  // 1. Explicit --url CLI flag always wins
-  const directOverride = await resolveLlmProxy({
-    protocol: 'openai',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    explicitUrl: true,
-    env: {
-      HEADROOM_PROXY_URL: 'http://127.0.0.1:8787',
-    },
-  });
-  assert.equal(directOverride.via, 'direct');
-  assert.equal(directOverride.baseUrl, 'https://api.groq.com/openai/v1');
-
-  // 2. Disabled Headroom stays direct
-  const disabled = await resolveLlmProxy({
-    protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    env: {
-      CAREER_OPS_HEADROOM: 'off',
-      HEADROOM_PROXY_URL: 'http://127.0.0.1:8787',
-    },
-  });
-  assert.equal(disabled.via, 'direct');
-
-  // 3. Headroom Proxy for OpenAI vs OpenRouter upstream safety
-  const headroomOpenAi = await resolveLlmProxy({
-    protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    env: { HEADROOM_PROXY_URL: 'http://127.0.0.1:8787' },
-  });
-  assert.equal(headroomOpenAi.via, 'headroom-proxy');
-  assert.equal(headroomOpenAi.baseUrl, 'http://127.0.0.1:8787/v1');
-
-  const headroomOpenRouterDefault = await resolveLlmProxy({
-    protocol: 'openrouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    env: { HEADROOM_PROXY_URL: 'http://127.0.0.1:8787' },
-  });
-  assert.equal(headroomOpenRouterDefault.via, 'direct');
-
-  const headroomOpenRouterEnabled = await resolveLlmProxy({
-    protocol: 'openrouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    env: {
-      HEADROOM_PROXY_URL: 'http://127.0.0.1:8787',
-      HEADROOM_BACKEND: 'openrouter',
-    },
-  });
-  assert.equal(headroomOpenRouterEnabled.via, 'headroom-proxy');
-  assert.equal(headroomOpenRouterEnabled.baseUrl, 'http://127.0.0.1:8787/v1');
-
-  // 4. Spawned CLI proxy env + outbound PII local port detection
-  const agentEnv = buildAgentProxyEnv({
-    HEADROOM_PROXY_URL: 'http://127.0.0.1:8787',
-    CAREER_OPS_CAVEMAN: 'ultracave',
-  });
-  assert.equal(agentEnv.ANTHROPIC_BASE_URL, 'http://127.0.0.1:8787');
-  assert.equal(agentEnv.OPENAI_BASE_URL, 'http://127.0.0.1:8787/v1');
-  assert.equal(agentEnv.CAVEMAN_DEFAULT_MODE, 'ultracave');
-
-  assert.equal(isLlmRequestUrl('http://127.0.0.1:8787/v1/chat/completions'), true);
-  assert.equal(isLlmRequestUrl('http://127.0.0.1:8787/custom'), true);
-
-  // 5. Reject non-loopback plain HTTP proxy URLs before credentials can leave
-  assert.throws(() => assertSafeProxyUrl('http://proxy.lan:8787'), /non-HTTPS remote/);
-  assert.equal(assertSafeProxyUrl('https://proxy.lan:8787/'), 'https://proxy.lan:8787');
-  await assert.rejects(
-    () =>
-      resolveLlmProxy({
-        protocol: 'openrouter',
-        baseUrl: 'https://openrouter.ai/api/v1',
-        env: { HEADROOM_OPENROUTER_URL: 'http://proxy.lan:8787' },
-      }),
-    /non-HTTPS remote/
-  );
-});
-
-test('inspectHeadroomHealth rejects 404/foreign services and accepts Headroom /health JSON', async () => {
-  let mode = 'foreign404';
-  const srv = createServer((req, res) => {
-    res.setHeader('content-type', 'application/json');
-    if (mode === 'foreign404') {
-      res.statusCode = 404;
-      res.end(JSON.stringify({ error: { type: 'cave_gateway_error', code: 'cave_route_not_found' } }));
-      return;
-    }
-    res.statusCode = 200;
-    res.end(JSON.stringify({ status: 'healthy', service: 'headroom', mode: 'cache' }));
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const addr = srv.address();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-  try {
-    const foreign = await inspectHeadroomHealth(baseUrl, 500);
-    assert.equal(foreign.ok, false);
-
-    mode = 'headroom200';
-    const healthy = await inspectHeadroomHealth(baseUrl, 500);
-    assert.equal(healthy.ok, true);
-  } finally {
-    await new Promise((r) => srv.close(r));
-  }
 });

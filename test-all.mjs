@@ -5365,6 +5365,9 @@ if (
 console.log('\n9. Local parser contract');
 
 const scanScript = readFile('scan.mjs');
+// The do-not-apply list's two names and the two flag spellings live in one
+// helper since #8638, so the wiring guards below follow the call there.
+const blocklistPathScript = readFile('lib/blocklist-path.mjs');
 if (
   scanScript.includes('typeof entry.name !== \'string\'') &&
   scanScript.includes('entry.name.trim()') &&
@@ -5550,7 +5553,7 @@ try {
 // still dedup against the bare form, while an identity-bearing param (e.g.
 // Greenhouse's gh_jid) must NOT be stripped.
 try {
-  const { normalizeUrlForDedup } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { normalizeUrlForDedup, seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const bare = 'https://acme.jobs.personio.com/job/2670127';
   const withLang = `${bare}?language=en`;
@@ -5609,10 +5612,10 @@ try {
       pipelinePath: join(fixtureRoot, 'data', 'pipeline.md'),
       applicationsPath: join(fixtureRoot, 'data', 'applications.md'),
     });
-    if (seen.has(normalizeUrlForDedup(bare)) && seen.has(normalizeUrlForDedup(withLang))) {
+    if (seen.has(seenJobKey(bare)) && seen.has(seenJobKey(withLang))) {
       pass('scan.mjs loadSeenUrls dedups a history row against a cosmetic query-suffix variant (#2065)');
     } else {
-      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(normalizeUrlForDedup(bare))} has(withLang)=${seen.has(normalizeUrlForDedup(withLang))}`);
+      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(seenJobKey(bare))} has(withLang)=${seen.has(seenJobKey(withLang))}`);
     }
 
     // Same dedupUrl-once pattern the main-loop and runSeedScan/scan-ats-full
@@ -5621,7 +5624,7 @@ try {
     let dupeCount = 0;
     let newCount = 0;
     for (const jobUrl of [bare, withLang, withTrailingSlash]) {
-      const dedupUrl = normalizeUrlForDedup(jobUrl);
+      const dedupUrl = seenJobKey(jobUrl);
       if (seen.has(dedupUrl)) {
         dupeCount++;
       } else {
@@ -5713,7 +5716,9 @@ try {
 // Blacklist wiring: skips are counted and reported (never silent), persisted to
 // scan-runs.tsv by header name, and --include-blacklisted bypasses the filter.
 if (
-  scanScript.includes("args.includes('--include-blacklisted')") &&
+  (scanScript.includes("args.includes('--include-blacklisted')") || scanScript.includes('includeBlocklisted(args)')) &&
+  blocklistPathScript.includes("'--include-blacklisted'") &&
+  blocklistPathScript.includes("'--include-blocklisted'") &&
   scanScript.includes('findBlacklistEntry(blacklist') &&
   scanScript.includes('totalFilteredBlacklist') &&
   scanScript.includes('skipped (blacklist)') &&
@@ -5731,14 +5736,17 @@ if (
   const ofertaGate = readFile('modes/oferta.md');
   const autoGate = readFile('modes/auto-pipeline.md');
   const applyGate = readFile('modes/apply.md');
+  // Both names since #8638: a gate that names only the legacy file does not run
+  // for a user who renamed the list, which is the gap this guard exists for.
+  const gateNames = (src) => src.includes('data/blacklist.md') && src.includes('data/blocklist.md');
   if (
-    ofertaGate.includes('## Blacklist gate') && ofertaGate.includes('data/blacklist.md') &&
-    autoGate.includes('Blacklist gate') && autoGate.includes('data/blacklist.md') &&
-    applyGate.includes('Blacklist check') && applyGate.includes('data/blacklist.md')
+    ofertaGate.includes('## Blacklist gate') && gateNames(ofertaGate) &&
+    autoGate.includes('Blacklist gate') && gateNames(autoGate) &&
+    applyGate.includes('Blacklist check') && gateNames(applyGate)
   ) {
-    pass('modes gate on data/blacklist.md before evaluation and form filling (#1742)');
+    pass('modes gate on the do-not-apply list (blocklist.md or blacklist.md) before evaluation and form filling (#1742, #8638)');
   } else {
-    fail('modes missing the data/blacklist.md gate (oferta/auto-pipeline/apply)');
+    fail('modes missing the do-not-apply list gate (oferta/auto-pipeline/apply), or naming only one of its files');
   }
 }
 
@@ -11063,21 +11071,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11089,14 +11087,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11108,26 +11103,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
@@ -11279,44 +11270,7 @@ try {
   }
   rmSync(highRangeTmp, { recursive: true, force: true });
 
-  // Range-vs-range: two concurrent --count 4 reservations must not overlap.
-  // Terminates by construction: each restart strictly advances the base.
-  let reserveRetries = 1;
-  while (reserveRetries >= 0) {
-    const concTmp = mkdtempSync(join(tmpdir(), 'career-ops-reserve-conc-'));
-    try {
-      const spawnReserve = () => new Promise(resolve => {
-        const child = spawn(NODE, [RESERVE, '--count', '4'], {
-          env: { ...process.env, CAREER_OPS_REPORTS_DIR: concTmp, CAREER_OPS_BATCH_STATE: join(concTmp, 'batch-state.tsv') },
-        });
-        let stdout = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.on('close', () => resolve(stdout.trim()));
-      });
-      const [rangeX, rangeY] = await Promise.all([spawnReserve(), spawnReserve()]);
-      const toNums = r => {
-        const [s, e] = r.split('-').map(Number);
-        return Array.from({ length: e - s + 1 }, (_, i) => s + i);
-      };
-      const overlap = toNums(rangeX).filter(n => toNums(rangeY).includes(n));
-      if (rangeX && rangeY && overlap.length === 0) {
-        pass(`concurrent --count 4 reservations are disjoint (${rangeX} vs ${rangeY})`);
-      } else {
-        throw new Error(`concurrent ranges overlap: ${rangeX} vs ${rangeY} share [${overlap}]`);
-      }
-      break;
-    } catch (e) {
-      if (reserveRetries > 0) {
-        warn(`concurrent reservation test flaked (${e.message}). Retrying once...`);
-        reserveRetries -= 1;
-      } else {
-        fail(`concurrent reservation test failed: ${e.message}`);
-        break;
-      }
-    } finally {
-      rmSync(concTmp, { recursive: true, force: true });
-    }
-  }
+  // Range-vs-range contention: tests/reserve-report-num-concurrency.test.mjs.
 
   // --release with a range deletes every sentinel in it.
   const reserveRunFail = (args, dir) => {
@@ -12903,10 +12857,10 @@ try {
 // re-reserved after its stale sentinel was collected. Before #8091 the tier
 // then overwrote the row's score, date, report and notes while keeping its
 // title, so the result looked like a re-evaluation of a req the user never
-// re-evaluated. The tier now requires the same corroboration the fuzzy tier
-// asks for — a fuzzy title match, plus the cross-board seniority check when
-// the URLs sit on different boards — and otherwise appends the row: a visible
-// duplicate the user can merge beats a silent overwrite.
+// re-evaluated. The tier now runs the fuzzy tier's own test (a fuzzy title
+// match, the cross-board seniority check when the URLs sit on different
+// boards, and that tier's Via and req-number guards) and otherwise appends
+// the row: a visible duplicate the user can merge beats a silent overwrite.
 console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
@@ -19831,7 +19785,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');

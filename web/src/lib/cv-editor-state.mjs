@@ -5,6 +5,7 @@
  * @property {EditorPhase} phase
  * @property {string} content
  * @property {string} saved
+ * @property {string} savedHash hash of `saved` as the server reported it, the base a save names
  * @property {string | null} inflight
  * @property {string | null} error
  * @property {boolean} exists
@@ -22,6 +23,7 @@ export function initialEditor() {
     phase: "loading",
     content: "",
     saved: "",
+    savedHash: "",
     inflight: null,
     error: null,
     exists: false,
@@ -32,13 +34,13 @@ export function initialEditor() {
 
 /**
  * @param {EditorState} state
- * @param {{ type: 'loaded', content: string, exists: boolean, draft: CvDraft }
+ * @param {{ type: 'loaded', content: string, exists: boolean, hash?: string, draft: CvDraft }
  *   | { type: 'load-failed', error: string }
  *   | { type: 'edit', content: string }
  *   | { type: 'save-start', content: string }
- *   | { type: 'save-ok', content: string }
+ *   | { type: 'save-ok', content: string, hash?: string }
  *   | { type: 'save-failed', content: string, error: string, conflict?: boolean }
- *   | { type: 'imported', content: string }} action
+ *   | { type: 'imported', content: string, hash?: string }} action
  * @returns {EditorState}
  */
 export function editorReducer(state, action) {
@@ -58,6 +60,7 @@ export function editorReducer(state, action) {
         phase: "ready",
         content: restore ? draft.content : server,
         saved: server,
+        savedHash: typeof action.hash === "string" ? action.hash : "",
         inflight: null,
         error: null,
         exists: action.exists === true || server.length > 0,
@@ -82,7 +85,7 @@ export function editorReducer(state, action) {
       return { ...state, inflight: action.content };
     case "save-ok":
       if (action.content !== state.inflight) return state;
-      return { ...state, inflight: null, saved: action.content, exists: true, error: null, snapshotPrior: false, conflict: false };
+      return { ...state, inflight: null, saved: action.content, savedHash: typeof action.hash === "string" ? action.hash : "", exists: true, error: null, snapshotPrior: false, conflict: false };
     case "imported": {
       if (state.phase !== "ready") return state;
       const content = typeof action.content === "string" ? action.content : "";
@@ -90,6 +93,7 @@ export function editorReducer(state, action) {
         phase: "ready",
         content,
         saved: content,
+        savedHash: typeof action.hash === "string" ? action.hash : "",
         inflight: null,
         error: null,
         exists: true,
@@ -141,15 +145,17 @@ export function shouldSave(state) {
 
 /**
  * The next save after `written` lands. The reducer has not re-rendered, so
- * `state.saved` is still the older text. The follow-up must expect `written`.
+ * `state.saved` is still the older text. The follow-up must expect `written`,
+ * named by the hash the server returned for it.
  *
  * @param {EditorState} state
  * @param {string} written
- * @returns {{ text: string, expected: { content: string, exists: boolean } } | null}
+ * @param {string} hash
+ * @returns {{ text: string, expected: { content: string, exists: boolean, hash: string } } | null}
  */
-export function saveFollowUp(state, written) {
+export function saveFollowUp(state, written, hash) {
   if (state.phase !== "ready" || state.inflight !== written || state.content === written) return null;
-  return { text: state.content, expected: { content: written, exists: true } };
+  return { text: state.content, expected: { content: written, exists: true, hash } };
 }
 
 /**
@@ -170,9 +176,8 @@ export function followUpJob(running, queued, text) {
 const KEEPALIVE_BYTE_LIMIT = 60_000;
 
 /**
- * An exit save repeats the last file inside `expected`, so the size check
- * has to measure the whole JSON body. Measuring only the new text lets a
- * CV of about 35KB through, and the browser then drops the request.
+ * The size check measures the whole JSON body, not only the new text: the
+ * escaping and the other fields count toward the browser's limit too.
  *
  * @param {boolean} requested
  * @param {unknown} payload

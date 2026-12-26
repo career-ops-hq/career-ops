@@ -29,6 +29,7 @@ import { parseTrackerRow, resolveColumns, extractTrackerReportNumbers, linkedRep
 // drift — they already had (#3315 shipped a 7-entry copy of these 14).
 import { OUTCOME_MAP } from './lib/outcome-types.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
+import { kebab } from './lib/output-names.mjs';
 import {
   companiesMatchIgnoringCorporateForm,
   normalizeCompany,
@@ -63,13 +64,14 @@ const EXIT_USAGE = 1;
 const EXIT_NOT_FOUND = 2;
 const EXIT_AMBIGUOUS = 3;
 
+// A label on the journal directory name. [^\w] dropped every accented letter
+// (Société Générale -> socit-gnrale, Ørsted -> rsted) and every non-Latin one
+// (株式会社テスト -> unknown). kebab() folds accents the way the CV and cover
+// letter names do; a name with no Latin letter or digit keeps its own script
+// through captureSlug(), which caps it in bytes. Existing directories are
+// reused by row number (resolveOutcomeDir), so they keep their old names.
 function slugify(text) {
-  return String(text ?? '')
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/[\s_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60) || 'unknown';
+  return kebab(text).slice(0, 60).replace(/-+$/, '') || captureSlug(text) || 'unknown';
 }
 
 // LOCAL calendar day, not the UTC one (#3070). This stamps the outcome journal
@@ -171,11 +173,14 @@ if (!existsSync(appsFile)) {
 
 const content = readFileSync(appsFile, 'utf-8');
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+// The layouts set-status.mjs reads and preserves when it writes this row's
+// status; without them an indented or tab-separated row is never selected.
+const parseOptions = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, parseOptions);
 const rows = [];
 
 for (let i = 0; i < lines.length; i++) {
-  const r = parseTrackerRow(lines[i], colmap);
+  const r = parseTrackerRow(lines[i], colmap, parseOptions);
   if (r) rows.push(r);
 }
 
@@ -533,10 +538,10 @@ const targetUrl = flags.url || cellUrl || (matchedRow.notes && matchedRow.notes.
 const linkedReports = linkedReportNumbers(matchedRow.report, matchedRow.notes);
 const captureKey = linkedReports.length === 1 ? linkedReports[0] : matchedRow.num;
 // A capture carries the company slug archive-posting.mjs wrote, captureSlug(),
-// so the lookup uses that slug and not this file's slugify(). The two agree on
-// a Latin name, but slugify() turns one written only in another script
-// (株式会社アクメ, Яндекс) into 'unknown', which no capture carries: the posting
-// was never found, and each run asked archive-posting for it again. A name with
+// so the lookup uses that slug and not this file's slugify(), which names the
+// journal directory: the two differ on a name with accents or punctuation
+// (Société Générale is socit-gnrale there and societe-generale here, AT&T is
+// att and at-t), and a lookup by the directory slug would miss the capture. A name with
 // no letter or digit at all, such as the `?` placeholder employer, has no slug,
 // so it still looks for 'unknown': the name archive-posting gives a posting
 // whose company it could not detect.
@@ -655,9 +660,9 @@ try {
   // one waits for the journal lock. Accept that append on the same application,
   // then guard the complete refreshed row under set-status's own tracker lock.
   const currentLines = readFileSync(appsFile, 'utf-8').split('\n');
-  const currentColumns = resolveColumns(currentLines);
+  const currentColumns = resolveColumns(currentLines, parseOptions);
   let currentMatches = currentLines
-    .map(line => parseTrackerRow(line, currentColumns))
+    .map(line => parseTrackerRow(line, currentColumns, parseOptions))
     .filter(row => row?.num === matchedRow.num);
   if (currentMatches.length > 1 && flags.role) {
     currentMatches = currentMatches.filter(row => roleFuzzyMatch(row.role, flags.role));

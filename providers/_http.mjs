@@ -11,9 +11,9 @@ import {
 } from '../user-agent.mjs';
 import { providerFetchContext, isBlockedAddress, blockedAddressError } from './_ip-guard.mjs';
 import { currentConnectionScope, currentAbortSignal } from './_connection-scope.mjs';
-import { directConnect } from './_tls-connect.mjs';
+import { directConnect, BROWSER_LIKE_TLS, isBrowserLikeTlsHost } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
-import { paceHost } from './_host-pacing.mjs';
+import { isFamilyRateLimitStatus, paceHost } from './_host-pacing.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
 
 /** @typedef {import('./_types.js').Context} Context */
@@ -63,6 +63,7 @@ export function resolveDefaultTimeoutMs(raw, fallback = 10_000) {
 }
 
 let proxyAgent;
+let browserLikeProxyAgent;
 let proxySignature;
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
@@ -123,8 +124,19 @@ async function proxyFor(url) {
     // undici 8 an http:// target is forwarded as an absolute-form request
     // instead, which is what turned tests/providers/proxy-egress.test.mjs red.
     proxyAgent = new EnvHttpProxyAgent({ httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect });
+    // ProxyAgent uses `connect` only for the connection to the proxy. The TLS
+    // session to the target, inside the CONNECT tunnel, is built from
+    // `requestTls`. Without it, a request to an isBrowserLikeTlsHost() host
+    // behind a proxy sends Node's default ClientHello and Cloudflare
+    // challenges it (#9414). preferH2 makes undici offer ALPN h2 first, the
+    // order BROWSER_LIKE_TLS uses.
+    browserLikeProxyAgent = new EnvHttpProxyAgent({
+      httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect,
+      requestTls: { ...BROWSER_LIKE_TLS, preferH2: true },
+    });
     proxySignature = signature;
   }
+  if (isBrowserLikeTlsHost(target.hostname)) return { dispatcher: browserLikeProxyAgent, proxyHost, fetchImpl: undiciFetch };
   return { dispatcher: proxyAgent, proxyHost, fetchImpl: undiciFetch };
 }
 
@@ -161,12 +173,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   // synchronous part of fetch() has returned, and the context has to still be
   // entered when it does.
   //
-  // A host in a paced family (providers/_host-pacing.mjs — every Workday
-  // tenant shares one Cloudflare edge) waits for the family's next slot
-  // first, BEFORE the request timer is armed, so queueing never counts as a
-  // timeout. Only real network requests get here: an http-cache hit never
-  // reaches fetchWithTimeout, so it costs no slot. The outcome feeds the
-  // family's adaptive interval.
+  // A host in a paced family (providers/_host-pacing.mjs: every Workday
+  // tenant shares one Cloudflare edge, every Greenhouse board one API host)
+  // waits for the family's next slot first, BEFORE the request timer is
+  // armed, so queueing never counts as a timeout. Only real network requests
+  // get here: an http-cache hit never reaches fetchWithTimeout, so it costs no
+  // slot. The outcome feeds the family's adaptive interval.
   const pacer = await paceHost(targetHost);
   try {
     const result = await providerFetchContext.run({ url: String(url), targetHost, proxyHost },
@@ -174,7 +186,7 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
     pacer?.onSuccess();
     return result;
   } catch (err) {
-    if (pacer && (err?.status === 429 || isCloudflareChallenge(err))) {
+    if (pacer && (err?.status === 429 || isCloudflareChallenge(err) || isFamilyRateLimitStatus(targetHost, err?.status))) {
       pacer.onRateLimited(parseRetryAfterMs(err?.retryAfter));
     }
     throw err;
@@ -845,6 +857,65 @@ export function isRefusedRedirectError(err) {
   return err?.status === undefined
     && err instanceof TypeError
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
+}
+
+// Error codes, anywhere on the cause chain, and the label failureCause()
+// gives them. undici reports every transport failure as `TypeError: fetch
+// failed` and hangs the reason off `.cause` (sometimes two levels down), so the
+// message alone says nothing about why a board failed.
+const CAUSE_CODES = [
+  [/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_NONAME|ENOTIMP|EREFUSED|ESERVFAIL)$/, 'dns'],
+  [/^(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/, 'timeout'],
+  [/^(ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CLOSED)$/, 'connection'],
+  [/^(CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|ERR_SSL_)/, 'tls'],
+  [/^ECAREEROPS_BLOCKED_ADDRESS$/, 'blocked-address'],
+  [/^response_too_large$/, 'too-large'],
+];
+
+/**
+ * A short, stable label for why a board fetch failed, the same for every
+ * provider, so a sweep can count failures by cause and a person can see at a
+ * glance what to fix. Labels: `rate-limited`, `http-404`, `http-403`,
+ * `http-4xx`, `http-5xx`, `redirect` (a 3xx, refused or surfaced), `timeout`,
+ * `aborted`, `dns`, `connection`, `tls`, `blocked-address`, `too-large`,
+ * `parse` (the body was not what the provider expected), `truncated` (the
+ * board answered, but not all of it could be read), `other`.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+// "lever: unexpected response for acme — expected an array", "epam: unexpected
+// search response", "homerun: malformed feed": the provider read the body and
+// it was not what the API returns. Not "unexpected port", which is a URL check.
+const SHAPE_ERROR_RE = /^[\w.-]+: (?:unexpected (?:[\w-]+ )?(?:response|payload|page)\b|malformed (?:feed|response|payload)\b)/i;
+
+export function failureCause(err) {
+  const status = err?.status;
+  if (status === 429 || err?.rateLimited === true) return 'rate-limited';
+  if (typeof status === 'number') {
+    if (status === 404 || status === 403) return `http-${status}`;
+    if (status >= 300 && status < 400) return 'redirect';
+    if (status >= 500) return 'http-5xx';
+    if (status >= 400) return 'http-4xx';
+  }
+  if (isRefusedRedirectError(err)) return 'redirect';
+  if (err?.truncated === true) return 'truncated';
+  for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
+    // fetchInContext tags its own timer's abort, which arrives as an AbortError.
+    if (e.timedOut === true || e.name === 'TimeoutError') return 'timeout';
+    if (e.name === 'AbortError') return 'aborted';
+    if (e.name === 'SyntaxError') return 'parse';
+  }
+  // Providers report a body of the wrong shape with a plain Error worded
+  // "unexpected … response" or "malformed feed" (ADDING_A_PROVIDER.md,
+  // "Defensive parsing"). Checked before the abort/timeout wording below, so a
+  // board name inside the message cannot change the label.
+  if (SHAPE_ERROR_RE.test(String(err?.message || ''))) return 'parse';
+  if (/\babort/i.test(String(err?.message || ''))) return 'aborted';
+  if (/\btimed? ?out\b/i.test(String(err?.message || ''))) return 'timeout';
+  return 'other';
 }
 
 /**

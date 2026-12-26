@@ -7,6 +7,7 @@ import { Menu, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LanguageToggle } from "@/components/language-toggle";
 import { WorkerPills } from "@/components/jobs/worker-pills";
 import { UsageMeter } from "@/components/usage-meter";
 import { instrumentSerif } from "@/lib/fonts";
@@ -25,6 +26,8 @@ export function translateNavLabel(t: T, label: string): string {
       return t("Scheduled scans");
     case "Pipeline":
       return t("Pipeline");
+    case "Agent Inbox":
+      return t("Agent Inbox");
     case "Follow-ups":
       return t("Follow-ups");
     case "Portals":
@@ -240,7 +243,10 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
 
         <div className="co-msafe mt-auto space-y-3 border-t border-border px-4 pt-4">
           <UsageMeter />
-          <ThemeToggle showLabel className="bg-surface-hover/40" />
+          <div className="flex items-center gap-1">
+            <LanguageToggle className="min-h-[44px] min-w-[44px]" />
+            <ThemeToggle showLabel className="bg-surface-hover/40" />
+          </div>
         </div>
       </aside>
     </>

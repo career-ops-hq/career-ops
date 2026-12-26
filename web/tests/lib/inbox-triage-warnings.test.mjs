@@ -6,8 +6,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { profileAuthorizedRegions, profileTargetSeniority } from "../../src/lib/profile-keywords.mjs";
 import { eligibilityFromLocation, seniorityFromTitle } from "../../src/lib/inbox.ts";
+import { loadInboxEligibilityMatcher } from "../../src/lib/core/inbox-eligibility.mjs";
+
+const CODE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
 // ── profileTargetSeniority ───────────────────────────────────────────────────
 
@@ -77,4 +81,53 @@ test("no warning without something to judge", () => {
   assert.equal(eligibilityFromLocation("Remote", ["brazil"]), null);
   assert.equal(eligibilityFromLocation("Berlin, Germany", []), null);
   assert.equal(eligibilityFromLocation(undefined, ["brazil"]), null);
+});
+
+// ── loadInboxEligibilityMatcher (#9530) ──────────────────────────────────────
+
+test("US candidate recognizes US states, abbreviations, and country aliases without warning", async () => {
+  const match = await loadInboxEligibilityMatcher(["united states"], CODE_ROOT);
+  assert.equal(match("New York, NY"), "ok");
+  assert.equal(match("San Francisco, CA"), "ok");
+  assert.equal(match("Austin, TX, USA"), "ok");
+  assert.equal(match("Remote, USA"), "ok");
+  assert.equal(match("Remote - US"), "ok");
+  assert.equal(match("New York, United States"), "ok");
+  assert.equal(match("Remote (California)"), "ok");
+  assert.equal(match("Remote (Worldwide)"), "ok");
+  assert.equal(match("Remote"), null);
+  assert.equal(match("Flexible"), null);
+  assert.equal(match("Berlin, Germany"), "warn");
+  assert.equal(match("Pune, IN"), "warn");
+  assert.equal(match("Perth, WA, Australia"), "warn");
+  assert.equal(match("London, UK"), "warn");
+  assert.equal(match("Anywhere in France"), "warn");
+  assert.equal(match("Remote - APAC"), "warn");
+});
+
+test("UK candidate and short country codes reuse core country matching", async () => {
+  const uk = await loadInboxEligibilityMatcher(["united kingdom"], CODE_ROOT);
+  assert.equal(uk("London"), "ok");
+  assert.equal(uk("Edinburgh, Scotland"), "ok");
+  assert.equal(uk("Remote - UK"), "ok");
+  assert.equal(uk("Kyiv, Ukraine"), "warn");
+
+  const usShort = await loadInboxEligibilityMatcher(["us"], CODE_ROOT);
+  assert.equal(usShort("San Francisco, CA"), "ok");
+  assert.equal(usShort("Moscow, Russia"), "warn");
+
+  const ukShort = await loadInboxEligibilityMatcher(["uk"], CODE_ROOT);
+  assert.equal(ukShort("London, UK"), "ok");
+  assert.equal(ukShort("Kyiv, Ukraine"), "warn");
+});
+
+test("no regions configured yields null, and broad regions avoid false warnings", async () => {
+  const empty = await loadInboxEligibilityMatcher([], CODE_ROOT);
+  assert.equal(empty("Berlin, Germany"), null);
+
+  const broad = await loadInboxEligibilityMatcher(["united states", "latam"], CODE_ROOT);
+  assert.equal(broad("Remote - LATAM"), "ok");
+  assert.equal(broad("Remote - United States"), "ok");
+  assert.equal(broad("New York, NY"), "ok");
+  assert.equal(broad("Bogota, Colombia"), null);
 });

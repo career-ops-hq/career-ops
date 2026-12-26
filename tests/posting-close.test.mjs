@@ -271,6 +271,14 @@ test('a greenhouse src query does not take the close day of the bare posting', (
   assert.equal(closeDateForUrl(encoded, `${board}?src=a%26b`), '2026-12-01');
 });
 
+test('a channel param on a Workday posting takes the close day of the bare posting', () => {
+  const posting = 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1';
+  const index = closeDatesByUrl(historyRow({ url: posting, closes_at: '2026-12-01' }));
+  assert.equal(closeDateForUrl(index, `${posting}?source=LinkedIn`), '2026-12-01');
+  assert.equal(closeDateForUrl(index, `${posting}?src=Indeed`), '2026-12-01');
+  assert.equal(closeDateForUrl(index, posting.replace('R1', 'R2') + '?src=Indeed'), '');
+});
+
 test('two known language versions do not share a close day', () => {
   const text = [
     historyRow({ url: 'https://jobs.example/role?lang=de', closes_at: '2026-07-07' }),

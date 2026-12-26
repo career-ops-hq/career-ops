@@ -865,7 +865,7 @@ requirement_importance:
   for (let i = 0; i < 10; i++) {
     baseFixture.push({ outcome: 'pending', notes: '', report: null });
   }
-  const baseSignals = buildPatternSignals(baseFixture);
+  const baseSignals = buildPatternSignals(baseFixture, null);
   if (baseSignals.discardReasonBase !== 20) {
     failures.push(`discardReasonBase counted ${baseSignals.discardReasonBase}, expected 20`);
   }
@@ -897,7 +897,7 @@ requirement_importance:
     { outcome: 'pending', notes: '', report: null },
     { outcome: 'positive', notes: '', report: { gaps: [] } },
   ];
-  const blockerSignals = buildPatternSignals(dupBlockerFixture);
+  const blockerSignals = buildPatternSignals(dupBlockerFixture, null);
   const geoBlocker = blockerSignals.blockerAnalysis.find(b => b.blocker === 'geo-restriction');
   if (geoBlocker?.frequency !== blockerSignals.blockerBase || geoBlocker?.percentage !== 100) {
     failures.push(`geo blocker aggregation returned ${JSON.stringify(geoBlocker)} against base ${blockerSignals.blockerBase}, expected 2/2 (100%)`);
@@ -911,14 +911,14 @@ requirement_importance:
       { description: 'Production Java and Go experience', severity: 'hard' },
     ] } },
     { outcome: 'discarded', notes: '', report: { gaps: [{ description: 'Java is required', severity: 'hard' }] } },
-  ]);
+  ], null);
   const javaGap = techSignals.techStackGaps.find(g => g.skill === 'Java');
   if (javaGap?.frequency !== 2) {
     failures.push(`technology harvest returned ${JSON.stringify(javaGap)}, expected Java frequency 2 (one negative + one discarded row)`);
   }
 
   // Empty populations must expose zero bases and no NaN-bearing stats.
-  const emptySignals = buildPatternSignals([]);
+  const emptySignals = buildPatternSignals([], null);
   if (emptySignals.discardReasonBase !== 0 || emptySignals.blockerBase !== 0
       || emptySignals.discardReasonStats.length !== 0 || emptySignals.blockerAnalysis.length !== 0
       || emptySignals.discardReasonRecommendation) {
@@ -1374,12 +1374,26 @@ export function extractBlockerType(gap) {
   return 'other';
 }
 
-function recordedDiscardReasons(entry) {
+// The dashboard picker copied a report's YAML quotes into the note until #8871,
+// and rows written before then still carry them. A closing quote may be missing
+// because the match stops at a comma, semicolon or line end. Quotes inside a
+// label are part of it.
+function unquoteReason(label) {
+  const quoted = /^"([^"]*)"?$|^'([^']*)'?$/.exec(label);
+  return quoted ? (quoted[1] ?? quoted[2]).trim() : label;
+}
+
+/**
+ * Reasons recorded in an entry's notes, one per canonical id. An id is matched
+ * by the rule the predicted reasons use; any other label keeps its own wording.
+ */
+function recordedDiscardReasons(entry, vocabulary = null) {
   if (!REASON_BEARING.has(entry.outcome)) return new Set();
   const matches = (entry.notes || '').match(/(?:DISCARD|SKIP):\s*([^,;\n]+)/gi) || [];
   return new Set(matches
-    .map(match => match.replace(/^(?:DISCARD|SKIP):\s*/i, '').trim().toLowerCase())
-    .filter(Boolean));
+    .map(match => unquoteReason(match.replace(/^(?:DISCARD|SKIP):\s*/i, '').trim()).toLowerCase())
+    .filter(Boolean)
+    .map(label => canonicalDiscardReason(label, vocabulary) ?? label));
 }
 
 // The vocabulary ships with the code, not with the user's data, so it resolves
@@ -1496,9 +1510,10 @@ export function buildPredictedDiscardReasonSignals(enriched, vocabulary = loadDi
  * Build the blocker, discard-reason, and technology signals used by both the
  * production analysis and regression fixtures.
  * @param {Array<object>} enriched Tracker entries enriched with outcomes/reports.
+ * @param {Set<string>|null} vocabulary Canonical discard-reason ids.
  * @returns {object} Aggregated rates, population bases, and discard recommendation.
  */
-function buildPatternSignals(enriched) {
+function buildPatternSignals(enriched, vocabulary = loadDiscardReasonVocabulary()) {
   const blockerCounts = new Map();
   const blockerBase = gapBearingBase(enriched);
   for (const e of enriched) {
@@ -1522,7 +1537,7 @@ function buildPatternSignals(enriched) {
 
   const discardReasonCounts = new Map();
   for (const e of enriched) {
-    for (const key of recordedDiscardReasons(e)) {
+    for (const key of recordedDiscardReasons(e, vocabulary)) {
       discardReasonCounts.set(key, (discardReasonCounts.get(key) || 0) + 1);
     }
   }
@@ -1775,6 +1790,8 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
 
   // --- Blocker / discard-reason / technology analysis ---
   // Shared with --self-test so fixtures exercise the production aggregation.
+  // Recorded and predicted reasons are matched against one read of the vocabulary.
+  const discardVocabulary = loadDiscardReasonVocabulary();
   const {
     blockerBase,
     blockerAnalysis,
@@ -1782,7 +1799,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
     discardReasonStats,
     techStackGaps,
     discardReasonRecommendation,
-  } = buildPatternSignals(enriched);
+  } = buildPatternSignals(enriched, discardVocabulary);
 
   const remotePolicy = breakdownBy(enriched, 'policy', e => e.remoteBucket);
 
@@ -1977,7 +1994,7 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
     scoreThreshold,
     techStackGaps,
     discardReasonStats,
-    ...buildPredictedDiscardReasonSignals(enriched),
+    ...buildPredictedDiscardReasonSignals(enriched, discardVocabulary),
     // Populations the percentages above are shares of. Exported because a
     // consumer cannot sanity-check a rate whose denominator is invisible —
     // that opacity is precisely what let the wrong base survive unnoticed.
