@@ -25,17 +25,22 @@ export function newestGeneratedCv(dir) {
   };
   const realDir = orNull(() => fs.realpathSync(dir), "ENOENT");
   if (realDir === null) return null;
+  // The real path when it is inside `dir`, else null. Checked before a folder is read.
+  const inside = (full) => {
+    const real = orNull(() => fs.realpathSync(full), "ENOENT", "ENOTDIR");
+    return real?.startsWith(realDir + path.sep) ? real : null;
+  };
   const files = fs.readdirSync(dir)
     .flatMap((name) => {
       if (/^(?:cv-|\d+-.+-cv-).*\.html$/i.test(name)) return [path.join(dir, name)];
       const tailored = path.join(dir, name, "cv", "tailored");
+      if (!inside(tailored)) return [];
       return (orNull(() => fs.readdirSync(tailored), "ENOENT", "ENOTDIR") ?? []).map((version) => path.join(tailored, version, "cv.html"));
     })
     .flatMap((full) => {
-      const real = orNull(() => fs.realpathSync(full), "ENOENT", "ENOTDIR");
-      if (!real?.startsWith(realDir + path.sep)) return [];
-      const stat = fs.statSync(real);
-      return stat.isFile() ? [{ full, mtime: stat.mtimeMs }] : [];
+      const real = inside(full);
+      const stat = real && orNull(() => fs.statSync(real), "ENOENT");
+      return stat?.isFile() ? [{ full, mtime: stat.mtimeMs }] : [];
     })
     .sort((a, b) => b.mtime - a.mtime);
   return files[0]?.full ?? null;

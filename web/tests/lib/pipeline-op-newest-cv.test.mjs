@@ -61,3 +61,38 @@ test("newestGeneratedCv skips a link that leaves the folder", (t) => {
   }
   assert.equal(newestGeneratedCv(dir), null);
 });
+
+test("newestGeneratedCv does not read a linked folder outside the output folder", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cv-"));
+  t.after(() => { t.mock.restoreAll(); fs.rmSync(root, { recursive: true, force: true }); });
+  const dir = path.join(root, "output");
+  const outside = path.join(root, "outside");
+  fs.mkdirSync(path.join(outside, "cv", "tailored"), { recursive: true });
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "cv-valid.html"), "x");
+  try {
+    fs.symlinkSync(outside, path.join(dir, "linked"));
+  } catch (err) {
+    if (err.code === "EPERM") return t.skip("no symlink permission");
+    throw err;
+  }
+  const read = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (target, ...rest) => {
+    if (String(target).includes("linked") || String(target).includes("outside")) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    return read(target, ...rest);
+  });
+  assert.equal(newestGeneratedCv(dir), path.join(dir, "cv-valid.html"));
+});
+
+test("newestGeneratedCv skips a CV deleted while it looks", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cv-"));
+  t.after(() => { t.mock.restoreAll(); fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(dir, "cv-gone.html"), "x");
+  fs.writeFileSync(path.join(dir, "cv-kept.html"), "x");
+  const stat = fs.statSync;
+  t.mock.method(fs, "statSync", (target, ...rest) => {
+    if (String(target).endsWith("cv-gone.html")) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    return stat(target, ...rest);
+  });
+  assert.equal(newestGeneratedCv(dir), path.join(dir, "cv-kept.html"));
+});
