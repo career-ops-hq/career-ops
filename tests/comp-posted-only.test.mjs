@@ -60,3 +60,10 @@ test('no localized scoring table still scores pay against the market', () => {
   }
   assert.equal(checked, 10, 'every localized table with a comp row is checked');
 });
+
+test('a market file that points at the shared pay section uses its current name', () => {
+  assert.match(read('modes/_shared.md'), /^## Company Type and Posted Pay$/m);
+  for (const f of ['modes/at/_shared.md', 'modes/in/_shared.md']) {
+    assert.match(read(f), /Posting Legitimacy \(Block G\), Company Type and Posted Pay, Archetype Detection/, f);
+  }
+});
