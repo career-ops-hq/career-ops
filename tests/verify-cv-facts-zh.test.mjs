@@ -215,8 +215,8 @@ try {
     assert.deepStrictEqual(counts('拥有 8 年后端开发经验，带领 30 人团队。'), ['30人', '8年']);
     // A plan horizon was read, so it is not reported as unread either.
     assert.strictEqual(diagnoseCoverage('未来 3 个月计划完成迁移。未来 6 年希望深耕支付领域。'), null);
-    // Counts in a language with no lexicon are still reported.
-    assert.strictEqual(diagnoseCoverage('Gestioné 45 empleados en 3 instalaciones.')?.reason, 'no-count-claims-recognized');
+    // Spanish is covered by cv-lexicons.mjs now; Finnish still has no count nouns.
+    assert.strictEqual(diagnoseCoverage('Johti 45 työntekijää 3 toimipisteessä.')?.reason, 'no-count-claims-recognized');
   });
 
   console.log('\nverify-cv-facts — Chinese tool lists');

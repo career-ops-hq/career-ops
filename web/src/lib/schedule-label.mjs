@@ -4,6 +4,9 @@
 export const SCHEDULED_SCANS_INTRO =
   "Checks job boards on a schedule and adds new roles to your pipeline.";
 
+export const FILTER_FALLBACK_NOTE =
+  "A filter list left empty uses the matching list in your portals.yml. Title keywords set here take precedence, except when a saved company has its own positive title keywords. With none set here, a scheduled full scan uses the title_filter keywords, even when title_filter_full has its own. A location in always_allow is kept even when a block list matches it, but never when block_hard matches it.";
+
 export const EMPTY_SCHEDULES_HINT = "Add a schedule to check job boards for new roles.";
 
 /**

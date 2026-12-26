@@ -25,6 +25,21 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<details>
+<summary><strong>New in 2.0 · the career-ops Map.</strong> Your scan can now search millions of job postings from tens of thousands of companies. <em>Watch it (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Search with all of us.</strong> The Map is built from <a href="employers/">a registry</a> anyone can add companies to: <a href="https://career-ops.org/map">from the web</a> or <a href="employers/README.md">by pull request</a>. Each one is reviewed before it goes&nbsp;in.<br>
+<strong>Fewer tokens.</strong> The Map's jobs reach you through the scan script, not through your agent searching the&nbsp;web.<br>
+<strong>Your CV is never sent to the&nbsp;Map.</strong>
+</p>
+
+<p align="center">Get it: <a href="#quick-start">install career-ops below</a> and say yes when your first scan asks. · <a href="https://career-ops.org/map">Explore the Map in your&nbsp;browser</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Created by <a href="https://github.com/santifer"><strong>@santifer</strong></a>, with&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops#builders">900+ contributors</a></p>
@@ -105,7 +120,6 @@ npx @santifer/career-ops init
 
 <p align="center"><sub>Open source. Local. In the AI CLI you already use. <a href="docs/RUNNING_ON_A_BUDGET.md">Free and local models included.</a></sub></p>
 
-
 ## You don't have to search alone
 
 The silence after you hit send is not about you. Enough people saw the same thing to write the practice down, in six lines:
@@ -154,7 +168,7 @@ Paste a job. It tells you whether that night is worth it.
 - **Not you?** It scores the role against your real CV and tells you to skip a weak fit. You can override it.
 - **Worth it?** It drafts the CV, the cover letter and the answers. You read them. You send them.
 - **Who do I talk to?** It finds the person and drafts the note. It never sends it.
-- **Where does it all go?** Every application stays on your machine. Nothing is uploaded to us.
+- **Where does it all go?** Your CV never leaves your machine, except to the AI provider you chose and the employers you apply to. Nothing about you is shared without your yes. Details in [What leaves your computer](#what-leaves-your-computer).
 - **What should I learn?** After a run of noes, it names the gap.
 
 The first runs are rough. It does not know you yet. Talk to it: your CV, what you want, what you refuse. Think of it as a recruiter's first week.
@@ -165,10 +179,32 @@ On first launch it asks for all that in chat. Nothing to configure by hand.
 
 - **Auto-submit an application.** It drafts the answer to every field; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
 - **Send an email.** Drafts only. There is no mail transport anywhere in this codebase.
-- **Phone home.** No telemetry, no backend of ours. Your CV goes from your machine to the AI provider you chose, and nowhere else. The only public ledger is this repo: `HIRED.md` and its issues.
+- **Share anything about you without your yes.** Your CV and profile go from your machine to the AI provider you chose and to the employers you apply to, and nowhere else. Searching the shared map is your choice: it asks first, sends only your search filters, and you can turn it off with `index: off`. The only public ledger is this repo: `HIRED.md` and its issues.
 - **Push you to apply below 4.0/5.** It will tell you not to. You can override it, and it will say so.
 
 It reformulates your CV; it must never fabricate it. A check in code stops a PDF whose numbers or facts appear in neither your CV nor your article digest, but it cannot judge every rewording yet. Read every CV before you send it. Details in the [FAQ](#faq).
+
+## The career-ops Map
+
+The shared map of who's hiring, built by the people looking. Millions of job postings from tens of thousands of companies' job boards. Every job links to the original posting. Free, no account.
+
+- **Search with all of us.** The first time you scan, career-ops asks: "Search the career-ops Map too? Only your search filters are sent, never your CV." With the Map, your scan looks beyond the companies on your list. See [What leaves your computer](#what-leaves-your-computer).
+- **Fewer tokens.** The Map's jobs reach you through the scan script, not through your agent searching the web.
+- **Pick companies for your own list.** `node employers-pick.mjs --name telefonica` shows the matching job boards in the registry that comes with career-ops. Add `--write` to put them in your `portals.yml`. It uses no network and no AI.
+- **Built from an open registry.** The Map is built from [a registry](employers/) anyone can add companies to: [from the web](https://career-ops.org/map) or [by pull request](employers/README.md). Each one is reviewed before it goes in.
+
+See it at [career-ops.org/map](https://career-ops.org/map).
+
+## What leaves your computer
+
+- **To the AI provider you chose:** whatever you ask it to read, including your CV. Their privacy policy applies.
+- **To the shared map, only if you say yes:** career-ops asks before it first searches the map (or you set `index: on`). Then each scan sends your search filters: the words in your title filter and, where you set them, workplace type, job type and country, plus the date to search from. Never your CV, your profile or your applications. The server does not store the text of your search. To enforce usage limits it counts requests per address under a random fingerprint that changes every day; the counts are deleted every day. If you use the map, `doctor` also checks that the server is up. Set `index: off` to stop; run `node scan.mjs --index-debug` to print the exact requests without sending them.
+- **To career-ops.org, only if you share companies:** after a scan with the Map, career-ops may ask whether to share the job boards you track that the registry doesn't have yet (at most once a month). If you say yes, it first reads one page of each board to check it lists jobs, then sends each board's address to career-ops.org, and nothing else: not your name, your CV or your search. Like any website, it sees your IP address when you connect. If that fails, you can open a public pull request instead: there, your username is public next to the companies you add, and the commit carries the name and email your GitHub account uses. See [Share a company you know](employers/README.md#share-a-company-you-know).
+- **When you apply:** what you put in the employer's form goes to that employer. You press Submit.
+- **To job boards and other services:** the requests needed for what you ask for, sent directly from your machine, including any plugin you turn on. The web app gets company logos from Google: Google receives the domain career-ops has or guesses for that company (it may try more than one) and, as with any request, your IP address. It also asks GitHub whether there is a new version, and installing it downloads packages from npm and a browser for Playwright. In development mode, Next.js also checks npm for its own latest version.
+- **To us, nothing else.** No analytics in the tool, no account. If you open a career-ops.org link, that is a normal web visit, and the site has its own analytics.
+
+Who runs the server and how long it keeps what: [privacy notice](https://career-ops.org/privacy#index-server).
 
 ## Features
 
@@ -190,7 +226,7 @@ It reformulates your CV; it must never fabricate it. A check in code stops a PDF
 | **Interview Story Bank** | Accumulates STAR+Reflection stories across evaluations -- 5-10 master stories you can adapt to the behavioral questions you get                        |
 | **Negotiation Scripts**  | Salary negotiation frameworks, geographic discount pushback, competing offer leverage                                                    |
 | **Application Email Drafts** | Formal recruiter/referral/cold application emails from a report or pasted JD, with subject line, attachment checklist, source-backed fit points, and a profile-driven contact block. Draft-only -- career-ops never sends, submits, or clicks anything. |
-| **Portal Scanner**       | 180+ companies pre-configured (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + custom web-search queries across Ashby, Greenhouse, Lever, Wellfound |
+| **Portal Scanner**       | Comes with a registry of 50,000+ companies: the career-ops Map (opt-in) searches job postings from them for you, and `employers-pick` adds any of them to your own list, which starts with 180+ pre-configured (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + custom web-search queries across Ashby, Greenhouse, Lever, Wellfound |
 | **Funded Company Discovery** | Review-first `npm run company:funded` script surfaces recently funded companies and source diagnostics from structured public feeds without editing your data |
 | **Batch Processing**     | Parallel evaluation with headless CLI workers (`claude -p` / `opencode run`)                                                             |
 | **Dashboard TUI**        | Terminal UI to browse, filter, and sort your pipeline                                                                                    |
@@ -403,7 +439,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 
 ## Pre-configured Portals
 
-The scanner comes with **180+ companies** ready to scan and **40+ search queries** across major job boards. Copy `templates/portals.example.yml` to `portals.yml` and add your own:
+career-ops comes with a registry of **50,000+ companies**. The career-ops Map (opt-in) searches job postings from them for you; add any of them to your own list with `employers-pick`. Your list starts with **180+ companies** and **40+ search queries** across major job boards. Copy `templates/portals.example.yml` to `portals.yml` and add your own:
 
 **AI Labs:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Voice AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -498,6 +534,7 @@ Once resolved, all user files are resolved and written relative to that folder, 
 - **Scanner config:** `portals.yml` is read and validated at `{DATA_ROOT}/portals.yml`, so `node validate-portals.mjs` checks the same file `scan.mjs` reads.
 - **Generated documents:** tailored CVs and cover letters are written under `{DATA_ROOT}/output/`, and the PDF manifest that links them to a report lives at `{DATA_ROOT}/data/pdf-index.tsv`. While `CAREER_OPS_TRACKER` is unset, the tracker workspace that bounds those writes is the data root, not the checkout.
 - **PDFs under a tracker override:** `generate-pdf.mjs` resolves `CAREER_OPS_TRACKER` before it derives the workspace, so with the override set the workspace is the folder that holds that tracker (or the folder above it, when the tracker sits in a `data/` folder). The CV's HTML and every PDF must then sit inside that workspace, and the manifest moves to its `data/pdf-index.tsv`. Cover letters still target `{DATA_ROOT}/output/`, so they are refused when that folder falls outside the tracker's workspace.
+- **Secrets:** your `.env` goes in the data root, at `{DATA_ROOT}/.env`. Every script that reads a `.env` reads that one, and a shell export wins over it. Don't keep a second `.env` in the checkout: `batch-evaluate-gemini.mjs`, `gemini-eval.mjs`, `ollama-eval.mjs`, `openai-eval.mjs`, `openai-tailor.mjs`, `privacy-status.mjs`, `scan-hn.mjs` and `scan-seek.mjs` also read one in the working directory, for keys the data root's file leaves unset.
 - **Code layer stays put:** `node_modules/`, `providers/`, `modes/` and the scripts themselves always resolve against the repository, never the data root.
 
 The Go dashboard TUI, Node.js scripts, and AI agent modes all automatically respect this resolution hierarchy.
@@ -591,7 +628,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops is a local, open-source tool, NOT a hosted service.** By using this software, you acknowledge:
 
-1. **You control your data.** Your CV, contact info, and personal data stay on your machine and are sent directly to the AI provider you choose (Anthropic, OpenAI, etc.). We do not collect, store, or have access to any of your data.
+1. **You control your data.** Your CV, contact info, and personal data stay on your machine and are sent directly to the AI provider you choose (Anthropic, OpenAI, etc.) and to the employers you apply to. We do not collect or store them. If you choose to search the career-ops Map, its server receives your search filters, never your CV: see [What leaves your computer](#what-leaves-your-computer).
 2. **You control the AI.** The default prompts instruct the AI not to auto-submit applications, but AI models can behave unpredictably. If you modify the prompts or use different models, you do so at your own risk. **Always review AI-generated content for accuracy before submitting.**
 3. **You comply with third-party ToS.** You must use this tool in accordance with the Terms of Service of the career portals you interact with (Greenhouse, Lever, Workday, LinkedIn, etc.). Do not use this tool to spam employers or overwhelm ATS systems.
 4. **No guarantees.** Evaluations are recommendations, not truth. AI models may hallucinate skills or experience. The authors are not liable for employment outcomes, rejected applications, account restrictions, or any other consequences.
@@ -611,6 +648,8 @@ the graph above cannot show.
 Got hired using career-ops? [Share your story!](https://github.com/career-ops-hq/career-ops/issues/new?template=i-got-hired.yml)
 
 ## License & Trademark
+
+**career-ops is free and open source (MIT).** The license lets anyone use, change and even sell copies, but the project does not charge for career-ops, and nobody sells it on its behalf. The official sources are github.com/career-ops-hq/career-ops and career-ops.org. The job-search numbers in this README are those of the author, Santiago Fernández de Valderrama Aparicio. He has not agreed to their use to promote any other product.
 
 The code is licensed under [MIT](LICENSE). The "career-ops" name and
 brand are governed by the [Trademark Policy](TRADEMARK.md), permissive

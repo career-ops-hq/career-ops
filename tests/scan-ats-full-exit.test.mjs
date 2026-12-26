@@ -51,7 +51,7 @@ ${preloadBody}`);
       CAREER_OPS_PIPELINE: '',
       CAREER_OPS_SCAN_HISTORY: '',
       CAREER_OPS_TRACKER: '',
-      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
     };
     // With trusted proxy egress, the request would go through undici, past the stub.
     delete env.CAREER_OPS_TRUST_PROXY_EGRESS;

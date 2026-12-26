@@ -10,6 +10,24 @@ import { liveServerSkip } from "../helpers/live-server.mjs";
 
 const url = process.env.CHROME_OVERLAP_TEST_URL;
 
+// The usage meter shows only when the server's home holds Claude usage, which
+// differs between hosts: serve each shape it can take.
+const USAGE = {
+  estimate: { window5h: { tokens: 400000, messages: 10 }, window7d: { tokens: 2000000, messages: 50 }, computedAt: 0, plan: null },
+  plan: {
+    window5h: { tokens: 400000, messages: 10 },
+    window7d: { tokens: 2000000, messages: 50 },
+    computedAt: 0,
+    plan: {
+      rows: [
+        { label: "Current session", percent: 40, resets: "5pm" },
+        { label: "Current week (all models)", percent: 20, resets: "Dec 24" },
+        { label: "Current week (Opus)", percent: 10, resets: "Dec 24" },
+      ],
+    },
+  },
+};
+
 function overlapSize(a, b) {
   if (!a || !b) return null;
   const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
@@ -17,6 +35,13 @@ function overlapSize(a, b) {
   if (w <= 0 || h <= 0) return null;
   return { w: Math.round(w), h: Math.round(h) };
 }
+
+// The inverse case: the check the browser tests rely on must still report a
+// real overlap, or every "no overlap" assertion would pass on its own.
+test("inverse: overlapSize reports boxes that overlap and passes boxes that only touch", () => {
+  assert.deepEqual(overlapSize({ x: 0, y: 0, width: 20, height: 20 }, { x: 10, y: 15, width: 20, height: 20 }), { w: 10, h: 5 });
+  assert.equal(overlapSize({ x: 0, y: 0, width: 20, height: 20 }, { x: 20, y: 0, width: 20, height: 20 }), null);
+});
 
 test("version pill and Ask stay out of the main column at 1440x900", {
   skip: liveServerSkip("CHROME_OVERLAP_TEST_URL"),
@@ -73,13 +98,15 @@ test("Ask stays off the sidebar's links and controls at short and tall desktop h
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   t.after(() => browser.close());
-  for (const height of [480, 560, 720, 900]) {
+  for (const [shape, usage] of Object.entries(USAGE)) for (const height of [480, 560, 720, 900]) {
     const page = await browser.newPage({ viewport: { width: 1280, height } });
+    await page.route("**/api/usage", (route) => route.fulfill({ json: usage }));
     await page.goto(`${origin.origin}/`, { waitUntil: "domcontentloaded" });
     const ask = page.getByRole("button", { name: "Ask the assistant", exact: true });
     const sidebar = page.getByRole("complementary").filter({ has: page.getByRole("navigation") });
     await ask.waitFor();
     await sidebar.getByRole("button", { name: "Dark mode" }).waitFor();
+    await sidebar.getByText("Usage", { exact: true }).waitFor();
 
     const askBox = await ask.boundingBox();
     assert.ok(askBox);
@@ -88,7 +115,7 @@ test("Ask stays off the sidebar's links and controls at short and tall desktop h
     for (const control of controls) {
       const box = await control.boundingBox();
       const name = (await control.getAttribute("aria-label")) || (await control.innerText()).trim();
-      assert.equal(overlapSize(askBox, box), null, `Ask covers sidebar control "${name}" at 1280x${height}`);
+      assert.equal(overlapSize(askBox, box), null, `Ask covers sidebar control "${name}" at 1280x${height} with the ${shape} usage meter`);
     }
     await page.close();
   }

@@ -216,7 +216,19 @@ function readIfExists(path) {
   try { return readFileSync(path, 'utf-8'); } catch { return null; }
 }
 function isAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); } catch { return false; }
+  // A detached runner whose parent has exited is reparented to PID 1. On a host
+  // whose PID 1 does not reap orphans (a container without an init, unlike
+  // GitHub's runners), the runner stays a zombie after it exits and
+  // kill(pid, 0) still succeeds, so the wait below would never end even though
+  // the runner is gone. A zombie is not running anything.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+    return state !== 'Z';
+  } catch {
+    return true; // no procfs: the signal check is all this host offers
+  }
 }
 
 test('--detach-jd-archive returns before a hung archive finishes', async () => {

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { canonicalJobKey } from '../url-key.mjs';
+import { canonicalJobKey, postingUrlRelation } from '../url-key.mjs';
 import { ROOT } from './helpers.mjs';
 
 const WEB_MIRROR = join(ROOT, 'web', 'src', 'lib', 'core', 'url-key.mjs');
@@ -84,6 +84,16 @@ const SAME = [
     'smartrecruiters:acme/12345678-1234-4abc-8def-1234567890ab',
   ],
   [
+    'personio posting on the .de and the .com host of one tenant',
+    [
+      'https://aerowest.jobs.personio.de/job/1234567?language=de',
+      'https://aerowest.jobs.personio.com/job/1234567?language=de',
+      'https://AeroWest.jobs.personio.com/job/1234567/',
+      'https://aerowest.jobs.personio.de/job/1234567?display=en&utm_source=li',
+    ],
+    'personio:aerowest/1234567',
+  ],
+  [
     'ashby posting page and its application tab',
     [
       'https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2',
@@ -109,6 +119,8 @@ const SAME = [
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-origin=applied&lever-source=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-origin=applied&lever-source%5B%5D=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-source[]=GitHub',
       'https://JOBS.LEVER.CO/Acme/5AC21346-8E0C-4494-8E7A-3EB92FF77902/apply/',
     ],
     'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
@@ -182,6 +194,17 @@ const SAME = [
     'https://acme.recruitee.com/o/data-engineer',
   ],
   [
+    'peopleforce vacancy with and without its title slug, a source tag, and its application form',
+    [
+      'https://acme.peopleforce.io/careers/v/235626',
+      'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
+      'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
+      'http://acme.peopleforce.io/careers/v/235626/?utm_source=x',
+      'https://acme.peopleforce.io/careers/v/235626?gh_jid=999',
+    ],
+    'peopleforce:acme/235626',
+  ],
+  [
     'google careers posting with and without the title slug, on either host',
     [
       'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
@@ -207,6 +230,40 @@ const SAME = [
     ],
     'https://careers.example.com/jobs/77',
   ],
+  [
+    'a stray gh_jid does not replace the posting id of SmartRecruiters',
+    [
+      'https://jobs.smartrecruiters.com/Acme/744000000000001-analyst',
+      'https://jobs.smartrecruiters.com/Acme/744000000000001-analyst?gh_jid=42',
+    ],
+    'smartrecruiters:acme/744000000000001',
+  ],
+  [
+    'a stray gh_jid does not replace the posting id of Personio',
+    [
+      'https://aerowest.jobs.personio.de/job/1234567',
+      'https://aerowest.jobs.personio.com/job/1234567?gh_jid=42',
+    ],
+    'personio:aerowest/1234567',
+  ],
+];
+
+// Two postings on a board that names each one itself, both tagged with one
+// Greenhouse id.
+const STRAY_GREENHOUSE_ID = [
+  ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13'],
+  ['https://jobs.eu.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902', 'https://jobs.eu.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13'],
+  ['https://jobs.ashbyhq.com/acme/7458d4e9-da2e-47bd-98cb-adfda43d42b2', 'https://jobs.ashbyhq.com/acme/86a60834-ba64-484d-9658-afa1bc97a957'],
+  ['https://apply.workable.com/acme/j/81B46579FE/', 'https://apply.workable.com/acme/j/19A136F8E2/'],
+  ['https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1', 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R2'],
+  ['https://wd5.myworkdaysite.com/recruiting/acme/external/job/Remote/Eng_R1', 'https://wd5.myworkdaysite.com/recruiting/acme/external/job/Remote/Eng_R2'],
+  ['https://jobs.jobvite.com/acme/job/oAAA', 'https://jobs.jobvite.com/acme/job/oBBB'],
+  ['https://acme.teamtailor.com/jobs/1-a', 'https://acme.teamtailor.com/jobs/2-a'],
+  ['https://acme.recruitee.com/o/a', 'https://acme.recruitee.com/o/b'],
+  ['https://careers-acme.icims.com/jobs/4412/data-engineer/job', 'https://careers-acme.icims.com/jobs/4413/data-engineer/job'],
+  ['https://jobs.smartrecruiters.com/Acme/744000000000001-analyst', 'https://jobs.smartrecruiters.com/Acme/744000000000002-analyst'],
+  ['https://api.smartrecruiters.com/v1/companies/Acme/postings/744000000000001', 'https://api.smartrecruiters.com/v1/companies/Acme/postings/744000000000002'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://aerowest.jobs.personio.de/job/1234568'],
 ];
 
 const DIFFERENT = [
@@ -222,6 +279,10 @@ const DIFFERENT = [
   ['https://jobs.smartrecruiters.com/Acme/744000000000001-analyst', 'https://jobs.smartrecruiters.com/Other/744000000000001-analyst'],
   // Two UUIDs whose first group is all digits: not cut down to that group.
   ['https://jobs.smartrecruiters.com/Acme/12345678-1234-4abc-8def-1234567890ab', 'https://jobs.smartrecruiters.com/Acme/12345678-9999-4abc-8def-1234567890ab'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://aerowest.jobs.personio.de/job/1234568'],
+  // Ids are numbered per tenant: one id on two tenants is two postings.
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://other.jobs.personio.com/job/1234567'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://careers.example.com/job/1234567'],
   ['https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://jobs.ashbyhq.com/Ashby/86a60834-ba64-484d-9658-afa1bc97a957'],
   ['https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2'],
   ['https://jobs.lever.co/acme/111', 'https://jobs.lever.co/acme/222'],
@@ -243,6 +304,12 @@ const DIFFERENT = [
   ['https://acme.teamtailor.com/jobs/1-a/applications/new', 'https://acme.teamtailor.com/jobs/2-a'],
   ['https://acme.recruitee.com/o/a/c/new', 'https://acme.recruitee.com/o/b'],
   ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
+  ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13?lever-source%5B%5D=LinkedIn'],
+  ['https://jobs.example.com/search?lever-source-id=1', 'https://jobs.example.com/search?lever-source-id=2'],
+  ['https://acme.peopleforce.io/careers/v/235626-qa', 'https://acme.peopleforce.io/careers/v/235627-qa'],
+  ['https://acme.peopleforce.io/careers/v/235626', 'https://other.peopleforce.io/careers/v/235626'],
+  ['https://careers.example.com/careers/v/235626-qa', 'https://careers.example.com/careers/v/235626'],
+  ['https://app.peopleforce.io/careers/v/235626-qa', 'https://app.peopleforce.io/careers/v/235626'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
@@ -259,6 +326,38 @@ test('two postings do not share a key', () => {
     assert.notEqual(canonicalJobKey(a), canonicalJobKey(b), `${a} vs ${b}`);
     assertWeb(a, canonicalJobKey(a), a);
     assertWeb(b, canonicalJobKey(b), b);
+  }
+});
+
+test('one gh_jid on two postings of another job board does not make them one', () => {
+  for (const pair of STRAY_GREENHOUSE_ID) {
+    const [a, b] = pair.map((url) => `${url}?gh_jid=42`);
+    assert.notEqual(canonicalJobKey(a), canonicalJobKey(b), `${a} vs ${b}`);
+    assert.equal(postingUrlRelation(a, b), 'distinct', `${a} vs ${b}`);
+    assert.equal(postingUrlRelation(a, a), 'same', a);
+    // A Greenhouse posting with that id is a third posting.
+    assert.equal(postingUrlRelation(a, 'https://boards.greenhouse.io/acme/jobs/42'), 'distinct', a);
+    assertWeb(a, canonicalJobKey(a), a);
+    assertWeb(b, canonicalJobKey(b), b);
+  }
+  // Kept as two keys: a duplicate that shows beats a merge that does not.
+  const [lever] = STRAY_GREENHOUSE_ID[0];
+  assert.equal(postingUrlRelation(lever, `${lever}?gh_jid=42`), 'distinct');
+  // A company's own page embeds the Greenhouse posting its gh_jid names.
+  assert.equal(
+    postingUrlRelation('https://careers.acme.example/open?gh_jid=42', 'https://boards.greenhouse.io/acme/jobs/42'),
+    'same',
+  );
+});
+
+test('a PeopleForce vacancy is the same posting whatever its slug or query, on the CLI and the web copy', async () => {
+  const relations = [(await import('../url-key.mjs')).postingUrlRelation];
+  if (webKey) relations.push((await import(pathToFileURL(WEB_MIRROR).href)).postingUrlRelation);
+  const short = 'https://acme.peopleforce.io/careers/v/235626';
+  for (const relation of relations) {
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer/a/new', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235627', short), 'distinct');
   }
 });
 

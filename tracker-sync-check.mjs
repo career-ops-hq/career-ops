@@ -62,17 +62,20 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { findColumn } from './process-quality.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
-import { normalizeCompanyName, companySimilarity } from './invite-match.mjs';
+import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, replaceUserFile } from './tracker-utils.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const DEFAULT_APPS_FILE = resolveTrackerPath(DATA_ROOT);
-const DEFAULT_INTERVIEWS_FILE = existsSync(join(DATA_ROOT, 'data/active-interviews.md'))
-  ? join(DATA_ROOT, 'data/active-interviews.md')
-  : join(DATA_ROOT, 'active-interviews.md');
+/** active-interviews.md of the workspace a tracker belongs to. */
+export function interviewsPath(workspaceRoot) {
+  const inData = join(workspaceRoot, 'data/active-interviews.md');
+  return existsSync(inData) ? inData : join(workspaceRoot, 'active-interviews.md');
+}
+const DEFAULT_INTERVIEWS_FILE = interviewsPath(DATA_ROOT);
 
 // --- CLI args ---
 const args = process.argv.slice(2);
@@ -224,6 +227,44 @@ export function extractTrackerRef(notes) {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/**
+ * How many `#N in tracker` references to one row a text holds, counting every
+ * reference on a line.
+ * @param {string} content
+ * @param {number} num
+ * @returns {number}
+ */
+export function countTrackerRefs(content, num) {
+  return [...content.matchAll(new RegExp(TRACKER_REF_RE.source, 'gi'))].filter(m => Number(m[1]) === num).length;
+}
+
+/**
+ * Point `#N in tracker` references in active-interviews.md at the row that
+ * kept their place (dedup-tracker). The file is hand-edited, so the reference
+ * is rewritten in place. A move whose source number is a live row is skipped.
+ * Moves are applied in order, so a chain carries on.
+ *
+ * @param {string} path - active-interviews.md.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function rekeyTrackerRefs(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  let content = readFileSync(path, 'utf-8');
+  let moved = 0;
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    content = content.replace(new RegExp(TRACKER_REF_RE.source, 'gi'), (ref, num) => {
+      if (Number(num) !== from) return ref;
+      moved++;
+      return ref.replace(num, String(to));
+    });
+  }
+  if (moved > 0) replaceUserFile(path, content);
+  return { moved };
+}
+
 // --- applications.md loader (line-number aware, for git blame) ---
 function loadTrackerWithLines(appsFile) {
   if (!existsSync(appsFile)) return [];
@@ -362,6 +403,9 @@ export function matchInterviewRow(interviewRow, trackerEntries) {
   const candidates = trackerEntries
     .map(entry => ({ entry, sim: companySimilarity(normCompany, normalizeCompanyName(entry.company)) }))
     .filter(({ sim }) => sim >= FUZZY_COMPANY_THRESHOLD)
+    // Identical stripped keys still name two entities when both sides carry
+    // explicit, different CJK legal forms (a KK and a GK): never pair across.
+    .filter(({ entry }) => !hasConflictingCjkLegalForm(company, entry.company))
     .filter(({ entry }) => roleFuzzyMatch(role, entry.role))
     .sort((a, b) => b.sim - a.sim);
 
@@ -604,6 +648,22 @@ function runSelfTest() {
     nonAsciiEntries
   );
   check(nonAsciiResult.entry !== null && nonAsciiResult.entry.num === 401, 'non-ASCII company name matches via matchInterviewRow instead of falling to unmatched (regression for the hand-copied Latin-only normalizer)');
+
+  // KK vs GK: one stripped key, two legal entities — the fuzzy path must not
+  // pair an interview row with the other entity's tracker entry.
+  const cjkEntries = [
+    { num: 402, company: '合同会社アカネ', role: 'Product Manager', status: 'Applied', lineNum: 1 },
+  ];
+  const cjkConflict = matchInterviewRow(
+    { Company: '株式会社アカネ', Role: 'Product Manager', Notes: '' },
+    cjkEntries
+  );
+  check(cjkConflict.entry === null && cjkConflict.method === 'unmatched', 'a KK interview row is not paired with a GK tracker entry on the same stripped key');
+  const cjkSame = matchInterviewRow(
+    { Company: '合同会社アカネ', Role: 'Product Manager', Notes: '' },
+    cjkEntries
+  );
+  check(cjkSame.entry !== null && cjkSame.entry.num === 402, 'the same CJK legal form still matches');
 
   // --- extractTrackerRef ---
   check(extractTrackerRef('Confirmed for Tuesday. #42 in tracker.') === 42, 'extracts "#N in tracker" reference');

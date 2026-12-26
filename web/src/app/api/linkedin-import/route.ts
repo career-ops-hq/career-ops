@@ -107,8 +107,13 @@ function runImport(text: string): Promise<ImportPayload> {
   });
 }
 
+// linkedin-import.mjs takes up to 2,000,000 characters (LINKEDIN_IMPORT_MAX_CHARS)
+// and answers "too-large" past that; the body cap leaves room for that limit
+// at four UTF-8 bytes a character, so its own message still reaches the user.
+const MAX_BODY_BYTES = 4 * 2_000_000 + 64 * 1024;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ text?: unknown }>(req);
+  const body = await readJsonObject<{ text?: unknown }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) {
     return Response.json({ ...FAILED, message: "No LinkedIn jobs found. Open a job alert email, select all, copy, and paste it here." }, { status: 400 });
   }

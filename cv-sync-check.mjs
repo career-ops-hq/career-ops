@@ -14,7 +14,10 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
+import { dump } from 'js-yaml';
+
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
+import { scanHeadings, normBody } from './lib/personalization.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -27,14 +30,14 @@ const DATA_ROOT = getCareerOpsRoot();
 // docs/SCRIPTS.md lists `node cv-sync-check.mjs` as a runnable command, but the
 // script read no arguments at all: a mistyped flag was ignored and the checks
 // ran anyway, so `--hlep` looked like a successful run of whatever the caller
-// meant (#3565). KNOWN_FLAGS is exactly --help/-h because that is every flag
-// this file parses. Unrecognized flags exit 1 naming the flag; --help/-h print
+// meant (#3565). Unrecognized flags exit 1 naming the flag; --help/-h print
 // USAGE and exit 0.
 
-const KNOWN_FLAGS = ['--help', '-h'];
+const KNOWN_FLAGS = ['--review-brief-comp', '--help', '-h'];
 
 const USAGE = `Usage:
   node cv-sync-check.mjs            # run the cv.md / profile.yml / prompt checks
+  node cv-sync-check.mjs --review-brief-comp  # show profile and brief compensation for manual review
   node cv-sync-check.mjs --help|-h  # print this usage block and exit`;
 
 // Numbers that look like candidate metrics ("170+ hours", "300+ tests") belong
@@ -59,6 +62,49 @@ export function hardcodedMetrics(content) {
   return found;
 }
 
+// Keep the review separate from the setup checks: a candidate can compare
+// compensation without a CV, and a successful read says nothing about agreement.
+function reviewBriefComp() {
+  const profilePath = getProfilePath();
+  const briefPath = join(DATA_ROOT, 'modes', '_brief.md');
+  let compensation;
+  try {
+    compensation = loadYaml(readFileSync(profilePath, 'utf8'))?.compensation;
+  } catch (err) {
+    throw new Error(`Cannot read compensation from ${profilePath}: ${err.message.split('\n')[0]}`);
+  }
+  if (!compensation || typeof compensation !== 'object' || Array.isArray(compensation) || !Object.keys(compensation).length) {
+    throw new Error(`Expected a compensation mapping in ${profilePath}.`);
+  }
+
+  let brief;
+  try {
+    brief = readFileSync(briefPath, 'utf8');
+  } catch (err) {
+    throw new Error(`Cannot read ${briefPath}: ${err.message}`);
+  }
+  const { heads, unsure } = scanHeadings(brief);
+  if (unsure) throw new Error(`Review ${briefPath} manually: ${unsure}.`);
+  const sections = heads.filter(({ heading }) => /^##[ \t]+comp strategy(?:[ \t]+#+)?$/i.test(heading));
+  if (sections.length !== 1) {
+    throw new Error(`Expected one "## Comp Strategy" section in ${briefPath}, found ${sections.length}. Review the brief manually.`);
+  }
+  const { start, bodyStart, end } = sections[0];
+  const body = brief.slice(bodyStart, end);
+  // A Setext underline can end this section before the next hash-prefixed heading.
+  if (/^ {0,3}(?:-+|=+)[ \t]*$/m.test(body)) {
+    throw new Error(`Possible underlined heading in ${briefPath}. Review the brief manually.`);
+  }
+  if (!normBody(body)) throw new Error(`The compensation section in ${briefPath} is empty.`);
+
+  console.log(`${profilePath} · compensation`);
+  console.log(dump(compensation, { lineWidth: -1 }).trimEnd());
+  const headingLine = brief.slice(0, start).split('\n').length;
+  console.log(`\n${briefPath}:${headingLine} · Comp Strategy`);
+  console.log(body.trimEnd());
+  console.log('\nReview the rows for the same market, currency, period and contract type. Which, if any, should change?');
+}
+
 function readSetupFile(path, label, missingMessage, errors) {
   try {
     if (!statSync(path).isFile()) {
@@ -73,7 +119,17 @@ function readSetupFile(path, label, missingMessage, errors) {
 }
 
 function main() {
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
+  const args = process.argv.slice(2);
+  validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (args.includes('--review-brief-comp')) {
+    try {
+      reviewBriefComp();
+    } catch (err) {
+      console.error(`Brief compensation review unavailable: ${err.message}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
 
   const warnings = [];
   const errors = [];

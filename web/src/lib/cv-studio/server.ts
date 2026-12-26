@@ -15,6 +15,8 @@ import { parseBaseCv } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
+import { isInlineCapture, pickJobDescription, type JobDescription } from "./reference.mjs";
+import { readDataRootFile } from "./data-root-read.mjs";
 import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
 
 const EDITED_SUFFIX = "-edited";
@@ -34,7 +36,7 @@ export function missingDataFolderMessage(): string | null {
 export type PdfExportFailure = { ok: false; error: string };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -111,18 +113,18 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const file = await findTailoredHtml(id.reportNum, id.slug);
   if (!file) return { ok: false, reason: "no-tailored-cv" };
 
-  const html = fs.readFileSync(file, "utf8");
+  const html = readDataRootText(file);
   const tree = parseBlocks(html);
   if (!tree.sections.some((s) => s.items.some((i) => i.bullets.length))) return { ok: false, reason: "unreadable-layout" };
 
-  const reportText = fs.readFileSync(id.file, "utf8");
+  const reportText = readDataRootText(id.file);
   const km = await coreModule<KeywordMatch>("keyword-match");
   const keywords = km.extractKeywords(reportText);
   const keywordsIn = (text: string) => keywords.filter((k) => km.keywordCount(k, text) > 0);
 
   let cvMd = "";
   try {
-    cvMd = fs.readFileSync(path.join(careerOpsRoot(), "cv.md"), "utf8");
+    cvMd = readDataRootText(path.join(careerOpsRoot(), "cv.md"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
@@ -148,15 +150,37 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const sourceHash = crypto.createHash("sha256").update(html).digest("hex").slice(0, 16);
   const doc = buildStudioDoc({ tree, base, keywords, sourceHash, keywordsIn, itemText, fixedText });
 
+  const stored = readEdits(id.reportNum, sourceHash);
+  const { raw, edits, stale } = stored;
+  const pdfExport = stale ? null : readPdfExport(raw);
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+}
+
+function readEdits(reportNum: string, sourceHash: string) {
   let raw: unknown = null;
   try {
-    raw = JSON.parse(fs.readFileSync(editsPath(id.reportNum), "utf8"));
+    raw = JSON.parse(fs.readFileSync(editsPath(reportNum), "utf8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const { edits, stale } = parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false };
-  const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { raw, ...(parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false }) };
+}
+
+/** Short id of a set of edits. A save sends back the one it started from, so a second tab cannot replace edits it never saw. */
+export function editsRevision(edits: StudioEdits): string {
+  return crypto.createHash("sha256").update(JSON.stringify(edits)).digest("hex").slice(0, 16);
+}
+
+// Edits made for another version of the CV keep their own revision. Read as
+// empty edits, they would match a tab that loaded before any edit was saved.
+function revisionOf({ raw, edits, stale }: ReturnType<typeof readEdits>): string {
+  const own = stale ? parseEdits(raw, (raw as StudioEdits).sourceHash) : null;
+  return editsRevision(own?.edits ?? edits);
+}
+
+/** The revision on disk right now. Synchronous, so the caller can compare it and write with no await in between. */
+export function storedEditsRevision(reportNum: string, sourceHash: string): string {
+  return revisionOf(readEdits(reportNum, sourceHash));
 }
 
 function readPdfExport(raw: unknown): PdfExportFailure | null {
@@ -196,13 +220,19 @@ export function recordPdfExport(reportNum: string, pdfExport: PdfExportFailure |
 type IndexLock = {
   withPipelineLock?: (
     target: string,
-    fn: () => { restored: boolean; reason?: "missing" },
+    fn: () => FullPdfRestore,
     options?: { timeoutMs?: number; retryMs?: number },
-  ) => Promise<{ restored: boolean; reason?: "missing" }>;
+  ) => Promise<FullPdfRestore>;
 };
 
-/** Point Apply back at the full PDF after Reset, when that file is still on disk. */
-export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restored: boolean; reason?: "missing" }> {
+type FullPdfRestore = { restored: boolean; reason?: "missing" | "changed" };
+
+/**
+ * Point Apply back at the full PDF after Reset, when that file is still on disk.
+ * `claim` runs under the index lock right before the index is written, with no
+ * await in between. When it returns false nothing is written.
+ */
+export async function restoreIndexedFullPdf(reportNum: string, claim: () => boolean = () => true): Promise<FullPdfRestore> {
   const indexPath = await resolvePdfIndexPath();
   if (!indexPath || !fs.existsSync(indexPath)) return { restored: false };
   // generate-pdf.mjs holds this same lock while it rewrites the index.
@@ -219,21 +249,96 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
       return abs.startsWith(`${outputDir}${path.sep}`) && isRegularContainedFile(abs, outputDir);
     });
     if (!result.restored) return { restored: false, reason: result.reason };
+    if (!claim()) return { restored: false, reason: "changed" };
     atomicWrite(indexPath, result.text.endsWith("\n") ? result.text : `${result.text}\n`);
     return { restored: true };
   }, { timeoutMs, retryMs: 50 });
+}
+
+type JdArchiveCore = Parameters<typeof pickJobDescription>[0]["archive"];
+type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string }) => { path: string; filename: string; ext: string } | null };
+
+export type StudioReferenceLoad = { reportText: string | null; jd: JobDescription } | { error: true };
+
+/**
+ * The archived job description and report for the reference panel. Read once
+ * per page load, never per edit. A failure to read them leaves the editor
+ * working: the panel says the reference could not be read.
+ */
+export async function loadStudioReference(n: string): Promise<StudioReferenceLoad> {
+  try {
+    const id = /^\d+$/.test(n) ? reportIdentity(n) : null;
+    if (!id) return { reportText: null, jd: { kind: "missing", reason: "no-report" } };
+    const reportText = readDataRootText(id.file);
+    const archive = await coreModule<Partial<JdArchiveCore>>("check-jd-archive");
+    const captures = await coreModule<JdCaptureCore>("jd-capture");
+    const { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker } = archive;
+    if (typeof extractStrippedJdSection !== "function" || typeof hasEmbeddedJdArchive !== "function" || typeof detectJdSectionMarker !== "function" || typeof captures.findCaptureForReport !== "function") return { error: true };
+    let capture: { file: string; ext: string; text: string | null } | null = null;
+    const jdsDir = path.join(careerOpsRoot(), "jds");
+    // The report-number lookup check-jd-archive.mjs uses (number plus company
+    // slug). A capture linked only from the tracker's notes is not looked up.
+    // Only read when the report's own section is not an archive.
+    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug });
+    if (found && isRegularContainedFile(found.path, jdsDir)) {
+      capture = { file: found.filename, ext: found.ext, text: isInlineCapture(found.ext, 0) ? readCaptureText(found.path) : null };
+    }
+    return { reportText, jd: pickJobDescription({ reportText, archive: { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker }, capture }) };
+  } catch {
+    return { error: true };
+  }
+}
+
+/**
+ * A jds/ capture's text, or null when it is gone, is a link, is not a regular
+ * file or is over the inline cap. The read itself lives in data-root-read.mjs so
+ * the capture panel and the document loader below cannot drift apart; any other
+ * read error (EACCES, EIO) is still thrown, so the panel says the reference
+ * could not be read instead of calling the capture an unsupported format. A
+ * capture is never read through a link: the panel checked this exact file.
+ */
+function readCaptureText(file: string): string | null {
+  const read = readDataRootFile(file, {
+    accept: (stat) => isInlineCapture(path.extname(file), stat.size),
+  });
+  return read.status === "ok" ? read.text : null;
+}
+
+/**
+ * A studio document's text, read under the same handle rule. A symlink is read,
+ * because every other cv.md reader in core reads it too and a linked cv.md is a
+ * setup people rely on; the data root is the user's own directory. The capture
+ * reader above stays strict, because it already checked that exact file.
+ *
+ * A refusal is an error the route can show, not an empty document: `missing`
+ * keeps the ENOENT shape, because an absent cv.md is valid (a studio opened
+ * before onboarding) while a link loop or a non-file is not.
+ */
+function readDataRootText(file: string): string {
+  const read = readDataRootFile(file, { refuseLinks: false });
+  if (read.status === "ok") return read.text;
+  const why =
+    read.status === "missing"
+      ? "it does not exist"
+      : read.status === "link"
+        ? "it is a link that does not resolve to a file"
+        : "it is not a regular file";
+  const err = new Error(`refusing to read ${path.basename(file)}: ${why}`) as NodeJS.ErrnoException;
+  err.code = read.status === "missing" ? "ENOENT" : "ELOOP";
+  throw err;
 }
 
 export async function keywordsInText(n: string, text: string): Promise<string[] | null> {
   const id = reportIdentity(n);
   if (!id) return null;
   const km = await coreModule<KeywordMatch>("keyword-match");
-  return km.extractKeywords(fs.readFileSync(id.file, "utf8")).filter((k) => km.keywordCount(k, text) > 0);
+  return km.extractKeywords(readDataRootText(id.file)).filter((k) => km.keywordCount(k, text) > 0);
 }
 
 type VerifyCvFacts = {
   verifyFacts: (text: string, opts: { sourcePaths: string[]; configPath: string }) => Parameters<typeof unsupportedClaims>[0];
   auditClaims: (text: string, sourceText: string) => Parameters<typeof unsupportedClaims>[1];
+  crossEntryToolClaims: (text: string, originalText: string, cvMarkdown: string) => string[];
 };
 
 type CvVoice = {
@@ -245,7 +350,7 @@ type CvVoice = {
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
 export async function unsupportedRewriteClaims(text: string, bulletText: string): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
-  const { verifyFacts, auditClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
+  const { verifyFacts, auditClaims, crossEntryToolClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
   const cvPath = path.join(root, "cv.md");
   // Checked as the list item it will render as: the PDF gate anchors each
@@ -257,14 +362,17 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   // not the candidate's own words. The fact audit below stays on this bullet.
   let cvText = "";
   try {
-    cvText = fs.readFileSync(cvPath, "utf8");
+    cvText = readDataRootText(cvPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
   const issues = voice.voiceIssues(text, `${cvText}\n${voice.candidateOwnWords(root)}`);
   const tells = issues.filter((issue) => issue.kind === "banned-phrase").map((issue) => issue.value);
   const claims = [...new Set([...unsupportedClaims(cv, auditClaims(text, bulletText)), ...tells])];
-  return { claims, warning: voice.voiceDashWarning(issues) };
+  // A tool cv.md names only under another entry is accepted with a warning (#9916).
+  const borrowed = crossEntryToolClaims(text, bulletText, cvText);
+  const borrowedWarning = borrowed.length ? `cv.md names ${borrowed.join(", ")}, but not under the entry this bullet comes from. Check you used it in this role before keeping the rewrite.` : null;
+  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning].filter(Boolean).join(" ") || null };
 }
 
 export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[] } | { ok: false; error: string };

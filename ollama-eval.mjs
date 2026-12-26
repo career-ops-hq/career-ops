@@ -3,7 +3,8 @@
  * ollama-eval.mjs — Ollama-powered Job Offer Evaluator for career-ops
  *
  * Local, free, private alternative to the Claude-based pipeline.
- * Reads evaluation logic from modes/oferta.md + modes/_shared.md,
+ * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
+ * market layers language.modes_dir selects, via lib/eval-mode-files.mjs),
  * reads the user's resume from cv.md, and evaluates a Job Description
  * passed as a CLI argument or file.
  *
@@ -29,19 +30,20 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
-  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
-import { NO_INVENTED_PAY_RULE, normalizeEvaluationText } from './lib/eval-evidence.mjs';
+import { normalizeEvaluationText } from './lib/eval-evidence.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -66,11 +68,8 @@ const DATA_ROOT = getCareerOpsRoot();
 // Paths
 // ---------------------------------------------------------------------------
 const PATHS = {
-  shared:  join(ROOT, 'modes', '_shared.md'),
-  oferta:  join(ROOT, 'modes', 'oferta.md'),
   cv:      join(DATA_ROOT, 'cv.md'),
   profile: join(DATA_ROOT, 'modes', '_profile.md'),
-  custom:  join(DATA_ROOT, 'modes', '_custom.md'),
   profileYml: getProfilePath(),
   reports: join(DATA_ROOT, 'reports'),
   // CAREER_OPS_ADDITIONS mirrors merge-tracker.mjs:43. Writing under DATA_ROOT
@@ -206,6 +205,11 @@ if (!jdText) {
   process.exit(1);
 }
 
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
+
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
 // satisfies a prefix test and merge-tracker.mjs:697 would then classify it as
@@ -306,25 +310,27 @@ try {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const sharedContext = readFile(PATHS.shared, 'modes/_shared.md');
-const ofertaLogic   = readFile(PATHS.oferta, 'modes/oferta.md');
 const cvContent     = readFile(PATHS.cv,     'cv.md');
 const profileContent = readFile(PATHS.profile, 'modes/_profile.md');
-// _custom.md is optional: an absent file is a valid end state, so no warning.
-const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
 const profileYml    = readFile(PATHS.profileYml, 'config/profile.yml');
-const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
+// Mode files, _custom.md and the output language: lib/eval-context.mjs, as for every engine.
+const evalContext = loadEvalContext({
+  codeRoot: ROOT,
+  dataRoot: DATA_ROOT,
+  profileYml,
+  readModeFile: (rel) => readFile(join(ROOT, rel), rel),
+});
 
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
 const { contextBody, budgetReport } = buildBudgetedPrompt({
-  sharedContent: sharedContext,
-  ofertaContent: ofertaLogic,
+  sharedContent: evalContext.sharedContent,
+  ofertaContent: evalContext.evaluationContent,
   cvContent,
   profileYml,
   profileContent,
-  customContent,
+  customContent: evalContext.customContent,
   jdText,
   jdInContext: false, // The user message carries the JD; still budget it once.
   maxTokens: numCtx, // matches options.num_ctx below
@@ -342,6 +348,16 @@ if (budgetReport.compressed) {
   console.log(`📊  Token budget: ${budgetReport.totalTokens} tokens (within ${budgetReport.budget} limit)`);
 }
 
+// An over-budget prompt is a request Ollama truncates: the report comes back
+// short or missing blocks, and it reads as a bad model rather than a bad
+// setting. Stop before the chat request and name the setting that would fit.
+// numCtx is also options.num_ctx below, so the window printed is the one sent.
+if (budgetReport.overBudget) {
+  console.error(`❌  The prompt is ${budgetReport.afterTokens} tokens after compression, ${budgetReport.afterTokens - budgetReport.budget} over the ${budgetReport.budget}-token budget.`);
+  console.error(`    OLLAMA_NUM_CTX is ${numCtx}; set it to at least ${budgetReport.neededMaxTokens}, or shorten the CV, the JD, or the mode files.`);
+  process.exit(1);
+}
+
 const systemPrompt = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
 
@@ -349,25 +365,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-═══════════════════════════════════════════════════════
-IMPORTANT OPERATING RULES FOR THIS SESSION
-═══════════════════════════════════════════════════════
-1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-   - ${NO_INVENTED_PAY_RULE}
-   - Block G (Legitimacy): analyze JD text only; skip URL/page freshness checks.
-   - Post-evaluation file saving is handled by the script, not by you.
-2. ${languageInstruction}
-3. Generate Blocks A through G in full.
-4. At the very end, output this exact machine-readable block:
-
----SCORE_SUMMARY---
-COMPANY: <company name or "Unknown">
-ROLE: <role title>
-SCORE: <global score as decimal, e.g. 3.8>
-ARCHETYPE: <detected archetype>
-LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
----END_SUMMARY---
-`;
+${evaluationRules(evalContext.languageInstruction)}`;
 
 // ---------------------------------------------------------------------------
 // Call Ollama
@@ -386,7 +384,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+      { role: 'user',   content: `${posting.blockG}${untrustedInput(jdText)}` },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client
@@ -476,6 +474,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');
@@ -549,35 +549,24 @@ ${evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').tri
       // merge-tracker.mjs applies dedup, status validation, report-link
       // normalization and the tracker lock. A pasted literal skipped all of that,
       // and at 8 cells it was also silently dropped by every reader's width guard.
-      // Field order is the TSV contract's -- status BEFORE score; merge-tracker
-      // swaps them into the tracker's own column order, resolved by name.
+      // trackerTsvLine() writes the header row, so merge-tracker resolves every
+      // field by name (#3517).
       const additionName = `${num}-${companySlug}.tsv`;
-      const trackerFields = [
-        String(parseInt(num, 10)),
-        today,
-        tsvSafe(company),
-        tsvSafe(role),
-        'Evaluated',
-        normalizedTrackerScore(score),
-        '❌',
-        `[${num}](reports/${filename})`,
-        tsvSafe(`Ollama evaluation (${modelName})`),
-      ];
-      // Optional tenth field, labelled in the header below so it resolves by name.
-      // Pass 0 can then match on it instead of waiting for --backfill-urls.
-      if (postingUrl) trackerFields.push(tsvSafe(postingUrl));
-      // Header row first (#3517/#3706): merge-tracker resolves the fields by name,
-      // so this row cannot be ingested into the wrong columns. The optional URL
-      // needs its own label -- values are read BY label, so a tenth field the
-      // header does not name is not mis-mapped, it is dropped.
-      const additionHeader = postingUrl ? `${TSV_ADDITION_HEADER}\turl` : TSV_ADDITION_HEADER;
+      // The optional `url` column puts the row on merge-tracker's URL tier, the
+      // one that can tell two same-title openings apart (#3517).
       saveStage = 'tracker addition';
       mkdirSync(PATHS.trackerAdditions, { recursive: true });
-      writeFileSync(
-        join(PATHS.trackerAdditions, additionName),
-        `${additionHeader}\n${trackerFields.join('\t')}\n`,
-        'utf-8',
-      );
+      writeFileSync(join(PATHS.trackerAdditions, additionName), trackerTsvLine({
+        num,
+        today,
+        company: tsvSafe(company),
+        role: tsvSafe(role),
+        score: normalizedTrackerScore(score),
+        reportFile: filename,
+        notes: tsvSafe(`Ollama evaluation (${modelName})`),
+        via: null,
+        url: postingUrl ? tsvSafe(postingUrl) : '',
+      }), 'utf-8');
       console.log(`\n📊  Tracker addition saved: batch/tracker-additions/${additionName}`);
       console.log('    Run `node merge-tracker.mjs` to merge it into the tracker.');
     }
