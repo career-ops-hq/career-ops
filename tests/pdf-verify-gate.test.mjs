@@ -302,14 +302,20 @@ test('a PDF the user made private stays private while it is verified and after i
       checked = mode(file);
       return { status: 'verified', errors: [], missing: [], details: {} };
     };
-    // 664 is wider than the usual umask lets a new file be, so only chmod keeps it.
-    for (const kept of ['600', '664']) {
-      writeFileSync(out, PREVIOUS);
-      chmodSync(out, Number.parseInt(kept, 8));
-      await writeVerifiedPdf(out, validPdf(), { verifier });
-      assert.equal(checked, kept, 'the temp file the tools read');
-      assert.equal(mode(out), kept, 'the published PDF');
-      assert.deepEqual(readFileSync(out), validPdf());
+    // 664 is wider than the usual umask lets a new file be, so only chmod keeps
+    // it. 200 is write-only: the check must still be able to read the temp file.
+    for (const kept of ['600', '664', '200']) {
+      for (const verifyMode of ['auto', 'off']) {
+        checked = null;
+        rmSync(out, { force: true });
+        writeFileSync(out, PREVIOUS);
+        chmodSync(out, Number.parseInt(kept, 8));
+        await writeVerifiedPdf(out, validPdf(), { mode: verifyMode, verifier });
+        assert.equal(checked, verifyMode === 'off' ? null : '600', 'only the owner can read the temp file');
+        assert.equal(mode(out), kept, 'the published PDF');
+        chmodSync(out, 0o600);
+        assert.deepEqual(readFileSync(out), validPdf());
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -353,7 +359,7 @@ test('the dashboard reports the ATS PDF it removes after a refused ATS render', 
     const warning = result.warnings.find((w) => w.startsWith('ATS PDF was not created'));
     assert.ok(warning, result.warnings.join('\n'));
     assert.match(warning, /^ATS PDF was not created: ❌ PDF generation failed: PDF verification failed:\s+- fixture says no text layer/);
-    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. The previous ATS PDF cv\.ats\.pdf was then removed because it was built from the earlier CV\. Apply will use the styled PDF\.$/);
+    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. cv\.ats\.pdf was then removed, because the ATS PDF there before this run was built from the earlier CV\. Apply will use the styled PDF\.$/);
     assert.doesNotMatch(readFileSync(box.manifest, 'utf8'), /cv\.ats\.pdf/);
     assert.deepEqual(leftovers(box), []);
   } finally {

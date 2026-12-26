@@ -401,13 +401,16 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
       // busy, so it stays and the warning names it.
       const name = path.basename(atsTarget);
       const leftBehind = pdfFingerprint(atsTarget);
+      let headline = "ATS PDF was not created";
       let fate = "";
       if (leftBehind !== null && leftBehind !== previousAts) {
+        // Whoever wrote it, an ATS PDF is there, so do not call it missing.
+        headline = "ATS PDF render did not succeed";
         fate = ` ${name} was written while this run was rendering, so it was kept.`;
       } else if (leftBehind !== null) {
         try {
           fs.rmSync(atsTarget);
-          fate = ` The previous ATS PDF ${name} was then removed because it was built from the earlier CV.`;
+          fate = ` ${name} was then removed, because the ATS PDF there before this run was built from the earlier CV.`;
         } catch (err) {
           if (err.code !== "ENOENT") warnings.push(`Could not remove the previous ATS PDF ${name}: ${err.message}`);
         }
@@ -415,7 +418,7 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
       const why = atsRender.ok
         ? undeliveredRenderError(atsRender, atsTarget)
         : (atsRender.stderr || "render failed");
-      warnings.push(`ATS PDF was not created: ${why.replace(/\.\s*$/, "")}.${fate} Apply will use the styled PDF.`);
+      warnings.push(`${headline}: ${why.replace(/\.\s*$/, "")}.${fate} Apply will use the styled PDF.`);
     }
   }
   cleanupPdfScratch(path.dirname(pdfPaths.html), `cv-web-${reportNum}.`);

@@ -1150,7 +1150,7 @@ test("renderAndMarkPdf: a refused ATS render says the previous ATS PDF was remov
     const warning = result.warnings.find((w) => w.startsWith("ATS PDF was not created"));
     assert.ok(warning, result.warnings.join("\n"));
     assert.match(warning, /PDF verification failed:\n {2}- the file uses no fonts/);
-    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. The previous ATS PDF cv-jane-acme-2026-07-26\.ats\.pdf was then removed because it was built from the earlier CV\. Apply will use the styled PDF\.$/);
+    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. cv-jane-acme-2026-07-26\.ats\.pdf was then removed, because the ATS PDF there before this run was built from the earlier CV\. Apply will use the styled PDF\.$/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1189,10 +1189,11 @@ for (const [when, previousAts, writer] of [
       });
       assert.equal(result.kind, "rendered");
       assert.equal(readFileSync(atsPdf, "utf8"), "%PDF-1.4 a longer PDF from another generator");
-      const warning = result.warnings.find((w) => w.startsWith("ATS PDF was not created"));
+      const warning = result.warnings.find((w) => w.startsWith("ATS PDF render did not succeed: "));
       assert.ok(warning, result.warnings.join("\n"));
       assert.match(warning, /cv-jane-acme-2026-07-26\.ats\.pdf was written while this run was rendering, so it was kept\. Apply will use the styled PDF\.$/);
       assert.doesNotMatch(warning, /removed/);
+      assert.ok(!result.warnings.some((w) => w.includes("was not created")), result.warnings.join("\n"));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

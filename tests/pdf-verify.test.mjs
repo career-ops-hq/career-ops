@@ -339,11 +339,11 @@ test('only a Windows loader failure counts as a missing tool, not a crash', () =
 });
 
 test('a tool that crashes on Windows fails the file instead of being skipped', { skip: process.platform !== 'win32' && 'NTSTATUS exit codes' }, async () => {
-  const crashed = await runTool(process.execPath, ['-e', 'process.exit(0xC0000005)']);
+  const crashed = await runTool(process.execPath, ['-e', 'process.exitCode = 0xC0000005']);
   assert.equal(crashed.code, 0xC0000005);
   assert.equal(crashed.missing, false);
   assert.equal(evaluatePopplerRuns(runs({ fonts: crashed })).status, 'failed');
-  assert.equal((await runTool(process.execPath, ['-e', 'process.exit(0xC0000135)'])).missing, true);
+  assert.equal((await runTool(process.execPath, ['-e', 'process.exitCode = 0xC0000135'])).missing, true);
 });
 
 test('runTool tells a file it cannot execute from one that is absent', { skip: process.platform === 'win32' && 'POSIX execute permission' }, async () => {
