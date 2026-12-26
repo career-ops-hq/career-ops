@@ -15,8 +15,10 @@ import { join } from 'node:path';
 import {
   appendToPipeline,
   appendToScanHistory,
+  collectSeenUrls,
   formatPipelineOffer,
   formatScanHistoryRow,
+  isOfferSeen,
   safePostingUrl,
 } from '../scan.mjs';
 
@@ -168,4 +170,39 @@ test('appendToScanHistory records only a safe URL, and an all-rejected batch lea
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The writer changes these URLs on the way in: `[`, `]` and `\` are escaped
+// (read back unescaped) and `|` is stored as `%7C` (keyed alike). Either way
+// the row has to key as the URL the board listed: a second scan otherwise
+// appends it again, once the recheck window releases its scan-history row.
+const WRITER_ALTERED_URLS = [
+  'https://careers.example.com/jobs/Senior-PM-[Remote]-4471',
+  'https://careers.example.com/jobs/ops|support-4472',
+  'https://careers.example.com/jobs/a\\b-4473',
+];
+
+for (const url of WRITER_ALTERED_URLS) {
+  test(`appendToPipeline does not append a URL the writer escaped or encoded a second time: ${url}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pipeline-url-escape-'));
+    try {
+      const options = { pipelinePath: join(dir, 'pipeline.md'), scanHistoryPath: join(dir, 'scan-history.tsv'), historyPolicy: {} };
+      const offer = { url, company: 'Acme', title: 'Product Manager' };
+      assert.equal(await appendToPipeline([offer], options), 1, 'first append writes the row');
+      assert.equal(await appendToPipeline([offer], options), 0, 'second append finds it');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test(`a pending row the scanner wrote marks its posting seen: ${url}`, () => {
+    const pipelineText = ['## Pending', formatPipelineOffer({ url, company: 'Acme', title: 'Product Manager' })].join('\n');
+    const { seen } = collectSeenUrls({ pipelineText }, {});
+    assert.equal(isOfferSeen({ url }, seen), true);
+  });
+}
+
+test('a URL that already carries %7C in its path keys like one with a raw `|`', () => {
+  const { seen } = collectSeenUrls({ pipelineText: '## Pending\n- [ ] https://careers.example.com/jobs/ops%7Csupport-4474 | Acme | PM' }, {});
+  assert.equal(isOfferSeen({ url: 'https://careers.example.com/jobs/ops|support-4474' }, seen), true);
 });

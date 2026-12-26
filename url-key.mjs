@@ -23,7 +23,10 @@
  * requires knowing the resource. So the denylist stays narrow and literal, and
  * generic names (ref, source, src) are deliberately NOT stripped — they are
  * functional on some boards, and stripping them would merge two distinct
- * postings, which is the failure direction the RFC tells us to avoid.
+ * postings, which is the failure direction the RFC tells us to avoid. The one
+ * place they are ignored is the comparison of two spellings of one posting on
+ * an ATS host that keeps the posting in its path (sameFoldedPosting()): there
+ * the resource is known, and the path, not the query, names the posting.
  *
  * NO KEY IS NOT A KEY. An input that is not a usable http(s) posting URL
  * returns '' — never a lowercased-string stand-in. A placeholder like "N/A" or
@@ -853,13 +856,11 @@ export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an id
  * it extracts (the same Greenhouse or SmartRecruiters id on two hosts), which
- * names the posting whatever the rest of the query says, or, with the same
- * query, one path on an ATS host whose spellings it folds (a Lever `/apply`
- * form, an Ashby `/application` tab, a Workable account page, a Workday locale
- * prefix). Its other folds
- * are no evidence here: it lowercases every path, strips every trailing slash
- * and drops `ref` and `source`, and a generic site may tell pages apart by any
- * of those.
+ * names the posting whatever the rest of the query says, or one path on an
+ * ATS host whose spellings it folds (sameFoldedPosting()). On any other site
+ * its other folds are no evidence: it lowercases every path, strips every
+ * trailing slash and drops `ref` and `source`, and a generic site may tell
+ * pages apart by any of those.
  *
  * @param {string} a
  * @param {string} b
@@ -869,7 +870,7 @@ function sameJobSpelling(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
   if (!job.includes('://')) return true;
-  return PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(a).search === new URL(b).search;
+  return sameFoldedPosting(new URL(job).hostname, a, b);
 }
 
 const SAME_JOB_TRACKING = [
@@ -877,6 +878,50 @@ const SAME_JOB_TRACKING = [
   // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
   /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
+
+// iCIMS serves one posting page with frame and layout params added
+// (`?in_iframe=1` is the page providers/icims.mjs reads).
+const ICIMS_HOST = /\.icims\.com$/;
+const ICIMS_FRAME_PARAMS = /^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i;
+
+// A key's query without the params that never name the posting on a host that
+// keeps the posting in its path.
+function postingQuery(key, host) {
+  const u = new URL(key);
+  for (const name of [...u.searchParams.keys()]) {
+    if (SAME_JOB_TRACKING.some((re) => re.test(name)) || (ICIMS_HOST.test(host) && ICIMS_FRAME_PARAMS.test(name))) {
+      u.searchParams.delete(name);
+    }
+  }
+  return u.search;
+}
+
+/**
+ * Whether two normalizeUrl() keys that canonicalJobKey() reads as one posting
+ * on `host` are one page. On an ATS host whose spellings canonicalJobKey()
+ * folds (a Lever `/apply` form, an Ashby `/application` tab, a Workable
+ * account page, a Workday locale prefix), the posting is in the path, so the
+ * queries must match apart from the channel params canonicalJobKey() drops
+ * (`ref`, `src`, `source`, Lever's `lever-source[]` and `lever-origin`,
+ * `rltr`). Any value of those is ignored here, unlike stripTrackingParams(),
+ * which drops `source` only for a known board value: that function rewrites
+ * the URL a person opens on any site, while this one compares two URLs whose
+ * path already names one posting. iCIMS keeps the posting in the path too and
+ * adds frame params, but its path folds are not known, so its path must match
+ * as written. Any other host: not one page.
+ *
+ * @param {string} host - The canonicalJobKey() hostname.
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+export function sameFoldedPosting(host, a, b) {
+  if (PATH_FOLD_HOSTS.test(host)) return postingQuery(a, host) === postingQuery(b, host);
+  if (ICIMS_HOST.test(host)) {
+    return new URL(a).pathname === new URL(b).pathname && postingQuery(a, host) === postingQuery(b, host);
+  }
+  return false;
+}
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards.greenhouse.io',
@@ -886,15 +931,23 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards-api.greenhouse.io',
 ]);
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === 'jobs.smartrecruiters.com' || host === 'api.smartrecruiters.com';
+}
+
 /**
  * Greenhouse's numeric posting id, or null when this URL does not carry one
  * unambiguous id.
  *
  * Board hosts (`boards`, `job-boards`, the EU twins, `boards-api`) contribute
  * the id at the end of `/jobs/{id}`, or as `token` on the `/embed/job_app`
- * form. Any http(s) URL contributes `?gh_jid=`,
- * which is how a company careers page embeds the same posting. The id is
- * global on Greenhouse, so the company slug is not part of the key.
+ * form. Any other http(s) URL contributes `?gh_jid=`, which is how a company
+ * careers page embeds the same posting, unless namesItsOwnPosting() knows the
+ * host. The id is global on Greenhouse, so the company slug is not part of the
+ * key.
  *
  * A path id and a `gh_jid` that disagree are not one posting. Null sends the
  * caller back to the full URL, so the two signals stay distinct.
@@ -910,7 +963,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get('gh_jid');
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get('gh_jid');
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
@@ -976,6 +1029,22 @@ function personioJobId(url) {
   return match ? `${host[1]}/${match[1]}` : null;
 }
 
+/**
+ * A PeopleForce vacancy as `<tenant>/<id>`, or null when this URL is not a
+ * PeopleForce vacancy page. The id is the vacancy: the title slug, the `/a/new`
+ * application form and the query (`?source=dou`) are spellings of one page.
+ * The tenant stays in the key because ids are per tenant.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === 'app') return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -1002,14 +1071,19 @@ export function canonicalJobKey(raw) {
   const google = googleCareersJobId(u.href);
   if (google) return `google-careers:${google}`;
 
-  if (/\.icims\.com$/.test(u.hostname)) {
+  if (ICIMS_HOST.test(u.hostname)) {
     for (const key of [...u.searchParams.keys()]) {
-      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+      if (ICIMS_FRAME_PARAMS.test(key)) u.searchParams.delete(key);
     }
   }
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
+
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;

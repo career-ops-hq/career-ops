@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyIndex, pcmMoneyStart, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1052,6 +1052,15 @@ const NON_ANNUAL_BASE_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|da
 // ends at a letter or digit, not at \b: "mês" and "månad" end in a non-ASCII
 // letter.
 const END = String.raw`(?![\p{L}\p{N}])`;
+// "pcm" and "per calendar month" are a cadence only right after a money figure,
+// as in compensationPeriod(): "PCM Audio Engineer £45,000" and "Band 3 PCM
+// Engineer" name no period, and in "£45,000 p.a., paid per calendar month" the
+// words describe the payroll. Only the words are matched here. Each one found
+// goes to pcmMoneyStart(), the provider's own test of the figure in front, so
+// both readers accept the same currency codes in the same case ("£2,500 GIP
+// pcm", "2,500 GBP pcm", not "2,500 gbp pcm").
+const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)$/i;
+const PCM_MARKER = String.raw`(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
 const NON_ANNUAL_EU = String.raw`(?:(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
 const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
@@ -1075,7 +1084,7 @@ function figureContext(text, index, length) {
 const ANNUAL_BASE_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
 const ANNUAL_EU = String.raw`(?<![\p{L}\p{N}])(?:im\s+Jahr|jahresgehalt|jahreslohn|ao\s+ano|por\s+ano|anual(?:mente)?|anuais|all['’]anno|per\s+anno|annuo|annuale|annualmente|per\s+jaar|jaarlijks|jaarsalaris|per\s+[åa]r|[åa]rligen|[åa]rsl[öo]n|rocznie|annuel(?:le|lement)?|salario\s+anual)${END}`;
 const ANNUAL_RE = new RegExp(`${ANNUAL_BASE_RE.source}|${ANNUAL_EU}`, 'iu');
-const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'giu');
+const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + PCM_MARKER + ')|(?:' + ANNUAL_RE.source + ')', 'giu');
 const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je|ao|im|na|za|au|alla|all['’])\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
 // Words that only qualify the pay: "$5,000, monthly, before tax" is still a rate.
 const PAY_QUALIFIER_ONLY_RE = /^(?:[,;\s]*(?:(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b)+[\s.,;!?]*$/i;
@@ -1143,7 +1152,30 @@ function payOnlyCadenceTail(rest) {
   return pos === tail.length && (state === 'START' || state === 'IN_CONDITION' || state === 'IN_ADDITION');
 }
 
-function nonAnnualFigureLookup(text, matches) {
+function prepareCadence(text) {
+  const events = [];
+  // Validate on the original lines and join only breaks owned by a PCM figure.
+  // Replacing each character with one space preserves offsets into the JD.
+  const joinedBreaks = new Set();
+  for (const marker of text.matchAll(CADENCE_RE)) {
+    const pcm = PCM_WORD_RE.test(marker[0]);
+    if (pcm) {
+      const start = pcmMoneyStart(text, marker.index);
+      if (start < 0) continue;
+      for (let i = start; i < marker.index + marker[0].length; i++) {
+        if (text[i] === '\r' || text[i] === '\n') joinedBreaks.add(i);
+      }
+    } else if (/[\r\n]/.test(marker[0])) continue;
+    const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
+    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), postfix: pcm, type: 'cadence' });
+  }
+  return {
+    text: joinedBreaks.size ? text.replace(/[\r\n]/g, (char, offset) => joinedBreaks.has(offset) ? ' ' : char) : text,
+    events,
+  };
+}
+
+function nonAnnualFigureLookup(text, matches, cadenceEvents) {
   const groups = [];
   for (const match of matches.filter((match) => !/[\r\n]/.test(match[0].trim())).sort((a, b) => a.index - b.index)) {
     const end = match.index + match[0].trimEnd().length;
@@ -1155,11 +1187,7 @@ function nonAnnualFigureLookup(text, matches) {
       groups.push({ index: match.index, end, members: [match], type: 'figure' });
     }
   }
-  const events = [...groups];
-  for (const marker of text.matchAll(CADENCE_RE)) {
-    if (/[\r\n]/.test(marker[0])) continue;
-    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual: NON_ANNUAL_RE.test(marker[0]), explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
-  }
+  const events = [...groups, ...cadenceEvents];
   events.sort((a, b) => a.index - b.index);
   const contexts = [];
   const makeContext = () => {
@@ -1280,7 +1308,8 @@ function nonAnnualFigureLookup(text, matches) {
       // $200" remains a postfix of the previous one. Only the final marker in
       // a gap can prefix its next figure, so every gap is examined once.
       const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').replace(DOLLAR_PREFIX_RE, '') : '';
-      const prefixesNext = next && last && CADENCE_PREFIX_TAIL_RE.test(tail);
+      // "pcm" is accepted only behind its figure: "£10,000 pcm - £12,000 pcm".
+      const prefixesNext = next && last && !last.postfix && CADENCE_PREFIX_TAIL_RE.test(tail);
       let bridgeEnd = previous?.offsetEnd ?? 0;
       let conjunction = false;
       let comma = false;
@@ -1697,7 +1726,7 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(unifyRangeDashes(original));
+  const { text, events: cadenceEvents } = prepareCadence(joinBetweenBounds(unifyRangeDashes(original)));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
@@ -1743,7 +1772,7 @@ export function extractJdComp(jdText) {
     return upper !== null && upper === upperBound(m[1], m[3]);
   };
   const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length && endsAtSameBound(item, m)));
-  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
+  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa], cadenceEvents);
   const annual = [];
   let nonAnnual = null;
 
@@ -1871,18 +1900,6 @@ export function profileFloor(profile) {
   const rawText = String(raw).trim();
   const declared = comp?.currency ? String(comp.currency).trim().toUpperCase() : null;
 
-  // "6 lakh per month" and "6lakh per month" state a magnitude on a monthly
-  // cadence, so neither can be compared with an annual posting: report the
-  // floor as one that could not be read, rather than letting the lakh reader
-  // turn it into 600000 a year. The unit is written with and without a space,
-  // so the check cannot require a word boundary in front of it. LPA is per
-  // annum by definition, and a figure that says it is annual keeps its value
-  // however its payroll is described ("6 lakh per annum (paid monthly)").
-  const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
-  if (indianUnit && compensationPeriod(rawText) !== 'annual' && NON_ANNUAL_RE.test(rawText)) {
-    return { value: null, currency: declared ?? 'INR', raw: rawText };
-  }
-
   // "18 LPA": the LPA figure is read on its own by `parseAmount`, which strips
   // the unit and knows it means lakhs per annum, so a floor written as a band
   // ("18-24 LPA") takes its lower bound from the same parser as a posting
@@ -1895,6 +1912,18 @@ export function profileFloor(profile) {
   const lpaFigure = new RegExp(`${LPA_CURRENCY}\\d[\\d.,]*(?:\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}\\d[\\d.,]*)?\\s*lpa\\b`, 'i').exec(rawText);
   const lpaParsed = lpaFigure ? parseAmount(lpaFigure[0]) : null;
   if (lpaParsed) return { value: lpaParsed.min, currency: declared ?? 'INR', raw: rawText };
+
+  // "6 lakh per month" and "6lakh per month" state a magnitude on a monthly
+  // cadence, so neither can be compared with an annual posting: report the
+  // floor as one that could not be read, rather than letting the lakh reader
+  // turn it into 600000 a year. The unit is written with and without a space,
+  // so the check cannot require a word boundary in front of it. LPA is per
+  // annum by definition, and a figure that says it is annual keeps its value
+  // however its payroll is described ("6 lakh per annum (paid monthly)").
+  const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
+  if (indianUnit && compensationPeriod(rawText) !== 'annual' && (NON_ANNUAL_RE.test(rawText) || pcmAfterMoneyIndex(rawText) >= 0)) {
+    return { value: null, currency: declared ?? 'INR', raw: rawText };
+  }
 
   // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
   // the currency and are not part of the figure `parseAmount` reads.

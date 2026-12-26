@@ -85,7 +85,11 @@ export function parseTraffitPage(json, host, company) {
     const geos = [r.job_location, ...(Array.isArray(r.locations) ? r.locations : [])].filter((g) => g && typeof g === 'object');
     const places = [...new Set(geos.map((g) => [g.locality, g.region1, g.country].map(str).filter(Boolean).join(', ')).filter(Boolean))];
     const place = places.join(' | ');
-    const description = htmlToText(typeof r.description === 'string' ? r.description : '');
+    // Some boards keep only an intro in `description` and the rest of the advert
+    // in the other three, in this order on the page.
+    const description = htmlToText(
+      [r.description, r.requirements, r.responsibilities, r.benefits].map(str).filter(Boolean).join('<br>'),
+    );
     const startSec = typeof r.validStart === 'number' ? r.validStart : Number(r.validStart);
     const postedAt = Number.isFinite(startSec) && startSec > 0 ? startSec * 1000 : undefined;
     const advertId = coerceId(r.advertId);
