@@ -41,6 +41,17 @@ test('an offer the board still publishes under this address is active', async ()
   }
 });
 
+test('closure text is read in the scanned language, and not from a related-jobs section', async () => {
+  const filled = '<p>This position has been filled.</p>';
+  const open = '<p>Build things.</p>';
+  const related = await recheck(PAGE, () => json(offer({ description: `${open}<h2>Related jobs</h2>${filled}` })));
+  assert.equal(related.verdict?.result, 'active');
+
+  const bilingual = (en) => json(offer({ description: open, translations: { de: { description: open }, en: { description: en } } }));
+  assert.equal((await recheck(PAGE, () => bilingual(filled))).verdict, null, 'the English version is closed');
+  assert.equal((await recheck(PAGE, () => bilingual(open))).verdict?.result, 'active');
+});
+
 test('the board address keeps a scanned language only when the offer has several', async () => {
   const board = 'https://acmegmbh.recruitee.com/o/engineer-1';
   const page = 'https://acme.example/o/engineer-1';
@@ -85,6 +96,7 @@ test('a board that cannot answer gives uncertain, not expired', async () => {
     () => json({ offer: {} }),
     () => json({ offer: { status: 'published' } }), // no address to match
     () => json(offer({ status: null })),
+    () => json(offer({ careers_url: 'not a url' })),
     () => new Response('<html>', { status: 200 }),
     () => { throw new TypeError('fetch failed'); },
   ]) {

@@ -21,8 +21,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { forEachScanHistoryLine, parseScanHistoryLine } from '../lib/scan-history-columns.mjs';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { classifyLiveness } from '../liveness-core.mjs';
-import { htmlToText } from './_html-to-text.mjs';
 import { fetchJson } from './_http.mjs';
 import recruitee from './recruitee.mjs';
 
@@ -117,49 +115,69 @@ export function createRecruiteeApiLookup(paths) {
 }
 
 /**
- * The board's own page for a posting. A scanned `?lang=` picks one of several
- * translations and is kept; for an offer in one language the board redirects
- * it away, which a reader would take for another page, so it is left out.
+ * The translation a scanned `?lang=` picks, when the offer has several.
+ *
+ * @param {any} offer
+ * @param {string} scannedUrl
+ * @returns {string | undefined} its key in `offer.translations`
+ */
+function pickedLanguage(offer, scannedUrl) {
+  const lang = new URL(scannedUrl).searchParams.get('lang')?.toLowerCase();
+  const codes = Object.keys(offer.translations ?? {});
+  return codes.length > 1 ? codes.find((code) => code.toLowerCase() === lang) : undefined;
+}
+
+/**
+ * The board's own page for a posting. The language is left out for an offer in
+ * one language: the board redirects it away, which a reader would take for
+ * another page.
  *
  * @param {string} api
  * @param {string} slug
- * @param {string} scannedUrl
- * @param {any} offer
+ * @param {string | undefined} language
  * @returns {string}
  */
-function boardPage(api, slug, scannedUrl, offer) {
+function boardPage(api, slug, language) {
   const page = new URL(`https://${new URL(api).hostname}/o/${slug}`);
-  const lang = new URL(scannedUrl).searchParams.get('lang')?.toLowerCase();
-  const codes = Object.keys(offer.translations ?? {});
-  const code = codes.length > 1 ? codes.find((c) => c.toLowerCase() === lang) : undefined;
-  if (code) page.searchParams.set('lang', code);
+  if (language) page.searchParams.set('lang', language);
   return page.href;
 }
 
 /**
  * Does the offer's own text say the role is closed ("This position has been
- * filled")? Only that explicit statement counts, as for the other ATS APIs: a
- * live description can match the weaker page heuristics.
+ * filled")? Read as the other ATS APIs' text is, in the scanned language.
  *
  * @param {any} offer
+ * @param {string | undefined} language
  * @param {string} url
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
-function saysClosed(offer, url) {
-  const parts = [offer.description, offer.requirements].filter((part) => typeof part === 'string');
-  const bodyText = htmlToText(parts.join('\n'));
-  return classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText }).code === 'expired_body';
+async function saysClosed(offer, language, url) {
+  // Loaded here because only a published match needs it.
+  const { jdHtmlToText, withApiTextClosure } = await import('../browser-extract.mjs');
+  const version = (language && offer.translations[language]) || offer;
+  const text = [version.description, version.requirements].map(jdHtmlToText).join('\n');
+  return withApiTextClosure({ text }, url, 'recruitee')?.closed === true;
+}
+
+/** @param {unknown} value */
+function isHttpsUrl(value) {
+  try {
+    return new URL(String(value)).protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Ask the tenant's own board about a posting its custom domain no longer serves.
  *
  * `active` only when the board publishes this offer under this very address and
- * its text does not say the role is closed.
- * A board that does not list the offer (404) changes nothing. A board that
- * could not answer, or whose answer lacks a status or an address, gives `uncertain`, because an `expired` verdict is written
- * to scan history and the next sweep can ask again. So does a scan history
- * that could not be read.
+ * its text does not say the role is closed. A board that does not list the
+ * offer (404) changes nothing. A board that could not answer, or whose answer
+ * lacks a status or an address, gives `uncertain`, because an `expired` verdict
+ * is written to scan history and the next sweep can ask again. So does a scan
+ * history that could not be read.
  *
  * @param {string} url
  * @param {(page: OfferPage) => string[]} apisFor
@@ -190,15 +208,17 @@ export async function recheckRecruiteeOffer(url, apisFor) {
     // The API's answer for a missing offer is a 404, so a 200 that does not say
     // whether the offer is published, or where, is no answer.
     const status = typeof offer?.status === 'string' ? offer.status.trim() : '';
-    const hasAddress = [offer?.careers_url, offer?.url].some((value) => typeof value === 'string' && value.trim());
+    const hasAddress = isHttpsUrl(offer?.careers_url) || isHttpsUrl(offer?.url);
     if (!status || (status === 'published' && !hasAddress)) {
       unanswered = true;
       continue;
     }
     // The provider's own order: `careers_url`, then `url`.
     const listed = customDomainOffer(offer.careers_url) ?? customDomainOffer(offer.url);
-    if (status === 'published' && listed?.host === page.host && listed.slug === page.slug && !saysClosed(offer, url)) {
-      const postingUrl = boardPage(api, page.slug, url, offer);
+    if (status !== 'published' || listed?.host !== page.host || listed.slug !== page.slug) continue;
+    const language = pickedLanguage(offer, url);
+    if (!(await saysClosed(offer, language, url))) {
+      const postingUrl = boardPage(api, page.slug, language);
       return {
         result: 'active',
         code: 'recruitee_board_open',

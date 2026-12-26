@@ -98,6 +98,12 @@ globalThis.fetch = async (url) => {
     assert.equal(closed.status, 3, describeSpawn(closed));
   }
 
+  // The stored address is gone too: closed. It cannot be read: a miss, not a closure.
+  for (const [status, exit] of [[404, 3], [500, 1]]) {
+    const failed = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages: { ...pages, [board]: status } });
+    assert.equal(failed.status, exit, describeSpawn(failed));
+  }
+
   // The page is back and says the role is filled: that outranks the stored address.
   const filled = '<html><body><main><h1>Engineer</h1><p>This position has been filled.</p></main></body></html>';
   const back = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages: { ...pages, [gone]: filled } });
