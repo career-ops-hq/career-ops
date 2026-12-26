@@ -700,3 +700,17 @@ test('a sentence cut to its reach keeps its contact wording and whole words', ()
   const split = parseShiftFields('Start 9am-5pm, 3pm-\n11pm contact recruiter, hours:');
   assert.deepEqual([split.shift_class, split.shift_start], ['not stated', null]);
 });
+
+test('replacing a multi-line shift value removes its continuation lines', () => {
+  const md = '## Machine Summary\n\n```yaml\nscore: 4\nshift_class: night\nshift_raw: |\n  Night shift.\n\n  Again.\nrisk: low\n```\n';
+  const out = writeShiftFields(md, parseShiftFields('Day shift'));
+  assert.doesNotMatch(out, /Night shift|Again/);
+  assert.match(out, /score: 4\nrisk: low\n/);
+});
+
+test('a rule with a weekend part is not reported as fully kept', () => {
+  const note = gateNote(['no nights or weekends'], parseShiftFields('Day shift'));
+  assert.doesNotMatch(note, /is kept/);
+  assert.match(note, /other parts .* Step 1\.6/);
+  assert.match(gateNote(['no nights'], parseShiftFields('Day shift')), /is kept/);
+});

@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
+import { linkedShiftReader, pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -11,6 +11,7 @@ import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import type { ShiftFields } from "@/lib/shift.mjs";
 import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
@@ -85,6 +86,15 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       commuteError = `${COMMUTE_FILE} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}), so drive times are not shown.`;
     }
   }
+  // The shift each row's own report records. The inbox has no table.
+  const shifts: Record<string, ShiftFields> = {};
+  if (!onInbox) {
+    const shiftOf = linkedShiftReader();
+    for (const app of applications) {
+      const shift = shiftOf(app);
+      if (shift) shifts[app.n] = shift;
+    }
+  }
   return (
     <Suspense>
       <PipelineView
@@ -98,6 +108,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         hiddenRows={hiddenRows}
         commute={commute}
         commuteError={commuteError}
+        shifts={shifts}
         triage={triage}
       />
     </Suspense>
