@@ -132,6 +132,22 @@ RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
 MAX_RETRIES=2
+# After this many offers in a row fail in the worker CLI, the run stops
+# starting offers. An outage, an expired login or a broken install fails every
+# offer the same way, and each failure spends one of that offer's retries.
+WORKER_FAILURE_STREAK=3
+WORKER_FAILURES_IN_A_ROW=0
+LAST_WORKER_FAILURE_ID=""
+FAILURE_STREAK_STOPPED=false
+# The offer that keeps such a run from merging its results, if one does.
+MERGE_HELD_BY=""
+# Set in a parallel run, where offers collected in one pass have no known order.
+STREAK_ORDER_NOTE=""
+# Set by process_offer when the worker CLI failed on its offer. A parallel
+# worker is a subshell, so it hands this to the scheduler as its exit status,
+# one that no command in process_offer uses.
+WORKER_CLI_FAILED=false
+WORKER_CLI_FAILED_RC=119
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -1720,6 +1736,7 @@ blacklist_hold_line() {
 process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
+  WORKER_CLI_FAILED=false
 
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -2722,7 +2739,32 @@ process_offer() {
     error_msg=$(tail -5 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200 || echo "Unknown error (exit code $exit_code)")
     update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "$error_msg" "$retries" || true
     release_report_num "$report_num"
+    # The worker CLI itself failed. The scheduler counts these in a row.
+    WORKER_CLI_FAILED=true
     echo "    ❌ Failed (attempt $retries, exit code $exit_code)"
+  fi
+}
+
+# Called by the scheduler for each finished offer it collects while it is still
+# starting offers. $2 is true when the worker CLI failed with no usable result:
+# a closed posting, an offer the worker declined or any other outcome ends the
+# run of failures. Succeeds when the run should stop starting offers.
+note_offer_outcome() {
+  if [[ "$2" == "true" ]]; then
+    WORKER_FAILURES_IN_A_ROW=$((WORKER_FAILURES_IN_A_ROW + 1))
+    LAST_WORKER_FAILURE_ID="$1"
+  else
+    WORKER_FAILURES_IN_A_ROW=0
+  fi
+  (( WORKER_FAILURES_IN_A_ROW >= WORKER_FAILURE_STREAK ))
+}
+
+print_failure_streak_stop() {
+  FAILURE_STREAK_STOPPED=true
+  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR).$STREAK_ORDER_NOTE The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
+  # A worker can pause its offer just before the stop. A plain rerun leaves it out.
+  if [[ -f "$PAUSE_FILE" ]]; then
+    echo "=== A session or rate limit also paused at least one offer. Resume paused offers later with --resume-paused. ==="
   fi
 }
 
@@ -2778,6 +2820,47 @@ merge_leftover_results() {
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
+}
+
+# A run that stopped early did not start the offers in "$@". Print the first one
+# that keeps its results from merging. The merge takes every waiting row, and
+# only starting an offer again moves aside what its last attempt left. So the
+# merge waits for an offer that is unfinished, for the reason given above
+# merge_leftover_results, and for one that failed with a row waiting: a skip row
+# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# Nothing is moved: a status can be out of date, and the next run sorts it out.
+unstarted_offer_holding_merge() {
+  local id report_num tsv
+  for id in "$@"; do
+    case "$(get_status "$id")" in
+      # The input can list an id twice, so this run may have finished it.
+      none|completed|skipped) continue ;;
+      processing|rate_limited) echo "$id"; return 0 ;;
+    esac
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "$id"
+      return 0
+    done
+  done
+}
+
+# "$@" are the offers the run did not start.
+print_merge_held() {
+  # Name options that select them: one that failed is skipped at a limit it has
+  # used up, and only --resume-paused takes a paused one.
+  local id retries limit=$MAX_RETRIES options
+  for id in "$@"; do
+    [[ "$(get_status "$id")" == "failed" ]] || continue
+    retries=$(get_retries "$id")
+    if (( retries >= limit )); then limit=$((retries + 1)); fi
+  done
+  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
+    options="with --resume-paused and without --limit, --company or --start-from"
+  fi
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, instead of the same command, run batch-runner.sh $options, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md
@@ -2860,8 +2943,14 @@ print_summary() {
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
+  local skip_rows="merged" next_merge="then run node merge-tracker.mjs"
+  if [[ -n "${MERGE_HELD_BY:-}" ]]; then
+    skip_rows="not merged yet"
+    next_merge="the next merge takes it"
+  fi
+
   if (( ${#dealbreaker_lines[@]} > 0 )); then
-    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
+    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows $skip_rows; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
@@ -2869,7 +2958,7 @@ print_summary() {
   fi
 
   if (( ${#rowless_lines[@]} > 0 )); then
-    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, $next_merge)"
     local rowless_line
     for rowless_line in "${rowless_lines[@]}"; do
       echo "  $rowless_line"
@@ -3215,11 +3304,18 @@ main() {
         echo "=== Batch paused: session/rate limit reached. Resume later with --resume-paused. ==="
         break
       fi
+      if note_offer_outcome "${pending_ids[$i]}" "$WORKER_CLI_FAILED" && (( done_jobs < pending_count )); then
+        print_failure_streak_stop
+        break
+      fi
     done
   else
     # Parallel processing with job control
     local running=0
-    local parallel_rc=0 worker_rc=0
+    local parallel_rc=0 worker_rc=0 failed_id
+    local failure_streak_stop=false
+    STREAK_ORDER_NOTE=" Offers ran in parallel, so this order is approximate."
+    local -a cli_failed_ids=()
     local -a pids=()
     local -a pid_ids=()
     trap stop_parallel_workers INT TERM HUP
@@ -3230,25 +3326,22 @@ main() {
         break
       fi
 
-      # Wait if we're at parallel limit. The throttle check opens every pass,
-      # so it also runs after the sleep below: a rate limit recorded while this
-      # loop slept drops the run to one worker before the next offer starts,
-      # not after it.
+      # Wait if we're at parallel limit. Each pass first collects every worker
+      # that has finished, even with a slot free, so a run of worker failures
+      # stops the run before the next offer starts.
       while :; do
-        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
-          PARALLEL=1
-          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
-        fi
-        if (( running < PARALLEL )); then
-          break
-        fi
-        # Wait for any child to finish
+        cli_failed_ids=()
         for j in "${!pids[@]}"; do
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
-              parallel_rc=$worker_rc
+            if (( worker_rc == WORKER_CLI_FAILED_RC )); then
+              cli_failed_ids+=("${pid_ids[$j]}")
+            else
+              if (( worker_rc != 0 )); then
+                parallel_rc=$worker_rc
+              fi
+              note_offer_outcome "${pid_ids[$j]}" false || true
             fi
             unset 'pids[j]'
             unset 'pid_ids[j]'
@@ -3260,23 +3353,47 @@ main() {
         # Compact arrays
         pids=(${pids[@]+"${pids[@]}"})
         pid_ids=(${pid_ids[@]+"${pid_ids[@]}"})
-        if (( parallel_rc != 0 )); then
+        # Workers collected in one pass finished in an unknown order. The
+        # failures count after every other outcome, on the assumption that the
+        # CLI broke after the others finished. If it was the other way round,
+        # the stop comes early, or up to two failures late.
+        for failed_id in ${cli_failed_ids[@]+"${cli_failed_ids[@]}"}; do
+          if note_offer_outcome "$failed_id" true; then
+            failure_streak_stop=true
+            print_failure_streak_stop
+            break
+          fi
+        done
+        if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" ]]; then
           break
         fi
         if [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
           echo "=== Batch paused: session/rate limit reached. Waiting for running workers, not scheduling new offers. ==="
           break
         fi
+        # The throttle check runs on every pass, after the workers are
+        # collected and after the sleep below: a rate limit a worker recorded
+        # drops the run to one worker before the next offer starts, not after.
+        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
+          PARALLEL=1
+          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
+        fi
+        if (( running < PARALLEL )); then
+          break
+        fi
         sleep 1
       done
 
-      if (( parallel_rc != 0 )) || [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
+      if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" || "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
         break
       fi
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3286,7 +3403,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
@@ -3301,10 +3418,25 @@ main() {
   trap - INT TERM HUP
 
   # Merge tracker additions
-  merge_tracker
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
+  fi
+  if [[ -n "$MERGE_HELD_BY" ]]; then
+    print_merge_held "${pending_ids[@]:$done_jobs}"
+  else
+    merge_tracker
+  fi
 
   # Print summary
   print_summary
+  # Repeated last: in a parallel run the first notice scrolls past the
+  # workers' output, the merge and the summary.
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    print_failure_streak_stop
+    if [[ -n "$MERGE_HELD_BY" ]]; then
+      print_merge_held "${pending_ids[@]:$done_jobs}"
+    fi
+  fi
 
   exit 0
 }
