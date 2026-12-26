@@ -24,6 +24,7 @@ import { ScoreLevers } from "@/components/score-levers";
 import { PrepPack } from "@/components/prep-pack";
 import { GeneratePdfButton } from "@/components/generate-pdf-button";
 import { CoverDraftButton } from "@/components/cover-draft-button";
+import { RescoreButton } from "@/components/rescore-button";
 import { ApplyButton } from "@/components/apply-button";
 import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { DeleteFromTracker } from "@/components/delete-from-tracker";
@@ -106,6 +107,8 @@ export async function ReportView({
   const recommended = line === "Recommended";
   const quietApply = applyCtaQuiet({ score, legitimacy: meta?.legitimacy });
   const applyUrl = applyPostingUrl(url, app?.url, app?.applyLink) || undefined;
+  // Never the separate apply link: the tracker row is matched on the posting URL.
+  const rescoreUrl = applyPostingUrl(url, app?.url);
   const disk = cvDiskState({ onDisk: pdfFileReady, trackerMarked: trackerMarkedPdf });
   const spend = reportSpendActions(Boolean(report));
   const company = app ? companyPresentation(app) : null;
@@ -203,6 +206,7 @@ export async function ReportView({
                   <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
+                {app && report && rescoreUrl && <RescoreButton n={id} url={rescoreUrl} company={companyName} role={app.role} />}
                 {spend.checklist && applyHref && (
                   <Link
                     href={applyHref}
