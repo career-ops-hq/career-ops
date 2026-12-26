@@ -36,8 +36,9 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
 
 - **Pipeline** — your tracker as a sortable, filterable table; status changes
   write back through the core's own scripts.
-- **Explore** — the free reverse-ATS scan with an honest partial-dataset
-  indicator, plus AI-assisted discovery (bring your own CLI/keys, including Grok Build CLI).
+- **Explore** — the free reverse-ATS scan, plus the enabled `tracked_companies`
+  boards saved in your `portals.yml` (read-only, a dry run), with an honest
+  partial-dataset indicator, plus AI-assisted discovery (bring your own CLI/keys, including Grok Build CLI).
 - **Scheduled scans** — save local zero-token or full-dataset scans and run due
   jobs through an optional worker on Windows, macOS or Linux.
 - **Apply** — assisted form prefill with a hard rule inherited from the core:

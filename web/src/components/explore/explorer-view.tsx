@@ -8,7 +8,7 @@ import { pageFrameWidthClass } from "@/components/page-frame";
 import { instrumentSerif } from "@/lib/fonts";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
 import { matchEvaluatedPosting } from "@/lib/evaluated-posting.mjs";
-import { paramsToFilters, paramsToAi, type ExploreFilters } from "@/lib/explore";
+import { paramsToFilters, paramsToAi, SAVED_BOARDS_SOURCE, type ExploreFilters } from "@/lib/explore";
 import { CHINA_PRESET } from "@/lib/employer-preset.mjs";
 import { shouldStartScanOnLoad } from "@/lib/scan-on-load.mjs";
 import { FilterBuilder } from "./filter-builder";
@@ -43,22 +43,28 @@ const CLI_NAMES: Record<string, string> = {
 
 export function ExplorerView({
   seed,
+  savedBoardCount = 0,
   inboxUrls,
   evaluated,
   rootExists,
 }: {
   seed: { filters: ExploreFilters; seededFrom: string[] };
+  savedBoardCount?: number;
   inboxUrls: string[];
   evaluated: { n: string; company: string; role: string; url?: string }[];
   rootExists: boolean;
 }) {
-  const { filters, setFilters, initFilters, phase, running, offers, discover, loadFresh, status, employerOutcome, error, scannerMissing, mode, setMode, aiIntent, setAiIntent, discoverAI, companiesScanned, companiesAvailable, capHit, droppedNoDate, partial } = useExplore();
+  const { filters, setFilters, initFilters, phase, running, offers, discover, loadFresh, status, employerOutcome, error, scannerMissing, mode, setMode, aiIntent, setAiIntent, discoverAI, companiesScanned, companiesAvailable, capHit, droppedNoDate, partial, sources } = useExplore();
   const t = useT();
   const scanNote =
     companiesScanned > 0
       ? t.n(companiesScanned, "Scanned {count} company", "Scanned {count} companies", { count: companiesLabel(t, companiesScanned, companiesAvailable) }) +
         (partial ? " · " + t("some sources were unreachable") : "") +
-        "."
+        "." +
+        // A saved board can keep its own region or facet filter (Amazon's
+        // loc_query, WTTJ's filters), applied upstream with no receipt marker:
+        // the result covers the saved boards as saved, never beyond them.
+        (sources[SAVED_BOARDS_SOURCE] ? " " + t("Your saved boards were read as saved in portals.yml, including any region or filter kept on a board.") : "")
       : undefined;
   const inited = useRef(false);
   const [refineOpen, setRefineOpen] = useState(false);
@@ -190,14 +196,14 @@ export function ExplorerView({
               </button>
               {refineOpen && (
                 <div className="space-y-4 border-t border-border p-4">
-                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} savedBoardCount={savedBoardCount} disabled={running} />
                   <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label={t("Re-cast (free)")} filters={filters} />
                 </div>
               )}
             </div>
           ) : (
             <div className="mb-6 rounded-2xl border border-border bg-surface/30 p-5">
-              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} savedBoardCount={savedBoardCount} disabled={running} />
               <div className="mt-5">
                 <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label={t("Discover (free)")} filters={filters} />
               </div>

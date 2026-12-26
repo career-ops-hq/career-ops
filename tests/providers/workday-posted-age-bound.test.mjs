@@ -10,7 +10,7 @@ const DAY = 86_400_000;
 
 try {
   const { parseWorkdayResponse } = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
-  const { buildPostingAgeFilter, buildPostedDateFilter, resolveEffectiveAfter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { buildPostingAgeFilter, buildPostedDateFilter, resolveEffectiveAfter, resolveEarlyStopMs } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const entry = { name: 'Example Co', careers_url: 'https://example.wd3.myworkdayjobs.com/careers' };
   const jobs = parseWorkdayResponse({
@@ -90,6 +90,22 @@ try {
     pass('--posted-before alone keeps an undated 30+ day posting (the bound says nothing about the upper side)');
   } else {
     fail('--posted-before rejected an undated 30+ day posting');
+  }
+  // An exact --posted-after timestamp (#9444): the newer bound, applied to the exact time.
+  {
+    const ts = '2026-10-15T12:00:00.000Z';
+    const after = resolveEffectiveAfter(ts, 7, Date.parse('2026-10-20T00:00:00Z'));
+    const filter = buildPostedDateFilter(after, null);
+    const early = resolveEarlyStopMs(after, undefined);
+    if (after === ts
+      && filter(Date.parse('2026-10-15T11:00:00Z')) === false
+      && filter(Date.parse('2026-10-15T13:00:00Z')) === true
+      && early === Date.parse(ts)
+      && resolveEffectiveAfter(ts, 1, Date.parse('2026-10-20T00:00:00Z')) === '2026-10-19') {
+      pass('a timestamp --posted-after is kept exact by the filter and the early stop, and a later --since day still wins');
+    } else {
+      fail(`timestamp --posted-after: after=${after}, early=${early}`);
+    }
   }
 } catch (e) {
   fail(`workday posted-age bound tests crashed: ${e.message}`);

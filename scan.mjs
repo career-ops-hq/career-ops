@@ -34,10 +34,14 @@
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
+ *   node scan.mjs --core-only                  # core providers only: never load a provider plugin
+ *   node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
+  node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
+ *   node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, captureWorkplaceEvidence, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -1101,10 +1105,13 @@ export function parseSinceDays(args) {
 /**
  * Collapse --posted-after and --since into a single absolute lower bound.
  *
- * @param {string|null} postedAfter - YYYY-MM-DD from --posted-after, or null.
+ * @param {string|null} postedAfter - YYYY-MM-DD, or a UTC timestamp
+ *   (YYYY-MM-DDTHH:MM:SS[.sss]Z), from --posted-after, or null.
  * @param {number|null} sinceDays - Positive day count from --since, or null.
  * @param {number} [now] - Injectable clock for tests.
- * @returns {string|null} YYYY-MM-DD, the newer of the two, or null if neither.
+ * @returns {string|null} The newer of the two, or null if neither. A timestamp
+ *   sorts after the bare date of its own day, which is midnight UTC, so the
+ *   string comparison below still picks the later bound.
  */
 export function resolveEffectiveAfter(postedAfter, sinceDays, now = Date.now()) {
   // Truncating --since to a date rather than an exact timestamp makes it
@@ -1138,7 +1145,9 @@ export function resolveEarlyStopMs(effectiveAfter, maxAgeDays, now = Date.now())
   if (!effectiveAfter) return null;
   const max = Number(maxAgeDays);
   const ageFloor = Number.isInteger(max) && max > 0 ? now - max * 86_400_000 : -Infinity;
-  return Math.max(Date.parse(`${effectiveAfter}T00:00:00Z`), ageFloor);
+  // A bare date is midnight UTC; a --posted-after timestamp is exact.
+  const afterMs = effectiveAfter.length > 10 ? Date.parse(effectiveAfter) : Date.parse(`${effectiveAfter}T00:00:00Z`);
+  return Math.max(afterMs, ageFloor);
 }
 
 // ── Absolute posted-date filter ─────────────────────────────────────
@@ -5358,7 +5367,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--core-only', '--dated-only', '--list-offers', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5417,10 +5426,12 @@ const USAGE = `Usage:
   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
   node scan.mjs --include-blacklisted        # let data/blacklist.md matches through (annotated)
   node scan.mjs --since 7                    # postings from the last 7 days
-  node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
+  node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date (or a UTC timestamp, 2026-07-01T12:00:00Z)
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
+  node scan.mjs --core-only                  # core providers only: never load a provider plugin
+  node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
   node scan.mjs --index-held                 # list the Map offers held back past index_per_company, then exit
@@ -5465,6 +5476,17 @@ async function main() {
   validateFlags(flagsToValidate, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   const dryRun = args.includes('--dry-run');
   const jsonMode = args.includes('--json');
+  // --core-only: the zero-key providers in providers/ alone. No enabled
+  // provider plugin is imported or initialized (Explore's free search, #9444).
+  const coreOnly = args.includes('--core-only');
+  // --dated-only: a posting with no usable date is dropped before the dedupe,
+  // so it cannot claim a company+role key a dated posting needs. Off by
+  // default: scan.mjs keeps undated postings (Explore's search, #9444).
+  const datedOnly = args.includes('--dated-only');
+  // --list-offers: the --json receipt also carries added_offers, each added
+  // offer's details (Explore lists a dry run's offers from them, #9444). Off by
+  // default, so a receipt reader gets only the URLs it always got.
+  const listOffers = args.includes('--list-offers');
   if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
@@ -5527,10 +5549,20 @@ async function main() {
     const d = new Date(`${s}T00:00:00Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
   };
+  // --posted-after also takes an exact UTC timestamp, so a caller holding a
+  // rolling cutoff (Explore, #9444) has it applied before the company+role
+  // dedupe, where an older posting could otherwise suppress a newer one.
+  // It must name the instant it spells: T24:00:00Z, which Date reads as the
+  // next midnight, is refused like a February 30.
+  const isValidIsoTimestamp = (s) => {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(s)) return false;
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === s.slice(0, 19);
+  };
   const postedAfter = requireValue('--posted-after');
   const postedBefore = requireValue('--posted-before');
-  if (postedAfter != null && !isValidIsoDate(postedAfter)) {
-    console.error(`Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"`);
+  if (postedAfter != null && !isValidIsoDate(postedAfter) && !isValidIsoTimestamp(postedAfter)) {
+    console.error(`Error: --posted-after expects YYYY-MM-DD or a UTC timestamp (YYYY-MM-DDTHH:MM:SSZ), got "${postedAfter}"`);
     process.exit(1);
   }
   if (postedBefore != null && !isValidIsoDate(postedBefore)) {
@@ -5564,7 +5596,10 @@ async function main() {
   // one leaves an empty window: every dated posting is filtered out and the
   // run reports it as an ordinary "Filtered by posted date" count. Swapped
   // dates or a mistyped year are the same typo the checks above exist for.
-  if (effectiveAfter && postedBefore && effectiveAfter > postedBefore) {
+  // Compared as instants: the lower bound's exact time against the upper
+  // date's last millisecond, so a same-day timestamp window stays valid.
+  const afterBoundMs = effectiveAfter ? Date.parse(effectiveAfter.length > 10 ? effectiveAfter : `${effectiveAfter}T00:00:00Z`) : NaN;
+  if (effectiveAfter && postedBefore && afterBoundMs > Date.parse(`${postedBefore}T23:59:59.999Z`)) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
     console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
     process.exit(1);
@@ -5575,7 +5610,7 @@ async function main() {
   // Opt-in: merge enabled keyed/auth-gated provider plugins. Returns immediately
   // (no discovery, no dotenv, no process.env mutation) when config/plugins.yml is
   // absent — so a plain scan with no plugins configured stays byte-identical.
-  await mergeProviderPlugins(providers, { root: path.dirname(PROVIDERS_DIR), dataRoot: DATA_ROOT });
+  if (!coreOnly) await mergeProviderPlugins(providers, { root: path.dirname(PROVIDERS_DIR), dataRoot: DATA_ROOT });
   if (providers.size === 0) {
     console.error('Error: no providers loaded from providers/');
     process.exit(1);
@@ -6066,6 +6101,7 @@ async function main() {
   let totalFilteredLocation = 0;
   let totalFilteredPostingAge = 0;
   let totalFilteredPostedDate = 0;
+  let totalFilteredUndated = 0;
   let totalFilteredSalary = 0;
   // Summary line and receipt total only, like totalFilteredDeclaredField:
   // scan-runs.tsv keeps its columns.
@@ -6434,6 +6470,11 @@ async function main() {
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
+          st.age++;
+          continue;
+        }
+        if (datedOnly && !(typeof job.postedAt === 'number' && Number.isFinite(job.postedAt) && job.postedAt > 0)) {
+          totalFilteredUndated++;
           st.age++;
           continue;
         }
@@ -7511,7 +7552,7 @@ async function main() {
 
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
-      + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
+      + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredUndated + totalFilteredSalary + totalFilteredWorkplace
       + totalFilteredEmploymentType + totalFilteredAgency + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredBlacklist
       + totalFilteredVisa + totalFilteredCooldown;
     emitJsonReceipt({
@@ -7524,6 +7565,24 @@ async function main() {
       duplicates: totalDupes,
       added: addedOffers.length,
       added_urls: addedOffers.map(offer => offer.url),
+      // --list-offers: the same offers with what a reader needs to show them
+      // (#9444): the web's Explore lists a dry run's offers without reading
+      // pipeline.md.
+      ...(listOffers ? { added_offers: addedOffers.map(offer => ({
+        url: offer.url,
+        company: offer.company,
+        title: offer.title,
+        location: offer.location || '',
+        posted_at: postedAtIsoDate(offer.postedAt),
+        // The exact time (epoch ms), so a reader can apply a rolling cutoff the
+        // calendar day above cannot (Explore's ATS path uses one, #9444).
+        ...(postedAtIsoDate(offer.postedAt) ? { posted_ms: offer.postedAt } : {}),
+        source: offer.source,
+        // What a workplace policy read to keep the offer (eligibleCountries,
+        // description...), so a reader that re-checks the policy before saving
+        // it sees the same evidence. Only with a policy, as scan-ats-full.mjs.
+        ...(config.location_filter?.workplace_policy ? { geography_evidence: captureWorkplaceEvidence(offer) } : {}),
+      })) } : {}),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),
@@ -7533,6 +7592,8 @@ async function main() {
       // tell a short read from a complete one without parsing stdout.
       partial: [...partialTargets].map(([company, { source: _source, ...t }]) => ({ company, ...t })),
       ...(queryScoped.length ? { query_scoped: queryScoped } : {}),
+      // --dated-only: the undated postings dropped before the dedupe.
+      ...(datedOnly ? { filtered_undated: totalFilteredUndated } : {}),
       // portals.yml settings this run ignored because scan.mjs does not read
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.

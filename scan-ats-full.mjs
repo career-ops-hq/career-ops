@@ -60,10 +60,11 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, readdirSync, readlinkSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { hostname } from 'os';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -1076,23 +1077,96 @@ export function drainOrFailure(gzip, out) {
 }
 
 /**
+ * The pid namespace this process's pids are numbered in, as a short hex marker:
+ * the host name plus, on Linux, the pid namespace's inode. A scan in a container
+ * that shares the cache folder with the host (a bind mount) gets a different
+ * marker, so neither judges the other's pids, which mean nothing across that
+ * boundary.
+ */
+export function stagingOwner() {
+  let ns = '';
+  try { ns = readlinkSync('/proc/self/ns/pid'); } catch { /* not Linux */ }
+  return ownerMarker(hostname(), ns);
+}
+
+/** The marker for a host name and a pid namespace link ('' off Linux). */
+export function ownerMarker(host, ns) {
+  return createHash('sha256').update(`${host}\0${ns}`).digest('hex').slice(0, 8);
+}
+
+/**
+ * Remove the staging files of downloads whose process is gone. A scan stopped
+ * mid-download (the web's SIGTERM on a retired or timed-out search, a SIGKILL,
+ * a crash) exits without commit() or discard(), and each download stages under
+ * its own name, so nothing else would ever reclaim its file.
+ *
+ * Each name is <prefix><owner>-<pid>-<random>. Only a file whose <owner> is
+ * this process's own pid namespace (stagingOwner()) and whose pid is gone is
+ * removed. A pid from a container or another host sharing the folder means
+ * nothing here, and neither age nor anything else proves such an owner gone,
+ * so a foreign owner's file, and one named before the owner marker, is left
+ * alone, as before this reaper. A file whose pid still runs is another scan's
+ * live download, at any age (it may be paused before commit()); a later
+ * process that reuses a dead pid stages under a name a delayed reaper never saw.
+ * A symlinked folder is skipped: the cache never writes through one either.
+ * Best effort throughout: a folder it cannot read is left as it is.
+ *
+ * @param {string} dir
+ * @param {string} prefix e.g. "workable.xml.gz.tmp-"
+ * @param {{ isAlive?: (pid: number) => boolean, owner?: string }} [opts]
+ */
+export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, owner = stagingOwner() } = {}) {
+  let names;
+  try {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const m = /^([0-9a-f]{8})-(\d+)-[0-9a-f]+$/.exec(name.slice(prefix.length));
+    if (!m || m[1] !== owner) continue;
+    const pid = Number(m[2]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
+    try { unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
+  }
+}
+
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Only ESRCH proves the process is gone. Anything else (EPERM: it runs
+    // as someone else; an invalid pid) keeps the file: cleanup fails closed.
+    return err?.code !== 'ESRCH';
+  }
+}
+
+/**
  * A fetchTextStream stand-in for loadWorkableFeed that serves and keeps the
  * feed copy. A fresh download is written to a temporary file and becomes the
  * copy only on commit(), after the caller accepted the whole document, so a
  * copy is always a complete feed; discard() drops a download the caller
  * refused.
  *
- * @param {{ cacheDir?: string, fetchStream?: typeof fetchTextStream, now?: () => number }} [opts]
+ * @param {{ cacheDir?: string, fetchStream?: typeof fetchTextStream, now?: () => number, stagingSuffix?: () => string }} [opts]
+ *   stagingSuffix: the random hex part of the staging name (tests pin it).
  */
-export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTextStream, now = Date.now } = {}) {
+export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTextStream, now = Date.now, stagingSuffix = () => randomBytes(6).toString('hex') } = {}) {
   const file = path.join(cacheDir, WORKABLE_FEED_CACHE_FILE);
   const metaFile = path.join(cacheDir, WORKABLE_FEED_META_FILE);
-  const tmp = `${file}.tmp-${process.pid}`;
+  // Unique per download, not only per process: see reapAbandonedDownloads().
+  const tmp = `${file}.tmp-${stagingOwner()}-${process.pid}-${stagingSuffix()}`;
   /** @type {'network' | 'cache' | 'stale-cache'} */
   let from = 'network';
   /** Last-Modified of the download in `tmp`, written beside the copy on commit(). */
   let downloadedLastModified = null;
+  /** A complete download was written to `tmp`, so commit() expects to find it. */
+  let staged = false;
   const removeQuietly = (p) => { try { unlinkSync(p); } catch { /* not there */ } };
+  reapAbandonedDownloads(cacheDir, `${WORKABLE_FEED_CACHE_FILE}.tmp-`);
   const copyLastModified = () => {
     if (!existsSync(file)) return null;
     try {
@@ -1153,6 +1227,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
         await finished(out).catch(() => {});
       }
       if (!keep || writeFailed) removeQuietly(tmp);
+      else staged = true;
     };
     let delivered = false;
     try {
@@ -1200,7 +1275,12 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
      * about. A failure here costs the copy, not the feed already read.
      */
     commit() {
-      if (from !== 'network' || !existsSync(tmp)) return;
+      if (from !== 'network') return;
+      if (!existsSync(tmp)) {
+        // Written, then gone before commit: another process removed it.
+        if (staged) console.error('⚠️  workable: the downloaded feed was removed before it could be kept; the next run downloads the feed again');
+        return;
+      }
       try {
         assertNotSymlink(cacheDir);
         assertNotSymlink(file);

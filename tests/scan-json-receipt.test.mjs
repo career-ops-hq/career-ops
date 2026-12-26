@@ -247,6 +247,79 @@ test('an offer with no safe URL is named as dropped, not reported as new', (t) =
   }
 });
 
+test('the receipt lists each added offer with what a reader needs to show it (#9444)', (t) => {
+  const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preload = join(root, 'fetch.mjs');
+  const published = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const jobs = [
+    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' }, first_published: published },
+    { id: 2, title: 'Platform Engineer', absolute_url: jobUrl(2), location: { name: '' } },
+  ];
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 2 } });
+};
+`);
+  const result = runJson(root, preload, ['--dry-run', '--json', '--list-offers']);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const receipt = JSON.parse(result.stdout);
+  const byUrl = Object.fromEntries(receipt.added_offers.map((o) => [o.url, o]));
+  assert.deepEqual(receipt.added_offers.map((o) => o.url).sort(), [...receipt.added_urls].sort());
+  // Without --list-offers a receipt reader gets the URLs alone, as before.
+  const plain = JSON.parse(runJson(root, preload).stdout);
+  assert.equal('added_offers' in plain, false, 'offer details are opt-in');
+  assert.deepEqual(plain.added_urls.sort(), [...receipt.added_urls].sort());
+  assert.deepEqual(byUrl[jobUrl(1)], {
+    url: jobUrl(1), company: 'Acme', title: 'Data Engineer', location: 'Berlin',
+    posted_at: published.slice(0, 10), posted_ms: Date.parse(published), source: 'greenhouse-api',
+  });
+  assert.equal(byUrl[jobUrl(2)].location, '');
+  assert.equal(byUrl[jobUrl(2)].posted_at, '');
+  assert.equal('posted_ms' in byUrl[jobUrl(2)], false, 'an undated offer carries no exact time');
+  assert.equal(readdirSync(join(root, 'data')).length, 0, 'a dry run writes nothing');
+});
+
+test('with a workplace policy, a listed offer keeps the evidence the policy read', async (t) => {
+  const policy = { onsite_locations: ['Barcelona'], remote_countries: ['Spain'], remote_regions: ['Europe'] };
+  const portals = (withPolicy) => [
+    'location_filter:',
+    '  allow: ["Barcelona", "Remote", "Spain"]',
+    ...(withPolicy ? [`  workplace_policy: ${JSON.stringify(policy)}`] : []),
+    'tracked_companies:',
+    '  - name: Acme',
+    '    careers_url: https://job-boards.greenhouse.io/acme',
+    'job_boards: []',
+    '',
+  ].join('\n');
+  const jobs = [{ id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Remote' }, content: '<p>You can work remotely from Spain.</p>' }];
+  const run = (withPolicy) => {
+    const root = workspace(portals(withPolicy));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const preload = join(root, 'fetch.mjs');
+    writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 1 } });
+};
+`);
+    const result = runJson(root, preload, ['--dry-run', '--json', '--list-offers']);
+    assert.equal(result.status, 0, describeSpawn(result));
+    return JSON.parse(result.stdout).added_offers;
+  };
+
+  const [kept] = run(true);
+  assert.equal(kept?.url, jobUrl(1), 'the policy keeps a remote role whose description names Spain');
+  assert.match(kept.geography_evidence?.description ?? '', /remotely from Spain/);
+  // The check a later save repeats: it passes only with the evidence.
+  const { buildWorkplacePolicy } = await import('../providers/_country.mjs');
+  const check = buildWorkplacePolicy(policy);
+  const offer = { url: kept.url, title: kept.title, location: kept.location };
+  assert.equal(check(offer.location, offer.title, { ...offer, geographyEvidence: kept.geography_evidence }).eligible, true);
+  assert.equal(check(offer.location, offer.title, offer).eligible, false);
+
+  assert.equal('geography_evidence' in run(false)[0], false, 'no policy, no evidence in the receipt');
+});
+
 test('a receipt larger than the pipe buffer drains completely', () => {
   const script = [
     `import { emitJsonReceipt } from ${JSON.stringify(new URL('../scan.mjs', import.meta.url).href)};`,
@@ -301,6 +374,32 @@ test('--json keeps a failed board when another entry with the same name recovers
   }
 });
 
+test('--dated-only drops an undated posting before the dedupe and counts it in filtered (#9444)', (t) => {
+  const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preload = join(root, 'fetch.mjs');
+  const published = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  // Same company and role, undated first: without --dated-only it claims the
+  // company+role key and the dated posting is the duplicate.
+  const jobs = [
+    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' } },
+    { id: 2, title: 'Data Engineer', absolute_url: jobUrl(2), location: { name: 'Berlin' }, first_published: published },
+  ];
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 2 } });
+};
+`);
+  const plain = JSON.parse(runJson(root, preload).stdout);
+  assert.equal('filtered_undated' in plain, false, 'without the flag, no breakdown');
+  assert.deepEqual(plain.added_urls, [jobUrl(1)], 'without the flag, the undated posting wins the key');
+  const result = runJson(root, preload, ['--dry-run', '--json', '--dated-only']);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(receipt.added_urls, [jobUrl(2)], 'dropped before the dedupe, so the dated posting is kept');
+  assert.equal(receipt.filtered_undated, 1);
+  assert.equal(receipt.filtered, plain.filtered + 1, 'the aggregate includes the undated drop');
+});
 // Each case fails one file operation that comes after the jobs are saved: on the
 // file itself, or on its lock. The Map's held list has no offers here, so only its
 // lock is touched; tests/scan-career-ops-index.test.mjs fails its write.

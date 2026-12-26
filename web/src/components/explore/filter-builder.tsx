@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { X, Ban, Clock, MapPin, ChevronDown, SlidersHorizontal } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { ATS_LABEL, ATS_SOURCES, cleanChips, type AtsSource, type ExploreFilters } from "@/lib/explore";
+import { ATS_LABEL, ATS_SOURCES, SAVED_BOARDS_LABEL, cleanChips, type AtsSource, type ExploreFilters } from "@/lib/explore";
 import { commitsOnPaste, commitsOnType, splitChipText } from "@/lib/chip-text.mjs";
 
 import { CHINA_PRESET, CHINA_SOURCES, EMPLOYER_LABEL } from "@/lib/employer-preset.mjs";
@@ -143,11 +143,14 @@ export function FilterBuilder({
   filters,
   onChange,
   seededFrom = [],
+  savedBoardCount = 0,
   disabled = false,
 }: {
   filters: ExploreFilters;
   onChange: (f: ExploreFilters) => void;
   seededFrom?: string[];
+  /** Enabled tracked_companies in portals.yml; 0 hides the saved-boards source (#9444). */
+  savedBoardCount?: number;
   disabled?: boolean;
 }) {
   const employer = filters.preset === CHINA_PRESET;
@@ -252,6 +255,20 @@ export function FilterBuilder({
                 </button>
               );
             })}
+            {savedBoardCount > 0 && (
+              <button
+                type="button"
+                aria-pressed={filters.savedBoards !== false}
+                title={t("The enabled tracked_companies in your portals.yml")}
+                onClick={() => set({ savedBoards: filters.savedBoards === false ? undefined : false })}
+                className={cn(
+                  "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors max-sm:min-h-[44px]",
+                  filters.savedBoards !== false ? "border-brand/40 bg-brand-soft text-brand-text" : "border-border text-muted hover:text-foreground",
+                )}
+              >
+                {t(SAVED_BOARDS_LABEL)} · {savedBoardCount}
+              </button>
+            )}
           </div>
         </div>
       </div>}

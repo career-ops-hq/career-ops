@@ -1289,6 +1289,14 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Progress:** every 25 sources, and once at the end, the scan prints a line such as `[14:02:31] scan: 50/120 sources done` to stderr. It prints under `--quiet` too, so a long unattended scan never looks stalled, and it stays out of the `--json` receipt on stdout.
 
+**Core providers only:** `--core-only` reads every board through the zero-key providers in `providers/` alone: no enabled provider plugin from `config/plugins.yml` is imported or initialized, so an entry whose `provider:` names a plugin is reported as an unknown provider. Explore's free search over the saved boards runs with it.
+
+**Exact lower bound:** `--posted-after` also takes a UTC timestamp (`--posted-after 2026-07-01T12:00:00Z`), applied to the exact posting time before the company+role dedupe. A bare date is midnight UTC of that day, and `--since` keeps its whole-day bound.
+
+**Dated postings only:** `--dated-only` drops a posting with no usable publish date before the company+role dedupe, so it cannot claim a key a dated posting needs. The `--json` receipt counts them in `filtered_undated`. By default `scan.mjs` keeps undated postings.
+
+**Offer details in the receipt:** `--list-offers` adds `added_offers` to the `--json` receipt: for each added offer its `url`, `company`, `title`, `location`, `posted_at`, `posted_ms` (exact time, when dated), `source` and, with a `location_filter.workplace_policy`, the `geography_evidence` the policy read. Without it the receipt lists only `added_urls`. Explore's saved-boards search runs with it.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
 
 ---

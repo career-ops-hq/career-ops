@@ -3,6 +3,7 @@
 /** @typedef {import('./_types.js').Job} Job */
 
 import { employmentTypeField } from './_employment-type.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Welcome to the Jungle provider — queries WTTJ's public Algolia search index
 // (the same one the welcometothejungle.com jobs UI calls). The Algolia app id
@@ -211,6 +212,10 @@ export default {
 
     // 2. One Algolia query per configured search term; dedup across queries.
     const byUrl = new Map();
+    // Algolia's nbHits is the query's full match count; a query whose count
+    // passes its hit cap returned only part of it. Queries overlap, so their
+    // counts are not summed into a board total.
+    let capped = false;
     for (const query of queries) {
       const url = assertHost(
         `https://${algoliaHost}/1/indexes/${INDEX}/query`,
@@ -246,11 +251,15 @@ export default {
           `wttj: unexpected Algolia response for query "${query}" — expected { hits: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
+      if (Number.isFinite(json.nbHits) && json.nbHits > json.hits.length) capped = true;
       for (const h of json.hits) {
         const job = normalizeWttjHit(h);
         if (job && !byUrl.has(job.url)) byUrl.set(job.url, job);
       }
     }
-    return [...byUrl.values()];
+    const jobs = [...byUrl.values()];
+    // A cut-off query leaves the board partly read, never a clean zero (#9444).
+    if (capped) markTruncated(jobs, 'hit-cap', { fetched: jobs.length });
+    return jobs;
   },
 };
