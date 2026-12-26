@@ -353,18 +353,7 @@ export function resolveColumns(lines, options) {
   return LEGACY_COLMAP;
 }
 
-/**
- * Parse one markdown table row into a tracker object using a column map.
- *
- * Header and separator rows (non-numeric `num` cell) and malformed rows return
- * null. The raw line is preserved so callers can locate/replace the exact line.
- *
- * @param {string} line - One line from applications.md.
- * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
- * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
- * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
- */
-// The physical width of the header a column map came from. `parseTrackerRow`
+// The physical width of the header a column map came from. `trackerRowCells`
 // needs it to tell a row with a stray pipe from a row that is simply wider than
 // the map: a layout whose last column is one no field claims (a user's own
 // `| Contact |`) leaves that column out of the map, so the map's highest index
@@ -373,7 +362,16 @@ export function resolveColumns(lines, options) {
 // every caller does `Math.max(...Object.values(colmap))` on it.
 const COLMAP_WIDTH = new WeakMap();
 
-export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
+/**
+ * Split one markdown table row into the cells its columns name, with a pipe
+ * typed in Notes folded back into that cell.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - As in parseTrackerRow().
+ * @returns {string[]|null} Trimmed cells to index with `colmap`, or null when the line is not a full-width row.
+ */
+export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
   // Dynamic width guard: a complete row splits into leading '' + one cell per
@@ -409,6 +407,23 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
       ];
     }
   }
+  return cells;
+}
+
+/**
+ * Parse one markdown table row into a tracker object using a column map.
+ *
+ * Header and separator rows (non-numeric `num` cell) and malformed rows return
+ * null. The raw line is preserved so callers can locate/replace the exact line.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
+ * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
+ */
+export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
+  const cells = trackerRowCells(line, colmap, options);
+  if (cells === null) return null;
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail

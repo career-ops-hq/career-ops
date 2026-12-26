@@ -46,7 +46,7 @@
  *   node tracker.mjs history N                  # same read; one bare tracker number
  *   node tracker.mjs export [--out FILE] [--force]  # inverse: applications.db → markdown (stdout by default)
  *                                               # --force: write even when columns would be dropped
- *   node tracker.mjs delete --num N [--dry-run] # remove one application row from applications.md + reindex
+ *   node tracker.mjs delete --num N [--expect-row HASH] [--dry-run] # remove one application row from applications.md + reindex
  *
  * query/history auto-resync when applications.md or status-log.tsv changed
  * since the last sync, so the index can never serve stale reads.
@@ -63,11 +63,13 @@ import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
+  parseTrackerRow, trackerRowCells, trackerRowIdentity,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
   resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
+  CLI_EXIT,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -710,13 +712,31 @@ function collectStructure(lines, consumed) {
   return { prologue: lines.slice(0, first), epilogue: lines.slice(last + 1), interior };
 }
 
-// Remove every table row whose first cell (the application number) equals `num`,
-// preserving the rest of the file (header, separators, spacing, other rows)
-// byte-for-byte. Pure: returns { removed, removedCount, report, newContent }.
-// `report` is the report-column value of the first removed row, so callers can
-// surface the now-orphaned report file. Numbers are unique in practice, but any
-// duplicates are all removed.
-export function removeRowByNum(content, num) {
+// The number in a trimmed table row's # cell, or null for a header, a separator
+// or a cell that is not all digits (`42abc` is not #42). A pipe typed in Notes
+// is folded first: with Notes left of #, the raw split has the number in the
+// wrong place. A row too short to fold is read as split.
+function rowNumber(t, colmap) {
+  const cells = trackerRowCells(t, colmap) ?? t.split('|').map((c) => c.trim());
+  const cell = cells[colmap.num] ?? '';
+  return /^\d+$/.test(cell) ? Number(cell) : null;
+}
+
+// Remove the one table row whose `#` cell equals `num`, preserving the rest of
+// the file (header, separators, spacing, other rows) byte-for-byte. Pure.
+//
+// A tracker can carry the same `#` on two rows (a hand edit, a bad merge). The
+// old version removed all of them; now two or more matches remove nothing, the
+// way set-status fails closed on the same ambiguity (#1704). `expectRow`, a
+// trackerRowIdentity hash, picks one of them, and also refuses a single match
+// that no longer hashes the same, so the row deleted is the row reviewed.
+//
+// Returns { removed, matches, selected, report, newContent }: `matches` lists
+// every row carrying the number as { identity, date, company, role } (identity
+// is null for a row too short to parse), `selected` counts those left after the
+// `expectRow` filter, `identity` is the removed row's hash, and `report` is the removed row's Report cell so callers
+// can surface the now-orphaned report file.
+export function removeRowByNum(content, num, { expectRow = null } = {}) {
   const target = String(num).trim();
   const lines = content.split('\n');
   // Header-aware report-column lookup (#954) — fixed index 7 read the wrong
@@ -726,22 +746,35 @@ export function removeRowByNum(content, num) {
   // the filter below matched on the trimmed line — the read/write split fixed in
   // parseMarkdownRows (PR #3794 review). Lines are still emitted byte-for-byte.
   const colmap = resolveColumns(lines.map(l => l.trim()));
-  let removedCount = 0;
-  let report = null;
-  const kept = lines.filter((line) => {
+  const matches = [];
+  lines.forEach((line, lineIdx) => {
     const t = line.trim();
-    if (!t.startsWith('|')) return true; // non-table line — keep verbatim
-    const parts = t.split('|').map((c) => c.trim());
-    const numCell = parts[colmap.num] ?? '';
-    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return true; // header / separator
-    if (numCell === target) {
-      removedCount++;
-      if (report === null) report = (colmap.report != null ? parts[colmap.report] : '') || null;
-      return false;
-    }
-    return true;
+    if (!t.startsWith('|')) return; // non-table line
+    if (rowNumber(t, colmap) !== Number(target)) return;
+    const row = parseTrackerRow(t, colmap);
+    matches.push({
+      lineIdx,
+      identity: row ? trackerRowIdentity(row) : null,
+      date: row?.date ?? '',
+      company: row?.company ?? '',
+      role: row?.role ?? '',
+      report: (row ? row.report : t.split('|')[colmap.report]?.trim()) || null,
+    });
   });
-  return { removed: removedCount > 0, removedCount, report, newContent: kept.join('\n') };
+  const picked = expectRow === null ? matches : matches.filter((m) => m.identity === expectRow);
+  const listed = matches.map(({ identity, date, company, role }) => ({ identity, date, company, role }));
+  if (picked.length !== 1) {
+    return { removed: false, matches: listed, selected: picked.length, report: null, newContent: content };
+  }
+  const [hit] = picked;
+  return {
+    removed: true,
+    matches: listed,
+    selected: 1,
+    identity: hit.identity,
+    report: hit.report,
+    newContent: lines.filter((_, i) => i !== hit.lineIdx).join('\n'),
+  };
 }
 
 // Parse + normalize the markdown into index-ready rows. The markdown itself is
@@ -1590,10 +1623,8 @@ function trackerRowNums(content) {
   for (const line of lines) {
     const t = line.trim();
     if (!t.startsWith('|')) continue;
-    const parts = t.split('|').map(c => c.trim());
-    const numCell = parts[colmap.num] ?? '';
-    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) continue;
-    if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
+    const num = rowNumber(t, colmap);
+    if (num !== null) nums.add(num);
   }
   return nums;
 }
@@ -1688,14 +1719,43 @@ async function reportFollowupNote(ctx, num, liveNums, wrap) {
   if (result.failures.length > 0) ctx.error(`(follow-up notice incomplete: could not read ${result.failures.join(' and ')})`);
 }
 
+// Say why removeRowByNum removed nothing and return the exit status: 1 for no
+// such number, AMBIGUOUS when the number is on several rows or --expect-row
+// does not pick exactly one. Each candidate is printed with the hash that
+// selects it, so the next run can name the row to delete.
+function reportNoRemoval({ matches, selected }, num, expectRow, ctx) {
+  if (matches.length === 0) {
+    ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
+    return CLI_EXIT.USAGE;
+  }
+  if (expectRow !== null && selected === 0) {
+    ctx.error(`No row numbered ${num} in ${ctx.mdPath} matches --expect-row; the row changed since review or the hash is wrong. Nothing was removed.`);
+  } else {
+    ctx.error(`Application #${num} is on ${matches.length} rows in ${ctx.mdPath}; nothing was removed.`);
+    if (expectRow !== null) ctx.error(`${selected} of them match --expect-row (they differ only in Status).`);
+  }
+  ctx.error('Rows carrying that number:');
+  for (const m of matches) {
+    ctx.error(m.identity
+      ? `  --expect-row ${m.identity}  ${m.date}  ${m.company} — ${m.role}`
+      : '  (row too short to parse; fix it in the tracker first)');
+  }
+  return CLI_EXIT.AMBIGUOUS;
+}
+
 // `delete --num N` removes one application row from applications.md and rebuilds
 // the derived index. The markdown stays the source of truth: callers (incl. the
 // web) orchestrate this script rather than editing applications.md directly.
 // The read and atomic replacement share merge-tracker's cross-process lock.
 async function deleteApp(args, ctx) {
   const num = flagValue(args, '--num');
+  const expectRow = flagValue(args, '--expect-row');
   if (!num) {
-    ctx.error('Usage: node tracker.mjs delete --num <N> [--dry-run]   (remove one application row by its number)');
+    ctx.error('Usage: node tracker.mjs delete --num <N> [--expect-row HASH] [--dry-run]   (remove one application row by its number)');
+    throw new TrackerExit(1);
+  }
+  if (expectRow !== null && !/^[a-f0-9]{64}$/.test(expectRow)) {
+    ctx.error('Error: --expect-row expects a lowercase SHA-256 hash (64 hex characters)');
     throw new TrackerExit(1);
   }
   if (!existsSync(ctx.mdPath)) {
@@ -1704,14 +1764,18 @@ async function deleteApp(args, ctx) {
   }
   if (args.includes('--dry-run')) {
     const before = readFileSync(ctx.mdPath, 'utf-8');
-    const { removed, removedCount, report } = removeRowByNum(before, num);
-    if (!removed) {
-      ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
-      throw new TrackerExit(1);
-    }
-    ctx.error(`Would remove application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath}.`);
+    const preview = removeRowByNum(before, num, { expectRow });
+    if (!preview.removed) throw new TrackerExit(reportNoRemoval(preview, num, expectRow, ctx));
+    const { report } = preview;
+    ctx.error(`Would remove application ${num} from ${ctx.mdPath}.`);
+    // The hash that pins this exact row, so a caller that previews and then
+    // confirms (the dashboard) deletes the row it showed and no other.
+    if (preview.identity) ctx.error(`(row identity: ${preview.identity})`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
-    await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `(${note})`);
+    // Another row still carries the number: its follow-ups and contacts are not orphaned.
+    if (!trackerRowNums(preview.newContent).has(Number(num))) {
+      await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `(${note})`);
+    }
     return;
   }
 
@@ -1724,11 +1788,9 @@ async function deleteApp(args, ctx) {
   const backupPath = `${trackerTransaction.path}.bak`;
   try {
     before = trackerTransaction.read();
-    removal = removeRowByNum(before, num);
-    if (!removal.removed) {
-      ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
-      return 1;
-    }
+    removal = removeRowByNum(before, num, { expectRow });
+    // A return, never a throw past the finally: the lock must be released.
+    if (!removal.removed) return reportNoRemoval(removal, num, expectRow, ctx);
     // Backup first, from the bytes read inside the lock, like every other
     // tracker writer (and this script's own `export`). A delete takes the
     // row's status, report link and notes with it, and nothing else on disk
@@ -1740,7 +1802,7 @@ async function deleteApp(args, ctx) {
     trackerTransaction.close();
   }
 
-  const { removedCount, report } = removal;
+  const { report } = removal;
   // Rebuild the derived SQLite index from the now-updated markdown.
   try {
     const states = loadStates(ctx);
@@ -1754,10 +1816,12 @@ async function deleteApp(args, ctx) {
     if (e instanceof TrackerExit) throw e;
     ctx.error(`(row removed; index resync skipped: ${e.message})`);
   }
-  ctx.error(`Removed application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath} and reindexed.`);
+  ctx.error(`Removed application ${num} from ${ctx.mdPath} and reindexed.`);
   ctx.error(`Tracker as it was before the delete: ${backupPath}`);
   if (report) ctx.error(`Note: report file may now be orphaned — ${report}`);
-  await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `Note: ${note}`);
+  if (!trackerRowNums(removal.newContent).has(Number(num))) {
+    await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `Note: ${note}`);
+  }
 }
 
 const COMMANDS = { sync, query, history, export: exportMd, delete: deleteApp };
@@ -1799,10 +1863,12 @@ const SUBCOMMAND_FLAGS = {
       + '  --force: write even when columns would be dropped',
   },
   delete: {
-    known: ['--num', '--dry-run', '--help', '-h'],
-    valueFlags: ['--num'],
-    usage: 'Usage: node tracker.mjs delete --num N [--dry-run]\n'
-      + '  remove one application row from applications.md + reindex',
+    known: ['--num', '--expect-row', '--dry-run', '--help', '-h'],
+    valueFlags: ['--num', '--expect-row'],
+    usage: 'Usage: node tracker.mjs delete --num N [--expect-row HASH] [--dry-run]\n'
+      + '  remove one application row from applications.md + reindex\n'
+      + '  a number on several rows removes nothing (exit 3) and lists each row\n'
+      + '  with the --expect-row hash (trackerRowIdentity) that picks it',
   },
 };
 

@@ -109,6 +109,14 @@ const CALL_SITES = [
     probe: 'run',
   },
   {
+    source: 'web/src/app/api/tracker/delete/route.ts',
+    script: 'tracker.mjs',
+    // The real delete carries the previewed row's hash; --dry-run keeps the
+    // probe off the fixture tracker while the CLI still checks the hash.
+    args: ['delete', '--num', '1', '--expect-row', '{{tracker-identity}}', '--dry-run'],
+    probe: 'run',
+  },
+  {
     source: 'web/src/lib/core/scan.ts',
     script: 'scan-ats-full.mjs',
     // The values are the route's own defaults; only the flag names matter here.
