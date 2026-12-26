@@ -173,8 +173,15 @@ function archivePathFor(mergedDir, file, content, reportCell) {
     const held = report(readFileSync(path, 'utf-8'));
     return held !== null && held !== incoming;
   };
+  const stem = basename(file, '.tsv');
+  // The slot that already holds this report wins, wherever it sits.
+  const slots = existsSync(mergedDir) ? readdirSync(mergedDir).filter((name) => name === file
+    || (name.startsWith(`${stem}.`) && /^\d+\.tsv$/.test(name.slice(stem.length + 1)))) : [];
+  const same = incoming && slots.map((name) => join(mergedDir, name))
+    .find((slot) => !fileIdentity(slot).isLink && report(readFileSync(slot, 'utf-8')) === incoming);
+  if (same) return same;
   let path = join(mergedDir, file);
-  for (let n = 2; taken(path); n++) path = join(mergedDir, `${basename(file, '.tsv')}.${n}.tsv`);
+  for (let n = 2; taken(path); n++) path = join(mergedDir, `${stem}.${n}.tsv`);
   return path;
 }
 

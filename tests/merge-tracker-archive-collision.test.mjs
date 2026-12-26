@@ -40,6 +40,7 @@ function workspace(t) {
       return `${r.stdout}${r.stderr}`;
     },
     archive: () => Object.fromEntries(readdirSync(merged).sort().map((f) => [f, readFileSync(join(merged, f), 'utf-8')])),
+    remove: (f) => rmSync(join(merged, f)),
     tracker: () => readFileSync(tracker, 'utf-8'),
   };
 }
@@ -74,4 +75,12 @@ test('the archive identity is the report cell, not a report named in the notes',
   ws.merge(headed('002-old'));
   ws.merge(headed('003-old'));
   assert.deepEqual(ws.archive(), { '1.tsv': headed('003-old') });
+});
+
+test('a matching report is replaced even past a gap in the numbered names', (t) => {
+  const ws = workspace(t);
+  for (const [n, company] of [[1, 'Acme'], [2, 'Globex'], [3, 'Initech']]) ws.merge(addition(n, company));
+  ws.remove('1.2.tsv');
+  ws.merge(addition(3, 'Initech', '3.1'));
+  assert.deepEqual(ws.archive(), { '1.3.tsv': addition(3, 'Initech', '3.1'), '1.tsv': addition(1, 'Acme') });
 });
