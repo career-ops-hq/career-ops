@@ -248,7 +248,12 @@ function readsFilledWithDescription(text, match) {
   return filledWithDescribesWork(text, match.index + end);
 }
 
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// "This position is filled by a passionate engineer who ..." describes who does
+// the job. "Was filled by", "has been filled by" and "is now filled by" report a
+// hire, and so does "is filled by" when it goes on to a candidate, applicant or
+// hire, or to someone internal, external, successful or other.
+const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)\b))`;
+const CLOSURE_PREDICATE = String.raw`(?:${IS_FILLED_BY_GUARD}(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
@@ -503,7 +508,7 @@ const HARD_EXPIRED_PATTERNS = [
   // Indeed; applications remain open here" is a channel notice, not a closed
   // posting. "closed/expired on <date>" keep matching: the guard's "on" applies
   // to closed|filled|removed only, so a date reading is never excluded.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  new RegExp(String.raw`\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) ${IS_FILLED_BY_GUARD}(?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)`, 'i'),
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also

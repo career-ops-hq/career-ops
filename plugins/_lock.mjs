@@ -13,7 +13,7 @@
 // WITHOUT a version bump (the postmark-mcp class). Stated plainly in README.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -68,8 +68,12 @@ export function hashPluginTree(dir) {
 // stat failure (permissions, I/O) means the file's state is unknown, so the
 // legacy fallback must not stand in for it.
 function fileState(file) {
-  try { statSync(file); return 'present'; }
-  catch (err) { return err && (err.code === 'ENOENT' || err.code === 'ENOTDIR') ? 'absent' : 'error'; }
+  try {
+    const st = lstatSync(file);
+    return !st.isSymbolicLink() && st.isFile() ? 'present' : 'error';
+  } catch (err) {
+    return err && (err.code === 'ENOENT' || err.code === 'ENOTDIR') ? 'absent' : 'error';
+  }
 }
 
 /** Read plugins.lock (fail-open to an empty lock — like the rest of the engine). */
@@ -84,7 +88,9 @@ export function readLock(dataRoot, root = dataRoot) {
   if (fileState(file) !== 'present') return { lockfileVersion: LOCK_VERSION, plugins: {} };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.plugins !== 'object') return { lockfileVersion: LOCK_VERSION, plugins: {} };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !parsed.plugins || typeof parsed.plugins !== 'object' || Array.isArray(parsed.plugins)) {
+      return { lockfileVersion: LOCK_VERSION, plugins: {} };
+    }
     return parsed;
   } catch {
     return { lockfileVersion: LOCK_VERSION, plugins: {} };
@@ -119,9 +125,11 @@ export function migrateLegacyLock(dataRoot, root = dataRoot, io = {}) {
   if (!root || path.resolve(root) === path.resolve(dataRoot)) return false;
   const target = lockPath(dataRoot);
   if (fileState(target) !== 'absent') return false;
+  const legacyFile = lockPath(root);
+  if (fileState(legacyFile) !== 'present') return false;
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(lockPath(root), 'utf8'));
+    parsed = JSON.parse(readFileSync(legacyFile, 'utf8'));
   } catch {
     return false;
   }
@@ -199,6 +207,10 @@ export function readLockForUpdate(dataRoot, root = dataRoot) {
 
 function saveLock(dataRoot, lock) {
   const file = lockPath(dataRoot);
+  const st = lstatSync(file, { throwIfNoEntry: false });
+  if (st && (st.isSymbolicLink() || !st.isFile())) {
+    throw new Error(`plugins.lock at ${file} is not a regular file, so it was left unchanged.`);
+  }
   const tmp = path.join(dataRoot, `.plugins.lock.${process.pid}.${randomUUID()}.tmp`);
   try {
     // A data root named by CAREER_OPS_ROOT may not exist yet on the first pin.
@@ -215,13 +227,18 @@ function saveLock(dataRoot, lock) {
 export function writeLockEntry(dataRoot, id, entry, root = dataRoot) {
   const lock = readLockForUpdate(dataRoot, root);
   lock.lockfileVersion = LOCK_VERSION;
-  lock.plugins[id] = entry;
+  Object.defineProperty(lock.plugins, id, {
+    value: entry,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
   saveLock(dataRoot, lock);
 }
 
 export function removeLockEntry(dataRoot, id, root = dataRoot) {
   const lock = readLockForUpdate(dataRoot, root);
-  if (!lock.plugins[id]) return;
+  if (!Object.hasOwn(lock.plugins, id)) return;
   delete lock.plugins[id];
   saveLock(dataRoot, lock);
 }
@@ -240,8 +257,10 @@ export function diffPlugin(manifest, lockEntry) {
   const none = { changedFiles: [], modified: [], added: [], removed: [] };
   if (!lockEntry) return { status: 'unpinned', ...none, addedHosts: [], addedEnv: [] };
   const tree = hashPluginTree(manifest.dir);
-  const addedHosts = (manifest.allowedHosts || []).filter(h => !(lockEntry.consent?.allowedHosts || []).includes(h));
-  const addedEnv = (manifest.requiredEnv || []).filter(e => !(lockEntry.consent?.requiredEnv || []).includes(e));
+  const recordedHosts = Array.isArray(lockEntry.consent?.allowedHosts) ? lockEntry.consent.allowedHosts : [];
+  const recordedEnv = Array.isArray(lockEntry.consent?.requiredEnv) ? lockEntry.consent.requiredEnv : [];
+  const addedHosts = (manifest.allowedHosts || []).filter(h => !recordedHosts.includes(h));
+  const addedEnv = (manifest.requiredEnv || []).filter(e => !recordedEnv.includes(e));
   const surfaceWidened = addedHosts.length > 0 || addedEnv.length > 0 ||
     (manifest.allowsLocalhost === true && lockEntry.consent?.allowsLocalhost !== true);
 
@@ -251,11 +270,11 @@ export function diffPlugin(manifest, lockEntry) {
       : { status: 'match', ...none, addedHosts, addedEnv };
   }
   // Files changed. Which?
-  const prev = lockEntry.files || {};
-  const changedFiles = [...new Set([...Object.keys(tree.files), ...Object.keys(prev)])]
-    .filter(f => tree.files[f] !== prev[f]);
+  const prev = lockEntry.files && typeof lockEntry.files === 'object' && !Array.isArray(lockEntry.files) ? lockEntry.files : {};
   const inTree = f => Object.hasOwn(tree.files, f);
   const inLock = f => Object.hasOwn(prev, f);
+  const changedFiles = [...new Set([...Object.keys(tree.files), ...Object.keys(prev)])]
+    .filter(f => (inTree(f) ? tree.files[f] : undefined) !== (inLock(f) ? prev[f] : undefined));
   const drift = {
     changedFiles,
     modified: changedFiles.filter(f => inTree(f) && inLock(f)).sort(),

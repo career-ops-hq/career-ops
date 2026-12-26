@@ -39,3 +39,36 @@ test('a tailored line that cv.md does not hold does not change which entry the b
   assert.deepEqual(crossEntryToolClaims('Reduced deployment time by 40% using Python scripts and Java.', original, CV), []);
   assert.deepEqual(crossEntryToolClaims('Reduced deployment time by 40% using Python scripts and Kafka.', original, CV), ['kafka']);
 });
+
+test('a bullet longer than the lookup limit still finds its own entry', () => {
+  const long = `${'Reduced deployment time by 40% across every regional warehouse service, '.repeat(9)}using Python scripts.`;
+  assert.ok(long.length > 500);
+  const cv = CV.replace(ORIGINAL, long);
+  assert.deepEqual(crossEntryToolClaims(`${long.slice(0, -1)} and Java.`, long, cv), []);
+  assert.deepEqual(crossEntryToolClaims(`${long.slice(0, -1)} and Kafka.`, long, cv), ['kafka']);
+});
+
+test('a tool in a Chinese sentence is read against the entries too, spaced or not', () => {
+  const zhCv = `## 工作经历
+
+### 示例物流 — 软件工程师
+- 使用Python脚本将部署时间缩短40%。
+- 使用Java维护订单服务。
+
+## 项目
+
+### 事件中继
+- 使用Kafka和Docker搭建事件管道。
+`;
+  const bullet = '使用Python脚本将部署时间缩短40%。';
+  const spaced = text => text.replace(/([A-Za-z]+)/g, ' $1 ');
+  for (const [cv, original] of [[zhCv, bullet], [spaced(zhCv), spaced(bullet)]]) {
+    assert.deepEqual(crossEntryToolClaims('使用Python和Kafka将部署时间缩短40%。', original, cv), ['kafka']);
+    assert.deepEqual(crossEntryToolClaims('使用Python和Java将部署时间缩短40%。', original, cv), []);
+    assert.deepEqual(crossEntryToolClaims('使用Python将部署时间缩短40%。', original, cv), []);
+  }
+});
+
+test('a tool name past the lookup limit is not found, and does not throw', () => {
+  assert.deepEqual(crossEntryToolClaims(`Built it using ${'A'.repeat(100000)}.`, ORIGINAL, CV), []);
+});
