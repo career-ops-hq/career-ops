@@ -196,7 +196,10 @@ function coreChildPaths(): CoreChildPaths | null {
 function postingRowsCode(): string {
   return `
 const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
-const keyOf = (url) => canonicalJobKey(url || "");
+// The writer stores a pipe in a URL as %7C (scan.mjs sanitizePipelineUrl) and
+// keys both spellings alike (sameJobWriteKey applies the same pipe encoding):
+// the lookup does too, so a pipe in an offer matches its %7C row.
+const keyOf = (url) => canonicalJobKey((url || "").replace(/\\|/g, "%7C"));
 // The stored URL is the escaped spelling the row was written with (its
 // brackets backslash-escaped), while an offer carries the plain URL, so the
 // inverse (scan.mjs unescapeMarkdownField) is applied before the key is
@@ -327,22 +330,43 @@ process.stdin.on("end", async () => {
       // marker reconciliation asks of a posting).
       if (postingClosed(before, scopeBefore, offer.url)) skipped += 1;
     }
-    // The lines this Skip may append (formatPipelineOffer is the formatter
-    // appendToPipeline writes every row with). Registered before the append,
-    // inside the protected scope: a throw after the rename (the directory
-    // sync) still rolls them back, and a row the append never wrote matches
-    // nothing. A Skip that cannot close what it queued takes those rows out
-    // again: it lands whole or writes nothing. Only the rows still open go —
-    // a row an earlier target closed keeps its state and its undo handle.
-    let appendedRows = append.map(formatPipelineOffer).filter(Boolean);
+    // The rows this Skip already wrote and may take back (formatPipelineOffer
+    // is the formatter appendToPipeline writes every row with). onWritten
+    // names the offers the append really wrote — a row it refused as a
+    // duplicate never enters the rollback set, so a failed Skip cannot remove
+    // a row the user already had. A Skip that cannot close what it queued
+    // takes its own new rows out again: it lands whole or writes nothing. Only
+    // the rows still open go — a row an earlier target closed keeps its state
+    // and its undo handle.
+    const proposedRows = append.map(formatPipelineOffer).filter(Boolean);
+    let appendedRows = [];
+    let appendCompleted = false;
     // The sentence an error carries when those rows could not be taken back
     // out: one may be left open in the file, and the user is told so. The
     // failure that brought us here is still the one reported; a row left open
     // is closable by skipping again.
     const strandedNote = " A new row for this posting may remain open in the Inbox. Skip again to close it.";
-    const dropAppended = () => {
-      if (appendedRows.length === 0) return false;
-      const mine = appendedRows;
+    const dropAppended = (unreported = false) => {
+      let mine = appendedRows;
+      if (mine.length === 0 && unreported) {
+        // The append threw before onWritten could name its rows (its rename
+        // landed, the directory sync failed): take back only proposed rows the
+        // file did not hold before this Skip wrote them.
+        const countLines = (text) => {
+          const counts = new Map();
+          for (const line of String(text).split(/\\r?\\n/)) counts.set(line, (counts.get(line) ?? 0) + 1);
+          return counts;
+        };
+        const begin = countLines(before);
+        const now = countLines(read());
+        const left = new Map();
+        for (const row of proposedRows) {
+          if (!left.has(row)) left.set(row, Math.max(0, (now.get(row) ?? 0) - (begin.get(row) ?? 0)));
+          const n = left.get(row);
+          if (n > 0) { mine.push(row); left.set(row, n - 1); }
+        }
+      }
+      if (mine.length === 0) return false;
       appendedRows = [];
       try {
         const gone = removeRows(read(), mine);
@@ -354,7 +378,18 @@ process.stdin.on("end", async () => {
     };
 
     try {
-      if (append.length) await appendToPipeline(append, { alreadyLocked: true });
+      if (append.length) {
+        await appendToPipeline(append, {
+          alreadyLocked: true,
+          onWritten: (written) => {
+            for (const offer of written) {
+              const line = formatPipelineOffer(offer);
+              if (line) appendedRows.push(line);
+            }
+          },
+        });
+      }
+      appendCompleted = true;
       // Re-read: an appended row carries the writer's own spelling of the URL.
       const after = read();
       const scopeAfter = skipScope(after);
@@ -418,7 +453,7 @@ process.stdin.on("end", async () => {
     } catch (e) {
       // A throw after the append may have left the new row in the file: take
       // it back out, and say so when that cannot be written either.
-      if (!dropAppended()) throw e;
+      if (!dropAppended(!appendCompleted)) throw e;
       const error = e instanceof Error ? e : new Error(String(e));
       error.message = String(error.message || error) + strandedNote;
       throw error;
