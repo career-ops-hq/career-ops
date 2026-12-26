@@ -35,8 +35,57 @@ const MIN_TEXT_LEN = 3;
 const MIN_PHONE_DIGITS = 7;
 const URL_PREFIX = '(?:https?:\\/\\/)?(?:www\\.)?';
 
+// What may stand between the digits of a phone number. An edited document can hold U+2011 or an
+// en dash for the hyphen, and pasted text can bring characters that show nothing: a soft hyphen,
+// a zero-width space, a direction mark (Unicode's "default ignorable" set).
+const PHONE_GAP = String.raw`[\s().\-/\u00b7\u2010-\u2015\u2212\p{DI}]*`;
+
+// Stands for any character that shows nothing. It stays in the folded text: in "Jane Doe\u200bCTO"
+// it is all that separates the name from the next word.
+const HIDDEN = '\u200b';
+
+/**
+ * One name has several spellings in Unicode: "é" is one character or "e" plus an accent (text
+ * copied out of a PDF often has the second), and an editor turns ' into ’. Fold both the name and
+ * the text to plain letters, ' and -, and keep where each folded character came from.
+ *
+ * @param {string} text
+ * @returns {{text: string, at: number[]}} `at[i]` is the index in `text` of folded character i
+ */
+function foldForMatch(text) {
+  let folded = '';
+  const at = [];
+  let index = 0;
+  for (const char of text) {
+    const plain = char.normalize('NFD')
+      .replace(/\p{DI}/gu, HIDDEN) // first: U+034F is in the range of the accents too
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\u0141\u0142]/g, 'l') // "ł" has no decomposed form
+      .replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'")
+      .replace(/[\u2010-\u2015\u2212]/g, '-');
+    for (let i = 0; i < plain.length; i++) at.push(index);
+    folded += plain;
+    index += char.length;
+  }
+  at.push(text.length);
+  return { text: folded, at };
+}
+
+/** Replace what `find` matches in the folded text, at the same place in the original. */
+function replaceFolded(text, find, placeholder) {
+  const folded = foldForMatch(text);
+  let out = '';
+  let last = 0;
+  for (const match of folded.text.matchAll(find)) {
+    out += text.slice(last, folded.at[match.index]) + placeholder;
+    last = folded.at[match.index + match[0].length];
+  }
+  return out + text.slice(last);
+}
+
 function escapeRegex(s) {
-  return String(s).replace(/[\\^$*+?.()|[\]{}/-]/g, (m) => '\\' + m);
+  // No "-": outside a character class it is literal, and "\-" is a syntax error under the "u" flag.
+  return String(s).replace(/[\\^$*+?.()|[\]{}/]/g, (m) => '\\' + m);
 }
 
 function parseProfile(profileYmlText) {
@@ -133,12 +182,12 @@ function buildRules(profileYmlText) {
       variants.add(digits.slice(1));
     }
     for (const v of variants) {
-      const body = v.split('').join('[\\s().-]*');
+      const body = v.split('').join(PHONE_GAP);
       rules.push({
         kind: 'phone',
         placeholder: PLACEHOLDERS.phone,
         original: phone,
-        find: new RegExp(`(?<![\\d])(?:\\+\\s*)?${body}(?!\\d)`, 'g'),
+        find: new RegExp(`(?<![\\d])(?:\\+\\s*)?${body}(?!\\d)`, 'gu'),
       });
     }
   }
@@ -160,13 +209,20 @@ function buildRules(profileYmlText) {
     });
   }
 
-  if (name) {
-    const parts = name.split(/\s+/).map(escapeRegex).join('\\s+');
+  // A hidden character may stand inside a word of the name, or between two words in place of the
+  // space. Where the profile's own name has one ("Jane\ufeffDoe", "Ja\ufeffne"), it can be either.
+  // A name of nothing else has no words, and an empty pattern would match everywhere.
+  const words = foldForMatch(name ?? '').text.split(/\s+/)
+    .map((word) => word.split(HIDDEN).filter(Boolean)).filter((pieces) => pieces.length);
+  if (words.length) {
+    const letters = (piece) => [...piece].map(escapeRegex).join(`${HIDDEN}*`);
+    const parts = words.map((pieces) => pieces.map(letters).join(`[\\s${HIDDEN}]*`)).join(`[\\s${HIDDEN}]+`);
     rules.push({
       kind: 'name',
       placeholder: PLACEHOLDERS.name,
       original: name,
-      find: new RegExp(`(?<![\\p{L}\\p{N}])${parts}(?![\\p{L}\\p{N}])`, 'giu'),
+      folded: true,
+      find: new RegExp(`(?<![\\p{L}\\p{N}])${parts}(?![\\p{L}\\p{N}\\p{M}])`, 'giu'),
     });
   }
 
@@ -186,7 +242,8 @@ export function redactCandidatePII(text, profileYmlText) {
   if (!text || typeof text !== 'string') return text;
   let out = text;
   for (const rule of buildRules(profileYmlText)) {
-    out = out.replace(rule.find, rule.placeholder || PLACEHOLDERS[rule.kind]);
+    const placeholder = rule.placeholder || PLACEHOLDERS[rule.kind];
+    out = rule.folded ? replaceFolded(out, rule.find, placeholder) : out.replace(rule.find, placeholder);
   }
   return out;
 }
