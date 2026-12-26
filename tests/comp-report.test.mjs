@@ -124,3 +124,13 @@ test('the report names both sources of the floor', () => {
   assert.match(readFileSync(join(root, 'documents', file), 'utf8'), /`compensation\.minimum`, else the low end of `compensation\.target_range`/);
   assert.match(r.stdout, /^Floor \(minimum or target_range\):/m);
 });
+
+test('--help and -h print usage and write no report', () => {
+  for (const flag of ['--help', '-h']) {
+    const root = mkdtempSync(join(tmpdir(), 'comp-report-help-'));
+    const r = spawnSync(process.execPath, [SCRIPT, flag], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^Usage:/m);
+    assert.equal(existsSync(join(root, 'documents')), false);
+  }
+});

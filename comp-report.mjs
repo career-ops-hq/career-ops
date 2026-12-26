@@ -206,4 +206,10 @@ function main() {
   process.stdout.write(`Wrote ${path.relative(root, outPath)}\n`);
 }
 
-if (isMainModule(import.meta.url)) main();
+if (isMainModule(import.meta.url)) {
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    console.log('Usage:\n  node comp-report.mjs            Write documents/comp-market-analysis-<date>.md and print the summary\n  node comp-report.mjs --json     Print the aggregates as JSON, write no file');
+  } else {
+    main();
+  }
+}
