@@ -1,5 +1,5 @@
-// tests/verify-cv-facts-number-at-stop.test.mjs — a number that ends a sentence
-// or clause does not count the noun that opens the next one.
+// tests/verify-cv-facts-number-at-stop.test.mjs — a number before a full stop, or
+// a year before a comma, does not count the noun that follows.
 //
 // All names and figures are synthetic.
 import { pass, fail, rmSync } from './helpers.mjs';
@@ -23,10 +23,15 @@ writeFileSync(src, `# Ana Example
 - Workflows that ran by hand now run nightly.
 `);
 writeFileSync(cfg, '{}');
-const check = (text) => verifyFacts(`<html><body><p>${text}</p></body></html>`, { sourcePaths: [src], configPath: cfg });
+const check = (text, sourcePath = src) => verifyFacts(`<html><body><p>${text}</p></body></html>`, { sourcePaths: [sourcePath], configPath: cfg });
+const sourceWith = (name, bullet) => {
+  const path = join(work, name);
+  writeFileSync(path, `# Ana Example\n\n## Experience\n\n### Example Co\n- ${bullet}\n`);
+  return path;
+};
 
 try {
-  console.log('\nverify-cv-facts — a number before a full stop does not count the next word');
+  console.log('\nverify-cv-facts — a number before a full stop, or a year before a comma, does not count the next word');
 
   ok('a sentence ending in a year passes when the next one opens with a count noun', () => {
     const result = check('Rebuilt the billing service, shipped in 2026. Workflows that ran by hand now run nightly.');
@@ -34,13 +39,14 @@ try {
     assert.strictEqual(result.verdict, 'pass');
   });
 
-  ok('no count claim crosses a full stop or a comma', () => {
+  ok('no count claim crosses a full stop, or a comma after a year', () => {
     for (const text of [
       'Shipped in 2026. Workflows run nightly.',
       'Shipped in 2026.\nWorkflows run nightly.',
       'In 2026, workflows moved to a queue.',
       'Traffic peaked at 1,200. Users stayed.',
       '2026. 프로젝트를 이끌었다',
+      '2026, 프로젝트를 이끌었다',
     ]) {
       assert.deepStrictEqual([...metricClaims(text)], [], text);
     }
@@ -56,9 +62,22 @@ try {
       ['Saved 2.5 hours a day.', '2.5 hours'],
       ['Made builds 3.5x faster.', '3.5x'],
       ['1,200개 프로젝트', '1200 projects'],
+      ['45, 프로젝트를 이끌었다', '45 projects'],
     ]) {
       assert.ok(metricClaims(text).has(claim), `${text} -> ${JSON.stringify([...metricClaims(text)])}`);
     }
+  });
+
+  ok('an unbacked count before a comma still blocks', () => {
+    const result = check('Led a team of 45, mostly senior engineers.', sourceWith('twenty.md', 'Led 20 engineers.'));
+    assert.deepStrictEqual(result.invented, ['45 engineers']);
+    assert.strictEqual(result.verdict, 'block');
+  });
+
+  ok('a source count before a comma backs the same count written directly', () => {
+    const result = check('Led 45 engineers.', sourceWith('forty-five.md', 'Led a team of 45, mostly senior engineers.'));
+    assert.deepStrictEqual(result.invented, []);
+    assert.strictEqual(result.verdict, 'pass');
   });
 
   ok('an unbacked count beside a year still blocks', () => {

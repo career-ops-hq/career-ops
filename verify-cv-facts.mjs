@@ -380,7 +380,8 @@ const COUNT_NOUN_ALT = [
 // the coverage diagnostic because the CLAIM extractor needs it too: in ja/zh/ko
 // a date IS "number + duration noun" ("2024年" = the year 2024), so without
 // this guard every CJK date would extract as a fabricated "2024 years" claim.
-const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const YEAR_LIKE = new RegExp(`^${YEAR}$`);
 
 // Non-English surface forms, keyed to the canonical English noun they count.
 // See cv-lexicons.mjs for why the table is organised by concept rather than by
@@ -406,6 +407,9 @@ const SPACED_NOUN_ALT = [
 ].join('|');
 const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
 const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
+// A comma may sit between a count and its noun ("45, mostly senior engineers"),
+// but not after a year ("In 2026, workflows moved"). A full stop never may.
+const COUNT_NUMBER = String.raw`(?!${YEAR},(?!\d))\d(?:[\d,.]*\d)?,?`;
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -427,9 +431,9 @@ const COUNT_CLAIM_RE = new RegExp(
   // Cloud Run deployments" still yields "5 deployments", because there is only
   // one noun to bind to.
   //
-  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d(?:[\d,.]*\d)?(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
+  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(${COUNT_NUMBER}(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
   String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
-  String.raw`|(?<!\p{N})(\d(?:[\d,.]*\d)?)${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
+  String.raw`|(?<!\p{N})(${COUNT_NUMBER})${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
