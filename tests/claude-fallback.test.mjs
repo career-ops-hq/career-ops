@@ -27,6 +27,7 @@ if (process.env.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) throw new Error('the fallback 
 fs.appendFileSync(${JSON.stringify(calls)}, t + '\\n');
 if (process.env.FAKE_HANG) { const idle = setInterval(() => {}, 1000); process.on('SIGTERM', () => { fs.appendFileSync(${JSON.stringify(calls)}, 'stopped\\n'); clearInterval(idle); }); console.log('ready'); }
 else if (process.env.FAKE_FAIL === 'other') { console.error('boom'); process.exitCode = 2; }
+else if (process.env.FAKE_SLOW_LIMIT && t === 'primary-token') setTimeout(() => { console.log('usage limit reached'); process.exitCode = 1; }, 500);
 else if (t === 'primary-token' || process.env.FAKE_ALWAYS_LIMIT) { console.log(${JSON.stringify(LIMIT)}); process.exitCode = 1; }
 else console.log('ok:' + t);
 `);
@@ -210,5 +211,18 @@ test('a missing binary reads like the shim swap the batch retries', { skip }, ()
     const r = spawnSync(process.execPath, [WRAPPER, join(f.dir, 'claude-gone')], { encoding: 'utf8', env: { PATH: process.env.PATH, CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'x', CAREER_OPS_CLAUDE_FALLBACK_STATE: f.state } });
     assert.equal(r.status, 127);
     assert.match(r.stderr, /claude:.*not found/);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a later stored reset is not replaced by an earlier one', { skip }, async () => {
+  const f = fixture();
+  try {
+    const later = Date.now() + 5 * 3_600_000;
+    // The stored reset lands after the call has already chosen the primary.
+    const child = spawn(process.execPath, [WRAPPER, f.fake], { env: { PATH: process.env.PATH, CAREER_OPS_CLAUDE_FALLBACK_STATE: f.state, CLAUDE_CODE_OAUTH_TOKEN: 'primary-token', CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'x', FAKE_SLOW_LIMIT: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    while (f.callList().length === 0) await new Promise((r) => setTimeout(r, 20));
+    writeFileSync(f.state, JSON.stringify({ until: later }));
+    await once(child, 'close');
+    assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).until >= later, true);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
