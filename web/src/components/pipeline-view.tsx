@@ -155,11 +155,14 @@ export function PipelineView({
   const { jobs } = useJobs();
   // A row's browser evaluation is not in the batch ledger the server counted.
   // Only the Inbox tab has the pending URLs, so only it is adjusted.
-  const healthFacts = useMemo(() => {
-    if (!scoringHealth || !inbox) return health;
-    const counts = countsWithBrowser(scoringHealth.counts, scoreStates, [...new Set(inbox.map((job) => job.url))], browserEvaluations(jobs));
-    return health.map((fact) => (fact.key === "scoring" ? scoringFact({ ...scoringHealth, scoring: { counts } }) as HealthFact : fact));
-  }, [health, scoringHealth, scoreStates, inbox, jobs]);
+  const liveCounts = useMemo(() => (scoringHealth && inbox
+    ? countsWithBrowser(scoringHealth.counts, scoreStates, [...new Set(inbox.map((job) => job.url))], browserEvaluations(jobs))
+    : null), [scoringHealth, scoreStates, inbox, jobs]);
+  const healthFacts = useMemo(() => (scoringHealth && liveCounts
+    ? health.map((fact) => (fact.key === "scoring" ? scoringFact({ ...scoringHealth, scoring: { counts: liveCounts } }) as HealthFact : fact))
+    : health), [health, scoringHealth, liveCounts]);
+  // The header and the health line count skipped rows the same way.
+  const skippedShown = liveCounts?.skipped ?? skippedCount;
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
   const router = useRouter();
@@ -843,9 +846,9 @@ export function PipelineView({
         <div>
           <h1 className="font-display text-2xl tracking-tight text-landing">{t("Pipeline")}</h1>
           <p className="mt-1 text-sm text-muted">
-            {rich(skippedCount > 0 ? t("{inbox} in inbox · {skipped} skipped (reason on each row) · {tracked} tracked") : t("{inbox} in inbox · {tracked} tracked"), {
+            {rich(skippedShown > 0 ? t("{inbox} in inbox · {skipped} skipped (reason on each row) · {tracked} tracked") : t("{inbox} in inbox · {tracked} tracked"), {
               inbox: <span className="tabular-nums">{inboxCount}</span>,
-              skipped: <span className="tabular-nums">{skippedCount}</span>,
+              skipped: <span className="tabular-nums">{skippedShown}</span>,
               tracked: <span className="tabular-nums">{visibleApplications.length}</span>,
             })}
           </p>
