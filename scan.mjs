@@ -58,6 +58,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
@@ -5689,6 +5690,11 @@ async function main() {
   // retry for boards that were rate-limited anyway. See
   // providers/_host-pacing.mjs and lib/deferred-board-retry.mjs.
   // CAREER_OPS_HOST_PACING=0 turns pacing off (tests, a one-board debug run).
+  if (isFakeIpAllowed()) {
+    process.stderr.write(
+      `scan: ${FAKE_IP_ENV}=1 is enabled — allowing 198.18.0.0/15 (Fake-IP TUN proxies). All other private ranges remain blocked.\n`,
+    );
+  }
   if (process.env.CAREER_OPS_HOST_PACING !== '0') {
     configureHostPacing(config.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
   }
