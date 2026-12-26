@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canReviewIngest, planIngestSave } from "../../src/lib/cv-ingest-base.mjs";
 
-const opened = { content: "Jane Doe\n", exists: true };
+const opened = { content: "Jane Doe\n", exists: true, hash: "hash-of-jane" };
 
 test("review waits until the current CV has been read", () => {
   assert.equal(canReviewIngest(null), false);

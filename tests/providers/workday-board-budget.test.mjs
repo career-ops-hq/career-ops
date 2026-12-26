@@ -107,6 +107,22 @@ if (!facetAccountsForTotal(2000, [
   }
 }
 
+// The deadline can cut off the LAST pending detail request, leaving nothing
+// unattempted to count. A caller that quiets ctx.info must still be told.
+{
+  const quieted = [];
+  const { errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {
+    if (isDetail(url)) throw Object.assign(new Error('deadline'), { deadlineExceeded: true });
+    return { total: 1, facets: [], jobPostings: placeholderPage(1) };
+  }, { info: (message) => quieted.push(message) })));
+  const line = errors.find((e) => String(e).includes('multi-location placeholder'));
+  if (line && String(line).startsWith('⚠️') && String(line).includes('time budget') && quieted.length === 0) {
+    pass('a time budget that cuts off the last detail request still prints a warning');
+  } else {
+    fail(`last-request deadline: warned ${JSON.stringify(line)}, quieted ${JSON.stringify(quieted)}`);
+  }
+}
+
 // ── 404 detail documents: counted, not logged one by one ──────────────────
 {
   const { errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {

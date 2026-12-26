@@ -85,6 +85,32 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   await until(async () => (await alert.count()) === 1);
   assert.match(await alert.innerText(), new RegExp(`1 not saved: #${cursorN} \\(Fixture tracker busy\\)`));
   assert.equal(statusOf(cursorN), "Offer");
+
+  // Switching to Kanban or Timeline disables table shortcuts so number keys change no status.
+  await page.unroute("**/api/status");
+  let statusPostsInAltModes = 0;
+  await page.route("**/api/status", (route) => {
+    if (route.request().method() === "POST") statusPostsInAltModes += 1;
+    return route.continue();
+  });
+
+  const viewModes = page.getByRole("group", { name: "Pipeline view mode" });
+  await viewModes.getByRole("button", { name: "Kanban" }).click();
+  await page.locator('[aria-label="Applications Kanban board"]').waitFor();
+  await page.keyboard.press("1");
+  await page.keyboard.press("6");
+  await page.waitForTimeout(150);
+  assert.equal(statusPostsInAltModes, 0);
+  assert.equal(statusOf(cursorN), "Offer");
+
+  await viewModes.getByRole("button", { name: "Timeline" }).click();
+  await page.locator('[aria-label="Applications Timeline"]').waitFor();
+  await page.keyboard.press("2");
+  await page.keyboard.press("6");
+  await page.waitForTimeout(150);
+  assert.equal(statusPostsInAltModes, 0);
+  assert.equal(statusOf(cursorN), "Offer");
+
   assert.ok(scrollBefore >= 0);
   assert.deepEqual(errors, []);
 });

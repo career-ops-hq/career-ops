@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  decodeBase64Parts,
   linkedInJobsFromText,
   planLinkedInImport,
   linkedInOffers,
@@ -117,6 +118,166 @@ test('a title above the link is kept, and a slug fills in when the paste has no 
   assert.equal(offers[1].company, 'LinkedIn');
   assert.equal(offers[1].url, `https://www.linkedin.com/jobs/view/${B}`);
 });
+
+test('a badge line between the location and the link is skipped, not taken as the title', () => {
+  const text = [
+    'Your job alert',
+    '',
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'This company is actively hiring',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000001/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+for (const badge of [
+  'Apply with resume & profile',
+  'This company is actively hiring',
+  'Fast growing',
+  '1 connection',
+  '2 connections',
+  '1 school alum',
+  '12 school alumni',
+  '1,234 connections',
+  '1,234 school alumni',
+  '$180K-$210K / year',
+  '$95,000 - $120,000 / year',
+]) {
+  test(`the badge "${badge}" above the link does not become the title`, () => {
+    const text = [
+      'Senior Widget Director',
+      'Example Corp',
+      'Dallas, TX',
+      '',
+      badge,
+      'View job: https://www.linkedin.com/comm/jobs/view/4000000002/?trk=x',
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director');
+    assert.equal(offer.company, 'Example Corp');
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('several badge lines stacked above the link are all skipped', () => {
+  const text = [
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    '$180K-$210K / year',
+    '2 connections',
+    'Fast growing',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000003/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+});
+
+test('a company whose name contains a badge phrase stays the company', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000004/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a title that contains a badge phrase stays the title', () => {
+  const text = [
+    'Fast Growing Markets Analyst',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000005/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Fast Growing Markets Analyst');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a standalone badge below a badge-phrase company is skipped and the company is kept', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'Fast growing',
+    '2 connections',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000006/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+for (const [label, heading, link] of [
+  ['English', 'Your job alert for Chief Marketing Officer in United States', 'View job: https://www.linkedin.com/comm/jobs/view/4000000007/?trk=x'],
+  ['German', 'Ihre Jobbenachrichtigung für Cloud-Entwickler in Europäischer Wirtschaftsraum', 'Jobangebot ansehen: https://www.linkedin.com/comm/jobs/view/4000000007/?trk=x'],
+]) {
+  test(`the ${label} alert heading right above the first job is not taken as its title (#8732)`, () => {
+    const text = [heading, 'Senior Widget Director', 'Example Corp', 'Dallas, TX', link].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director');
+    assert.equal(offer.company, 'Example Corp');
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('a title that only starts like the alert heading stays the title', () => {
+  const text = [
+    'Your Job Alerting Platform Engineer',
+    'Example Corp',
+    'Dallas, TX',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000008/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Your Job Alerting Platform Engineer');
+  assert.equal(offer.company, 'Example Corp');
+});
+
+const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
+
+for (const [label, firstLink] of [
+  ['a currentJobId link', 'View job: https://www.linkedin.com/comm/search/?currentJobId=4000000001&trk=x'],
+  ['a comm/jobs/view link', 'View job: https://www.linkedin.com/comm/jobs/view/4000000001/?trk=x'],
+]) {
+  for (const [gap, between] of [
+    ['a blank line then a badge', ['', 'This company is actively hiring']],
+    ['a badge', ['This company is actively hiring']],
+  ]) {
+    test(`two alerts back to back: ${gap} above the second link does not reach the previous job (${label})`, () => {
+      const text = [
+        ...FIRST_ALERT_JOB,
+        firstLink,
+        ...between,
+        'View job: https://www.linkedin.com/jobs/view/staff-analyst-northwind-4000000002/?trk=x',
+      ].join('\n');
+      const offers = linkedInOffers(linkedInJobsFromText(text), text);
+      assert.equal(offers.length, 2);
+      assert.equal(offers[0].title, 'Senior Widget Director');
+      assert.equal(offers[0].company, 'Example Corp');
+      assert.equal(offers[0].location, 'Dallas, TX');
+      assert.equal(offers[1].title, 'Staff Analyst Northwind');
+      assert.equal(offers[1].company, 'LinkedIn');
+      assert.equal(offers[1].location, '');
+    });
+  }
+}
 
 test('a tracking number on the link line does not take that posting\'s title', () => {
   const own = '4400001234';
@@ -358,6 +519,82 @@ test('the CLI writes canonical rows and a second run does not duplicate them', (
     assert.equal(again.added, 0);
     const after = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
     assert.equal(after, pipeline);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a pasted email source with a base64 part yields its jobs, with the title kept', () => {
+  const plain = `Staff Analyst\nNorthwind\n\nhttps://www.linkedin.com/comm/jobs/view/${A}?trk=eml\n`;
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const part = (type, body) => [
+    '--b1',
+    `Content-Type: ${type}; charset=UTF-8`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    ...Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g),
+    '',
+  ];
+  const lines = [
+    'Subject: Jobs for you at Northwind',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="b1"',
+    '',
+    ...part('text/plain', plain),
+    ...part('text/html', html),
+    '--b1--',
+    '',
+  ];
+  // A browser text box hands over \n; a saved .eml keeps \r\n.
+  for (const eol of ['\n', '\r\n']) {
+    const root = sandbox();
+    try {
+      const result = runCli(root, ['--json'], lines.join(eol));
+      assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+      assert.equal(JSON.parse(result.stdout).added, 2);
+      const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${A}.*Northwind.*Staff Analyst`));
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${B}`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a base64 part with blank lines between its lines still yields its jobs', () => {
+  const body = `Staff Analyst\nNorthwind\n\nhttps://www.linkedin.com/comm/jobs/view/${A}?trk=eml\n\nData Engineer\nContoso\n\nhttps://www.linkedin.com/comm/jobs/view/${B}?trk=eml\n`;
+  const source = (after) => [
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g).join('\n\n'),
+    '',
+    after,
+  ].join('\n');
+  const decoded = decodeBase64Parts(source('Jobs'));
+  assert.deepEqual(linkedInJobsFromText(decoded).map((job) => job.id), [A, B]);
+  // A word below the part is text, not one more base64 line.
+  assert.match(decoded, /\nJobs$/);
+});
+
+test('a transfer-encoding header is not taken as the job title', () => {
+  const link = `https://www.linkedin.com/comm/jobs/view/${B}?trk=eml`;
+  const text = ['Content-Type: text/html', 'Content-Transfer-Encoding: base64', '', Buffer.from(`<a href="${link}">Analyst</a>`, 'utf8').toString('base64')].join('\n');
+  const decoded = decodeBase64Parts(text);
+  const [offer] = linkedInOffers(linkedInJobsFromText(decoded), decoded);
+  assert.doesNotMatch(offer.title, /transfer-encoding/i);
+});
+
+test('a paste over the size limit is still refused as too large', () => {
+  const root = sandbox();
+  try {
+    const link = `https://www.linkedin.com/jobs/view/${A}`;
+    // The second one is cut to its leading spaces before the size is checked.
+    for (const paste of [`${link}\n${'x'.repeat(2_000_000)}`, `${' '.repeat(2_000_001)}${link}`]) {
+      const result = runCli(root, ['--json'], paste);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(JSON.parse(result.stdout).error, 'too-large');
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

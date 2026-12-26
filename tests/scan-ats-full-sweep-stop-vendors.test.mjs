@@ -19,7 +19,7 @@ function env(dir, extra = {}) {
   return {
     ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '',
     CAREER_OPS_PORTALS: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_TRACKER: '',
-    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', ...extra,
+    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...extra,
   };
 }
 

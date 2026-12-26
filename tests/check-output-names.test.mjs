@@ -172,3 +172,12 @@ test('an artifact with report number zero is malformed', () => {
     assert.deepEqual(result.findings.map(({ code }) => code), ['not-standard']);
   });
 });
+
+test('an impossible report date cannot hide a missing report', () => {
+  const artifact = '099-acme-cv-dana-quinn-2026-11-07.pdf';
+  withTree([artifact], (out, reports) => {
+    writeFileSync(join(reports, '099-acme-2026-02-30.md'), '# Report');
+    const result = checkOutputNames(out, reports);
+    assert.deepEqual(result.findings.map(({ code }) => code), ['unknown-report']);
+  });
+});

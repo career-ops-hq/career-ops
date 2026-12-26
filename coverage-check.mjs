@@ -27,6 +27,7 @@ import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { REGIONAL_BOARD_URL_BUILDERS } from './lib/ats-board-url.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -63,21 +64,22 @@ export function atsFromUrl(url) {
   // A stray % in a pasted URL ("100%-remote") is not a valid escape and makes
   // decodeURIComponent throw; keep such a segment as written.
   const decode = (segment) => { try { return decodeURIComponent(segment); } catch { return segment; } };
-  const seg = u.pathname.split('/').filter(Boolean).map(decode);
+  const raw = u.pathname.split('/').filter(Boolean);
+  const seg = raw.map(decode);
   if (/(^|\.)greenhouse\.io$/.test(host)) {
-    if (seg[0] === 'v1' && seg[1] === 'boards' && seg[2]) return { ats: 'greenhouse', slug: seg[2].toLowerCase(), host };
-    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), host };
+    if (seg[0] === 'v1' && seg[1] === 'boards' && seg[2]) return { ats: 'greenhouse', slug: seg[2].toLowerCase(), board: raw[2], host };
+    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), board: raw[0], host };
     const forParam = u.searchParams.get('for');
     if (forParam) return { ats: 'greenhouse', slug: forParam.toLowerCase(), host };
   }
   if (/^api\.(?:eu\.)?lever\.co$/.test(host)) {
-    if (seg[0] === 'v0' && seg[1] === 'postings' && seg[2]) return { ats: 'lever', slug: seg[2].toLowerCase(), host };
+    if (seg[0] === 'v0' && seg[1] === 'postings' && seg[2]) return { ats: 'lever', slug: seg[2].toLowerCase(), board: raw[2], host };
   } else if (/(^|\.)lever\.co$/.test(host) && seg[0]) {
-    return { ats: 'lever', slug: seg[0].toLowerCase(), host };
+    return { ats: 'lever', slug: seg[0].toLowerCase(), board: raw[0], host };
   }
-  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), host };
+  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), board: raw[0], host };
   if (host === 'api.ashbyhq.com' && seg[0] === 'posting-api' && seg[1] === 'job-board' && seg[2]) {
-    return { ats: 'ashby', slug: seg[2].toLowerCase(), host };
+    return { ats: 'ashby', slug: seg[2].toLowerCase(), board: raw[2], host };
   }
   if (host === 'apply.workable.com' && seg[0]) {
     if (seg[0].toLowerCase() === 'j' && seg[1] && seg[1].toLowerCase() !== 'j') return { ats: 'workable', slug: null, host };
@@ -114,14 +116,21 @@ export function atsFromUrl(url) {
   return { ats: null, host };
 }
 
-export function careersUrlFor({ ats, slug, workdayHost }) {
+// slug is lowercased and decoded so it can be compared with portals.yml entries
+// and the reverse-sweep lists; board is the id as the URL wrote it. The URL is
+// built from board: Lever ids are case-sensitive (api.lever.co/v0/postings/AIFund
+// answers, /aifund is a 404), and an Ashby id with a space only answers encoded.
+export function careersUrlFor({ ats, slug, board, workdayHost, host }) {
   if (!slug) return null;
+  const id = board || slug;
   switch (ats) {
-    case 'greenhouse': return `https://job-boards.greenhouse.io/${slug}`;
-    case 'lever': return `https://jobs.lever.co/${slug}`;
-    case 'ashby': return `https://jobs.ashbyhq.com/${slug}`;
+    case 'greenhouse': return `https://job-boards.greenhouse.io/${id}`;
+    // An EU board (jobs.eu.lever.co, api.eu.lever.co) is not the US board of the same slug.
+    case 'lever': return REGIONAL_BOARD_URL_BUILDERS.lever[host?.endsWith('.eu.lever.co') ? 'eu' : 'us'](id);
+    case 'ashby': return `https://jobs.ashbyhq.com/${id}`;
     case 'workable': return `https://apply.workable.com/${slug}`;
-    case 'icims': return `https://careers-${slug}.icims.com/jobs`;
+    // A portal keeps its own host: jobs-acme.icims.com is not careers-jobs-acme.icims.com.
+    case 'icims': return host ? `https://${host}/jobs` : `https://careers-${slug}.icims.com/jobs`;
     case 'workday': {
       const [tenant, wd, site] = slug.split('|');
       if (workdayHost === 'site') return `https://${wd}.myworkdaysite.com/recruiting/${tenant}/${site}`;

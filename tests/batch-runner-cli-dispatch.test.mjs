@@ -90,6 +90,8 @@ if (dispatchBlock) {
       'CLI=opencode',
       `MODEL=${JSON.stringify(model)}`,
       'prompt="JOB PROMPT"',
+      'id=7',
+      `BATCH_DIR=${JSON.stringify(work)}`,
       `resolved_prompt=${JSON.stringify(systemPrompt)}`,
       `log_file=${JSON.stringify(logFile)}`,
       // The runner declares these before the loop; mirror them so the
@@ -131,10 +133,15 @@ if (dispatchBlock) {
     } else {
       fail(`unexpected opencode argv without --model: ${JSON.stringify(args1)}`);
     }
-    if (/^SYSTEM PROMPT\n\nJOB PROMPT$/.test(log1.replace(/^ARG:run\nARG:/, '').trim())) {
-      pass('the system prompt and the job prompt are concatenated into one argument');
+    // The prompt argument only names a task file in batch/ (here, the work dir).
+    // The file holds the system prompt and the job prompt.
+    const pointer = args1[args1.length - 1] || '';
+    const taskPath = (pointer.match(/"([^"]+)"/) || [])[1];
+    const taskText = taskPath && existsSync(taskPath) ? readFileSync(taskPath, 'utf-8') : '';
+    if (/^SYSTEM PROMPT\n\nJOB PROMPT\n?$/.test(taskText) && !pointer.includes('SYSTEM PROMPT')) {
+      pass('the system prompt and the job prompt go in a task file and the argument only names it');
     } else {
-      fail(`prompt concatenation drifted: ${JSON.stringify(log1.slice(0, 120))}`);
+      fail(`task file drifted: ${JSON.stringify({ pointer: pointer.slice(0, 120), taskText: taskText.slice(0, 80) })}`);
     }
 
     // Case 2: --cli opencode --model qwen2.5:32b forwards the model

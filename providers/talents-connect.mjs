@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { employmentTypeField } from './_employment-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { htmlToText, DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -199,10 +199,10 @@ function descriptionOf(doc) {
   for (const field of TEXT_FIELDS) {
     const v = doc[field];
     const html = Array.isArray(v) ? v.filter((x) => typeof x === 'string').join('\n') : v;
-    const body = htmlToText(html, { cap: Infinity });
+    const body = htmlToText(html);
     if (body) parts.push(body);
   }
-  const text = parts.join(' ').slice(0, DESCRIPTION_CAP).trim();
+  const text = parts.join(' ').trim();
   return text || undefined;
 }
 

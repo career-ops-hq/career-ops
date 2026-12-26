@@ -233,3 +233,50 @@ test('an index that cannot be written leaves no copy behind', () => {
     fx.cleanup();
   }
 });
+
+test('--missing counts only a CV that is still on disk', () => {
+  // data/pdf-index.tsv records that a PDF was generated, not that it is still
+  // there (#4777). sync-pdf-flags and merge-tracker decide presence from the
+  // file, and --missing is the command a user walks an import with, so it has
+  // to decide it the same way: after output/ is cleared, every row needs a CV.
+  const fx = makeRoot();
+  const indexed = '001-northwind-grocers-cv-jane-doe-2026-06-01.pdf';
+  try {
+    writeFileSync(join(fx.root, 'data', 'pdf-index.tsv'), [
+      '# report\tpdf\thtml\tformat\tdate\tkind',
+      `1\toutput/${indexed}\t\t\t2026-06-01\tcv`,
+      '',
+    ].join('\n'));
+
+    const gone = run(fx.root, ['--missing']);
+    assert.equal(gone.status, 0, gone.stderr);
+    assert.match(gone.stdout, /#1 /, 'a row whose indexed PDF is gone still needs one');
+    assert.match(gone.stdout, /#2 /);
+
+    writeFileSync(join(fx.root, 'output', indexed), '%PDF-1.4\n');
+    const present = run(fx.root, ['--missing']);
+    assert.equal(present.status, 0, present.stderr);
+    assert.doesNotMatch(present.stdout, /#1 /, 'the row with a CV on disk is not missing');
+    assert.match(present.stdout, /#2 /);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('--missing warns about an indexed path outside the workspace, and lists the row', () => {
+  const fx = makeRoot();
+  try {
+    writeFileSync(join(fx.root, 'data', 'pdf-index.tsv'), [
+      '# report\tpdf\thtml\tformat\tdate\tkind',
+      '1\t../elsewhere/001-northwind-grocers-cv.pdf\t\t\t2026-06-01\tcv',
+      '',
+    ].join('\n'));
+
+    const done = run(fx.root, ['--missing']);
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(done.stderr, /outside the workspace/);
+    assert.match(done.stdout, /#1 /);
+  } finally {
+    fx.cleanup();
+  }
+});
