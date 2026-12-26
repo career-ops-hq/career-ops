@@ -177,6 +177,9 @@ const TITLE_ALIASES = Object.freeze([
   ['machine learning', 'ml'],
   // After the two above, so "machine learning ops" has already become "ml ops".
   ['ml ops', 'mlops'],
+  ['quality assurance', 'qa'],
+  ['user experience', 'ux'],
+  ['user interface', 'ui'],
   ['back end', 'backend'],
   ['front end', 'frontend'],
   ['full stack', 'fullstack'],
