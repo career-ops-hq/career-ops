@@ -606,7 +606,11 @@ export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Pro
     try {
       const before = await filesOn(input);
       if (!before.length) unsure = true;
-      if (!before.some((file) => ours.has(file))) continue;
+      if (!before.some((file) => ours.has(file))) {
+        // Our upload was never read back, so this file may be it.
+        if (ours.has("")) unsure = true;
+        continue;
+      }
       // Clearing takes every file off, so a field with the user's file stays.
       if (!before.every((file) => ours.has(file))) {
         unsure = true;

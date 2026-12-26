@@ -261,6 +261,12 @@ test("drive tells the user what became of a CV from an earlier try", async (t) =
   }
 });
 
+test("drive keeps the earlier CV when it has one to attach but cannot read the form back", async () => {
+  resetFixture({ cvPath: "/tmp/fixture-cv.pdf", finalizeResult: null, earlierCv: [{ level: "warn", code: "cv-removed", message: "removed" }] });
+  const done = (await postDrive({ answers: [] })).at(-1);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["fill-unverified"]);
+});
+
 test("drive read-back uses the agent's answers when no résumé is attached", async () => {
   resetFixture();
   globalThis.__applyFixture.session.fields = [

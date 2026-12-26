@@ -109,7 +109,7 @@ test("CV upload without a display name still sends the path", async () => {
 
 /** A form whose resume input holds what was last set on it, unless it is `stuck`. */
 function liveResume({ stuck = false, replaced = false } = {}) {
-  const live = { files: [] };
+  const live = { files: [], unreadable: false };
   const asFile = (file) => ({ name: typeof file === "string" ? file.split(/[/\\]/).pop() : file.name, size: 25, lastModified: 1 });
   const input = {
     setInputFiles: async (file) => {
@@ -118,7 +118,7 @@ function liveResume({ stuck = false, replaced = false } = {}) {
       live.files = next;
     },
     evaluate: async (read) => {
-      if (replaced) throw new Error("input was replaced");
+      if (replaced || live.unreadable) throw new Error("input was replaced");
       return read({ files: live.files });
     },
   };
@@ -160,6 +160,18 @@ test("a file the user put on the form is left alone, even under the same name", 
       assert.deepEqual(live.files, [chosen]);
     });
   }
+});
+
+test("an upload that could not be read back is still reported when the field reads again", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    live.unreadable = true;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.unreadable = false;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+  });
 });
 
 test("a field that also holds a file the user added is not cleared, and is reported", async () => {
