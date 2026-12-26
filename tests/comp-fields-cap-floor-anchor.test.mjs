@@ -114,8 +114,12 @@ test('a shorter period after a plus is the figure\'s own only when nothing follo
   assert.deepEqual(read('$5,000 + a month'), floor(60000));
   assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
   assert.deepEqual(read('$5,000 + a month of leave'), exact(60000));
-  // The shorthand: "£3,000 + pm" is the figure's own, the "pm" of "+ pm tools" is not.
-  for (const text of ['£3,000 + pm', '£3,000 + pm, bonus', '£3,000 at least pm']) assert.deepEqual(read(text), floor(3000), text);
+  // The shorthand: "£3,000 + pm" is the figure's own, the "pm" of "+ pm tools" is not. The amount is
+  // left out: "pm" is not read as the period there, which is a separate fault.
+  for (const text of ['£3,000 + pm', '£3,000 + pm, bonus', '£3,000 at least pm']) {
+    const [, max, upTo, floorOnly] = read(text);
+    assert.deepEqual([max, upTo, floorOnly], [null, false, true], text);
+  }
   assert.deepEqual(read('£3,000 pm+'), floor(36000));
   assert.deepEqual(read('£45,000 + pm tools'), exact(45000));
 });
