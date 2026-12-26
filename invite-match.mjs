@@ -619,6 +619,51 @@ function calledOff(body, index) {
   return false;
 }
 
+// The same in German: "abgesagt", "verschoben".
+// "Ein Verschieben des Termins" names the act without doing it.
+const CALLED_OFF_GERMAN = /\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b/i;
+const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
+// "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
+const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
+// "If you already arranged travel, please note that this interview has been
+// cancelled": what follows the condition states the call-off as done. "If you do
+// not confirm, your interview will be cancelled" does not.
+const DEFINITE_CALL_OFF = new RegExp([
+  String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:wurden?|haben|mussten?)\b[^,]{0,120}?\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b`,
+].join('|'), 'i');
+// "If you have not heard, your interview is cancelled" tells the news, whatever the reader knows.
+const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b/i;
+const withoutCallOffCondition = (condition) => {
+  const comma = condition.indexOf(',');
+  const mainClause = comma === -1 ? '' : condition.slice(comma);
+  return DEFINITE_CALL_OFF.test(mainClause) || NEWS_CONDITION.test(condition) ? mainClause : ' ';
+};
+// "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
+const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
+
+/**
+ * The interview date `--apply` writes to the tracker. The date in the interview
+ * wording comes first. Otherwise it is the day of the time the evidence pass
+ * found, which reads formats extractInterviewDate() does not ("11.01.2027 at
+ * 14:00"). That pass does not read call-offs, so an email that calls anything
+ * off gets no date from it.
+ *
+ * @param {{inviteEvidence?: {when?: string}}} result - analyzeInvite() output.
+ * @param {string} text - The email the result was read from.
+ * @returns {string|null} YYYY-MM-DD
+ */
+export function trackerInterviewDate(result, text) {
+  const date = extractInterviewDate(text);
+  if (date) return date;
+  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN]
+    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''))
+    .replace(CALL_OFF_CONDITION, withoutCallOffCondition);
+  if ([CALLED_OFF, CALLED_OFF_GERMAN, RESCHEDULED_FROM_DATE].some((pattern) => pattern.test(body))) return null;
+  return result.inviteEvidence?.when?.slice(0, 10) || null;
+}
+
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
   const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
@@ -1751,7 +1796,7 @@ if (isMainModule(import.meta.url)) {
 
       let applyResult;
       if (result.classification === 'invite') {
-        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
+        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: trackerInterviewDate(result, text) }, {
           expectStatus: target.status,
           expectRow: trackerRowIdentity(trackerRows.find(row => row.num === target.appNumber)),
         });
