@@ -362,6 +362,13 @@ test('postings that share a first city but not their places stay separate', () =
   assert.equal(jdFromPageHtml(two(node([berlin], past), node([berlin, rome])), NOW), null, 'nor does a shorter one');
 });
 
+test('a page holding very many copies of a posting is judged quickly', () => {
+  const copies = JSON.stringify(Array.from({ length: 60_000 }, () => ({ '@type': 'JobPosting' })));
+  const started = Date.now();
+  jdFromPageHtml(`<script type="application/ld+json">${copies}</script>`, NOW);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
 test('the added places and work model never get a description cut', async () => {
   const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
   const body = page(`<p>${BODY}</p>`, { posting: { jobLocation, jobLocationType: 'TELECOMMUTE' } });
