@@ -263,6 +263,40 @@ function seed(prefix, backup, target) {
   }
 }
 
+// ── 3c. Real CLI: backup names the pairing does not know ──
+//    Only backup-pre-update-<version>-<timestamp> can be paired. A newer
+//    branch with another name is ignored, and one can itself be the backup.
+{
+  const { dir, g } = seed('co-rollback-other-names-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': 'target\n' });
+  try {
+    const chosen = 'backup-pre-update-1.2.3-20260907T120000Z';
+    const backupCommit = g('rev-parse', chosen);
+    const targetCommit = g('rev-parse', 'HEAD');
+    g('branch', 'backup-pre-update-manual-20260910T120000Z', 'HEAD');
+    const besideManual = runRollback(dir);
+    check(
+      besideManual.status === 0 && besideManual.output.includes(`Rolling back to: ${chosen}`) && read(dir, 'system/a.txt') === 'backup\n',
+      'a newer backup branch with a name of its own does not stop the rollback to the paired one',
+      `manual branch: status ${besideManual.status}, output ${JSON.stringify(besideManual.output)}`,
+    );
+
+    for (const only of ['backup-pre-update-1.2.3', 'backup-pre-update-manual-20260910T120000Z']) {
+      g('reset', '-q', '--hard', targetCommit);
+      for (const branch of g('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*').split('\n')) g('branch', '-qD', branch);
+      g('for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-target/').split('\n').filter(Boolean).forEach((ref) => g('update-ref', '-d', ref));
+      g('branch', only, backupCommit);
+      const alone = runRollback(dir);
+      check(
+        alone.status === 0 && alone.output.includes(`Rolling back to: ${only}`) && read(dir, 'system/a.txt') === 'backup\n',
+        `rollback restores ${only} when it is the only backup`,
+        `${only}: status ${alone.status}, output ${JSON.stringify(alone.output)}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ── 4. Real CLI: a target file rollback keeps does not block it ──
 //    The backup has a directory where the target has a file. Rollback leaves
 //    that file alone (it conflicts with the backup tree), so an edit to it

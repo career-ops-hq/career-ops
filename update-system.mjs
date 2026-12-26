@@ -2682,13 +2682,15 @@ function unpairNewerBackups(latest, branches, runGit = git) {
       console.error(`Rollback warning: could not put back ${unpaired.map((ref) => `${ref} (${paired.get(ref)})`).join(', ')}: ${err.message}`);
     }
   };
+  // targetRefForBackup() throws for a legacy or manual name, which has no pairing.
+  const isPaired = (branch) => BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch));
   // Not paired itself: it was not chosen over the others by its pairing.
-  if (!paired.has(targetRefForBackup(latest))) return pairAgain;
+  if (!isPaired(latest)) return pairAgain;
   const ordered = orderedBackupBranches(branches);
   try {
     for (const branch of ordered.slice(0, ordered.indexOf(latest)).reverse()) {
+      if (!isPaired(branch)) continue;
       const ref = targetRefForBackup(branch);
-      if (!BACKUP_BRANCH_RE.test(branch) || !paired.has(ref)) continue;
       runGit('update-ref', '-d', ref);
       unpaired.push(ref);
     }
