@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
+import { displayedRowIdentity } from "@/lib/displayed-row-identity";
 import { resolveTailoredCover } from "@/lib/apply/cover";
 import { ReportView } from "@/components/report-view";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
@@ -30,13 +31,16 @@ export default async function ReportPage({ params, searchParams }: {
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
   const disk = await readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum);
   const pdfFileReady = disk.exists;
+  const canDelete = trackerCanDelete();
+  const rowIdentity = app && canDelete ? await displayedRowIdentity(id) : null;
   return (
     <ReportView
       id={id}
       app={app}
       report={report?.content ?? null}
       file={report?.file ?? null}
-      canDelete={trackerCanDelete()}
+      canDelete={canDelete}
+      rowIdentity={rowIdentity}
       pdfFileReady={pdfFileReady}
       applyPdfReady={disk.applyPdfReady}
       trackerMarkedPdf={(app?.pdf ?? "").includes("✅")}

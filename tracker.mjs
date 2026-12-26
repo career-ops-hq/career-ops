@@ -703,15 +703,18 @@ export function removeRowByNum(content, num, { expectRow = null } = {}) {
     const parts = t.split('|').map((c) => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return; // header / separator
-    if (numCell !== target) return;
+    // parseTrackerRow folds a pipe typed in Notes back into its cell. When Notes
+    // sits left of #, the raw split has the number in the wrong place, so a
+    // duplicate would be missed and the other row deleted.
     const row = parseTrackerRow(t, colmap);
+    if (row ? row.num !== Number(target) : numCell !== target) return;
     matches.push({
       lineIdx,
       identity: row ? trackerRowIdentity(row) : null,
       date: row?.date ?? '',
       company: row?.company ?? '',
       role: row?.role ?? '',
-      report: (colmap.report != null ? parts[colmap.report] : '') || null,
+      report: (row ? row.report : colmap.report != null ? parts[colmap.report] : '') || null,
     });
   });
   const picked = expectRow === null ? matches : matches.filter((m) => m.identity === expectRow);
@@ -1565,7 +1568,9 @@ function trackerRowNums(content) {
     const parts = t.split('|').map(c => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) continue;
-    if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
+    const row = parseTrackerRow(t, colmap);
+    if (row) nums.add(row.num);
+    else if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
   }
   return nums;
 }

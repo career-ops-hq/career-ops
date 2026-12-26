@@ -9,7 +9,8 @@ import { useT } from "@/components/i18n-provider";
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
 // tracker.mjs delete), behind a confirm. The soft option (status → Discarded) lives
 // in StatusSelect and stays for real-but-passed applications.
-export function DeleteFromTracker({ n }: { n: string }) {
+// `rowIdentity` is the hash of the row the page shows, computed when it rendered.
+export function DeleteFromTracker({ n, rowIdentity }: { n: string; rowIdentity: string | null }) {
   const router = useRouter();
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -59,6 +60,11 @@ export function DeleteFromTracker({ n }: { n: string }) {
         setErr(t("This row can’t be read, so it can’t be removed from here."));
         return;
       }
+      if (d.expectRow !== rowIdentity) {
+        // The number now belongs to another row, or this one was edited.
+        setErr(t("This row changed after you opened this page, so nothing was removed. Reload the page and try again."));
+        return;
+      }
       setExpectRow(d.expectRow);
     } catch {
       if (current === attempt.current) setErr(t("Couldn’t reach the tracker."));
@@ -83,9 +89,9 @@ export function DeleteFromTracker({ n }: { n: string }) {
         // A duplicate can appear after the dry run: show the same guidance.
         if (!showAmbiguous(d)) {
           if (r.status === 409 && d.stale === true) {
-            // The hash no longer matches, so a retry can't work: preview again first.
+            // The hash no longer matches, so a retry can't work.
             setExpectRow(null);
-            setErr(t("This row changed after you opened this dialog, so nothing was removed. Cancel and try again."));
+            setErr(t("This row changed after you opened this page, so nothing was removed. Reload the page and try again."));
           } else {
             setErr(d.error || t("Delete failed."));
           }

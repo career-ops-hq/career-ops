@@ -71,6 +71,25 @@ ok('delete --dry-run on a duplicated # is refused the same way', () => sandbox((
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER);
 }));
 
+// With Notes left of #, a pipe typed in the note moves the raw number cell.
+ok('a pipe in a Notes column left of # does not hide a duplicate', () => sandbox(({ tracker, cli }) => {
+  const content = [
+    '| Notes | # | Date | Company | Role | Score | Status | PDF | Report |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| fine | 42 | 2026-09-01 | Acme | SRE | 4.0/5 | Applied | ❌ | — |',
+    '| C|C++ | 42 | 2026-09-02 | Beta | SRE | 4.1/5 | Applied | ❌ | — |',
+    // The note's tail reads 42, but the row is #7.
+    '| level | 42 | 7 | 2026-09-03 | Gamma | SRE | 4.2/5 | Applied | ❌ | — |',
+    '',
+  ].join('\n');
+  writeFileSync(tracker, content);
+  const r = cli('--num', '42');
+  assert.equal(r.status, 3, describeSpawn(r));
+  assert.match(r.all, /Application #42 is on 2 rows in/);
+  assert.doesNotMatch(r.all, /Gamma/);
+  assert.equal(readFileSync(tracker, 'utf-8'), content);
+}));
+
 ok('--expect-row deletes only the row it names', () => sandbox(({ tracker, cli }) => {
   const r = cli('--num', '42', '--expect-row', identityOf(BETA));
   assert.equal(r.status, 0, describeSpawn(r));
