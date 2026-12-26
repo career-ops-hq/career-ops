@@ -66,3 +66,12 @@ test('a new version for the same report still replaces the archived one', (t) =>
   ws.merge(addition(2, 'Globex', '3.9'));
   assert.deepEqual(ws.archive(), { '1.2.tsv': addition(2, 'Globex', '3.9'), '1.tsv': addition(1, 'Acme', '4.6') });
 });
+
+test('the archive identity is the report cell, not a report named in the notes', (t) => {
+  const ws = workspace(t);
+  const headed = (old) => 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\tnotes\treport\n'
+    + `1\t2026-10-01\tAcme\tPlatform Engineer\tEvaluated\t4.2/5\t❌\tsee [9](reports/${old}.md)\t[1](reports/001-acme-2026-10-01.md)\n`;
+  ws.merge(headed('002-old'));
+  ws.merge(headed('003-old'));
+  assert.deepEqual(ws.archive(), { '1.tsv': headed('003-old') });
+});

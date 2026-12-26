@@ -164,8 +164,8 @@ function fileIdentity(file) {
  * up when that name holds the addition of another report. Batch workers name the
  * file after the offer id, and ids repeat with a new batch-input.tsv.
  */
-function archivePathFor(mergedDir, file, content) {
-  const report = (text) => /\]\(<?(?:[^)]*\/)?reports\/([^)>\s]+)/.exec(text)?.[1] ?? null;
+function archivePathFor(mergedDir, file, content, reportCell) {
+  const report = (text) => /\]\(<?(?:[^)]*\/)?reports\/([^)>\s]+)/.exec(reportCell(text) ?? '')?.[1] ?? null;
   const incoming = report(content);
   const taken = (path) => {
     // A link, or a file with no report to compare, is replaced as before.
@@ -3210,7 +3210,7 @@ export async function mergeTracker(options = {}) {
       let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
-        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file));
+        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file)?.report);
         if (basename(archived) !== file) {
           console.warn(`⚠️  merged/ already has a ${file} for another report, so this one is archived as ${basename(archived)}`);
         }
