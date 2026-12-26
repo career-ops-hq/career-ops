@@ -1077,13 +1077,22 @@ var trackerHeaderAliases = map[string]string{
 	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
 	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"poste": "role", "cargo": "role", "stelle": "role",
 	"location": "location", "ort": "location",
+	"ubicación": "location", "ubicacion": "location", "standort": "location",
+	"lieu": "location", "local": "location",
 	"score": "score", "punteggio": "score", "puan": "score",
+	"puntuación": "score", "puntuacion": "score", "pontuação": "score",
+	"pontuacao": "score", "bewertung": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
-	"pdf": "pdf", "materials": "pdf", "report": "report", "rapor": "report",
+	"estado": "status",
+	"pdf":    "pdf", "materials": "pdf", "report": "report", "rapor": "report",
+	"informe": "report", "bericht": "report", "rapport": "report",
+	"relatório": "report", "relatorio": "report",
 	"apply link": "applylink", "apply": "applylink",
 	"follow-up": "followup", "follow up": "followup", "followup": "followup",
 	"notes": "notes", "notlar": "notes", "url": "url",
+	"notas": "notes", "notizen": "notes", "remarques": "notes",
 }
 
 // legacyTrackerColumns is the original fixed layout in splitTrackerRow field
@@ -1106,7 +1115,10 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			// Bold markup is presentation: `**Score**` is the Score column, as
+			// the JS side reads it (unreadableHeaderLabels strips it there).
+			label := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(c), "**", ""))
+			if name, ok := trackerHeaderAliases[label]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two

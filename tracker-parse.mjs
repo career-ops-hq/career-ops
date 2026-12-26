@@ -158,7 +158,7 @@ function headerSchemaMap(cells) {
   // row would have to carry five different header labels in five different
   // cells to qualify, which no real row does.
   const map = {};
-  cells.forEach((c, i) => { if (HEADER_ALIASES[c] != null) map[HEADER_ALIASES[c]] = i; });
+  cells.forEach((c, i) => { const label = c.replace(/\*\*/g, '').trim(); if (HEADER_ALIASES[label] != null) map[HEADER_ALIASES[label]] = i; });
   return REQUIRED_HEADER_FIELDS.every(k => map[k] != null) ? map : null;
 }
 
@@ -313,6 +313,9 @@ export function splitTrackerCells(line) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Explicit legacy-layout support.
  * @returns {Object<string,number>|null}
  */
+// How many columns the fixed layout names, padding cells excluded.
+const LEGACY_WIDTH = Math.max(...Object.values(LEGACY_COLMAP));
+
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
@@ -329,7 +332,52 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
 }
 
 /**
+ * The labels of a table's own header row that the alias table cannot read.
+ *
+ * Only a row the file itself marks as a header counts: a pipe row whose next
+ * line is the `|---|` separator row. A headerless legacy tracker has no
+ * separator, so it is never mistaken for one.
+ *
+ * @param {string[]} lines - All lines of applications.md.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string[]|null} Unreadable labels, or null when the file has no header row.
+ */
+function unreadableHeaderLabels(lines, { allowTabs = false, allowIndentation = false } = {}) {
+  // Only the FIRST pipe row can be the tracker's own header. A headerless
+  // tracker's data rows can be followed by an unrelated summary table further
+  // down the file, and that table's header must not be read as the tracker's.
+  const first = lines.find(line => typeof line === 'string' && (allowIndentation ? line.trimStart() : line).startsWith('|'));
+  if (first === undefined) return null;
+  const next = lines[lines.indexOf(first) + 1];
+  if (typeof next !== 'string' || !isSeparatorRow(next.trim())) return null;
+  const cells = (allowTabs ? splitTrackerCells(first) : first.split('|'))
+    .map(s => s.replace(/\*\*/g, '').trim().toLowerCase())
+    .filter(Boolean);
+  // A header exactly as wide as the fixed layout keeps the positional reading
+  // every caller has always used, even when one label is one the alias table
+  // does not know (a translated "Score"): the other eight still sit in their
+  // own places, so the guess is right. Refusing it would stop a tracker that
+  // reads correctly today, and reading it is what main does.
+  if (cells.length === LEGACY_WIDTH) return null;
+  const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
+  // Only labels we cannot read at all are refused. A header that names fewer
+  // fields than the tracker needs (a subset header such as `| # | Date |
+  // Company | Role | URL |`) still has a positional reading that callers have
+  // always used, and refusing it would break trackers and pipelines that work
+  // today; an unreadable label has no positional reading to fall back on.
+  return unknown.length > 0 ? { unknown } : null;
+}
+
+/**
  * Convenience: detect the header layout, falling back to the legacy fixed one.
+ *
+ * The fallback is a POSITIONAL guess: it assumes the file is laid out num …
+ * notes at fixed indices. That is right for a headerless tracker and wrong for
+ * any table whose own header row says something else, where reading on would
+ * take Score from Location and Status from Score (#2274's failure mode). So a
+ * header row the alias table cannot read is refused by name instead of being
+ * silently replaced by that guess; the message names the labels to add.
+ *
  * @param {string[]} lines
  * @param {{allowTabs?: boolean, allowIndentation?: boolean, allowLegacyHeader?: boolean}} [options]
  * @returns {Object<string,number>}
@@ -349,6 +397,15 @@ export function resolveColumns(lines, options) {
       }
       if (parseTrackerRow(lines[i])?.num > 0) break;
     }
+  }
+  const unreadable = unreadableHeaderLabels(lines, options);
+  if (unreadable) {
+    const names = unreadable.unknown.map(l => `"${l}"`).join(', ');
+    throw new Error(
+      `tracker header: the column label${unreadable.unknown.length > 1 ? 's' : ''} ${names} `
+      + `${unreadable.unknown.length > 1 ? 'are' : 'is'} not recognised, so the columns cannot be aligned. `
+      + 'Add the label to tracker-aliases.json or rename the column to one it knows.',
+    );
   }
   return LEGACY_COLMAP;
 }
