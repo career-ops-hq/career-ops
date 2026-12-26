@@ -203,3 +203,15 @@ test('a digest with matches says when part of the search is missing', () => {
     assert.doesNotMatch(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /Incomplete search/);
   }, { offers: 1 });
 });
+
+test('a continued sweep names the date window it searched', () => {
+  withSweep(({ sweep, out, dir }) => {
+    assert.equal(sweep().outageCheckpointWritten, true);
+    const file = readdirSync(join(dir, 'data'), { recursive: true }).map(String).find((name) => /checkpoint.*\.json$/.test(name));
+    const checkpoint = JSON.parse(readFileSync(join(dir, 'data', file), 'utf8'));
+    writeFileSync(join(dir, 'data', file), JSON.stringify({ ...checkpoint, cutoffMs: Date.now() - 10 * 86_400_000 }));
+    const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
+    assert.equal(summary.resumed, true);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \| since 10d \|/m);
+  }, { boards: 120, fail: true });
+});

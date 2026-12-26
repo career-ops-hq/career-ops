@@ -3290,9 +3290,12 @@ async function main() {
       assertNotSymlink(opts.mdOut);
       const mdFile = path.join(opts.mdOut, `${date}.md`);
       assertNotSymlink(mdFile);
+      // A continued sweep keeps its first run's cutoff, which can be older than --since.
+      const daysSearched = (Date.now() - cutoff) / 86_400_000;
+      const windowDays = Math.abs(daysSearched - opts.sinceDays) < 1 ? opts.sinceDays : Math.round(daysSearched);
       const digest = [
         `# Reverse ATS Scan — ${date}`,
-        `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
+        `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
         ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
         ...(searched ? [] : ['> Incomplete search: the sweep stopped early, or a company list or seed portfolio could not be loaded.']),
         '',
