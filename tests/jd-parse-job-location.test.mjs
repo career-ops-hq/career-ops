@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 import { rescueDecision } from '../batch/jd-rescue.mjs';
-import { normalizeSmartRecruitersJob, normalizeHibobJob, normalizeAshbyJob, normalizeGreenhouseJob, normalizeUltiproJob, normalizeHireHiveJob, normalizePeopleForceJob } from '../browser-extract.mjs';
+import { normalizeSmartRecruitersJob, normalizeHibobJob, normalizeAshbyJob, normalizeGreenhouseJob, normalizeUltiproJob, normalizeHireHiveJob, normalizePeopleForceJob, normalizeWorkdayJob, normalizeLeverJob, normalizeZohoJob } from '../browser-extract.mjs';
 import { inspectPage } from '../lib/jd-page-fetch.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
@@ -191,9 +191,36 @@ for (const [name, result] of [
   check(`${name}: header lines do not lift a stub description over the floor`,
     [result.header.length > 0, await thinAt80(result)].join(), 'true,true');
 }
-check('every normalizer that writes header lines hands them over',
-  [normalizeUltiproJob, normalizeHireHiveJob, normalizePeopleForceJob]
-    .map((fn) => /header: meta/.test(fn.toString())).join(), 'true,true,true');
+const zoho = readFileSync(join(ROOT, 'tests', 'fixtures', 'zoho-recruit-detail.html'), 'utf8');
+const ukg = `<script>new US.Opportunity.CandidateOpportunityDetail(${JSON.stringify({ Id: 'a1', Title: 'E', Description: 'Body.', JobLocationType: 1 })});</script>`;
+const written = [
+  normalizeWorkdayJob({ jobPostingInfo: { title: 'E', jobDescription: 'Body.', location: 'Berlin' } }, 'u'),
+  ashby,
+  normalizeGreenhouseJob({ title: 'E', content: 'Body.', location: { name: 'Berlin' } }, 'u'),
+  normalizeLeverJob({ text: 'E', descriptionPlain: 'Body.', categories: { location: 'Berlin' } }, 'u'),
+  normalizeSmartRecruitersJob({ name: 'E', location: { city: 'Berlin' }, jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'u'),
+  normalizeZohoJob(zoho, '100000000001853029', 'u'),
+  normalizeHireHiveJob({ id: '1', title: 'E', description: { text: 'Body.' }, location: 'Berlin', published_date: '2026-01-02' }, '1', 'u'),
+  normalizePeopleForceJob({ id: 1, title: 'E', description_plain: 'Body.', location: { name: 'Berlin' }, work_type: { name: 'Full time' } }, '1', 'u'),
+  normalizeUltiproJob(ukg, 'a1', 'u'),
+  hibob('Remote', 3),
+];
+check('every normalizer that writes header lines hands them over, as written',
+  written.map((r) => Boolean(r?.header?.length) && r.text.startsWith(r.header.join('\n'))).join(),
+  written.map(() => true).join());
+
+// A trailing `;` in an address must not leave a double comma.
+check('a trailing semicolon in a SmartRecruiters address leaves one comma',
+  normalizeSmartRecruitersJob({ name: 'E', location: { address: '1 Main St;', city: 'Chicago' },
+    jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'u').text.split('\n')[0],
+  'Location: 1 Main St, Chicago');
+
+// An API result is compared with a page's chrome with its header lines counted.
+const chrome = await rescueDecision('https://careers.example.com/jobs/1', '<html></html>', {
+  minWords: 20, strippedWords: 126, thin: false,
+  fetchJd: async () => ({ text: `Location: Berlin | Madrid | Paris | Rome\n\n${'word '.repeat(122)}`, header: ['Location: Berlin | Madrid | Paris | Rome'], ats: 'x' }),
+});
+check('a full API JD still beats page chrome that is shorter than it', chrome.found?.method, 'ats-api:x');
 
 // A normalizer near its text cap can leave the work-model line out of the text.
 const unwritten = await viaApi({ text: 'word '.repeat(30), header: ['Work model: hybrid'] });

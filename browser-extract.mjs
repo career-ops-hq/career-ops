@@ -429,9 +429,9 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    header: meta,
     // An unlisted posting can still accept applications. Preserve the observed
     // value as evidence, not a closure verdict.
-    header: meta,
     sourceFacts,
   };
 }
@@ -716,7 +716,8 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ');
   // `;` separates places on a Location line, so one address must not carry it.
   // Entities are decoded first so that the `;` closing `&#39;` is not taken for one.
-  const where = decodeEntities([str(loc.address), place].filter(Boolean).join(', ')).replace(/\s+/g, ' ').replace(/(?<!&(?:#x?[0-9a-f]{1,8}|[a-z][a-z0-9]{1,30})) ?;/gi, ',');
+  const where = decodeEntities([str(loc.address), place].filter(Boolean).join(', ')).replace(/\s+/g, ' ').replace(/(?<!&(?:#x?[0-9a-f]{1,8}|[a-z][a-z0-9]{1,30})) ?;/gi, ',')
+    .replace(/,(?: ?,)+/g, ',').replace(/(?<![ ,])[ ,]+$/, '');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');

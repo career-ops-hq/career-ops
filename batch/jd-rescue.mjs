@@ -95,8 +95,8 @@ export async function fromKnownApi(url, fetchJd) {
 
 /**
  * What the header lines a normalizer built say, read from the lines themselves: in the
- * text, a description opening `Work model: …` looks exactly like one. The word floors
- * judge the description, so no header line counts toward `floorWords`. A normalizer may
+ * text, a description opening `Work model: …` looks exactly like one. The word floor
+ * judges an ATS result's description, so no header line counts toward `floorWords`. A normalizer may
  * leave a line out of a text near its cap: `unwritten` says the work model was.
  */
 function apiHeaderFacts(header, text) {
@@ -136,8 +136,10 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
     const w = floorWordCount(candidate);
     if (w < minWords) { thinFound ??= candidate; continue; }
-    // Never replace a page that already had more JD than the rescue found.
-    if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
+    // Never replace a page that already had more JD than the rescue found. The page's count
+    // includes its chrome, so an ATS result is compared with its header lines counted too.
+    const whole = candidate.method === 'ld+json' ? w : wordCount(candidate.text);
+    if (!thin && whole <= strippedWords) { notBetter ??= candidate; continue; }
     found = candidate;
     break;
   }
@@ -261,9 +263,9 @@ Options:
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
     // A "+N more" tail never matches, so a capped line is kept: the page cannot show it all.
+    const shown = (line) => place(line).split('; ').every(has);
     // JSON-LD separates places with `;`, the ATS normalizers with `|`, `/` or `·`.
     const places = (line) => place(line).split(/; | [|/·] /);
-    const shown = (line) => places(line).every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? [...eligible].sort((a, b) => places(b).length - places(a).length)[0];
     const stated = chain.workModel && `Work model: ${chain.workModel}`;
