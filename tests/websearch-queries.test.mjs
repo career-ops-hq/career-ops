@@ -120,6 +120,7 @@ console.log('\nwebsearch-queries — headless search_queries executor');
   check(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'WebFetch', 'Task'].every((t) => denied.includes(t)), 'write tools, Bash, WebFetch and Task are denied by name', denied);
   check(args.includes('--strict-mcp-config') && !args.some((a) => a.startsWith('--mcp-config')), 'no MCP server is loaded');
   check(argValue(args, '-p').includes('q') && argValue(args, '--output-format') === 'json', 'prompt carries the query; output is json');
+  check(JSON.parse(argValue(args, '--settings') || '{}').disableAllHooks === true, 'the search runs none of the user hooks');
   check(Number(argValue(args, '--max-turns')) <= 3, 'turns are bounded', argValue(args, '--max-turns'));
   check(argValue(args, '--tools') === 'WebSearch', '--tools removes Read/Glob/Grep, which --allowedTools alone leaves available', argValue(args, '--tools'));
   check(m.parseSearchResult('[{"title":"t","url":"https://www.jooble.org/jdp/1","company":"c"},{"title":"t","url":"https://jobs.lever.co/acme/1"}]',
