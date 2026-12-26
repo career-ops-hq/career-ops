@@ -578,6 +578,17 @@ Dashboard TUI Go, skrip Node.js, dan semua mode agen AI secara otomatis mematuhi
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Kebijakan Merek Dagang"></a>
 </p>
 
+## Perusahaan yang Membantu Membangun career-ops
+
+career-ops gratis. Perusahaan-perusahaan ini membantu dengan memberi kami apa yang mereka buat. Itu tidak memberi mereka suara dalam *roadmap*.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
+</p>
+
 ## Proyek Open Source Lainnya
 
 - **[cv-santiago](https://github.com/santifer/cv-santiago)** -- Situs web portofolio (santifer.io) yang dilengkapi *chatbot* AI, *dashboard* LLMOps, dan studi kasus. Jika Anda membutuhkan situs portofolio untuk dipamerkan saat melamar kerja, silakan *fork* dan sesuaikan untuk diri Anda sendiri.
