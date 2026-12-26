@@ -390,10 +390,13 @@ export function executeJob(root, job, options = {}) {
               attempt,
               rolesFound,
               durationMs: Date.now() - startedAt,
-              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.${
-                parsed.reportError ? ` The digest was not written: ${parsed.reportError}`
-                  : parsed.incompleteSearch ? " The search was incomplete: a company list or seed portfolio could not be loaded." : ""
-              }`,
+              message: [
+                `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+                parsed.reportError && `The digest was not written: ${parsed.reportError}.`,
+                // With no matches, the digest error already says the search was incomplete.
+                parsed.incompleteSearch && !String(parsed.reportError ?? "").includes("incomplete")
+                  && "The search was incomplete: a company list or seed portfolio could not be loaded.",
+              ].filter(Boolean).join(" "),
             };
           }
           if (parsed?.stoppedEarly === true) {
