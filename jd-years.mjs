@@ -69,7 +69,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {'overall'|'skill'|'degree-substitute'|'sub'} scope
  * @property {boolean} degreeAlt  One of several degree-conditional bars
  * @property {boolean} [alternative] The JD offers another way to meet it
- *   ("or an equivalent combination of education and experience")
+ *   ("or an equivalent combination of education and experience", "or equivalent")
  * @property {string} quote       The sentence it came from (trimmed)
  */
 
@@ -80,7 +80,7 @@ import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
  * @property {number|null} min      Gating floor (lowest required overall floor)
  * @property {number|null} max      Upper bound when that bar is a range
  * @property {boolean} confident    The lowest bar found is a hard bar: the text was the whole
- *   JD and offers no "equivalent combination" route around it
+ *   JD and offers no "or equivalent" route around it
  * @property {string} display       Compact form for the pipeline row
  * @property {YearsMention[]} mentions
  */
@@ -188,6 +188,20 @@ const SKILL_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:(?:hands[- ]on|direct|p
 // "or an equivalent combination of education and experience": the bar can
 // be met another way, so it is shown but never drops on its own.
 const EQUIVALENT_COMBINATION = /\bequivalent combination\b|\bor (?:an? )?equivalent (?:amount|level|mix) of\b|\bcombination of (?:education|training) and (?:work )?experience\b/i;
+
+// "5+ years of experience or equivalent": the tail offers another way to meet
+// that bar. It is read from the text after the figure up to the next stop, so
+// "Bachelor's degree or equivalent, 5+ years" stays a hard bar.
+const EQUIVALENT_TAIL = /^((?:[^.;:()]{0,60}?\bexp(?:erience)?\b)?[^,.;:()]{0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?\s*(?:[.,;:)]|$)/i;
+// Something else named in between owns the tail: a second requirement ("5+ years
+// of experience and fluent English or equivalent") or another figure's years.
+const TAIL_OF_ANOTHER = /(?:^|\bexp(?:erience)?\b)\s*(?:and|plus|with|[&+])\s|\b(?:years?|yrs?)\b/i;
+
+/** @param {string} trail The sentence after the figure and its unit. */
+function offersEquivalent(trail) {
+  const between = EQUIVALENT_TAIL.exec(trail)?.[1];
+  return between !== undefined && !DEGREE_WORD.test(between) && !TAIL_OF_ANOTHER.test(between);
+}
 
 const NO_EXPERIENCE_RE = /\bno (?:prior |previous )?(?:work |professional |industry )?experience (?:is )?(?:required|necessary|needed)\b/i;
 
@@ -546,6 +560,7 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
+      ...(offersEquivalent(trail) ? { alternative: true } : {}),
       quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
