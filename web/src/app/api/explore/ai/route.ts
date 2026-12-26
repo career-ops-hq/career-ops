@@ -52,7 +52,7 @@ Follow modes/discover.md exactly. You are running headless for the web:
 export async function POST(req: Request) {
   const body = await readJsonObject<{ query?: string; cliId?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const query = (body.query || "").trim();
+  const query = typeof body.query === "string" ? body.query.trim() : "";
   const requestedCliId = body.cliId;
   if (!query || !requestedCliId) return Response.json({ error: "query and cliId required" }, { status: 400 });
 

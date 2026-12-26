@@ -40,6 +40,22 @@ export function recordEmptyBoard(rows, ats, board, jobCount, now = Date.now()) {
   else rows.delete(key(ats, board));
 }
 
+/**
+ * Remember a board's row so a fetch recorded after this call can be taken back:
+ * a sweep that is going to fetch the board again must not skip it as empty.
+ *
+ * @returns {(target?: Map<string, any>) => void} Puts the row back as it is now,
+ *   in `rows` or in a copy of it.
+ */
+export function emptyBoardRestorer(rows, ats, board) {
+  const rowKey = key(ats, board);
+  const previous = rows.get(rowKey);
+  return (target = rows) => {
+    if (previous) target.set(rowKey, previous);
+    else target.delete(rowKey);
+  };
+}
+
 export function saveEmptyBoards(file, rows) {
   mkdirSync(dirname(file), { recursive: true });
   const body = [...rows.values()]

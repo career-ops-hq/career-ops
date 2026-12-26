@@ -4,7 +4,6 @@
 // the shared pass/fail counters from helpers.mjs and must never terminate the
 // process themselves — a stray exit call here would kill the whole suite
 // mid-run and forge its exit code (see the guard in test-all's runDiscovered).
-import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -38,20 +37,24 @@ check(directive.includes('Write all human-facing output in fr'), 'directive name
 check(directive.includes('regardless of the language of these instructions or the job description'), 'directive overrides instruction and JD language');
 check(directive.includes('explain them in fr when needed'), 'directive preserves and explains market terms');
 
+// lib/eval-context.mjs resolves the instruction once for every engine;
+// tests/eval-context.test.mjs checks that each engine's prompt carries it.
+check(
+  readFileSync(join(ROOT, 'lib', 'eval-context.mjs'), 'utf-8').includes('outputLanguageInstruction(parseOutputLanguage(profileYml))'),
+  'lib/eval-context.mjs resolves the shared output-language instruction',
+);
 const engines = [
+  'batch-evaluate-gemini.mjs',
+  'gemini-eval.mjs',
   'ollama-eval.mjs',
   'openai-eval.mjs',
-  'gemini-eval.mjs',
   'openrouter-runner.mjs',
 ];
 for (const engine of engines) {
   const source = readFileSync(join(ROOT, engine), 'utf-8');
   check(
-    source.includes('parseOutputLanguage')
-      && source.includes('outputLanguageInstruction')
-      && source.includes('outputLanguageInstruction(parseOutputLanguage(')
-      && source.includes('languageInstruction'),
-    `${engine} injects the shared output-language instruction`,
+    source.includes('loadEvalContext({') && !source.includes('outputLanguageInstruction('),
+    `${engine} takes the output-language instruction from lib/eval-context.mjs`,
   );
 }
 
@@ -61,6 +64,8 @@ const openrouterPrompt = buildSystemPrompt('MODE', {
   profileMode: 'PROFILE MODE',
   profile: 'language:\n  output: ja\n',
   cv: 'CV',
+  custom: '',
+  languageInstruction: outputLanguageInstruction('ja'),
 });
 check(openrouterPrompt.includes(outputLanguageInstruction('ja')), 'OpenRouter system prompt contains the resolved language instruction');
 
@@ -89,19 +94,34 @@ const jdLanguageRules = listTree(modesDir, { match: /\.md$/ })
   .map(rel);
 check(jdLanguageRules.length === 0, `no mode tells the agent to write in the JD's language${jdLanguageRules.length ? `: ${jdLanguageRules.join(', ')}` : ''}`);
 
+// Two rules of the same lists still said something else (#9454): mode _shared.md
+// rule 8 asked for "Native tech English" while rule 6 above it asked for
+// {language.output}, and modes/email.md's Language section followed the JD
+// ("Match the JD/report language", "If the JD is Chinese, use Simplified
+// Chinese") instead of the router's authoritative language.output.
+const OLD_ENGLISH_RULE_8 = /^8\..*Native tech English/m;
+const englishRule8 = listTree(modesDir, { match: /\.md$/ })
+  .filter((path) => OLD_ENGLISH_RULE_8.test(readFileSync(path, 'utf-8')))
+  .map(rel);
+check(englishRule8.length === 0, `no mode's rule 8 asks for English only${englishRule8.length ? `: ${englishRule8.join(', ')}` : ''}`);
+const baseShared = readFileSync(join(modesDir, '_shared.md'), 'utf-8');
+check(/^8\. .*\{language\.output\}.*rule 6/m.test(baseShared), "modes/_shared.md rule 8 defers to rule 6's {language.output}");
+const emailMode = readFileSync(join(modesDir, 'email.md'), 'utf-8');
+check(emailMode.includes('labels and preference line into `language.output`'), 'localize contact labels and preference');
+const trEmail = readFileSync(join(modesDir, 'tr', 'email.md'), 'utf-8');
+check(trEmail.includes('etiketleri ve tercih satırını `language.output`'), 'localize Turkish contact labels and preference');
+check(emailMode.includes('`language.output` from `config/profile.yml`'), 'modes/email.md writes the email in language.output');
+check(!/Match the JD\/report language|use Simplified Chinese/.test(emailMode), 'modes/email.md no longer follows the JD/report language for the email');
+
 // ── language.modes_dir as a list (#3793) ─────────────────────────────────
 //
 // A candidate running parallel campaigns in more than one market at once
 // (e.g. an immigrant applying in both Canada and China simultaneously)
-// declares language.modes_dir as an array instead of a single string.
-// gemini-eval.mjs is the one .mjs engine that reads modes_dir at all (the
-// others only read language.output); the primary (first) declared market
+// declares language.modes_dir as an array instead of a single string. Every
+// engine resolves it through lib/eval-mode-files.mjs (tests/eval-mode-files.test.mjs
+// covers the rules and engine parity); the primary (first) declared market
 // still drives the evaluation-mode file, and every declared market's
 // _shared.md is folded into context.
-check(
-  gemini.includes('Array.isArray(rawModesDir)'),
-  'gemini-eval.mjs accepts modes_dir as either a single string or an array',
-);
 
 // gemini-eval.mjs resolves modes_dir (a market vocabulary directory) against
 // CODE_ROOT — the script's OWN directory, i.e. this checkout — never against
@@ -137,13 +157,13 @@ function runGeminiEval(modesDirYaml) {
     check(childSucceeded, 'gemini-eval.mjs context-only child exits successfully');
     if (!childSucceeded) {
       console.error(stderr || result.error?.message || `child exited ${result.status}`);
-      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null, evalStack: null };
+      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null, modeFiles: null };
     }
 
     const tokenBudget = Number(stdout.match(/Token budget: (\d+) tokens/)?.[1] ?? NaN);
     const evalModeFile = stdout.match(/Evaluation mode: ([^\r\n]+)/)?.[1]?.trim() ?? null;
-    const evalStack = stdout.match(/Evaluation stack: ([^\r\n]+)/)?.[1]?.trim() ?? null;
-    return { stdout, stderr, tokenBudget, evalModeFile, evalStack };
+    const modeFiles = stdout.match(/Mode files: ([^\r\n]+)/)?.[1]?.trim() ?? null;
+    return { stdout, stderr, tokenBudget, evalModeFile, modeFiles };
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });
   }
@@ -202,20 +222,6 @@ check(
   'gemini-eval.mjs resolves the Arabic fursah evaluation mode',
 );
 
-// Same bytes gemini-eval.mjs hashes: BOM stripped, then trim, which is what
-// readFile() puts into the prompt. The stack line is those fingerprints in
-// prompt order, so a swapped or duplicated file fails without the test
-// having to print the mode text (it names _custom.md).
-function readModeText(path) {
-  const text = readFileSync(path, 'utf8');
-  return (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text).trim();
-}
-function evaluationFingerprint(text) {
-  return createHash('sha256').update(text).digest('hex').slice(0, 16);
-}
-const canonicalOfertaText = readModeText(join(ROOT, 'modes', 'oferta.md'));
-const canonicalOfertaFingerprint = evaluationFingerprint(canonicalOfertaText);
-
 // Absent modes_dir keeps the historical default (modes/, oferta.md) — a
 // different token budget than the modes/de config above proves the default
 // files, not modes/de's, were actually read.
@@ -225,8 +231,8 @@ check(
   'gemini-eval.mjs falls back to modes/ (oferta.md) when modes_dir is absent, unchanged from before #3793',
 );
 check(
-  noMarket.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint}`,
-  'the English default sends modes/oferta.md once, with no market override appended',
+  noMarket.modeFiles === 'modes/_shared.md | modes/oferta.md',
+  'the English default sends modes/_shared.md and modes/oferta.md once, with no market layer appended',
 );
 
 // Regression (CodeRabbit, PR #3798): the FIRST declared market is primary.
@@ -257,7 +263,7 @@ check(
   'the second declared market (modes/de) is NOT silently promoted to primary when the first cannot be resolved',
 );
 check(
-  missingPrimary.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint}`,
+  missingPrimary.modeFiles === 'modes/_shared.md, modes/de/_shared.md | modes/oferta.md',
   'an unresolvable primary keeps a single modes/oferta.md, with no market file prepended to itself',
 );
 
@@ -307,15 +313,13 @@ check(
 for (const [market, file] of Object.entries(MARKET_EVAL_FILES)) {
   const resolved = runGeminiEval(`  modes_dir: modes/${market}`);
   const marketRel = `modes/${market}/${file}`;
-  const marketFingerprint = evaluationFingerprint(readModeText(join(ROOT, 'modes', market, file)));
   check(
-    resolved.evalModeFile === marketRel
-      && !resolved.stderr.includes('No matching evaluation file found'),
+    resolved.evalModeFile === marketRel && !resolved.stderr.includes('skipping'),
     `gemini-eval.mjs resolves modes/${market} to ${file}`,
   );
   check(
-    resolved.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint} -> ${marketRel} ${marketFingerprint}`
+    resolved.modeFiles === `modes/_shared.md, modes/${market}/_shared.md | modes/oferta.md, ${marketRel}`
       && resolved.stdout.includes('within'),
-    `gemini-eval.mjs places modes/oferta.md before ${marketRel} inside the budget`,
+    `gemini-eval.mjs layers modes/${market} on the English canon inside the budget`,
   );
 }

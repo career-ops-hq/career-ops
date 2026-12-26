@@ -19,7 +19,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 // One Greenhouse board, so a provider claims it and the audit requests it.
 // Every request answers 404, an `error` verdict. A run that never made a
 // request says so on stderr, which fails the empty-stderr checks below.
-function runAudit(argsFor, preloadBody = '') {
+function runAudit(argsFor, preloadBody = '', companyName = 'Fictional Employer') {
   const dir = mkdtempSync(join(tmpdir(), 'audit-portals-exit-'));
   try {
     // A checkout with its own .env or config/plugins.yml makes the engine warn on
@@ -31,7 +31,7 @@ function runAudit(argsFor, preloadBody = '') {
     writeFileSync(join(dir, 'config', 'plugins.yml'), '');
     const portals = join(dir, 'portals.yml');
     writeFileSync(portals, `tracked_companies:
-  - name: Fictional Employer
+  - name: ${JSON.stringify(companyName)}
     careers_url: https://job-boards.greenhouse.io/fictional-employer
     enabled: true
 `);
@@ -115,4 +115,30 @@ test('an error after the requests exits 1 with its message, without calling proc
   assert.equal(result.status, 1, describeSpawn(result));
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, 'audit-portals failed: stdout closed\n');
+});
+
+test('malformed baseline rows are refused before any board request', () => {
+  const result = runAudit((dir) => {
+    const baseline = join(dir, 'baseline.json');
+    writeFileSync(baseline, JSON.stringify({ rows: [{ name: 'Fictional Employer', count: '20' }] }));
+    return ['--baseline', baseline, '--strict'];
+  });
+  assert.equal(result.status, 1, describeSpawn(result));
+  assert.match(result.stderr, /invalid row 1/);
+  assert.match(result.stderr, /no board request was made/);
+  assert.equal(result.stdout, '');
+});
+
+test('JSON generated for a blank company name can be used as a baseline', () => {
+  const generated = runAudit(() => ['--json'], '', '   ');
+  assert.equal(generated.status, 0, describeSpawn(generated));
+  const result = runAudit((dir) => {
+    const file = join(dir, 'baseline.json');
+    writeFileSync(file, generated.stdout);
+    return ['--baseline', file, '--json'];
+  }, '', '   ');
+  assert.equal(result.status, 0, describeSpawn(result));
+  const output = JSON.parse(result.stdout);
+  const rows = Array.isArray(output) ? output : output.rows;
+  assert.equal(rows[0].name, '(unnamed)');
 });

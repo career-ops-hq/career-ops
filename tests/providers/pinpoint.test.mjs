@@ -295,6 +295,45 @@ try {
     else fail(`no-slug rows = ${JSON.stringify(noSlug)}`);
   }
 
+  // workplace_type is the board's own work model; without it a remote role only
+  // read as remote when its office label happened to say so (#9860).
+  {
+    const board = {
+      data: [
+        { id: 1, title: 'Big Data Engineer III', url: 'https://acme.pinpointhq.com/postings/1',
+          workplace_type: 'remote', workplace_type_text: 'Fully remote',
+          location: { name: 'Boston, MA', city: 'Boston', province: 'MA' } },
+        { id: 2, title: 'Insurance Sales Agent', url: 'https://acme.pinpointhq.com/postings/2',
+          workplace_type: 'hybrid',
+          location: { name: 'MA Franklin Branch', city: 'Franklin', province: 'MA' } },
+        { id: 3, title: 'Office Manager', url: 'https://acme.pinpointhq.com/postings/3',
+          workplace_type: 'onsite',
+          location: { name: 'Boston, MA', city: 'Boston', province: 'MA' } },
+        { id: 4, title: 'Mystery Role', url: 'https://acme.pinpointhq.com/postings/4',
+          location: { name: 'Boston, MA', city: 'Boston', province: 'MA' } },
+      ],
+    };
+    const rows = parsePinpointResponse(board, 'Acme', { boardSlug: 'acme' });
+    const byTitle = Object.fromEntries(rows.map((r) => [r.title, r]));
+    if (byTitle['Big Data Engineer III']?.workplaceType === 'remote'
+      && byTitle['Insurance Sales Agent']?.workplaceType === 'hybrid'
+      && byTitle['Office Manager']?.workplaceType === 'onsite') {
+      pass('parsePinpointResponse carries the posting work model as workplaceType');
+    } else {
+      fail(`workplaceType = ${JSON.stringify(rows.map((r) => [r.title, r.workplaceType]))}`);
+    }
+    if (byTitle['Mystery Role'] && !('workplaceType' in byTitle['Mystery Role'])) {
+      pass('parsePinpointResponse leaves workplaceType off when the board names no work model');
+    } else {
+      fail(`workplaceType without a raw value = ${JSON.stringify(byTitle['Mystery Role'])}`);
+    }
+    if (byTitle['Big Data Engineer III']?.location === 'Boston, MA') {
+      pass('parsePinpointResponse keeps the display location as the board wrote it');
+    } else {
+      fail(`remote location = ${JSON.stringify(byTitle['Big Data Engineer III']?.location)}`);
+    }
+  }
+
 } catch (e) {
   fail(`pinpoint provider tests crashed: ${e.message}`);
 }

@@ -104,26 +104,60 @@ function buildRequest(entry, pageTo) {
   return { url: apiUrl.href, body };
 }
 
-export function parseNoFluffJobsResponse(json) {
+/**
+ * The search API returns one posting per city, province and "Remote" place a
+ * job lists: the same job comes back as a dozen rows that share `reference`,
+ * title and company and differ only in `url` and `id`. The key names the job
+ * itself, so those rows collapse to one.
+ *
+ * @param {any} posting
+ * @param {string} slug
+ */
+function postingKey(posting, slug) {
+  const reference = String(posting.reference || '').trim();
+  return reference ? `ref:${reference}` : `url:${slug}`;
+}
+
+/**
+ * Parse the response into one job per posting, tagged with the key that
+ * identifies the posting across its per-place rows. Of a posting's rows the one
+ * with the smallest url slug is kept, so a later scan picks the same row.
+ *
+ * @param {any} json
+ * @returns {Array<{ key: string, slug: string, job: { title: string, url: string, company: string, location: string, postedAt?: number } }>}
+ */
+export function groupNoFluffJobsResponse(json) {
   if (!json || !Array.isArray(json.postings)) {
     throw new Error(`nofluffjobs: unexpected API response — expected { postings: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
   }
-  return json.postings
-    .filter(posting => posting && typeof posting === 'object')
-    .map(posting => {
-      const title = String(posting.title || '').trim();
-      const company = String(posting.name || '').trim();
-      const slug = String(posting.url || posting.id || '').trim();
-      if (!title || !slug) return null;
-      return {
+  /** @type {Map<string, { key: string, slug: string, job: any }>} */
+  const groups = new Map();
+  for (const posting of json.postings) {
+    if (!posting || typeof posting !== 'object') continue;
+    const title = String(posting.title || '').trim();
+    const company = String(posting.name || '').trim();
+    const slug = String(posting.url || posting.id || '').trim();
+    if (!title || !slug) continue;
+    const key = postingKey(posting, slug);
+    const existing = groups.get(key);
+    if (existing && existing.slug <= slug) continue;
+    groups.set(key, {
+      key,
+      slug,
+      job: {
         title,
         url: `${JOB_BASE}${slug}`,
         company,
         location: normalizeLocation(posting),
         postedAt: postedAtMillis(posting.posted),
-      };
-    })
-    .filter(Boolean);
+      },
+    });
+  }
+  return [...groups.values()];
+}
+
+export function parseNoFluffJobsResponse(json) {
+  return groupNoFluffJobsResponse(json).map(group => group.job);
 }
 
 /** @type {Provider} */
@@ -138,8 +172,8 @@ export default {
     if (!detectUrl(entry)) throw new Error('nofluffjobs: careers_url or api must be a trusted nofluffjobs.com URL');
 
     const maxPages = Number(entry.max_pages || MAX_PAGES);
-    const jobs = [];
-    const seen = new Set();
+    /** @type {Map<string, { slug: string, job: any }>} */
+    const byKey = new Map();
 
     for (let pageTo = 1; pageTo <= maxPages; pageTo++) {
       const { url, body } = buildRequest(entry, pageTo);
@@ -152,16 +186,16 @@ export default {
         },
         redirect: 'error',
       });
-      for (const job of parseNoFluffJobsResponse(json)) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
+      for (const group of groupNoFluffJobsResponse(json)) {
+        const known = byKey.get(group.key);
+        if (known && known.slug <= group.slug) continue;
+        byKey.set(group.key, group); // keeps the first-seen position on replacement
       }
       const totalPages = Number(json?.totalPages || 0);
       if (totalPages && pageTo >= totalPages) break;
       if (json.postings.length === 0) break;
     }
 
-    return jobs;
+    return [...byKey.values()].map(group => group.job);
   },
 };

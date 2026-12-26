@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 // Tencent careers provider — hits the public careers.tencent.com JSON API.
@@ -58,10 +59,28 @@ export function parseTencentResponse(json, companyName) {
 
   const jobs = [];
   for (const p of posts) {
-    const title = p.RecruitPostName || '';
-    const url = p.PostURL || (p.PostId
-      ? `https://careers.tencent.com/jobdesc.html?postId=${p.PostId}`
-      : '');
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.RecruitPostName === 'string' ? p.RecruitPostName.trim() : '';
+    let url = '';
+    if (typeof p.PostURL === 'string' && p.PostURL.trim()) {
+      try {
+        const parsed = new URL(p.PostURL.trim());
+        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+          url = parsed.href;
+        }
+      } catch {
+        /* invalid PostURL → try PostId fallback below */
+      }
+    }
+    if (!url) {
+      const rawId = typeof p.PostId === 'string'
+        ? p.PostId.trim()
+        : (typeof p.PostId === 'number' && Number.isSafeInteger(p.PostId) ? String(p.PostId) : '');
+      if (rawId) {
+        const encodedId = safeEncodeURIComponent(rawId);
+        if (encodedId !== null) url = `https://careers.tencent.com/jobdesc.html?postId=${encodedId}`;
+      }
+    }
     if (!title || !url) continue;
     jobs.push({
       title,
@@ -86,11 +105,15 @@ export default {
 
   detect(entry) {
     // Match the host, not a path segment, to avoid spoofed URLs.
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    if (u.port && u.port !== '443') return null;
+    const hostname = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname !== API_HOST) return null;
     return { url };
   },
 
@@ -98,9 +121,11 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryLimit = Number(entry.max_pages);
+    const probeLimit = Number(ctx?.maxPages);
+    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     /** @type {Map<string, import('./_types.js').Job>} */
@@ -133,7 +158,7 @@ export default {
         }
         succeededOnce = true;
         const { jobs, total, rawCount } = parseTencentResponse(json, entry.name || '腾讯');
-        if (jobs.length === 0) break;
+        if (!rawCount) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);

@@ -13,6 +13,7 @@
  * @returns {number}
  */
 export function intInRange(val, def, min, max) {
+  if (val === undefined || val === null || typeof val === 'boolean' || String(val).trim() === '') return def;
   const n = Number(val);
   if (!Number.isFinite(n)) return def;
   return Math.min(max, Math.max(min, Math.trunc(n)));
@@ -36,6 +37,7 @@ export const hasControlChar = (text) => [...text].some((c) => c < ' ' || c === '
  * @returns {number}
  */
 export function boundedPositiveInt(value, fallback, cap) {
+  if (value === undefined || value === null || typeof value === 'boolean' || String(value).trim() === '') return fallback;
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, cap) : fallback;
 }
