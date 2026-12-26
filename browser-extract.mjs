@@ -315,7 +315,7 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   // facts ride along: read-known-jd.mjs records them as the closure's evidence.
   if (info.canApply === false) return { ...closedPosting(postingUrl, title, 'Workday canApply: false', text), sourceFacts };
   if (!body) return null;
-  return { url: postingUrl, title, text, header: meta, sourceFacts };
+  return { url: postingUrl, title, text, sourceFacts };
 }
 
 /**
@@ -429,7 +429,6 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
-    header: meta,
     // An unlisted posting can still accept applications. Preserve the observed
     // value as evidence, not a closure verdict.
     sourceFacts,
@@ -518,7 +517,6 @@ export function normalizeGreenhouseJob(json, postingUrl, textCap = JD_TEXT_CAP) 
 
   return {
     url: postingUrl,
-    header: meta,
     title: compactText(str(json?.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
   };
@@ -616,7 +614,6 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
 
   return {
     url: postingUrl,
-    header: meta,
     title: compactText(str(json.text), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
   };
@@ -714,10 +711,7 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   // The street address exists only in location.address; fullLocation carries
   // the region but stops at the city, so the address goes in front of it.
   const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ');
-  // `;` separates places on a Location line, so one address must not carry it.
-  // Entities are decoded first so that the `;` closing `&#39;` is not taken for one.
-  const where = decodeEntities([str(loc.address), place].filter(Boolean).join(', ')).replace(/\s+/g, ' ').replace(/(?<!&(?:#x?[0-9a-f]{1,8}|[a-z][a-z0-9]{1,30})) ?;/gi, ',')
-    .replace(/,(?: ?,)+/g, ',').replace(/(?<![ ,])[ ,]+$/, '');
+  const where = [str(loc.address).replace(/\s+/g, ' '), place].filter(Boolean).join(', ');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');
@@ -727,7 +721,7 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   if (json?.active === false) return closedPosting(postingUrl, title, 'SmartRecruiters active: false', text);
   if (!blocks.length) return null;
 
-  return { url: postingUrl, title, text, header: meta };
+  return { url: postingUrl, title, text };
 }
 
 async function fetchSmartRecruitersJd(apiUrl, postingUrl, textCap, timeoutMs) {
@@ -780,7 +774,7 @@ export function normalizeZohoJob(html, id, postingUrl, textCap = JD_TEXT_CAP) {
   if (isZohoRecordClosed(record)) return closedPosting(postingUrl, title, 'Zoho Recruit shows the posting as filled', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text, header: meta };
+  return { url: postingUrl, title, text };
 }
 
 async function fetchZohoJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -830,7 +824,6 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
   if (posted) meta.push(`Posted: ${posted.slice(0, 10)}`);
   return {
     url: postingUrl,
-    header: meta,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
   };
@@ -885,7 +878,6 @@ export function normalizePeopleForceJob(json, id, postingUrl, textCap = JD_TEXT_
   }
   return {
     url: postingUrl,
-    header: meta,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
   };
@@ -1018,7 +1010,7 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
   if (record.OpportunityIsClosed === true) return closedPosting(postingUrl, title, 'UKG OpportunityIsClosed: true', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text, header: meta };
+  return { url: postingUrl, title, text };
 }
 
 async function fetchUltiproJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -1081,7 +1073,6 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
 
   return {
     url: postingUrl,
-    header: meta,
     title: compactText(str(ad.title), 300),
     text: compactText([meta.join('\n'), ...blocks].filter(Boolean).join('\n\n'), textCap),
   };
@@ -1413,9 +1404,9 @@ function emitJd(result, maxChars, status = 0) {
     process.exitCode = 1;
     return;
   }
-  // bodyText exists only for jdFailure() and header for jd-rescue; drop them so
-  // the documented success shape `{ url, title, text }` is unchanged.
-  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, header: _header, ...emitted } = result;
+  // bodyText exists only for jdFailure(); drop it so the documented success
+  // shape `{ url, title, text }` is unchanged.
+  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, ...emitted } = result;
   process.stdout.write(JSON.stringify(emitted));
 }
 

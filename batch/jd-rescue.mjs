@@ -87,34 +87,10 @@ export async function fromKnownApi(url, fetchJd) {
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, locationSource: result.text, method: `ats-api:${result.ats}`, ...apiHeaderFacts(result.header, text) };
+    return { text, locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
-}
-
-/**
- * What the header lines a normalizer built say, read from the lines themselves: in the
- * text, a description opening `Work model: …` looks exactly like one. The word floor
- * judges an ATS result's description, so no header line counts toward `floorWords`. A normalizer may
- * leave a line out of a text near its cap: `unwritten` says the work model was.
- */
-function apiHeaderFacts(header, text) {
-  if (!Array.isArray(header)) return {};
-  const facts = {};
-  let headerWords = 0;
-  // The normalizers collapse runs of spaces in the text, not in the header they hand over.
-  const flat = (v) => v.replace(/\s+/g, ' ').trim();
-  const flatText = flat(text);
-  for (const line of header) {
-    const written = flatText.includes(flat(line));
-    if (written) headerWords += wordCount(line);
-    if (line.startsWith('Work model: ')) {
-      facts.workModel = line.slice('Work model: '.length).replace(/\s+/g, ' ').trim();
-      if (!written) facts.unwritten = true;
-    }
-  }
-  return { ...facts, floorWords: wordCount(text) - headerWords };
 }
 
 /**
@@ -136,10 +112,8 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
     const w = floorWordCount(candidate);
     if (w < minWords) { thinFound ??= candidate; continue; }
-    // Never replace a page that already had more JD than the rescue found. The page's count
-    // includes its chrome, so an ATS result is compared with its header lines counted too.
-    const whole = candidate.method === 'ld+json' ? w : wordCount(candidate.text);
-    if (!thin && whole <= strippedWords) { notBetter ??= candidate; continue; }
+    // Never replace a page that already had more JD than the rescue found.
+    if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
     found = candidate;
     break;
   }
@@ -168,22 +142,16 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   const pageUsable = !offDocument && !ambiguous;
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
-  // A work model the ATS API states itself outranks the JSON-LD remote flag.
-  const apiWorkModel = api?.workModel;
   let ld = null;
   const fromPage = () => {
     ld = pageUsable ? fromLdJson(html) : null;
-    if (ld?.remote && apiWorkModel) ld = { ...ld, text: ld.text.replace(/^(\*\*Work model:\*\*) Remote$/m, (_, label) => `${label} ${apiWorkModel}`) };
     return ld;
   };
   const chain = await runRescueChain(
     [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  // Set only when the page flags the role remote: the value to carry onto a JD
-  // that does not come from the JSON-LD.
-  const workModel = ld?.remote ? apiWorkModel ?? 'Remote' : undefined;
-  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]), workModel };
+  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]) };
 }
 
 /**
@@ -251,28 +219,22 @@ Options:
     process.exit(4);
   }
 
-  if (!found && !thin && (chain.locationLines.length || chain.workModel)) {
+  if (!found && !thin && chain.locationLines.length) {
     // The page's own text is kept, but a server-rendered page can hold its address only in
     // attributes or structured data the strip drops (SmartRecruiters' header). Put the
-    // structured Location line on top so the worker can check the commute, and the work
-    // model of a role the JSON-LD flags remote.
+    // structured Location line on top so the worker can check the commute.
     let kept = '';
     try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
-    // Of the sources whose place the kept text does not already show, prefer the one that
-    // spells out the others (a street address over its city), then the one with most places.
+    // The first source whose place the kept text does not already show, preferring the one
+    // that spells out the others (a street address over its city).
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
-    // A "+N more" tail never matches, so a capped line is kept: the page cannot show it all.
+    // A line naming several places is shown only when the page names every one of them.
     const shown = (line) => place(line).split('; ').every(has);
-    // JSON-LD separates places with `;`, the ATS normalizers with `|`, `/` or `·`.
-    const places = (line) => place(line).split(/; | [|/·] /);
     const eligible = chain.locationLines.filter((line) => !shown(line));
-    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? [...eligible].sort((a, b) => places(b).length - places(a).length)[0];
-    const stated = chain.workModel && `Work model: ${chain.workModel}`;
-    const workLine = stated && !kept.toLowerCase().includes(stated.toLowerCase()) ? stated : undefined;
-    const header = [locationLine, workLine].filter(Boolean).join('\n');
-    if (kept.trim() && header) {
-      const text = `${header}\n\n${kept}`;
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
+    if (kept.trim() && locationLine) {
+      const text = `${locationLine}\n\n${kept}`;
       const tmp = `${outFile}.rescue-${process.pid}`;
       try {
         fs.writeFileSync(tmp, text);
@@ -281,7 +243,7 @@ Options:
         try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
         throw err;
       }
-      // The count is the page's own: the lines added above must not lift it over a floor.
+      // The count is the page's own: the line added above must not lift it over a floor.
       process.stdout.write(`${wordCount(kept)}\tlocation\n`);
       return;
     }
@@ -297,17 +259,12 @@ Options:
     process.exit(1);
   }
 
-  // An API or embedded result can win over a thin JSON-LD posting that alone says the role
-  // is remote: keep the flag, unless the API result states a work model itself.
-  const addWorkModel = chain.workModel && found.method !== 'ld+json' && (!found.workModel || found.unwritten);
-  const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
-  // The same count the floor was applied to: added places and the work-model line do not raise it.
   const words = floorWordCount(found);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;
   try {
-    fs.writeFileSync(tmp, jd);
+    fs.writeFileSync(tmp, found.text);
     renameSyncWithRetry(tmp, outFile);
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }

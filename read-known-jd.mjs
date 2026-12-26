@@ -265,8 +265,6 @@ async function readIsolated(request) {
     globalThis.fetch = nativeFetch;
     packet.transport.fetchCallCount = records.length;
   }
-  // `header` repeats lines of `text` for jd-rescue, uncompacted; the packet has a size limit.
-  if (packet.result) delete packet.result.header;
   return packet;
 }
 

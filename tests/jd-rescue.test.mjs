@@ -591,14 +591,11 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
       const out = join(dir, `o-${mode}.txt`);
       writeFileSync(out, pageText);
       let code = 0;
-      let printed = '';
-      try { printed = execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000, env: { ...process.env, STUB_ATS: mode } }); }
+      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000, env: { ...process.env, STUB_ATS: mode } }); }
       catch (e) { code = e.status; }
-      return { code, printed, text: readFileSync(out, 'utf8') };
+      return { code, text: readFileSync(out, 'utf8') };
     };
     const loc = go('loc');
-    if (loc.printed === `${pageText.split(/\s+/).length}\tlocation\n`) pass('CLI: the added Location line is not counted as page words');
-    else fail(`CLI location count: ${JSON.stringify(loc.printed)}`);
     if (loc.code === 0 && loc.text.startsWith('Location: 251 E. Huron, Chicago, IL\n\n') && loc.text.endsWith(pageText)) pass('CLI: a kept page text gets the structured Location line from the ATS API on top');
     else fail(`CLI location line missing: ${JSON.stringify({ code: loc.code, head: loc.text.slice(0, 60) })}`);
     const bare = go('none');
@@ -722,5 +719,29 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     const whole = run('office in Berlin, Germany');
     if (!whole.includes('Location: Berlin')) pass('CLI: a whole-word place already on the page adds no line');
     else fail(`duplicate location line: ${JSON.stringify(whole.slice(0, 40))}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+{
+  // A multi-place line is left off only when the kept page names every one of its places.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-multi-'));
+  try {
+    const places = ['Chicago', 'Austin'].map((addressLocality) => ({ address: { addressLocality } }));
+    const run = (pageText) => {
+      const raw = join(dir, 'p.html');
+      const out = join(dir, 'o.txt');
+      writeFileSync(raw, `<html><head><script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', title: 'Scientist', description: 'Body.', jobLocation: places })}</script></head><body><p>${pageText}</p></body></html>`);
+      writeFileSync(out, pageText);
+      try { execFileSync(NODE, [SCRIPT, 'https://careers.example.com/jobs/1', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); }
+      catch (e) { if (e.status !== 1) throw e; }
+      return readFileSync(out, 'utf8');
+    };
+    const filler = 'word '.repeat(300);
+    const one = run(`Office in Chicago. ${filler}`);
+    if (one.startsWith('Location: Chicago; Austin\n\n')) pass('CLI: a place the page does not name brings the whole Location line');
+    else fail(`CLI multi-place line: ${JSON.stringify(one.slice(0, 60))}`);
+    const both = run(`Offices in Chicago and Austin. ${filler}`);
+    if (both.startsWith('Offices in')) pass('CLI: nothing is added when the page names every place');
+    else fail(`CLI repeated places: ${JSON.stringify(both.slice(0, 60))}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
