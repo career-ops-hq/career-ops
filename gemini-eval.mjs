@@ -89,6 +89,7 @@ import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
+import { markUndisclosedEmployer } from './lib/tracker-addition.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 
 // The Google Generative AI SDK calls global fetch directly, so this ambient
@@ -449,6 +450,9 @@ try {
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
 // The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
 evaluationText = withIntegrityLine(evaluationText, posting.findings);
+// When the posting names no employer, a smaller model gives the candidate's own.
+const employer = markUndisclosedEmployer(evaluationText, `${postingUrl}\n${jdText}`, cvContent);
+evaluationText = employer.text;
 
 try {
   validateEvaluationShape(evaluationText);
@@ -465,6 +469,9 @@ console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Google Gemini');
 console.log('═'.repeat(66) + '\n');
 console.log(evaluationText);
+if (employer.removed) {
+  console.log(`\n⚠️   The posting does not name "${employer.removed}", which is in your CV, so the company is saved as "?".`);
+}
 
 // ---------------------------------------------------------------------------
 // Parse score summary
