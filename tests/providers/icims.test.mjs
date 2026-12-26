@@ -342,6 +342,32 @@ Oslo</span></div>
   if (job.location === 'Denver, CO, United States') pass('enrichDate still handles a single jobLocation entry');
   else fail(`location: ${job.location}`);
 }
+// Several places are all kept, so a US filter sees Austin behind Toronto, and an
+// ISO code of any country becomes the name a filter lists.
+{
+  const at = (city, region, country) => `{"address":{"addressLocality":"${city}","addressRegion":"${region}","addressCountry":"${country}"}}`;
+  const detail = `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Toronto', 'ON', 'CA')},${at('Berlin', 'BE', 'DE')},${at('Austin', 'TX', 'US')},${at('Toronto', 'ON', 'CA')}]}</script>`;
+  const job = { title: 'X', url: `${ORIGIN}/jobs/1234/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(job, { fetchText: async () => detail });
+  if (job.location === 'Toronto, ON, Canada; Berlin, BE, Germany; Austin, TX, United States' && job.locationCountryCodes?.join() === 'DE,US' && job.country === undefined) pass('enrichDate keeps every place once, with country names, and their ISO codes except CA (California)');
+  else fail(`location: ${job.location}, codes: ${job.locationCountryCodes}, country: ${job.country}`);
+  const one = { title: 'X', url: `${ORIGIN}/jobs/1235/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(one, { fetchText: async () => `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Berlin', 'BE', 'de')},${at('Munich', 'BY', 'DE')}]}</script>` });
+  if (one.location === 'Berlin, BE, Germany; Munich, BY, Germany' && one.locationCountryCodes?.join() === 'DE') pass('enrichDate gives a shared country code once');
+  else fail(`location: ${one.location}, codes: ${one.locationCountryCodes}`);
+  for (const [address, location, codes] of [
+    [at('Atlanta', 'Georgia', 'UNAVAILABLE'), 'Atlanta, Georgia', ''],
+    [at('Tbilisi', 'TB', 'GE'), 'Tbilisi, TB, GE', ''],
+    [at('Lebanon', 'UNAVAILABLE', 'UNAVAILABLE'), 'Lebanon', ''],
+  ]) {
+    const place = { title: 'X', url: `${ORIGIN}/jobs/1236/x/job`, company: 'acmefreight', location: '' };
+    await icims.enrichDate(place, { fetchText: async () => `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${address}]}</script>` });
+    if (place.location === location && place.locationCountryCodes?.join() === codes) pass(`enrichDate takes a country only from addressCountry: ${location}`);
+    else fail(`location: ${place.location}, codes: ${place.locationCountryCodes}`);
+  }
+  if (icims.locationCountryCodes('Atlanta, Georgia').length === 0) pass('a remembered "Georgia" is the US state');
+  else fail(`codes: ${icims.locationCountryCodes('Atlanta, Georgia')}`);
+}
 // A location the list page did supply is authoritative: enrichment never
 // overwrites it.
 {

@@ -12,6 +12,7 @@
 // cheap title/location filters, so a 10k-tenant sweep pays detail-page
 // requests for real candidates only, never for noise.
 
+import { countryCodesOfPlaces, countryNameFromIso } from './_country.mjs';
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
@@ -270,24 +271,37 @@ export default {
     const closesAt = pickClosesAt(nodes);
     if (closesAt) job.closesAt = closesAt;
     if (!String(job.location || '').trim() || /^n\/?a$/i.test(String(job.location).trim())) {
-      const loc = pickLocation(nodes);
-      if (loc) job.location = loc;
+      const { location, countries } = pickLocation(nodes);
+      if (location) {
+        job.location = location;
+        job.locationCountryCodes = locationCountryCodes(countries);
+      }
     }
   },
+
+  // The page's ISO codes became names, so an `allow: [DE]` entry reads the codes here.
+  // scan.mjs also calls it for a place it remembers from an earlier read.
+  locationCountryCodes,
 };
 
-// ISO country codes are what iCIMS emits, but location_filter matches on the
-// words a human wrote in portals.yml ("Canada", "United States"), so a bare
-// "US" would sail past a block list that spells the country out.
-const COUNTRY_NAMES = { US: 'United States', CA: 'Canada' };
+// Not CA: Canada was already spelled out here, so a CA entry has only matched California.
+// Not GE: pickLocation keeps that code in the text, so "Georgia" is the US state.
+function locationCountryCodes(location) {
+  return countryCodesOfPlaces(location).filter(code => code !== 'CA' && code !== 'GE');
+}
 
-// From flattened JSON-LD nodes, build "Locality, Region, Country" out of the
-// first jobLocation entry (across all JobPosting nodes) that yields any usable
-// parts. Some tenants emit an all-UNAVAILABLE entry ahead of the real address,
-// so reading only the first entry would return no location even though a
-// later one has one. Partial addresses are kept: the country alone is already
-// enough for location_filter to decide.
+// From flattened JSON-LD nodes, build "Locality, Region, Country" out of each
+// jobLocation entry (across all JobPosting nodes) that yields any usable parts,
+// joined with "; ": a posting open in Toronto and Austin has to pass a US filter
+// whichever comes first. Some tenants emit an all-UNAVAILABLE entry ahead of the
+// real address. Partial addresses are kept: the country alone is already enough
+// for location_filter to decide. iCIMS emits ISO country codes, but the filter
+// matches the words a human wrote in portals.yml ("Canada", "Germany"), so the
+// code becomes the country's name. Georgia keeps its code, because the name is also a
+// US state. `countries` holds what addressCountry gave, never a region or a city.
 function pickLocation(nodes) {
+  const found = new Set();
+  const countries = new Set();
   for (const node of nodes) {
     if (!node || typeof node !== 'object' || !node.jobLocation) continue;
     const places = Array.isArray(node.jobLocation) ? node.jobLocation : [node.jobLocation];
@@ -301,15 +315,17 @@ function pickLocation(nodes) {
         return !s || /^unavailable$/i.test(s) ? '' : s;
       };
       const country = clean(addr.addressCountry);
+      const name = countryNameFromIso(country) || country;
+      if (name) countries.add(name);
       const parts = [
         clean(addr.addressLocality),
         clean(addr.addressRegion),
-        COUNTRY_NAMES[country.toUpperCase()] || country,
+        name === 'Georgia' ? 'GE' : name,
       ].filter(Boolean);
-      if (parts.length) return parts.join(', ');
+      if (parts.length) found.add(parts.join(', '));
     }
   }
-  return null;
+  return { location: [...found].join('; '), countries: [...countries].join('; ') };
 }
 
 function jobPostingType(node) {

@@ -38,6 +38,9 @@
  *                               otherwise as given. We Work Remotely gives the
  *                               flag in `<country>`, read as its ISO code.
  *                               Omitted when absent or null.
+ * @property {string[]} [locationCountryCodes]  ISO codes of the countries `location` names,
+ *                               set by a provider that turned the source's codes into
+ *                               names (iCIMS). A two-letter location_filter entry matches them.
  * @property {string} [description] Job description text, populated ONLY when the
  *                               provider's list payload carries it for free (no
  *                               extra per-job request — the scanner is zero-token),
