@@ -1,0 +1,16 @@
+{
+  "name": "career-ops-plugin-submission-evidence",
+  "id": "submission-evidence",
+  "repo": "https://github.com/alipajand/career-ops-plugin-submission-evidence",
+  "author": "alipajand",
+  "hooks": [
+    "export"
+  ],
+  "description": "Keep a local record of why you believe an application was submitted: your own confirmation, kept apart from an acknowledgement you saw.",
+  "requiredEnv": [],
+  "allowedHosts": [],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "1bc8da5b1a85cf1c26cc86d69b55a19eb207526d"
+}
