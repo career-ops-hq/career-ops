@@ -31,12 +31,18 @@
  * Issue #1864 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
-import { randomUUID } from 'crypto';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 
 import { makeHttpCtx, isRefusedRedirectError } from './providers/_http.mjs';
@@ -61,6 +67,7 @@ import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
+
 const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
@@ -1159,40 +1166,128 @@ function runSelfTest() {
 const KNOWN_FLAGS = ['--in', '--vendors', '--small-threshold', '--write', '--dry-run', '--summary', '--self-test', '--help', '-h'];
 const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 
+const MAX_INPUT_BYTES = 16 * 1024 * 1024;
+const MAX_PORTALS_BYTES = 32 * 1024 * 1024;
+
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// Read through a link: `main` supports a linked user layer (portals.yml
+// pointing into a private repo, --in naming a linked copy), so discovery reads
+// the same file the scanner reads. The size cap stays.
+function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
+  const lst = statOrNull(filePath);
+  if (!lst) return null;
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function parseArgs(argv) {
   const args = argv.slice(2);
+  const isFlagToken = (a) => typeof a === 'string' && (a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]));
+
+  const consumedValueIndices = new Set();
+  for (let idx = 0; idx < args.length; idx++) {
+    const a = args[idx];
+    if (VALUE_FLAGS.includes(a) && args[idx + 1] !== undefined && !isFlagToken(args[idx + 1])) {
+      consumedValueIndices.add(idx + 1);
+      idx += 1;
+    }
+  }
+
+  const unknownFlags = args.filter((a, idx) => {
+    if (typeof a !== 'string' || !a.startsWith('-') || consumedValueIndices.has(idx)) return false;
+    const flag = a.split('=')[0];
+    return !KNOWN_FLAGS.includes(flag) || (a.includes('=') && !VALUE_FLAGS.includes(flag));
+  });
+  if (unknownFlags.length) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+
+  // Reject missing or empty value operands BEFORE --help so `--in "" --help` or
+  // `--in --help` fails closed with exit 1 instead of printing usage at exit 0.
+  const valueOf = (flag) => {
+    let seen = false;
+    let val = null;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a.startsWith(`${flag}=`)) {
+        seen = true;
+        val = a.slice(flag.length + 1);
+        if (val.trim() === '') {
+          console.error(`Error: ${flag} requires a value`);
+          process.exit(1);
+        }
+      } else if (a === flag) {
+        seen = true;
+        const next = args[i + 1];
+        if (next === undefined || isFlagToken(next) || next.trim() === '') {
+          console.error(`Error: ${flag} requires a value`);
+          process.exit(1);
+        }
+        val = next;
+        i += 1;
+      }
+    }
+    return seen ? val : null;
+  };
+
+  const inPath = valueOf('--in');
+  if (inPath && inPath.includes('\0')) {
+    console.error('Error: --in path contains a NUL byte.');
+    process.exit(1);
+  }
+  const vendorsArg = valueOf('--vendors');
+  const rawThreshold = valueOf('--small-threshold');
 
   if (args.includes('--help') || args.includes('-h')) {
     console.log(USAGE);
     process.exit(0);
   }
 
-  const consumedValueIndices = new Set();
-  args.forEach((a, idx) => {
-    if (VALUE_FLAGS.includes(a) && args[idx + 1] !== undefined && !args[idx + 1].startsWith('--')) {
-      consumedValueIndices.add(idx + 1);
-    }
-  });
-
-  const unknownFlags = args.filter((a, idx) =>
-    a.startsWith('-') && !consumedValueIndices.has(idx) && !KNOWN_FLAGS.includes(a.split('=')[0]));
-  if (unknownFlags.length) {
-    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}`);
-    process.exit(1);
-  }
-
-  const valueOf = (flag) => {
-    const idx = args.indexOf(flag);
-    if (idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--')) return args[idx + 1];
-    const kv = args.find((a) => a.startsWith(flag + '='));
-    return kv ? kv.split('=').slice(1).join('=') : null;
-  };
-
   // --vendors accepts the slug vendors (gh/ashby/lever) plus `workday` as a
   // toggle. Workday only fires when a company carries a coordinate hint; listing
   // it here alongside slug vendors lets a user scope a run to Workday alone
   // (--vendors workday) or drop it (--vendors gh,ashby,lever).
-  const vendorsArg = valueOf('--vendors');
   const requested = vendorsArg
     ? vendorsArg.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
     : [...VENDOR_ORDER, 'workday'];
@@ -1209,7 +1304,6 @@ function parseArgs(argv) {
   const names = args.filter((a, idx) => !a.startsWith('-') && !consumedValueIndices.has(idx));
 
   // Same shape check as audit-portals.mjs: a non-negative number, 0 = off.
-  const rawThreshold = valueOf('--small-threshold');
   const smallThreshold = rawThreshold === null ? DEFAULT_SMALL_THRESHOLD : Number(rawThreshold);
   if (!Number.isFinite(smallThreshold) || smallThreshold < 0 || String(rawThreshold).trim() === '') {
     console.error(`Error: --small-threshold expects a non-negative number, got "${rawThreshold}"`);
@@ -1218,7 +1312,7 @@ function parseArgs(argv) {
 
   return {
     smallThreshold,
-    inPath: valueOf('--in'),
+    inPath,
     vendors,
     includeWorkday,
     // Preview by default; only --write may touch portals.yml, and --dry-run
@@ -1240,12 +1334,26 @@ async function main() {
 
   let rawYaml = '';
   if (opts.inPath) {
-    const path = resolve(process.cwd(), opts.inPath);
-    if (!existsSync(path)) {
-      console.error(`Error: input file not found: ${opts.inPath}`);
+    const inputPath = resolve(process.cwd(), opts.inPath);
+    try {
+      const text = readOptionalRegularFileUtf8Bounded(inputPath, MAX_INPUT_BYTES, 'input file');
+      if (text === null) {
+        console.error(`Error: input file not found: ${opts.inPath}`);
+        process.exit(1);
+      }
+      rawYaml = text;
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
       process.exit(1);
     }
-    rawYaml = readFileSync(path, 'utf-8');
+  }
+
+  // A linked portals.yml is read and written through (below); only a target
+  // that is not a regular file at all is refused here, before any work.
+  const portalsPreStat = statOrNull(PORTALS_PATH);
+  if (portalsPreStat && !portalsPreStat.isFile()) {
+    console.error(`Error: refusing unsafe portals.yml target (non-regular file): ${PORTALS_PATH}`);
+    process.exit(1);
   }
 
   const { companies, warnings } = parseCompanyInput(rawYaml, opts.names);
@@ -1281,14 +1389,18 @@ async function main() {
   // Hold the portals lock across dedupe and replacement so concurrent
   // --write runs merge their discoveries instead of overwriting each other.
   const updatePortals = () => {
-    // Dedupe resolved matches against the existing tracker.
+    // Dedupe resolved matches against the existing tracker via a bounded regular-file read.
     let existingEntries = [];
-    if (existsSync(PORTALS_PATH)) {
-      try {
-        const parsed = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
-        existingEntries = Array.isArray(parsed?.tracked_companies) ? parsed.tracked_companies : [];
-      } catch (err) {
-        warnings.push(`portals.yml: could not parse for dedupe — ${err.message}`);
+    let currentPortals = null;
+    if (statOrNull(PORTALS_PATH)) {
+      currentPortals = readOptionalRegularFileUtf8Bounded(PORTALS_PATH, MAX_PORTALS_BYTES, 'portals.yml');
+      if (currentPortals !== null) {
+        try {
+          const parsed = loadYaml(currentPortals);
+          existingEntries = Array.isArray(parsed?.tracked_companies) ? parsed.tracked_companies : [];
+        } catch (err) {
+          warnings.push(`portals.yml: could not parse for dedupe — ${err.message}`);
+        }
       }
     }
     const { fresh, duplicates } = dedupeAgainstPortals(resolved, existingEntries);
@@ -1299,19 +1411,22 @@ async function main() {
     // we print the entries we WOULD add and touch nothing. This mirrors how the
     // rest of career-ops treats user files (see DATA_CONTRACT.md).
     let written = false;
-    if (opts.write && fresh.length && existsSync(PORTALS_PATH)) {
-      const current = readFileSync(PORTALS_PATH, 'utf-8');
-      const next = insertIntoTrackedCompanies(current, snippets);
+    if (opts.write && fresh.length && currentPortals !== null) {
+      const next = insertIntoTrackedCompanies(currentPortals, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
-        // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
-        // prevents predictable-path races and ensures cleanup on failure.
-        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}-${randomUUID()}`;
+        // Written through the shared helper: it follows the link chain, so a
+        // linked portals.yml stays a link and the file behind it is the one that
+        // changes; it keeps the file's own mode, writes through a temp file on
+        // the same filesystem, and refuses a read-only file the way an in-place
+        // write would. There is no workspace boundary here on purpose: the user
+        // layer is often linked to a private repo outside the workspace, and a
+        // boundary would stop --write for exactly the people who link the file
+        // (santifer on #8673).
         try {
-          writeFileSync(tmpPath, next, { encoding: 'utf-8', flag: 'wx' });
-          renameSyncWithRetry(tmpPath, PORTALS_PATH);
+          replaceUserFile(PORTALS_PATH, next);
           written = true;
-        } finally {
-          rmSync(tmpPath, { force: true });
+        } catch (err) {
+          warnings.push(`--write skipped — ${PORTALS_PATH} could not be written (${err.message}); the file is unchanged and the entries are shown in pendingEntries to add by hand`);
         }
       } else {
         // A text splice cannot cover every way tracked_companies can be written.
@@ -1319,7 +1434,7 @@ async function main() {
         // as it is and print the entries for the user to paste.
         warnings.push(`--write skipped — splicing into ${PORTALS_PATH} would not leave it as valid YAML with ${existingEntries.length + fresh.length} tracked_companies entries; the file is unchanged and the entries are shown in pendingEntries to add by hand`);
       }
-    } else if (opts.write && fresh.length && !existsSync(PORTALS_PATH)) {
+    } else if (opts.write && fresh.length && currentPortals === null) {
       warnings.push(`--write given but portals.yml not found at ${PORTALS_PATH} — printing entries instead`);
     } else if (!opts.write && fresh.length) {
       const rerun = opts.dryRun ? 'with --write and without --dry-run' : 'with --write';
