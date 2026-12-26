@@ -345,3 +345,46 @@ test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay
   assert.equal(r.status, 'parsed');
   assert.deepEqual([r.fields.comp_min, r.fields.comp_max, r.fields.comp_currency, r.fields.comp_period], [96000, 120000, 'BRL', 'year']);
 });
+
+// CodeRabbit on #8957: a band that states its own period is scaled to that period, so the
+// line's first period word must not report it on another basis.
+test('a band that states its own period reports that basis, whatever the label says', () => {
+  const monthly = parseCompText('Hourly payroll: $5,000-$6,000 per month');
+  assert.deepEqual(
+    [monthly.min, monthly.max, monthly.currency, monthly.period, monthly.statedPeriod],
+    [60000, 72000, 'USD', 'year', 'month'],
+  );
+  // Without a stated period the label's word still sets the basis.
+  assert.deepEqual(range('Hourly payroll: $5,000-$6,000'), [5000, 6000, 'USD', 'hour']);
+  // A single figure carries its own period too: 5000 a month is 60000 a year, not 5000 an
+  // hour (CodeRabbit on #8957).
+  const one = parseCompText('Hourly payroll: $5,000 per month');
+  assert.deepEqual([one.min, one.max, one.period, one.statedPeriod], [60000, 60000, 'year', 'month']);
+  // A band that states an hour is judged as an hourly rate under any label, so the annual
+  // floor of 1000 does not throw it away (CodeRabbit on #8957).
+  assert.deepEqual(range('Monthly payroll: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.deepEqual(range('Annual salary: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+});
+
+// CodeRabbit on #8957: a figure's own period decides its minimum and its floor, so a
+// daily label does not reject an hourly figure and an hourly label does not let a
+// yearly figure through.
+test('a single figure is judged by the period it states', () => {
+  assert.deepEqual(range('Daily payroll: $30 per hour'), [30, 30, 'USD', 'hour']);
+  assert.equal(parseCompText('Daily payroll: $30'), null);
+  assert.equal(parseCompText('Hourly payroll: $30 per year'), null);
+});
+
+// CodeRabbit on #8957: a bracket is no licence for a cadence, and the raw minimum
+// follows the basis the band or the figure states.
+test('a bracketed cadence is not the band period, and the raw minimum follows the basis', () => {
+  assert.deepEqual(range('Annual salary: £60,000-£70,000 (paid monthly)'), [60000, 70000, 'GBP', 'year']);
+  assert.deepEqual(range('Annual salary: £60,000-£70,000 (per month)'), [720000, 840000, 'GBP', 'year']);
+  assert.deepEqual(range('Daily payroll: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.equal(parseCompText('$30 per day'), null);
+  assert.equal(parseCompText('$30 per week'), null);
+  // A rejected range's endpoints are not standalone figures (CodeRabbit on #8957).
+  assert.equal(parseCompText('Annual salary: $30-$60 per day'), null);
+  assert.equal(parseCompText('Annual salary: $500 - $60,000'), null);
+  assert.equal(parseCompText('Annual salary: $60,000 - $500'), null);
+});

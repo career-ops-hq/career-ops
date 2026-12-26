@@ -130,6 +130,11 @@ test('the top of a labeled salary range stays when a bonus word follows it', () 
   assert.deepEqual(range('Pay range $80,000 to $90,000 relocation bonus'), [80000, 90000, 'USD', 'year']);
   assert.deepEqual(range('Salary: $80-90k USD signing bonus'), [80000, 90000, 'USD', 'year']);
   assert.deepEqual(range('Salary: 45.000 € - 60.000 € joining bonus'), [45000, 60000, 'EUR', 'year']);
+  // A lakh or crore unit belongs to the figure in front of it, so the salary top keeps it:
+  // without the unit a bare 18-24 read as an hourly rate (CodeRabbit on #8957).
+  assert.deepEqual(range('Salary: \u20b918-\u20b924 LPA signing bonus available'), [1800000, 2400000, 'INR', 'year']);
+  assert.deepEqual(range('Salary: \u20b918-\u20b924 lakh joining bonus'), [1800000, 2400000, 'INR', 'year']);
+  assert.deepEqual(range('Salary: \u20b918-\u20b924 LPA joining bonus'), [1800000, 2400000, 'INR', 'year']);
   // Far above the figure in front, or below it, the last figure is the bonus.
   assert.deepEqual(range('Hourly pay: $25 - $1,000 signing bonus'), [25, 25, 'USD', 'hour']);
   assert.deepEqual(range('Salary $80,000 - $5,000 signing bonus'), [80000, 80000, 'USD', 'year']);
