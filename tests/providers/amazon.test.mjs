@@ -47,7 +47,7 @@ try {
   else fail(`amazon.fetch title wrong: ${JSON.stringify(j1 && j1.title)}`);
   if (j1 && j1.url === 'https://www.amazon.jobs/en/jobs/111/automation-engineer') pass('amazon.fetch builds an absolute URL from job_path');
   else fail(`amazon.fetch url wrong: ${JSON.stringify(j1 && j1.url)}`);
-  if (j1 && j1.postedAt === Date.parse('July 1, 2026')) pass('amazon.fetch parses posted_date (ignores relative updated_time)');
+  if (j1 && new Date(j1.postedAt).toISOString().startsWith('2026-07-01')) pass('amazon.fetch parses posted_date (ignores relative updated_time)');
   else fail(`amazon.fetch postedAt wrong: ${JSON.stringify(j1 && j1.postedAt)}`);
   const j2 = jobs.find((j) => j.url.includes('/222/'));
   if (j2 && j2.url === 'https://www.amazon.jobs/en/jobs/222/sde') pass('amazon.fetch keeps an already-absolute job_path');

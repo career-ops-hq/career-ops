@@ -1,5 +1,6 @@
 // @ts-check
 import { decodeEntities } from './_html-entities.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').PortalEntry} PortalEntry */
@@ -131,13 +132,6 @@ function tagText(element, name) {
   return element.children.find((child) => child.name === name)?.text.trim() ?? '';
 }
 
-/** @param {string} value */
-function toEpochMs(value) {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 /**
  * Parse the direct items in a Varbi RSS channel. The channel title identifies
  * the employer, and the item link identifies the posting.
@@ -165,7 +159,8 @@ export function parseVarbiFeed(xml, { tenant, company }) {
     const title = tagText(item, 'title');
     if (!postingUrl.test(url) || !title) continue;
 
-    const postedAt = toEpochMs(tagText(item, 'pubDate'));
+    // The feed stamps the posting's day at Swedish midnight.
+    const postedAt = postedDateMs(tagText(item, 'pubDate'));
     /** @type {Job} */
     const job = { title, company: name, location: '', url };
     if (postedAt !== undefined) job.postedAt = postedAt;

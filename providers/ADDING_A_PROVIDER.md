@@ -422,6 +422,12 @@ surface instead of reading as `0` jobs forever. Three outcomes:
   }
   ```
 
+  That is for a timestamp. A source that prints a day and no time
+  ("December 24, 2026"), or stamps the day at its own midnight
+  (`2026-12-24T00:00:00+01:00`), needs `postedDateMs` from
+  [`_posted-date.mjs`](_posted-date.mjs): the scan stores the UTC day of
+  `postedAt`, and east of UTC `Date.parse` gives the day before for both.
+
 - Rows missing a required field (`title`, `url`) — filter them out, don't
   throw.
 

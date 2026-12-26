@@ -75,9 +75,11 @@ export function parsePostedAt(text, nowMs = Date.now()) {
   if (date) {
     const month = MONTHS.indexOf(date[2]);
     if (month === -1) return undefined;
-    const year = new Date(nowMs).getFullYear();
-    const ms = new Date(year, month, Number(date[1])).getTime();
-    return ms > nowMs ? new Date(year - 1, month, Number(date[1])).getTime() : ms;
+    const day = Number(date[1]);
+    let year = new Date(nowMs).getFullYear();
+    if (new Date(year, month, day).getTime() > nowMs) year -= 1;
+    // Not before the day starts in UTC (see _posted-date.mjs).
+    return Math.max(new Date(year, month, day).getTime(), Date.UTC(year, month, day));
   }
   if (text === 'Přidáno dnes') return nowMs;
   if (text === 'Přidáno včera') return nowMs - 86_400_000;
