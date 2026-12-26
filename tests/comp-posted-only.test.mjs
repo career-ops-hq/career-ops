@@ -87,3 +87,7 @@ test('a one-sided posted figure has a score', () => {
 test('an unknown comp weight is divided out', () => {
   assert.match(read('modes/ofertas.md'), /divide the weighted sum by the sum of the weights used/);
 });
+
+test('the China market notes do not score pay against the market', () => {
+  assert.doesNotMatch(read('modes/zh/_shared.md'), /评分 Comp[^|]*市场竞争力/);
+});
