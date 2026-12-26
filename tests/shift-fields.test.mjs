@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   SHIFT_FIELDS, NOT_STATED, parseShiftFields, writeShiftFields, readShiftFields, shiftDealbreaker, gateNote,
 } from '../lib/shift-fields.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const pick = (r) => [r.shift_class, r.shift_start, r.shift_end, r.shift_weekend, r.shift_employment, r.shift_fte];
@@ -122,6 +123,65 @@ test('a negation covers every term in its list', () => {
   assert.equal(parseShiftFields('Days and nights').shift_class, 'rotating');
 });
 
+test('a negation through "want to", "late", or a trailing "are free" is a negation', () => {
+  const free = parseShiftFields('Monday - Friday (evenings and weekends are free)');
+  assert.deepEqual([free.shift_class, free.shift_weekend], ['not stated', 'none']);
+  assert.equal(parseShiftFields('This position is for someone who does not want to work weekends or evenings.').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Day shift. Benefits include no late night hours and most weekends off.').shift_class, 'day');
+  assert.equal(parseShiftFields('Rotating shifts are not required.').shift_class, 'not stated');
+  // A requirement stays a requirement.
+  const required = parseShiftFields('You will be required to work nights and weekends.');
+  assert.deepEqual([required.shift_class, required.shift_weekend], ['night', 'required']);
+  assert.equal(parseShiftFields('Schedule: evenings and weekends.').shift_class, 'evening');
+});
+
+test('a trailing "are free" needs a whole word and an unqualified list', () => {
+  // "off-site" is not "off".
+  const offSite = parseShiftFields('Schedule: evenings and weekends are off-site.');
+  assert.deepEqual([offSite.shift_class, offSite.shift_weekend], ['evening', 'required']);
+  // "Most weekends are free" leaves some weekends worked.
+  assert.equal(parseShiftFields('Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings are free; occasional evening shift.').shift_class, 'evening');
+  // The quantifier covers the whole list, and "most of our" is one too.
+  assert.equal(parseShiftFields('Most evenings and weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings and nights are free.').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  // The quantifier is found however far back the list starts.
+  const indent = ' '.repeat(32);
+  assert.equal(parseShiftFields(`Most evenings,\n${indent}nights and\n${indent}weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most\n${' '.repeat(37)}evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most of\n${' '.repeat(37)}our evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most\n${' '.repeat(40)}of\n${' '.repeat(40)}our weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  // A quantifier right after punctuation still counts.
+  assert.equal(parseShiftFields('Availability:Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Availability:Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  // A word that only ends in a quantifier is not one.
+  assert.equal(parseShiftFields('Utmost weekends are free.').shift_weekend, 'none');
+  // A named shift before the list is still worked.
+  const day = parseShiftFields('Schedule: day shift, evenings and weekends are free.');
+  assert.deepEqual([day.shift_class, day.shift_weekend], ['day', 'none']);
+  assert.equal(parseShiftFields('Schedule: evening shift, weekends are free.').shift_class, 'evening');
+});
+
+test('a long list before "weekends are free" is read in linear time', () => {
+  // Growth, not a wall-clock limit, as tests/himalayas-posting measures it: ten times the list
+  // may take about ten times as long, while a look-behind over the list took about a hundred
+  // and seconds at 12,800 members. A slow runner alone does not fail it.
+  const timeRun = (text) => {
+    const started = performance.now();
+    parseShiftFields(text);
+    return performance.now() - started;
+  };
+  for (const tail of ['weekends are free.', 'weekends.']) {
+    timeRun('weekends and '.repeat(128) + tail);
+    const small = Math.max(timeRun('weekends and '.repeat(1280) + tail), 1);
+    const large = timeRun('weekends and '.repeat(12800) + tail);
+    assert.ok(large < 1000 || large / small < 40,
+      `"${tail}" scaled superlinearly: ${Math.round(small)} ms for 1,280 members, ${Math.round(large)} ms for 12,800`);
+  }
+  assert.equal(parseShiftFields('weekends and '.repeat(50) + 'weekends are free.').shift_weekend, 'none');
+});
+
 test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
@@ -139,6 +199,42 @@ test('an empty Machine Summary fence takes the fields inside it', () => {
   const fields = parseShiftFields('Day shift');
   const out = writeShiftFields(md, fields);
   assert.match(out, /```yaml\n[^`]*shift_class: "day"[^`]*\n```/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a fence that closes on the next line stays closed', () => {
+  const fields = parseShiftFields('Day shift');
+  for (const nl of ['\n', '\r\n']) {
+    const md = '# R\n\n## Machine Summary\n\n```yaml\n```\n'.replace(/\n/g, nl);
+    const out = writeShiftFields(md, fields);
+    assert.ok(out.endsWith(`shift_raw: "Day shift"${nl}\`\`\`${nl}`), JSON.stringify(out.slice(-40)));
+    assert.deepEqual(readShiftFields(out), fields);
+    assert.deepEqual(readShiftFields(writeShiftFields(out, fields)), fields, 'a second write reads back');
+  }
+});
+
+test('an indented mapping takes the fields at its own indent', () => {
+  const md = '# R\n\n## Machine Summary\n\n  ```yaml\n  company: "Acme"\n  advertised_comp: null\n  ```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  advertised_comp: null\n  shift_class: "day"\n/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a multi-line advertised_comp keeps its continuation lines', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\ncompany: Acme\nadvertised_comp: >-\n  $100K to\n  $120K\ncomp_source: none\n```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.equal(loadMachineSummary(out)?.advertised_comp, '$100K to $120K');
+  assert.match(out, /\ncomp_source: none\nshift_class: "day"\n/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a document marker does not set the indent of an indented mapping', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\n---\n  company: "Acme"\n```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  shift_class: "day"\n/);
   assert.deepEqual(readShiftFields(out), fields);
 });
 
@@ -558,4 +654,49 @@ test('minutes after a dot ("8.30am", "4.30pm") are read as a time', () => {
   assert.deepEqual([r.shift_start, r.shift_end], ['08:00', '16:30']);
   // A price in pence is not a time.
   assert.equal(parseShiftFields('Pay: 9.50p-10.50p per hour, Monday to Friday').shift_start, null);
+});
+
+test('many time ranges or bare shift words are read in linear time', () => {
+  // A posting is untrusted text. Growth, not a wall-clock limit, as tests/himalayas-posting
+  // measures it: ten times the input may take about ten times as long, while rescanning the text
+  // for every match's sentence took about a hundred, and one to eight seconds at 8,000 repeats.
+  // A slow runner alone does not fail it.
+  const shapes = {
+    'one sentence of ranges': (n) => '9am-5pm, '.repeat(n),
+    'many short sentences': (n) => 'Shift 9am-5pm. '.repeat(n),
+    'bare nights': (n) => 'nights '.repeat(n),
+    'a long list': (n) => 'evenings and nights '.repeat(n) + 'shift.',
+  };
+  const timeRun = (text) => {
+    const started = performance.now();
+    parseShiftFields(text);
+    return performance.now() - started;
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    timeRun(shape(80));
+    const small = Math.max(timeRun(shape(800)), 1);
+    const large = timeRun(shape(8000));
+    assert.ok(large < 1000 || large / small < 40,
+      `${name} scaled superlinearly: ${Math.round(small)} ms for 800, ${Math.round(large)} ms for 8,000`);
+  }
+  assert.equal(parseShiftFields('Shift 9am-5pm. '.repeat(50)).shift_start, '09:00');
+});
+
+test('a sentence cut to its reach keeps its contact wording and whole words', () => {
+  // Contact wording far back in the sentence still marks a range as a contact window.
+  const contact = parseShiftFields('Contact the recruiter ' + 'about this role '.repeat(25) + ', hours: 3pm-11pm');
+  assert.deepEqual([contact.shift_start, contact.shift_class], [null, 'not stated']);
+  assert.equal(parseShiftFields('Call ' + 'x'.repeat(400) + ' Shift: 7am-3pm').shift_start, null);
+  // The cut falls between words, so the end of "holidays" is not the word "days".
+  assert.equal(parseShiftFields('holidays' + ' '.repeat(296) + '9am-5pm').shift_start, null);
+  // Without contact wording the range is still read.
+  assert.equal(parseShiftFields('Shift: 7am-3pm. ' + 'Contact the recruiter about this role.').shift_start, '07:00');
+  // A clause the cut leaves whole, after its comma or dash, is still a shift statement.
+  assert.equal(parseShiftFields('Contact us, ' + ' '.repeat(310) + 'Shift: 7am-3pm').shift_start, '07:00');
+  assert.equal(parseShiftFields('Contact us - ' + ' '.repeat(310) + 'Shift: 7am-3pm').shift_start, '07:00');
+  // A cue whole inside the reach stays, even after punctuation with no blank.
+  assert.equal(parseShiftFields('x'.repeat(305) + ',hours:9am-5pm').shift_start, '09:00');
+  // Contact wording counts for a range whose sentence runs past a line break.
+  const split = parseShiftFields('Start 9am-5pm, 3pm-\n11pm contact recruiter, hours:');
+  assert.deepEqual([split.shift_class, split.shift_start], ['not stated', null]);
 });
