@@ -154,3 +154,11 @@ test('a posting found again at a new URL is not saved with its old text', (t) =>
   assert.deepEqual(saveScanJds([moved], DATE, jdsDir), { saved: 0, kept: 0, failed: 0 });
   assert.equal(findCaptureForUrl(jdsDir, moved.url), null);
 });
+
+test('many unclosed tag openers do not stall the HTML check', (t) => {
+  const jdsDir = tempJds(t);
+  const o = offer({ description: `${'Visible duties. '.repeat(200)}${'<a'.repeat(65536)}` });
+  const started = Date.now();
+  saveScanJds([o], DATE, jdsDir);
+  assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+});

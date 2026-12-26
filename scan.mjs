@@ -4848,7 +4848,7 @@ export function saveScanJds(offers, date, jdsDir) {
     // The guard drops hidden elements while the markup that marks them is still here.
     // Its own HTML check reads only the start of the text, so look at all of it here.
     const raw = typeof offer.description === 'string' ? offer.description : '';
-    const visible = guardPosting(raw, /<\/?[a-z][^>]*>/i.test(raw) ? 'html' : 'text').clean;
+    const visible = guardPosting(raw, /<\/?[a-z][^<>]*>/i.test(raw) ? 'html' : 'text').clean;
     const text = htmlToText(visible).trim();
     if (text.length < MIN_SCAN_JD_CHARS) continue;
     try {
