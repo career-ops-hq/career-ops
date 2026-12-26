@@ -742,9 +742,13 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     writeFileSync(raw, `<html><body><p>${pageText}</p></body></html>`);
     const out = join(dir, 'o.txt');
     writeFileSync(out, pageText);
-    try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.ashbyhq.com/acme/1', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); }
-    catch { /* a non-zero exit means nothing was added, which the content check covers */ }
-    if (readFileSync(out, 'utf8') === pageText) pass('CLI: places listed with `|` that the page already shows are not added again');
-    else fail(`CLI repeated places: ${JSON.stringify(readFileSync(out, 'utf8').slice(0, 60))}`);
+    let status = 0;
+    let printed = '';
+    try { printed = execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.ashbyhq.com/acme/1', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); }
+    catch (e) { status = e.status; printed = String(e.stdout); }
+    // Nothing to add, so the run ends as a rescue that found only the thin API result.
+    const got = { status, printed, kept: readFileSync(out, 'utf8') === pageText };
+    if (got.status === 1 && /^\d+\tats-api:ashby:thin\n$/.test(got.printed) && got.kept) pass('CLI: places listed with `|` that the page already shows are not added again');
+    else fail(`CLI repeated places: ${JSON.stringify(got)}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

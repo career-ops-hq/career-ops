@@ -91,6 +91,7 @@ test('actual isolated CLI delegates native Ashby normalization once and records 
   assert.equal(packet.originalURL, ORIGINAL); assert.equal(packet.result.url, ORIGINAL);
   assert.equal(packet.result.ats, 'ashby'); assert.equal(packet.result.title, 'Fictional Product Manager');
   assert.ok(packet.result.text.includes(JD.trim()));
+  assert.ok(!('header' in packet.result), 'header lines repeat the text and stay out of the size-limited packet');
   assert.equal(packet.transport.fetchCallCount, 1); assert.equal(f.requests().length, 1);
   assert.equal(packet.transport.requests[0].requestURL, API); assert.equal(packet.transport.requests[0].finalURL, API);
   assert.equal(packet.transport.requests[0].httpStatus, 200);

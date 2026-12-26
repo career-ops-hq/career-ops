@@ -344,6 +344,30 @@ test('same-title description-less postings that differ only by location are sepa
   assert.equal(sameButFor('jobLocation', { address: { addressLocality: 'Berlin' } }), null);
 });
 
+test('one posting written twice, with more places on one copy, is still a single posting', () => {
+  const paris = { address: { addressLocality: 'Paris' } };
+  const copy = { '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' }, jobLocationType: 'TELECOMMUTE' };
+  const found = jdFromPageHtml(page(`<p>${BODY}</p>`, { posting: { jobLocation: paris }, extraLd: [{ ...copy, jobLocation: [paris, { address: { addressLocality: 'Berlin' } }] }] }));
+  assert.match(found.text, /^\*\*Location:\*\* Paris; Berlin$/m);
+  assert.match(found.text, /^\*\*Work model:\*\* Remote$/m);
+});
+
+test('the added places and work model never get a description cut', async () => {
+  const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
+  const body = page(`<p>${BODY}</p>`, { posting: { jobLocation, jobLocationType: 'TELECOMMUTE' } });
+  const found = jdFromPageHtml(body);
+  const net = stubNetwork(() => html(body));
+  try {
+    const fits = await fetchJdFromPage('https://careers.example.com/job/1', found.text.length);
+    assert.equal(fits.text, found.text, 'under the cap every line is kept');
+    const tight = await fetchJdFromPage('https://careers.example.com/job/1', found.bareText.length);
+    assert.equal(tight.text, found.bareText);
+    assert.doesNotMatch(tight.text, /Berlin|Work model|truncated/);
+    const short = await fetchJdFromPage('https://careers.example.com/job/1', found.bareText.length - 1);
+    assert.match(short.text, /truncated here/, 'a description over the cap on its own is still marked');
+  } finally { net.restore(); }
+});
+
 test('markCappedAtsText turns the bare ellipsis of a capped ATS result into the explicit notice', () => {
   const cap = 50;
   const capped = `${'x'.repeat(cap)}\u2026`;
