@@ -11,6 +11,8 @@ export const RATES = {
   'MiniMax-M2.7': { input: 0.30 / 1000000, output: 1.20 / 1000000, cachedInput: 0.06 / 1000000 },
 
   // OpenAI models
+  // Standard token rates: https://developers.openai.com/api/docs/models/gpt-6-luna
+  'gpt-6-luna': { input: 0.10 / 1000000, output: 0.50 / 1000000, cachedInput: 0.01 / 1000000 },
   'gpt-4o-mini': { input: 0.150 / 1000000, output: 0.600 / 1000000 },
   'gpt-4o': { input: 2.50 / 1000000, output: 10.00 / 1000000 },
 
@@ -118,7 +120,19 @@ export function normalizeGeminiUsage(meta) {
   };
 }
 
-export function estimateCost(model, usage, provider) {
+const LUNA_LONG_CONTEXT_THRESHOLD = 272_000;
+
+function costAtRate(usage, rate) {
+  const promptTokens = usage.prompt_tokens || 0;
+  const completionTokens = usage.completion_tokens || 0;
+  const cached = usage.cached_tokens || 0;
+  const promptCost = Math.max(promptTokens - cached, 0) * rate.input;
+  const cachedCost = cached * (rate.cachedInput ?? (rate.input * 0.5));
+  const completionCost = completionTokens * rate.output;
+  return promptCost + cachedCost + completionCost;
+}
+
+export function estimateCost(model, usage, provider, { longContextUsage, roundedTotal = false } = {}) {
   if (provider === 'ollama') return 0;
   if (provider === 'openrouter' && !process.env.CAREER_OPS_MODEL) {
     // OpenRouter free rotation models are free
@@ -160,16 +174,22 @@ export function estimateCost(model, usage, provider) {
     }
   }
 
-  const promptTokens = usage.prompt_tokens || 0;
-  const completionTokens = usage.completion_tokens || 0;
-  const cached = usage.cached_tokens || 0;
-  const promptCost = Math.max(promptTokens - cached, 0) * rate.input;
-  const cachedCost = cached * (rate.cachedInput ?? (rate.input * 0.5));
-  const completionCost = completionTokens * rate.output;
-  return promptCost + cachedCost + completionCost;
+  const baseCost = costAtRate(usage, rate);
+  if (rate === RATES['gpt-6-luna']) {
+    // Rounded worker totals cannot identify which requests crossed the threshold.
+    if (roundedTotal && usage.prompt_tokens >= LUNA_LONG_CONTEXT_THRESHOLD) return null;
+    const longUsage = longContextUsage ?? (usage.prompt_tokens > LUNA_LONG_CONTEXT_THRESHOLD ? usage : null);
+    if (longUsage?.prompt_tokens) {
+      // The full long request costs 2x for input and cached input and 1.5x for output.
+      return baseCost + costAtRate(longUsage, { ...rate, output: rate.output / 2 });
+    }
+  }
+  return baseCost;
 }
 
 export class TokenAccumulator {
+  #longContextUsage = { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 };
+
   constructor() {
     this.steps = {};
   }
@@ -190,11 +210,20 @@ export class TokenAccumulator {
       this.steps[stepName].completion_tokens += usage.completion_tokens || 0;
       this.steps[stepName].total_tokens += usage.total_tokens || 0;
       this.steps[stepName].cached_tokens += usage.cached_tokens || 0;
+      if (usage.prompt_tokens > LUNA_LONG_CONTEXT_THRESHOLD) {
+        this.#longContextUsage.prompt_tokens += usage.prompt_tokens;
+        this.#longContextUsage.completion_tokens += usage.completion_tokens || 0;
+        this.#longContextUsage.cached_tokens += usage.cached_tokens || 0;
+      }
     }
   }
 
   recordZeroToken(stepName) {
     this.record(stepName, null);
+  }
+
+  getLongContextUsage() {
+    return { ...this.#longContextUsage };
   }
 
   getTotals() {
@@ -248,7 +277,7 @@ export function formatBreakdown(accumulator, model, provider) {
   }
 
   const totals = accumulator.getTotals();
-  const cost = estimateCost(model, totals, provider);
+  const cost = estimateCost(model, totals, provider, { longContextUsage: accumulator.getLongContextUsage() });
   const totalK = formatK(totals.total_tokens);
   const labelTotal = 'total:'.padEnd(15);
   const costStr = cost === null ? 'est. cost n/a' : `$${cost.toFixed(4)}`;

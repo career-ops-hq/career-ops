@@ -89,7 +89,7 @@ phantom subdirectory.
 ```bash
 npm run eval:golden -- --replay --model claude-opus-5-5              # offline, deterministic, $0
 npm run eval:golden -- --replay --model cheap-stub --allow-missing   # the stub covers the 10 v1 cases only
-npm run eval:golden -- --live   --model gpt-4o-mini                  # real call via openai-eval.mjs (needs key + cv.md)
+npm run eval:golden -- --live   --model gpt-6-luna                   # real call via openai-eval.mjs (needs key + cv.md)
 ```
 
 Replay is the CI-friendly path: no API keys, no `cv.md`, fully deterministic.
