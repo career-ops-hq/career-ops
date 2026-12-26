@@ -267,3 +267,37 @@ test('"upto" marks a ceiling', () => {
   assert.equal(parsed.upTo, true);
   assert.equal(parsed.max, 2400000);
 });
+
+// santifer on #8957: the period next to the amount wins over a later payroll
+// word (CodeRabbit's Major at lib/comp-fields.mjs:1045). "a year" is anchored to
+// the figure in front of it, and the clause starts where that figure ends, so the
+// year was not seen at all and the "monthly" of the bonus re-scaled the figure.
+test('the period beside the amount beats a later payroll word', () => {
+  for (const text of [
+    '$60,000 a year plus monthly bonus',
+    '$60,000 a year plus a monthly bonus',
+    '$60,000 a year plus monthly pay',
+  ]) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.statedPeriod], [60000, 60000, 'USD', 'year'], text);
+  }
+  // With no period on the figure itself, the monthly word is the period.
+  assert.equal(parseCompText('$60,000 plus monthly bonus').min, 720000);
+});
+
+// santifer on #8957: only LPA is annual by itself. A lakh or crore figure that
+// states a month is monthly pay, and the rewrite no longer stamps "per year" over
+// it.
+test('a lakh figure that states a month is monthly pay', () => {
+  const monthly = parseCompText('₹6 lakh per month');
+  assert.deepEqual(
+    [monthly.min, monthly.max, monthly.currency, monthly.period, monthly.statedPeriod],
+    [7200000, 7200000, 'INR', 'year', 'month'],
+  );
+  // With no period of its own the lakh is annual, and LPA always is.
+  const plain = parseCompText('₹6 lakh');
+  assert.deepEqual([plain.min, plain.statedPeriod], [600000, 'year']);
+  assert.equal(parseCompText('₹6 lakh per annum').min, 600000);
+  // A payroll word is not the figure's period: the clause stops at the comma.
+  assert.equal(parseCompText('₹18-24 lakh, paid monthly').min, 1800000);
+});
