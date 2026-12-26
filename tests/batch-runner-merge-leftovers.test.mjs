@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 // The runner merges tracker additions once, at the end of a run. Stop a
@@ -21,6 +21,7 @@ function run({ states, tsvs = [1], args = [], unlisted = [] }) {
     mkdirSync(additions, { recursive: true });
     mkdirSync(bin);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     const url = (id) => `http://localhost/jobs/${id}`;
     writeFileSync(join(batch, 'batch-input.tsv'),

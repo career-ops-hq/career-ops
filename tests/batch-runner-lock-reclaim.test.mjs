@@ -1,6 +1,6 @@
 // tests/batch-runner-lock-reclaim.test.mjs — batch-runner.pid is published with
 // its PID already in it, and only one run at a time may replace a stale one.
-import { pass, fail, rmSync, getBash } from './helpers.mjs';
+import { pass, fail, rmSync, getBash, installHeadlessLaunch } from './helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -22,6 +22,7 @@ if (!bash) {
     mkdirSync(batchDir);
     mkdirSync(binDir);
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batchDir, 'batch-runner.sh'));
+    installHeadlessLaunch(work);
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Test prompt');
     // An empty queue ends each run right after it takes the lock.
     writeFileSync(join(batchDir, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n');

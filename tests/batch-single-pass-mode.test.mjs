@@ -2,7 +2,7 @@
 // covering CLI flags (--mode match, --single-pass), multi-step bypass,
 // and condensed single-pass prompt generation.
 
-import { pass, fail, ROOT, getBash, toBashPath, linkNodeModules } from './helpers.mjs';
+import { pass, fail, ROOT, getBash, toBashPath, linkNodeModules, installHeadlessLaunch } from './helpers.mjs';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -380,6 +380,7 @@ try {
     const capture = join(dir, 'captured-system-prompt.md');
     for (const d of [join(dir, 'batch'), join(dir, 'modes'), join(dir, 'config'), binDir]) mkdirSync(d, { recursive: true });
     writeFileSync(join(dir, 'batch', 'batch-runner.sh'), readFileSync(join(ROOT, 'batch', 'batch-runner.sh'), 'utf-8'), { mode: 0o755 });
+    installHeadlessLaunch(dir);
     writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Full worker prompt fixture.\n');
     writeFileSync(join(dir, 'batch', 'batch-prompt-match.md'), 'Match worker prompt fixture.\n');
     writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
