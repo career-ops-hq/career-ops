@@ -44,6 +44,90 @@ try {
     fail(`extractFundingDetails returned ${JSON.stringify(details)}`);
   }
 
+  // A valuation in the headline is not the amount raised, whichever comes first.
+  const amounts = [
+    ['Lovable reaches $1.8B valuation with $200M Series A raise', '$200M'],
+    ['Fintech startup Ramp hits $60B valuation after $1.85B funding round', '$1.85B'],
+    ['Acme, valued at $2 billion, raises $150 million Series C', '$150 million'],
+    ['$2B-valued Acme raises $150M', '$150M'],
+    ['Acme valuation leaps to $5B after $300M round', '$300M'],
+    // No amount is stated, so none is reported.
+    ['Vercel raises Series F at $9.3B valuation', ''],
+    ['Temporal valued at $5B in Series D round led by A16Z', ''],
+    ['Anthropic raises Series E at $61.5B post-money valuation', ''],
+    ["CodeRabbit's new funding round values it at $550M", ''],
+    ['Acme hits $1.25T valuation', ''],
+    ['Anthropic eyes $1.4T IPO valuation', ''],
+    ['Acme valued by Series A investors at $2B', ''],
+    // The raised amount stays when the valuation follows it.
+    ['OpenAI raises $110B on $730B pre-money valuation', '$110B'],
+    ['Anthropic Raises $3.5B - Valued at 61.5 Billion', '$3.5B'],
+    ['Acme raises $20M valued at $200M', '$20M'],
+    // "value" with no price after it is an ordinary word.
+    ['Value-based care startup Acme raises $40M', '$40M'],
+    ['Acme gains in value, raises $50M', '$50M'],
+    ['Value-based care startup Acme closes Series A at $20M', '$20M'],
+    ['Value investing app Acme closes Series A at $20M', '$20M'],
+    ['Acme valuation doubles thanks to $20M Series B', '$20M'],
+    ['Acme valuation doubles as it raises up to $50M', '$50M'],
+    ['Valuation doubles as Acme gets up to $50M Series B', '$50M'],
+    ['Acme closes Series A, valuation raised to $2B after $200M funding', '$200M'],
+    ['Acme valuation has been raised to $5B with $200M round', '$200M'],
+    ['Acme closes Series A, valuation was recently raised to $2B after $200M funding', '$200M'],
+    ['Acme raises Series A as valuation gets to $2B after $50M funding', '$50M'],
+    ['Acme raises Series A as valuation doubles and funding is raised to $50M', '$50M'],
+    // Revenue is not raised money.
+    ['Acme valued at $2B, hits $100M ARR', ''],
+    ['Acme at $1B valuation with $50M revenue', ''],
+    ['Acme hits $100M in annual recurring revenue, raises $50M', '$50M'],
+    ['Acme raises $20M revenue-based financing', '$20M'],
+    ["Acme's ARR reaches $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR grows to $50M as it raises $20M Series A", '$20M'],
+    ['Acme revenue has grown 3x to $50M, raises $20M Series A', '$20M'],
+    ['Acme ARR passed $50M before $20M Series A', '$20M'],
+    ["Acme's ARR grows 20% year-over-year to $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR nearly doubled to $50M as it raises Series A", ''],
+    ['Acme revenue doubles as it closes up to $20M', '$20M'],
+    ['Acme doubles revenue to $50M, raises $20M', '$20M'],
+    ['Acme triples revenue and raises up to $20M', '$20M'],
+    ['Acme raises Series A as revenue grows thanks to $20M investment', '$20M'],
+    ['Acme raises Series A as revenue grows then announces funding of up to $20M', '$20M'],
+    ['Acme raises Series A as revenue then grows to $50M', ''],
+    ['Acme closes Series A as revenue has since grown to $50M', ''],
+    ['Acme closes Series A after revenue stalled then went up to $50M', ''],
+    ['Acme closes Series A as revenue grows since investors put in $20M', '$20M'],
+    ['Acme raises Series A as revenue grows then nearly doubles to $50M', ''],
+    ['Acme closes Series A as revenue grows then investors double the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue grows so investors double the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue grows since doubling the round to $20M', '$20M'],
+    ['Acme closes Series A as revenue from financing grows to $50M', ''],
+    ['Acme closes Series A as its ARR has then jumped past $50M', ''],
+    // A period or comma after the figure ends its clause, and is not part of it.
+    ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
+    ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
+    // The unit is a whole word: "$10,500,000 before" is not "$10,500,000 b".
+    ['Acme raises $10,500,000 before launch', '$10,500,000'],
+  ];
+  for (const [title, expected] of amounts) {
+    const got = mod.extractFundingDetails(title).amount;
+    if (got === expected) pass(`extractFundingDetails amount: ${title}`);
+    else fail(`extractFundingDetails(${JSON.stringify(title)}).amount = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+  }
+
+  // The title and the body are separate fields: a body about revenue does not label the title's figure.
+  const amountOf = (title, text) => mod.buildCandidates([
+    { source: 'hacker_news', title, text, url: 'https://news.ycombinator.com/item?id=1', published_at: '2026-11-01T00:00:00Z' },
+  ], { now: new Date('2026-12-01T00:00:00Z') })[0]?.amount;
+  for (const [title, text, expected] of [
+    ['Acme raises $20M', 'Revenue doubled last year.', '$20M'],
+    ['Acme raises Series A', 'The $20M round follows $5M in revenue.', '$20M'],
+    ['Acme raises Series A', 'It has $20M revenue.', ''],
+  ]) {
+    const got = amountOf(title, text);
+    if (got === expected) pass(`buildCandidates amount: ${title} / ${text}`);
+    else fail(`buildCandidates amount for ${JSON.stringify([title, text])} = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+  }
+
   if (
     mod.matchesDomain('techcrunch.com', 'techcrunch.com') &&
     mod.matchesDomain('www.techcrunch.com', 'techcrunch.com') &&
