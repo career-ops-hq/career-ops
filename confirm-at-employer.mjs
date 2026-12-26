@@ -215,9 +215,16 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
 export function companySlugs(company) {
   const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
-  // deriveSlug keeps ASCII only: fold accents first, so "Café" probes "cafe", not "caf".
-  const slug = deriveSlug(base.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, ''));
-  return [...new Set([slug, slug.replace(/-/g, '')])].filter((s) => s && s.length >= 3);
+  // A domain-style brand ("Blockchain.com", "Gate.io") may board under the bare name or the full one: probe both.
+  const names = [base, base.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')];
+  return [...new Set(names.flatMap((name) => {
+    // deriveSlug keeps ASCII only: fold accents first, so "Café" probes "cafe", not "caf".
+    const folded = name.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, '');
+    const slug = deriveSlug(folded);
+    // Lever and Ashby board slugs are case-sensitive ("Termius" answers, "termius" is a 404): also probe the name as written.
+    const cased = folded.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return [slug, slug.replace(/-/g, ''), cased];
+  }))].filter((s) => s && s.length >= 3);
 }
 
 /** Probe candidates for a company: the discover-ats vendors, then Personio. */
