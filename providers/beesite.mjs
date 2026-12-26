@@ -96,11 +96,15 @@ export function buildSearchUrl(cfg, firstItem) {
 export function parseBeesiteDate(raw) {
   const m = typeof raw === 'string' ? raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
   if (!m) return undefined;
+  const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
-  const ms = Date.UTC(Number(m[1]), month - 1, day);
-  return Number.isFinite(ms) ? ms : undefined;
+  const ms = Date.UTC(year, month - 1, day);
+  // Date.UTC rolls an impossible day forward (2026-02-31 becomes 3 March), so
+  // require the calendar day to survive the round trip.
+  const d = new Date(ms);
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? ms : undefined;
 }
 
 /**
