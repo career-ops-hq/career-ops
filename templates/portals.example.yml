@@ -1541,7 +1541,14 @@ search_queries:
 #                   A branded host that serves ORC on the employer's own domain needs oracle_host:, see below.)
 #   taleo           <tenant>.taleo.net/careersection/<section>/jobsearch.ftl (Taleo Enterprise Edition public sections)
 #   taleobe         <host>.tbe.taleo.net/<instance>/ats/careers/v2/searchResults?org=<ORG>&cws=<N>  (Taleo Business Edition; org and cws are required)
-#   talentsoft      <tenant>.talent-soft.com            (Talentsoft career site, France; reads /handlers/offerRss.ashx)
+#   talentsoft      <tenant>.talent-soft.com            (Talentsoft career site, France; reads /handlers/offerRss.ashx?top=N.
+#                   The feed's own default is only 20 items, so top= is always sent; raise it with talentsoft: { top: N }
+#                   (default 1000, max 2000) if a board ever fills it. A branded host on the employer's own domain is
+#                   NOT matched unless the entry sets provider: talentsoft.)
+#   prospective-ohws  ohws.prospective.ch/public/v1/medium/<id>/   (prospective.ch OHWS JSON service, Switzerland — the
+#                   vendor's newer career sites. Distinct from `prospective` below, which parses the <tenant>.prospective.ch
+#                   HTML list. The tenant is the numeric medium id; keep the employer's branded careers_url and name it with
+#                   prospective_ohws: { medium: <id> }. Carries the full job ad, so descriptions come free.)
 #   flatchr         careers.flatchr.io/[<lang>/]company/<slug>   (Flatchr career site, France)
 #   traffit         <board>.traffit.com                 (Traffit career site, Poland; reads /public/an/list/)
 #   werecruit       careers.werecruit.io/[<lang>/]<tenant>   (WeRecruit career site, France)
@@ -1724,6 +1731,17 @@ search_queries:
 # - name: Example Prospective Co
 #   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
 #   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Prospective OHWS Co
+#   # The vendor's newer JSON service. Either point careers_url at the service
+#   careers_url: https://ohws.prospective.ch/public/v1/medium/1234/jobs
+#   # ...or keep the employer's own careers page and name the medium id:
+#   # careers_url: https://jobs.exampleco.ch/
+#   # provider: prospective-ohws
+#   # prospective_ohws:
+#   #   medium: 1234
+#   max_pages: 30          # optional page cap (default 30, max 200); 100 postings a page
 #   enabled: true
 #
 # - name: Example Umantis Co
