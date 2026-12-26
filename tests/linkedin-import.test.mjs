@@ -300,6 +300,155 @@ test('a tracking number on the link line does not take that posting\'s title', (
   assert.equal(offers[1].company, 'Sundial Pharmacy');
 });
 
+// A saved digest, the way LinkedIn sends it: quoted-printable parts, a rule and
+// padding lines (`=20`) above each card, title / company / place, then the link.
+// Names and ids are made up.
+const DIGEST_EML = [
+  'From: jobs-noreply' + '@' + 'linkedin.example',
+  'Subject: 2 new jobs',
+  'MIME-Version: 1.0',
+  'Content-Type: multipart/alternative; boundary="=_mc_boundary_0"',
+  '',
+  '--=_mc_boundary_0',
+  'Content-Type: text/plain; charset=utf-8',
+  'Content-Transfer-Encoding: quoted-printable',
+  '',
+  'Hi Dana,',
+  'Northwind M=C3=BCller is hiring for a Platform Engineer role. This is based on your ale=',
+  'rt for =E2=80=9CPlatform Engineer =C2=B7 DevOps Engineer =C2=B7=E2=80=A6=E2=80=9D.           =20',
+  'Platform Engineer',
+  'Northwind M=C3=BCller',
+  'Haifa',
+  `View job: https://www.linkedin.com/comm/jobs/view/${A}/?trackingId=3D=`,
+  'abc%3D%3D&refId=3Dxyz',
+  '',
+  '---------------------------------------------------------',
+  ' =20',
+  '           =20',
+  'DevOps Engineer =E2=80=93 Cloud',
+  '=D7=97=D7=91=D7=A8=D7=94 =D7=9C=D7=93=D7=95=D7=92=D7=9E=D7=94',
+  'Tel Aviv-Yafo',
+  '',
+  '1 connection',
+  'Apply with resume & profile',
+  `View job: https://www.linkedin.com/comm/jobs/view/${B}/?trackingId=3Dabc`,
+  '',
+  '--=_mc_boundary_0',
+  'Content-Type: text/html; charset=utf-8',
+  'Content-Transfer-Encoding: quoted-printable',
+  '',
+  `<a href=3D"https://www.linkedin.com/comm/jobs/view/${A}/?trk=3Dx">Platform Engineer</a>`,
+  '',
+  '--=_mc_boundary_0--',
+].join('\r\n');
+
+test('a saved quoted-printable digest keeps every card\'s title, company and place', () => {
+  const jobs = linkedInJobsFromText(DIGEST_EML);
+  assert.deepEqual(jobs.map((job) => job.id), [A, B]);
+  const offers = linkedInOffers(jobs, DIGEST_EML);
+  assert.deepEqual(offers.map((offer) => [offer.title, offer.company, offer.location]), [
+    ['Platform Engineer', 'Northwind Müller', 'Haifa'],
+    ['DevOps Engineer – Cloud', 'חברה לדוגמה', 'Tel Aviv-Yafo'],
+  ]);
+});
+
+test('a quoted-printable `=20` padding line is blank, not a title or a company', () => {
+  const text = [
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
+    'Site Reliability Engineer',
+    'Example Corp',
+    'Tel Aviv-Yafo',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}/?trk=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Site Reliability Engineer');
+  assert.equal(offer.company, 'Example Corp');
+});
+
+test('the preamble of a single-job alert is not the first card\'s title', () => {
+  const text = [
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    'Hi Dana,',
+    'Example Corp is hiring for a DevOps Engineer role. This is based on your alert for =E2=80=9CDevOps Engineer=E2=80=9D.           =20',
+    'DevOps Engineer',
+    'Example Corp',
+    'Tel Aviv-Yafo',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}/?trk=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'DevOps Engineer');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Tel Aviv-Yafo');
+});
+
+test('a body pasted without mail headers is decoded when it is plainly quoted-printable', () => {
+  const text = [
+    'Caf=C3=A9 Platform Engineer',
+    'Caf=C3=A9 Northwind',
+    'Remote',
+    `https://www.linkedin.com/comm/jobs/view/${A}/?trk=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Café Platform Engineer');
+  assert.equal(offer.company, 'Café Northwind');
+});
+
+test('a quoted-printable part is read in the charset its header names', () => {
+  const text = [
+    'Content-Type: text/plain; charset=iso-8859-1',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    'Ing=E9nieur Plateforme',
+    'Soci=E9t=E9 Exemple',
+    'Paris',
+    `https://www.linkedin.com/comm/jobs/view/${A}/?trk=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Ingénieur Plateforme');
+  assert.equal(offer.company, 'Société Exemple');
+});
+
+test('text that is not quoted-printable is left as written', () => {
+  const text = [
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: 7bit',
+    '',
+    'Platform Engineer',
+    'Northwind',
+    'Remote',
+    `https://www.linkedin.com/comm/jobs/view/${A}/?refId=AB12&c=E2`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Platform Engineer');
+  assert.equal(offer.company, 'Northwind');
+  assert.deepEqual(linkedInJobsFromText(text).map((job) => job.id), [A]);
+});
+
+test('a 7bit part keeps its `=XX` text while the quoted-printable part beside it is decoded', () => {
+  const text = [
+    'Content-Type: multipart/alternative; boundary="b1"',
+    '',
+    '--b1',
+    'Content-Type: text/plain',
+    'Content-Transfer-Encoding: 7bit',
+    '',
+    `https://www.linkedin.com/comm/jobs/view/${A}/?token=E2C3`,
+    '--b1',
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    `https://www.linkedin.com/comm/jobs/view/${B}/?trk=3Dx`,
+    '--b1--',
+  ].join('\n');
+  assert.deepEqual(linkedInJobsFromText(text).map((job) => job.id), [A, B]);
+});
+
 test('a pasted title or company longer than the bound is cut, and one at the bound is kept', () => {
   const atLimit = 'T'.repeat(MAX_FIELD_LENGTH);
   const tooLong = `Northwind Market ${'operations '.repeat(40)}`.trim();
