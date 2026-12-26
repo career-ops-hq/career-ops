@@ -198,24 +198,41 @@ export function patchPortalFiltersText(source, roles, locations) {
  */
 
 /**
- * The companies in tracked_companies, scanned ones first, so the Portals page
- * can list them before any health check runs.
+ * The entries in tracked_companies and job_boards, scanned ones first, so the
+ * Portals page can list everything a scan reads before any health check runs.
+ *
+ * Both sections feed scan.mjs and the verify-portals.mjs sweep, so listing only
+ * tracked_companies hid every job_boards entry (Remotive, Platsbanken, The Hub)
+ * until "Check portal health" replaced the list, and it reset on the next visit
+ * (#9751). `host` is the board's URL host when the entry has one, otherwise the
+ * provider id a job_boards entry names, so a provider board is not a blank cell.
  *
  * @param {Record<string, unknown>} doc
  * @returns {WatchedCompany[]}
  */
 export function watchedCompanies(doc) {
-  const list = Array.isArray(doc.tracked_companies) ? doc.tracked_companies : [];
-  const hostOf = (url) => {
-    try {
-      return new URL(String(url)).host;
-    } catch {
-      return "";
+  const list = [
+    ...(Array.isArray(doc.tracked_companies) ? doc.tracked_companies : []),
+    ...(Array.isArray(doc.job_boards) ? doc.job_boards : []),
+  ];
+  /**
+   * @param {Record<string, unknown>} entry
+   * @returns {string}
+   */
+  const hostOf = (entry) => {
+    for (const url of [entry.careers_url, entry.api, entry.url]) {
+      try {
+        const host = new URL(String(url)).host;
+        if (host) return host;
+      } catch {
+        // Not a URL: try the next field, then the provider id.
+      }
     }
+    return typeof entry.provider === "string" ? entry.provider.trim() : "";
   };
   return list
     .filter((c) => isMapping(c) && typeof c.name === "string" && c.name.trim())
-    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c.careers_url ?? c.api) }))
+    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c) }))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
 }
 
