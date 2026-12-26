@@ -583,6 +583,62 @@ export const BOT_CHALLENGE_PATTERNS = [
   /\bray id\b/i,
   /\bcf-ray\b/i,
   /please complete the security check/i,
+  // The walls that are not Cloudflare. Without these, a vendor denial page falls
+  // through to the content heuristics below, and which one it lands on depends
+  // only on how much boilerplate the vendor prints around the denial: a short one
+  // reads as insufficient_content, a long one as no_apply_control. Neither is a
+  // challenge code, so liveness-browser.isChallengeResult() never offers the
+  // headed-browser retry that clears a Cloudflare wall, and openrouter-runner's
+  // UNREADABLE_PAGE_CODES lets the long shape through to be judged as if it were
+  // the posting. Match the interstitial's own wording, not the vendor name: a
+  // posting hosted by a bot-protection company names these vendors on purpose.
+  /access to this page has been denied/i, // PerimeterX / HUMAN
+  /incapsula incident id/i, // Imperva / Incapsula
+  // Sucuri's block page is 'Sucuri WebSite Firewall - Access Denied', but the product name
+  // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
+  // the challenge check runs before the apply control, so a live posting that names it
+  // would read as a wall and never get the apply-control verdict (CodeRabbit on #8956).
+  // The denial wording has to sit on the same line as the product name, which is why this
+  // one is matched against the line-preserved body below: the list above runs on a body
+  // whose line breaks are already gone, so "[^\n]" there could never see them
+  // (CodeRabbit follow-up on #8956).
+  /unusual traffic from your computer network/i, // generic anti-automation access denied
+];
+
+// The denial and challenge wording a DataDome interstitial carries, shared by
+// the three patterns below so one list cannot drift from another. A bare
+// "verification" is not one of them: "identity verification workflows" is a
+// live posting's prose about the vendor, and it sat within a sentence of the
+// name (CodeRabbit on #8956). The phrase has to be the visitor's own gate.
+const DATADOME_DENIAL = String.raw`denied|forbidden|captcha|verification (?:is )?required|complete (?:the |your )?verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked`;
+
+const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
+  /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
+  // DataDome names itself on its interstitial ("This page is protected by
+  // DataDome"), but a posting can also say it builds sites protected by
+  // DataDome, and that sentence is not a wall. The attribution needs denial or
+  // challenge wording on the same line to count, which is why these two are
+  // here and not above: the list above runs on a body whose line breaks are
+  // already gone, so "[^\n]" there could never see them (CodeRabbit on #8956).
+  // "human" is deliberately not one of the alternatives: on a line-preserved
+  // body "DataDome ... Human Resources" is a posting, and the interstitial's own
+  // "verify you are human" is already matched above. Nor is a bare "blocked":
+  // "triage requests blocked by DataDome" is incident-response prose on a live
+  // posting, so the denial has to be of the visitor's own access (CodeRabbit on
+  // #8956).
+  new RegExp(String.raw`\bdatadome\b[^\n]{0,80}\b(?:${DATADOME_DENIAL})\b`, 'i'),
+  new RegExp(String.raw`\b(?:${DATADOME_DENIAL})\b[^\n]{0,80}\bdatadome\b`, 'i'),
+  // The interstitial can put its two sentences on separate lines - a <br> or a
+  // block end between them - and the runner keeps rendered line breaks so a
+  // posting's own lines stay apart. The attribution line is distinctive enough
+  // to pair with a denial on the line above it: a posting that names DataDome,
+  // even beside the word "denied", does not carry "this page is protected by
+  // DataDome" as a line of its own (CodeRabbit on #8956).
+  // Both sides are bounded: an unbounded [^\n]* on each side of the denial word
+  // made a denial-heavy page scan each of its lines more than once (CodeRabbit
+  // on #8956). A denial sits within a sentence of the line, never 200 characters
+  // away, and the attribution line is fixed.
+  new RegExp(String.raw`^[^\n]{0,200}?\b(?:${DATADOME_DENIAL})\b[^\n]{0,200}?\nthis page is protected by datadome\b`, 'im'),
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -911,6 +967,28 @@ const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
+// A line break right after a time or condition opener is that opener's own
+// sentence continuing: "applications are accepted until <br> the position has
+// been filled". Any other break still ends the clause, so a closure banner on a
+// line of its own is not swallowed by the line above it, whatever case that
+// line ends in (CodeRabbit on #8956).
+const CLAUSE_OPENER_AT_BREAK =
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)[ \t]*\n/giu;
+// A rendered line cannot end on a word that has to be followed by the rest of
+// its phrase: an article, a preposition or a conjunction. A break after one is a
+// wrap inside the sentence, not a line boundary, so "accepted until the<br>
+// position has been filled" stays one clause (santifer on #8956). A banner on a
+// line of its own follows a complete word ("...have an account"), so the line
+// above it is still outside its clause.
+// The clause reaches back at most ten words from the match end, so a bounded
+// window before it is all the test can see. Testing the whole prefix for every
+// match made a page carrying many banners quadratic - 5,000 of them in 170 KB
+// took 12 s (CodeRabbit on #8956).
+const CLAUSE_LOOKBACK = 600;
+
+const CLAUSE_WRAP_AT_BREAK =
+  /\b(?:the|a|an|and|or|of|to|in|on|at|by|for|with|from|into|until|till|that|which|que|qui|de|du|des|le|la|les|un|une|et|ou|pour|dans|sur|avec|ce|cette)\n/giu;
+
 // The one line break a closure pattern accepts is the one between "closed on"
 // and its date, in any of the spellings the closed-on patterns take.
 const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
@@ -950,7 +1028,10 @@ function opensTimeOrConditionClause(lines, match) {
   // banner on its own line a closure even when the match starts in the line above
   // it: the filled-role pattern begins at the "job" of "Sign in if you want this
   // job" and runs into "This position has been filled." (CodeRabbit on #8339).
-  const before = lines.slice(0, match.index);
+  // Bounded, not the whole prefix: the clause test reads at most ten words back,
+  // so a window is enough, and slicing 170 KB per match made 5,000 closure
+  // banners quadratic (this branch's performance test).
+  const before = lines.slice(Math.max(0, match.index - CLAUSE_LOOKBACK), match.index);
   const raw = lines.slice(match.index, end);
   const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
   const clauseText = before + within;
@@ -970,10 +1051,21 @@ function opensTimeOrConditionClause(lines, match) {
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
-    const prefix = before.replace(/\n/g, ' ');
+    // The marker may be wrapped from its noun by the page's own line break
+    // ("accepted until this\nposition has been filled"), so trailing
+    // whitespace is not part of the test (CodeRabbit on #8956).
+    // The local window, not clauseText sliced by match.index: that index counts
+    // from the page start while clauseText begins CLAUSE_LOOKBACK before the
+    // match, so past 600 characters the prefix was empty and a live posting's
+    // "accepted until this position has been filled" read as a banner
+    // (santifer on #8956).
+    const prefix = before.replace(/\s+$/u, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
+  return DEADLINE_NOUN_START.test(match[0])
+    // Same window, same reason: the last 40 characters before the match, taken
+    // from `before` rather than from an index into the whole page.
+    && ETTER_BEFORE_MATCH.test(before.slice(-40));
 }
 
 // The date may start on the next line: extracted text keeps the line break
@@ -993,10 +1085,16 @@ const CLOSED_ON_DATE_RE = new RegExp(
 // breaks.
 function firstStatedMatch(patterns, lines = '', { datedClosure = true } = {}) {
   const text = lines.replace(/\n/g, ' ');
+  // The clause test's copy joins a break only after an opener. Both copies keep
+  // one character per line break, so a match's index in `text` is its index in
+  // `clauseText`, and the replacement runs once for the whole page.
+  const clauseText = lines
+    .replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `)
+    .replace(CLAUSE_WRAP_AT_BREAK, (word) => `${word.slice(0, -1)} `);
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
       if (readsFilledWithDescription(text, match)) continue;
-      if (!opensTimeOrConditionClause(lines, match)) return true;
+      if (!opensTimeOrConditionClause(clauseText, match)) return true;
     }
     return false;
   });
@@ -1101,7 +1199,8 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // listing-page heuristics, which would otherwise misread the short challenge
   // body as a dead posting. 403/503 are access-blocked signals, not "gone"
   // (a genuinely removed posting returns 404/410 or a hard-expired banner).
-  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText);
+  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText)
+    ?? firstMatch(LINE_SCOPED_BOT_CHALLENGE_PATTERNS, bodyLines);
   if (botChallenge) {
     return { result: 'uncertain', code: 'bot_challenge', reason: `anti-bot challenge: ${botChallenge.source}` };
   }
