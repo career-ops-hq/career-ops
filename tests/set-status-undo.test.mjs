@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseStatusLog, foldObservations } from '../funnel-velocity.mjs';
+import { parseStatusLog, foldObservations } from '../lib/status-log.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 

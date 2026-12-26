@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
-import { parseStatusLog, replayObservations } from '../funnel-velocity.mjs';
+import { parseStatusLog, replayObservations } from '../lib/status-log.mjs';
 
 const DEDUP = join(ROOT, 'dedup-tracker.mjs');
 const STATES = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));

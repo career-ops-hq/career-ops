@@ -12,12 +12,12 @@ export function funnelStageRank(status) {
 /** Parse {num}\t{date}\t{from}\t{to} observations, ignoring torn rows.
  * A `correction` row replaces the latest observation of the same stage, and a
  * `to` of `-` retracts the row's latest observation, as foldObservations() in
- * funnel-velocity.mjs reads them. The next line's `from` restates the retracted
+ * lib/status-log.mjs reads them. The next line's `from` restates the retracted
  * stage, so it proves nothing either.
  */
 // V8 rolls an impossible day over (`new Date('2026-02-30T00:00:00Z')` is 2 March),
 // so a status-log date has to round-trip in UTC, the same check
-// funnel-velocity's parseISODate applies to the rows it reads itself.
+// parseISODate in lib/status-log.mjs applies to the rows it reads itself.
 function isCalendarDate(s) {
   const str = String(s ?? '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;

@@ -89,7 +89,7 @@ type ledgerTransition struct {
 // Only the transitions that survive count, by both their from and to ranks,
 // so a stage undone with set-status --undo leaves the funnel.
 //
-// LatestDate mirrors foldObservations in funnel-velocity.mjs rather than
+// LatestDate mirrors foldObservations in lib/status-log.mjs rather than
 // taking a plain maximum, because the ledger is append-only and corrects
 // itself by appending: a `to` of "-" retracts the row's latest surviving
 // observation (so a mis-click's later date does not linger), and a

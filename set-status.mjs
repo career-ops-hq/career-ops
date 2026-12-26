@@ -105,7 +105,7 @@
  *     `unknown from-state ""` or `unknown to-state ""` for its own column,
  *     and the row is dropped.
  *   - The source column is a closed set, and VALID_SOURCES in
- *     funnel-velocity.mjs is the authority on its members. Deliberately not
+ *     lib/status-log.mjs is the authority on its members. Deliberately not
  *     enumerated here: a copy of that list in prose is wrong the first time a
  *     writer is added, and it would be wrong in three files at once.
  *     A value outside the set parses but is excluded from day-math. The row
@@ -132,7 +132,7 @@ import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mj
 import {
   claimStatusActivity, appendStatusTransition, statusLogPath, isFollowupMissing, seedFollowupOnApplied, restoreFollowupPins, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
-import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, replayObservations } from './lib/status-log.mjs';
 
 // Two roots. CODE_ROOT holds templates/states.yml, which ships with the code;
 // DATA_ROOT is the user's, and getCareerOpsRoot() is the only thing that honours

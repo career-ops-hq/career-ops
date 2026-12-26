@@ -42,7 +42,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { canonicalOutcome } from './lib/outcome-types.mjs';
 import { outcomeDirsFor } from './lib/outcome-dir.mjs';
 import { statusLogPath } from './lib/status-hooks.mjs';
-import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, replayObservations } from './lib/status-log.mjs';
 import { LEDGER_SOURCE as CLOSE_STALE_SOURCE } from './close-stale.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
