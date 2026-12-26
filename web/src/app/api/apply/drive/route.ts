@@ -1,8 +1,9 @@
-import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, refusedDestination } from "@/lib/apply/session";
+import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, removeEarlierCv, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { answersForRefreshedFields, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareLabeledAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { readbackIssues } from "@/lib/apply/prefilled-banner.mjs";
@@ -88,8 +89,9 @@ export async function POST(req: Request) {
           // done stream as the other gaps.
           let cvPath: string | null = null;
           let cvResolveError = "";
+          let cvAmbiguous = false;
           try {
-            cvPath = await resolveSessionCv({ company, application, title: s.title });
+            cvPath = await resolveSessionCv({ company, application, title: s.title, onAmbiguous: () => { cvAmbiguous = true; } });
           } catch (error) {
             cvPath = null;
             cvResolveError = error instanceof Error ? error.message.slice(0, 160) : "Could not resolve the résumé.";
@@ -108,9 +110,12 @@ export async function POST(req: Request) {
               filled: false,
               turns: result.turns,
               reason: result.reason,
-              gaps: cvResolveError
-                ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread]
-                : [unread],
+              gaps: [
+                ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+                ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+                ...(cvPath ? [] : await removeEarlierCv(s.id, s.fields)),
+                unread,
+              ],
             });
             return;
           }
@@ -119,6 +124,7 @@ export async function POST(req: Request) {
           const supplied = refreshed.answers;
           // The agent already typed these answers. An empty fill map attaches
           // the résumé only. `supplied` is what read-back compares.
+          const earlierCv = cvPath ? [] : await removeEarlierCv(s.id, s.fields);
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
             : { steps: [], issues: await verifyFill(s.frame, s.fields, supplied) };
@@ -144,6 +150,8 @@ export async function POST(req: Request) {
             : [];
           const gaps = [
             ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+            ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+            ...earlierCv,
             ...(Array.isArray(fin.issues) ? fin.issues : []),
             ...decision.gaps,
             ...readback,

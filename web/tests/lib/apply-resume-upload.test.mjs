@@ -107,6 +107,124 @@ test("CV upload without a display name still sends the path", async () => {
   assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
 });
 
+/** A form whose resume input holds what was last set on it, unless it is `stuck`. */
+function liveResume({ stuck = false, replaced = false, swappedFor = null } = {}) {
+  const live = { files: [], unreadable: false };
+  const asFile = (file) => ({ name: typeof file === "string" ? file.split(/[/\\]/).pop() : file.name, size: 25, lastModified: 1 });
+  const input = {
+    setInputFiles: async (file) => {
+      const next = Array.isArray(file) ? file.map(asFile) : [asFile(file)];
+      if (!next.length && stuck) throw new Error("input is locked");
+      live.files = next.length && swappedFor ? [swappedFor] : next;
+    },
+    evaluate: async (read) => {
+      if (replaced || live.unreadable) throw new Error("input was replaced");
+      return read({ files: live.files });
+    },
+  };
+  const frame = {
+    url: () => "about:blank",
+    locator: () => ({ count: async () => 0, first: () => input }),
+    evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [], unverified: [] }),
+  };
+  return { live, frame, page: { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] } };
+}
+const codes = (result) => result.issues.map((issue) => issue.code);
+const namesOn = (live) => live.files.map((file) => file.name);
+
+// A retry can refuse to choose a CV after an earlier try attached one. The app
+// then says none is attached, so the earlier file must not stay on the form.
+test("a retry with no CV takes the earlier one off the form and says so once", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [cover, resume], "/fixture/cv.pdf");
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [cover, resume])), ["cv-removed"]);
+    assert.deepEqual(live.files, []);
+    assert.deepEqual(codes(await fillSession(id, {}, [cover, resume])), []);
+  });
+});
+
+test("a file the user put on the form is left alone, even under the same name", async () => {
+  for (const chosen of [
+    { name: "my-own-choice.pdf", size: 25, lastModified: 1 },
+    { name: "cv.pdf", size: 40, lastModified: 1 },
+    { name: "cv.pdf", size: 25, lastModified: 2 },
+  ]) {
+    const { live, frame, page } = liveResume();
+    await withSession(frame, page, async (id) => {
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), []);
+      await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      live.files = [chosen];
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), []);
+      assert.deepEqual(live.files, [chosen]);
+    });
+  }
+});
+
+test("an upload that could not be read back is still reported when the field reads again", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    live.unreadable = true;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.unreadable = false;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+  });
+});
+
+test("a later upload does not settle one that could not be read back", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    live.unreadable = true;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.unreadable = false;
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), []);
+  });
+});
+
+test("a file read back under another name is not taken for the upload", async () => {
+  const { live, frame, page } = liveResume({ swappedFor: { name: "my-own-choice.pdf", size: 40, lastModified: 2 } });
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["my-own-choice.pdf"]);
+  });
+});
+
+test("a field that also holds a file the user added is not cleared, and is reported", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.files = [...live.files, { name: "portfolio.pdf", size: 9, lastModified: 3 }];
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["cv.pdf", "portfolio.pdf"]);
+  });
+});
+
+for (const state of ["stuck", "replaced"]) {
+  test(`an earlier CV that cannot be taken off (${state} input) is reported`, async () => {
+    const { frame, page } = liveResume({ [state]: true });
+    await withSession(frame, page, async (id) => {
+      await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    });
+  });
+}
+
+test("an earlier CV is reported when the form no longer lists a resume field", async () => {
+  const { frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [cover])), ["cv-may-remain"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+  });
+});
+
 // Opt-in browser proof: only local DOM and disposable documents; no ATS or CLI.
 test("a re-rendered resume field never receives its CV through the cover input", { skip: !process.env.APPLY_UPLOAD_BROWSER_TEST }, async (t) => {
   const { chromium } = await import("playwright-core");
@@ -131,6 +249,18 @@ test("a re-rendered resume field never receives its CV through the cover input",
   assert.equal(named.steps[0].ok, true);
   assert.equal(await page.locator("#resume").evaluate((el) => el.files[0].name), "Jane-Doe-Analyst-CV.pdf");
   assert.equal(await page.locator("#cover").evaluate((el) => el.files.length), 0);
+
+  // The user swaps in another file with the same name: a retry with no CV keeps
+  // it. A CV this session attached is taken off.
+  await withSession(page.mainFrame(), page, async (id) => {
+    await fillSession(id, {}, form.fields, pdf, "Jane-Doe-Analyst-CV.pdf");
+    await page.locator("#resume").setInputFiles({ name: "Jane-Doe-Analyst-CV.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nchosen by the user\n") });
+    await fillSession(id, {}, form.fields);
+    assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 1);
+    await fillSession(id, {}, form.fields, pdf, "Jane-Doe-Analyst-CV.pdf");
+    await fillSession(id, {}, form.fields);
+    assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 0);
+  });
 
   // ATS hydration replaces an input after extraction, losing data-co-field.
   await page.locator("#resume").evaluate((el) => el.outerHTML = '<input id="resume" type="file">');

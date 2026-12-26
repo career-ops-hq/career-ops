@@ -135,6 +135,8 @@ export function handoffDecision({
 }
 
 const HANDOFF_GAP = new Set(["screening-empty", "resume-missing"]);
+/** What a fill says about the CV itself. Each fill says it again when it holds. */
+const CV_STATE = new Set(["cv-ambiguous", "cv-removed", "cv-may-remain"]);
 
 /**
  * A screening or résumé gap keeps the editor up. A warning such as an optional
@@ -147,7 +149,7 @@ export function gapHoldsEditor(gap) {
 }
 
 /**
- * Drop the empty-field warnings a retry asks about again. The element type
+ * Drop the empty-field and CV warnings a retry asks about again. The element type
  * stays whatever the caller stored, so a list of apply issues comes back as
  * that same list.
  *
@@ -157,7 +159,7 @@ export function gapHoldsEditor(gap) {
  */
 export function withoutHandoffGaps(issues) {
   const list = Array.isArray(issues) ? issues : [];
-  return list.filter((issue) => !HANDOFF_GAP.has(issue && issue.code));
+  return list.filter((issue) => !HANDOFF_GAP.has(issue && issue.code) && !CV_STATE.has(issue && issue.code));
 }
 
 /**

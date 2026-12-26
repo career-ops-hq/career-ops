@@ -47,6 +47,7 @@ test("a finished fill is not marked pre-filled unless the server handed the wind
 
 const sessionStub = `
 export function getSession() { return globalThis.__applyFixture.session; }
+export async function removeEarlierCv() { return globalThis.__applyFixture.earlierCv || []; }
 export async function fillSession(id, answers, fields, cvPath, cvUploadName, readbackAnswers) {
   globalThis.__applyFixture.fillCalls += 1;
   globalThis.__applyFixture.fillAnswers = answers;
@@ -242,6 +243,28 @@ test("drive read-back compares the agent's answers and does not type them again"
   assert.equal(globalThis.__applyFixture.fillCalls, 1);
   assert.deepEqual(globalThis.__applyFixture.fillAnswers, {});
   assert.deepEqual(globalThis.__applyFixture.readbackAnswers, { visa: "No" });
+});
+
+test("drive tells the user what became of a CV from an earlier try", async (t) => {
+  for (const code of ["cv-removed", "cv-may-remain"]) {
+    await t.test(code, async () => {
+      resetFixture({ cvPath: null, earlierCv: [{ level: "warn", code, message: code }] });
+      const done = (await postDrive({ answers: [] })).at(-1);
+      assert.equal(done.t, "done");
+      assert.ok(done.gaps.some((gap) => gap.code === code), JSON.stringify(done.gaps));
+    });
+    await t.test(`${code} when the form cannot be read back`, async () => {
+      resetFixture({ cvPath: null, finalizeResult: null, earlierCv: [{ level: "warn", code, message: code }] });
+      const done = (await postDrive({ answers: [] })).at(-1);
+      assert.deepEqual(done.gaps.map((gap) => gap.code), [code, "fill-unverified"]);
+    });
+  }
+});
+
+test("drive keeps the earlier CV when it has one to attach but cannot read the form back", async () => {
+  resetFixture({ cvPath: "/tmp/fixture-cv.pdf", finalizeResult: null, earlierCv: [{ level: "warn", code: "cv-removed", message: "removed" }] });
+  const done = (await postDrive({ answers: [] })).at(-1);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["fill-unverified"]);
 });
 
 test("drive read-back uses the agent's answers when no résumé is attached", async () => {
