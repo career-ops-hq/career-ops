@@ -5,8 +5,8 @@
 // including that appendScanRunSummary() writes under the data root. This adds
 // the half that check cannot make: it asserts where the WRITER puts the file,
 // never asking stats.mjs where it actually looks. Move stats.mjs's own constant
-// and tests/scan-data-paths-under-data-root.test.mjs stays green — verified —
-// because from the writer's side nothing has changed.
+// and the scan rows in tests/data-root-contract.test.mjs stay green: they never
+// run stats.mjs, and from the writer's side nothing has changed.
 //
 // That is worth its own assertion because the two sides are resolved
 // independently, in different files, and the failure is invisible: an absent

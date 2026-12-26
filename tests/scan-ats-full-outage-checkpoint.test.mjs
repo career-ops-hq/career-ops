@@ -106,7 +106,7 @@ function sweep(dir, dnsCode, extraArgs = []) {
     // Pacing would only add wall-clock time to a run whose every lookup fails.
     // CAREER_OPS_ROOT is what actually isolates this sweep: cwd stays pinned too,
     // so a path that quietly went back to following the shell would still be
-    // caught by tests/scan-data-paths-under-data-root.test.mjs rather than
+    // caught by the scan rows in tests/data-root-contract.test.mjs rather than
     // silently reading this fixture through the other route.
     env: {
       ...process.env,

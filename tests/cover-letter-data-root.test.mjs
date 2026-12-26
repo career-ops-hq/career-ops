@@ -10,7 +10,7 @@
 // could be produced at all.
 //
 // Siblings: the CV side of generate-pdf.mjs is covered under an external data
-// root by tests/writer-scripts-data-root.test.mjs, and doctor's code-layer
+// root by tests/data-root-contract.test.mjs, and doctor's code-layer
 // checks by tests/doctor-code-root-checks.test.mjs.
 //
 // Each child runs with CAREER_OPS_ROOT set and the cwd pointed at a different
