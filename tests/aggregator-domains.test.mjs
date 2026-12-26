@@ -86,6 +86,15 @@ try {
     fail('loadAggregatorDomains loaded unexpected size or missing keys: size=' + realDomainsMap.size);
   }
 
+  // Boards that repost employer listings warn; a lookalike host does not.
+  const reposters = ['betterteam.com', 'capjeff.com', 'example.jobboardly.com', 'nodegree.com', 'recruiter.com', 'vaia.com'];
+  const silent = reposters.filter((host) => checkAggregatorRepost({ url: `https://${host}/job/1` }, realDomainsMap) === null);
+  if (silent.length === 0 && checkAggregatorRepost({ url: 'https://acmerecruiter.com/job/1' }, realDomainsMap) === null) {
+    pass('the shipped list flags the added repost boards and not a lookalike host');
+  } else {
+    fail('the shipped list misses repost boards or flags a lookalike: ' + JSON.stringify(silent));
+  }
+
   if (checkAggregatorRepost(indeedOffer, realDomainsMap) === null) {
     pass('data-static/aggregator-domains.txt does not contain Indeed');
   } else {

@@ -180,6 +180,7 @@ const AGGREGATOR_SUPPLEMENT = [
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
+  'builtinchicago.com',   // board (the same site's .com host)
   'builtinnyc.com',       // board (Built In city site)
   'builtinseattle.com',   // board (Built In city site)
   'builtincharlotte.com', // board (Built In city site)
