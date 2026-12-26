@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_MODULE, STAGED_UPDATE_REF, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
+import { MANIFEST_MODULE, STAGED_UPDATE_REF, overlayBaseRefForBackup, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
 
 sealProcessGitEnv();
@@ -199,9 +199,8 @@ function seed(prefix, backup, target) {
 
 // ── 3b. Real CLI: a rollback cut short leaves its choice to the older updater ──
 //    An updater from before the links between runs takes the newest paired
-//    backup, so once the backup's updater is on disk, only the backup the
-//    rollback chose may be the newest paired one. A rollback that fails with
-//    the current updater still in place leaves every backup paired.
+//    backup, so the backup the rollback chose is recorded again as the newest
+//    one before the first write. No other backup loses its pairing.
 {
   const { dir, g } = seed('co-rollback-cut-short-', { 'system/a.txt': 'backup\n', 'update-system.mjs': `${updaterSource}// the backup's updater\n` }, { 'system/a.txt': 'target\n', 'update-system.mjs': updaterSource });
   try {
@@ -214,15 +213,29 @@ function seed(prefix, backup, target) {
       g('update-ref', targetRefForBackup(branch), 'HEAD');
     }
     g('update-ref', `refs/backup-pre-update-continues/${retry}/${first}`, first);
-    const paired = () => g('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/backup-pre-update-target/').split('\n').sort().join();
+    // An independent update's backup, with a target of its own.
+    g('update-ref', targetRefForBackup(between), older);
+    g('update-ref', overlayBaseRefForBackup(first), older);
+    const paired = () => g('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/backup-pre-update-target/').split('\n');
+    // The backups recorded since, and whether an updater that knows no links
+    // would restore the chosen commit, with its target and overlay base.
+    const added = () => paired().filter((branch) => ![older, first, between, retry].includes(branch));
+    const recordedAgain = () => {
+      const [again, ...more] = added();
+      return again !== undefined && more.length === 0 && again.slice(-16) > retry.slice(-16)
+        && g('rev-parse', again) === g('rev-parse', first)
+        && g('rev-parse', targetRefForBackup(again)) === g('rev-parse', targetRefForBackup(first))
+        && g('rev-parse', overlayBaseRefForBackup(again)) === g('rev-parse', older);
+    };
     const pairs = () => g('for-each-ref', 'refs/backup-pre-update-target/');
     const pairsBefore = pairs();
+    const othersKept = () => pairsBefore.split('\n').every((line) => pairs().split('\n').includes(line));
 
     put(dir, 'system/a.txt', 'local edit\n');
     const refused = runRollback(dir);
     check(
-      refused.status === 1 && paired() === [older, first, between, retry].join(),
-      'a rollback that refuses leaves every backup paired',
+      refused.status === 1 && pairs() === pairsBefore,
+      'a rollback that refuses leaves the backups as they are',
       `refused rollback: status ${refused.status}, paired ${paired()}`,
     );
     put(dir, 'system/a.txt', 'target\n');
@@ -232,8 +245,8 @@ function seed(prefix, backup, target) {
     rmSync(join(dir, '.git', 'index.lock'), { force: true });
     check(
       locked.status === 1 && locked.output.includes(`Rolling back to: ${first}`) && /could not restore checkout batch/.test(locked.output)
-        && read(dir, 'update-system.mjs') === updaterSource && pairs() === pairsBefore,
-      'a rollback that could not restore anything leaves every backup paired with its own target',
+        && read(dir, 'update-system.mjs') === updaterSource && othersKept() && recordedAgain(),
+      'a rollback that could not restore anything leaves every backup paired with its own target, and the one it chose recorded again as the newest',
       `index locked: status ${locked.status}, paired ${paired()}, output ${JSON.stringify(locked.output)}`,
     );
 
@@ -246,15 +259,15 @@ function seed(prefix, backup, target) {
       chmodSync(join(shimDir, 'git'), 0o755);
       const cut = runRollbackWith({ PATH: `${shimDir}${delimiter}${process.env.PATH}` }, dir);
       check(
-        cut.status === 1 && cut.output.includes(`Rolling back to: ${first}`) && /fixture checkout failure/.test(cut.output)
-          && read(dir, 'update-system.mjs') !== updaterSource && paired() === [older, first].join(),
-        'a rollback cut short once the backup\'s updater is back: the backup it chose is the newest paired one, not the retry linked to it',
+        cut.status === 1 && cut.output.includes(`Rolling back to: ${added()[0]}`) && /fixture checkout failure/.test(cut.output)
+          && read(dir, 'update-system.mjs') !== updaterSource && othersKept() && recordedAgain(),
+        'a rollback cut short once the backup\'s updater is back: the newest paired backup is the one it chose, recorded once, and no other lost its target',
         `cut short: status ${cut.status}, paired ${paired()}, output ${JSON.stringify(cut.output)}`,
       );
     }
     const again = runRollback(dir, '--force');
     check(
-      again.status === 0 && paired() === [older, first].join() && again.output.includes(`Rolling back to: ${first}`) && read(dir, 'system/a.txt') === 'backup\n',
+      again.status === 0 && othersKept() && recordedAgain() && again.output.includes(`Rolling back to: ${added()[0]}`) && read(dir, 'system/a.txt') === 'backup\n',
       'the same rollback run again restores the same backup',
       `again: status ${again.status}, output ${JSON.stringify(again.output)}`,
     );
