@@ -60,7 +60,7 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, openSync, closeSync, createWriteStream, writeFileSync, linkSync } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync, linkSync } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash, randomUUID } from 'crypto';
@@ -2112,35 +2112,17 @@ function createWholeFile(file, data) {
       linkSync(tmp, file);
     } catch (err) {
       if (err.code === 'EEXIST') return false;
-      // exFAT and some network shares have no hard links.
+      // exFAT and some network shares have no hard links: move the finished file
+      // into place instead, unless a digest is already there.
       if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(err.code)) throw err;
-      return createFileDirectly(file, data);
+      if (existsSync(file)) return false;
+      renameSyncWithRetry(tmp, file);
+      ours = false;
     }
     return true;
   } finally {
     if (ours) try { unlinkSync(tmp); } catch { /* never created */ }
   }
-}
-
-// The fallback without hard links: a reader can see the file while it is written,
-// but an existing one is never replaced and a failed write is removed.
-function createFileDirectly(file, data) {
-  let fd;
-  try {
-    fd = openSync(file, 'wx');
-  } catch (err) {
-    if (err.code === 'EEXIST') return false;
-    throw err;
-  }
-  try {
-    writeFileSync(fd, data);
-  } catch (err) {
-    closeSync(fd);
-    unlinkSync(file);
-    throw err;
-  }
-  closeSync(fd);
-  return true;
 }
 
 async function main() {

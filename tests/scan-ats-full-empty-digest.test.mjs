@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, planted = false, capped = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -43,6 +43,14 @@ if (${planted}) {
 }
 if (${noLinks}) {
   fs.linkSync = () => { throw Object.assign(new Error('operation not permitted, link'), { code: 'EPERM' }); };
+  syncBuiltinESMExports();
+}
+if (${noMove}) {
+  const real = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (!String(to).includes('digests')) return real(from, to);
+    throw Object.assign(new Error('input/output error, rename'), { code: 'EIO' });
+  };
   syncBuiltinESMExports();
 }
 if (${diskFull}) {
@@ -131,11 +139,11 @@ test('a filesystem without hard links still gets the digest, and keeps the earli
   }, { noLinks: true });
 });
 
-test('a digest cut short on a filesystem without hard links is not left behind', () => {
+test('without hard links, the digest appears only by moving the finished file into place', () => {
   withSweep(({ sweep, out }) => {
-    assert.match(sweep().reportError ?? '', /no space left/);
+    assert.match(sweep().reportError ?? '', /input\/output error, rename/);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
-  }, { noLinks: true, diskFull: true });
+  }, { noLinks: true, noMove: true });
 });
 
 test('an output path that is a file is reported, not read as a digest already written', () => {
