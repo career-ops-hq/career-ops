@@ -34,6 +34,9 @@ check('a later city written with and without an entity is one, on one line',
   line([place('A'), place('M&uuml;nchen'), place('München'), place('x&#10;y')]),
   '**Location:** A; München; x y');
 
+check('an entity-written first place is not listed twice',
+  line([place('M&uuml;nchen'), place('München')]), '**Location:** M&uuml;nchen');
+
 const one = fromLdJson(page({ jobLocation: place('Berlin', 'DE') }));
 check('a single place adds no floor figure', [one.floorWords, one.bareText].join(), ',');
 const many = [place('Berlin', 'DE'), place('New York', 'US'), place('San Francisco', 'US')];
