@@ -166,9 +166,13 @@ for (const state of ["stuck", "replaced"]) {
   });
 }
 
-test("the agent fill takes an earlier CV off too", () => {
-  const drive = readFileSync(join(src, "app/api/apply/drive/route.ts"), "utf8");
-  assert.match(drive, /issues: \[\.\.\.\(await removeEarlierCv\(s\.id, s\.fields\)\), \.\.\.\(await verifyFill/);
+test("an earlier CV is reported when the form no longer lists a resume field", async () => {
+  const { frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [cover])), ["cv-may-remain"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+  });
 });
 
 // Opt-in browser proof: only local DOM and disposable documents; no ATS or CLI.

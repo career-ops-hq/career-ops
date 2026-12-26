@@ -26,14 +26,14 @@ const basename = (p) => String(p).split(/[/\\]/).pop().toLowerCase();
 
 /**
  * Report number by PDF file name, from the manifest. Empty when there is no
- * manifest, null when it exists and cannot be read.
+ * manifest, null when its path is unknown or it cannot be read.
  *
  * @param {string | null} indexPath - See resolvePdfIndexPath().
  * @returns {Map<string, number> | null}
  */
 export function reportsByFile(indexPath) {
   const reports = new Map();
-  if (!indexPath) return reports;
+  if (!indexPath) return null;
   let text;
   try {
     text = fs.readFileSync(indexPath, "utf8");

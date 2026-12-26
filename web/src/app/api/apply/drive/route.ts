@@ -123,9 +123,10 @@ export async function POST(req: Request) {
           const supplied = refreshed.answers;
           // The agent already typed these answers. An empty fill map attaches
           // the résumé only. `supplied` is what read-back compares.
+          const earlierCv = cvPath ? [] : await removeEarlierCv(s.id, s.fields);
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
-            : { steps: [], issues: [...(await removeEarlierCv(s.id, s.fields)), ...(await verifyFill(s.frame, s.fields, supplied))] };
+            : { steps: [], issues: await verifyFill(s.frame, s.fields, supplied) };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
           );
@@ -149,6 +150,7 @@ export async function POST(req: Request) {
           const gaps = [
             ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
             ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+            ...earlierCv,
             ...(Array.isArray(fin.issues) ? fin.issues : []),
             ...decision.gaps,
             ...readback,

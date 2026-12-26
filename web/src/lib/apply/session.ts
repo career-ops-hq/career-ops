@@ -588,7 +588,8 @@ export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Pro
   if (!s?.cvNames?.size) return [];
   const ours = s.cvNames;
   let removed = false;
-  let unsure = false;
+  // No résumé field to look at says nothing about the file either.
+  let unsure = !fieldsMeta.some(isResumeField);
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
     const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();

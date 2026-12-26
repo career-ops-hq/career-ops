@@ -48,7 +48,7 @@ async function resolve({ files, index = [], indexAt = "data/pdf-index.tsv", trac
   }
   const saved = { root: process.env.CAREER_OPS_ROOT, code: process.env.CAREER_OPS_CODE_ROOT, index: process.env.CAREER_OPS_PDF_INDEX };
   process.env.CAREER_OPS_ROOT = root;
-  process.env.CAREER_OPS_CODE_ROOT = REPO;
+  process.env.CAREER_OPS_CODE_ROOT = indexAt === "unresolved" ? root : REPO;
   if (indexAt === "custom.tsv") process.env.CAREER_OPS_PDF_INDEX = join(root, indexAt);
   else delete process.env.CAREER_OPS_PDF_INDEX;
   let warnings = 0;
@@ -145,6 +145,8 @@ test("the role is read from the manifest the core uses, and an unreadable one at
   const index = [["18", files[0]], ["19", files[1]]];
   assert.deepEqual(await resolve({ files, index, indexAt: "custom.tsv", company: "Acme" }), { cv: null, warnings: 1 });
   assert.deepEqual(await resolve({ files, indexAt: "unreadable", company: "Acme" }), { cv: null, warnings: 1 });
+  // A checkout whose core cannot say where the manifest is.
+  assert.deepEqual(await resolve({ files, indexAt: "unresolved", company: "Acme" }), { cv: null, warnings: 1 });
 });
 
 test("an older name that ends with the company again keeps its role", async () => {
