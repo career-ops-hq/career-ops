@@ -15,6 +15,9 @@ check('an escaped pipe stays in its cell, unescaped', splitTableRow(String.raw`|
 check('a pipe after an escaped backslash still separates', splitTableRow(String.raw`| C:\\| b |`), ['C:\\', 'b']);
 check('a last cell ending in an escaped pipe keeps it', splitTableRow(String.raw`| a | b \||`), ['a', 'b |']);
 check('other backslashes are left alone', splitTableRow(String.raw`| a\b | c\_d |`), [String.raw`a\b`, String.raw`c\_d`]);
+const started = Date.now();
+splitTableRow(`| ${'\\'.repeat(100_000)} |`);
+check('a very long run of backslashes does not stall the split', Date.now() - started < 1000, true);
 check('empty cells are kept', splitTableRow('| a |  | c |'), ['a', '', 'c']);
 
 const table = [
@@ -50,6 +53,20 @@ try {
   const out = JSON.parse(run.stdout);
   check('a recent round with an escaped pipe in its notes counts',
     [out.metadata.interviewRows, out.flags.length], [2, 0]);
+  writeFileSync(interviews, [
+    '| Company | Role | Round | Date/Time | Interviewer | Status | Notes |',
+    '|---|---|---|---|---|---|---|',
+    String.raw`| Acme \| Labs | Engineer | R1 | 2026-05-01 | Ann | done | intro |`,
+  ].join('\n'));
+  writeFileSync(tracker, [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-04-20 | Acme / Labs | Engineer | 4.0/5 | Interview | - | - | - |',
+  ].join('\n'));
+  const piped = JSON.parse(spawnSync(process.execPath, [join(ROOT, 'rejection-latency.mjs'),
+    '--file', interviews, '--tracker', tracker, '--today', '2026-07-05'], { encoding: 'utf-8' }).stdout);
+  check('a pipe in a company name cannot cut the suggested blacklist row short',
+    piped.flags.map((f) => f.blacklistSuggestion.split('|')[1].trim()), ['Acme / Labs']);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

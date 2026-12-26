@@ -295,7 +295,10 @@ export function placeholderInterviewRows(content) {
 // Mirrors data/blacklist.md's table format (templates/blacklist.example.md):
 // | Company | Since | Scope | Reason |
 export function buildBlacklistSuggestion(company, todayStr, reason) {
-  return `| ${company} | ${todayStr} | company | ${reason} |`;
+  // data/blacklist.md is read by splitting on every `|`, escaped or not, so a
+  // pipe in the name would cut it short and list a different company.
+  const name = String(company).replace(/\|/g, '/');
+  return `| ${name} | ${todayStr} | company | ${reason} |`;
 }
 
 /**

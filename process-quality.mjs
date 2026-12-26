@@ -78,11 +78,13 @@ export function findColumn(row, name) {
 // tables escape it; a `|` after an even run of backslashes still separates.
 // Splitting on every `|` gave such a row one cell too many, and it was dropped.
 export function splitTableRow(line) {
+  // The pipe comes first and the lookbehind second, so a long run of
+  // backslashes is only walked back from a pipe, not from every position.
   return line
     .trim()
     .replace(/^\|/, '')
-    .replace(/(?<=(?<!\\)(?:\\\\)*)\|$/, '')
-    .split(/(?<=(?<!\\)(?:\\\\)*)\|/)
+    .replace(/\|(?<=(?<!\\)(?:\\\\)*\|)$/, '')
+    .split(/\|(?<=(?<!\\)(?:\\\\)*\|)/)
     .map(cell => cell.replace(/\\([\\|])/g, '$1').trim());
 }
 
