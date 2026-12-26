@@ -46,7 +46,9 @@ test('the same req ID on two employer URLs adds the row and names the existing o
     oldUrl: WORKDAY, oldNotes: 'req JR-024565', newUrl: CAREERS, newNotes: 'req JR-024565',
   });
   assert.equal(rows.length, 2);
-  assert.ok(rows[0].includes('| Applied |') && rows[0].includes(WORKDAY), 'the submitted row is untouched');
+  const cells = rows[0].split('|').map((cell) => cell.trim());
+  assert.equal(cells[6], 'Applied', 'the submitted row keeps its status');
+  assert.equal(cells[10], WORKDAY, 'the submitted row keeps its URL');
   assert.match(warning ?? '', /#102 .*#101 .*job ID 024565/);
 });
 
