@@ -2,8 +2,9 @@ import { statusToken } from "./pipeline-sankey.mjs";
 
 // Carry only the list's own filters through a report URL. Return destinations
 // remain fixed to /pipeline; no arbitrary "returnTo" URL or browser storage.
-// The commute filter's keys are pipeline-commute.mjs COMMUTE_PARAMS.
-const FILTER_KEYS = ["tab", "min", "sort", "dir", "q", "closed", "commute", "noremote", "nounknown"];
+// The commute filter's keys are pipeline-commute.mjs COMMUTE_PARAMS, the shift
+// filter's are the params of pipeline-shift.mjs SHIFT_FILTERS.
+const FILTER_KEYS = ["tab", "min", "sort", "dir", "q", "closed", "commute", "noremote", "nounknown", "shift", "weekend", "employment"];
 
 /**
  * @param {string | Record<string, string | string[] | undefined>} params

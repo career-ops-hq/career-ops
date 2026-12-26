@@ -20,6 +20,7 @@ import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-date
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox, reportPostingUrls } from "@/lib/inbox-pending.mjs";
+import { reportShift } from "@/lib/report-shift.mjs";
 import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
 import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
@@ -153,6 +154,19 @@ const warnedReports = new Set<string>();
  *  So does one that cannot be read, with a warning: its posting stays in the
  *  inbox, and one bad file does not take the list down. */
 function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const read = linkedReportValueReader(root, "readInbox", "report-posting-urls", reportPostingUrls);
+  return (app) => read(app) ?? [];
+}
+
+/** The shift each tracker row's own linked report records (#8281), or null.
+ *  Read and cached per report as the posting URLs are. */
+export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift);
+}
+
+/** One cached value per linked report; the reading rules are on
+ *  linkedReportUrlReader. `caller` names the reader in the warning. */
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V): (app: { report?: string }) => V | null {
   const dirs = [...trackerLinkDirs(root), root];
   return (app) => {
     for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
@@ -168,17 +182,18 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
           throw err;
         }
         if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
-        const urls = cachedFileValue(file, "report-posting-urls", reportPostingUrls);
-        if (urls) return urls;
+        const value = cachedFileValue(file, kind, parse);
+        // The first report read answers, as readLinkedReport does.
+        return value;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         // Keyed by the row's link: a symlinked folder gives one report two paths.
         if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
         warnedReports.add(`${root}\0${app.report}`);
-        console.warn(`readInbox: report ${path.relative(root, file)} could not be read (${code})`);
+        console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
       }
     }
-    return [];
+    return null;
   };
 }
 
