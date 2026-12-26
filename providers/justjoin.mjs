@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // JustJoin.it provider — hits the current candidate offers API.
 // Browser URLs under https://justjoin.it/job-offers/... are accepted for
@@ -116,6 +117,10 @@ export default {
     const jobs = [];
     let from = 0;
     const maxPages = Number(entry.max_pages || MAX_PAGES);
+    // A cursor still pointing at more offers when the page cap runs out means
+    // the board was only partly read. The response says so; it used to be
+    // dropped along with the rest of the page metadata.
+    let atCap = maxPages > 0;
     for (let page = 0; page < maxPages; page++) {
       const url = buildApiUrl(entry, from);
       const json = await ctx.fetchJson(url, { redirect: 'error' });
@@ -123,10 +128,12 @@ export default {
       jobs.push(...parsed);
 
       const next = json?.meta?.next?.cursor;
-      if (next == null || parsed.length === 0) break;
+      if (next == null || parsed.length === 0) { atCap = false; break; }
       from = Number(next);
-      if (!Number.isFinite(from)) break;
+      if (!Number.isFinite(from)) { atCap = false; break; }
     }
+    // A probe (verify-portals passes maxPages) reads one page on purpose.
+    if (atCap && !(Number(ctx?.maxPages) > 0)) return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     return jobs;
   },
 };

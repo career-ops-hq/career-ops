@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // TKMS (thyssenkrupp Marine Systems) provider — the careers app at
 // jobs.tkmsgroup.com. Single-employer, but the backend is a shared job-board
@@ -166,6 +167,9 @@ export default {
     const maxPages = Math.min(resolveMaxPages(entry), probeMax);
     const jobs = [];
     const seen = new Set();
+    // Either cap — the page walk or MAX_JOBS — leaves postings unread, and
+    // `nextPage` says so: it is only null on the real last page.
+    let atCap = maxPages > 0;
 
     for (let page = 0; page < maxPages; page++) {
       if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
@@ -176,21 +180,38 @@ export default {
         body: JSON.stringify({ searchQuery: '', filter: {}, subclient: cfg.subclient, locale: cfg.locale, page }),
       });
       const { nextPage, rows } = parseQuery(json, cfg);
-      if (rows.length === 0) break;
+      if (rows.length === 0) { atCap = false; break; }
 
       let fresh = 0;
-      for (const row of rows) {
+      // Set when the job cap stops the row loop with rows still unread on the
+      // same page: on the real last page that is still a short read, even
+      // though `nextPage` is null and no further page would have helped.
+      let capCutPage = false;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         fresh++;
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
+        if (jobs.length >= MAX_JOBS) {
+          capCutPage = i < rows.length - 1;
+          break;
+        }
       }
-      if (fresh === 0) break; // server looped / ignored page
+      if (fresh === 0) { atCap = false; break; } // server looped / ignored page
+      // The page just read says whether another one follows. Asked before the
+      // job cap, so a board with exactly MAX_JOBS postings ends here as a
+      // complete read instead of being marked job-cap. The cap cutting this
+      // page short is the one case where the last page still leaves rows
+      // unread (1,001 postings on a page of 1,001), so it stays marked.
+      if (nextPage === null) { atCap = capCutPage; break; } // last page
       if (jobs.length >= MAX_JOBS) break;
-      if (nextPage === null) break; // last page
+    }
+    // A probe (verify-portals passes maxPages) reads one page on purpose.
+    if (atCap && !(Number(ctx?.maxPages) > 0)) {
+      return markTruncated(jobs, jobs.length >= MAX_JOBS ? 'job-cap' : 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },
