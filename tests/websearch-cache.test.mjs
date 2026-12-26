@@ -3,6 +3,8 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, chownSync, statSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -220,6 +222,18 @@ test('a replaced cache keeps its group', async (t) => {
   await provider({ cache }).fetch(target('site:jobs.lever.co "Chef"'));
   const { gid, mode } = statSync(cache.file);
   assert.deepEqual([gid, mode & 0o777], [group, 0o660]);
+});
+
+test('a cache whose group cannot be kept is left as it was', async (t) => {
+  await provider({ cache }).fetch(target());
+  const before = readFileSync(cache.file, 'utf-8');
+  const real = { fstat: fs.fstatSync, fchown: fs.fchownSync };
+  t.after(() => { fs.fstatSync = real.fstat; fs.fchownSync = real.fchown; syncBuiltinESMExports(); });
+  fs.fstatSync = (...args) => Object.assign(real.fstat(...args), { gid: -1 });
+  fs.fchownSync = () => { throw Object.assign(new Error('operation not permitted, fchown'), { code: 'EPERM' }); };
+  syncBuiltinESMExports();
+  await provider({ cache }).fetch(target('site:jobs.lever.co "Chef"'));
+  assert.equal(readFileSync(cache.file, 'utf-8'), before);
 });
 
 test('the cache mode is set on the open file, never by path', () => {
