@@ -90,6 +90,21 @@ ok('a pipe in a Notes column left of # does not hide a duplicate', () => sandbox
   assert.equal(readFileSync(tracker, 'utf-8'), content);
 }));
 
+ok('a # cell that only starts with the number is not that number', () => sandbox(({ tracker, cli }) => {
+  const odd = GAMMA.replace('| 44 |', '| 42abc |');
+  const content = [...HEADER, odd, ''].join('\n');
+  writeFileSync(tracker, content);
+  const miss = cli('--num', '42');
+  assert.equal(miss.status, 1, describeSpawn(miss));
+  assert.match(miss.all, /No application numbered 42 in/);
+  assert.equal(readFileSync(tracker, 'utf-8'), content);
+  // It doesn't make a valid #42 ambiguous either.
+  writeFileSync(tracker, [...HEADER, ACME, odd, ''].join('\n'));
+  const hit = cli('--num', '42');
+  assert.equal(hit.status, 0, describeSpawn(hit));
+  assert.equal(readFileSync(tracker, 'utf-8'), content);
+}));
+
 ok('--expect-row deletes only the row it names', () => sandbox(({ tracker, cli }) => {
   const r = cli('--num', '42', '--expect-row', identityOf(BETA));
   assert.equal(r.status, 0, describeSpawn(r));

@@ -58,6 +58,7 @@ test("a page opened on one duplicate does not match the row left after cleanup",
   const { displayedRowIdentity, findApplication } = await load();
   writeFileSync(tracker, HEADER + ACME + BETA);
   const shown = await displayedRowIdentity(findApplication("42"));
+  assert.match(shown, /^[a-f0-9]{64}$/);
   writeFileSync(tracker, HEADER + BETA);
   assert.notEqual(previewIdentity(), shown);
 });

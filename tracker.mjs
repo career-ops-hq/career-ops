@@ -63,7 +63,7 @@ import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
-  parseTrackerRow, trackerRowIdentity,
+  parseTrackerRow, trackerRowCells, trackerRowIdentity,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
@@ -672,6 +672,16 @@ function collectStructure(lines, consumed) {
   return { prologue: lines.slice(0, first), epilogue: lines.slice(last + 1), interior };
 }
 
+// The number in a trimmed table row's # cell, or null for a header, a separator
+// or a cell that is not all digits (`42abc` is not #42). A pipe typed in Notes
+// is folded first: with Notes left of #, the raw split has the number in the
+// wrong place. A row too short to fold is read as split.
+function rowNumber(t, colmap) {
+  const cells = trackerRowCells(t, colmap) ?? t.split('|').map((c) => c.trim());
+  const cell = cells[colmap.num] ?? '';
+  return /^\d+$/.test(cell) ? Number(cell) : null;
+}
+
 // Remove the one table row whose `#` cell equals `num`, preserving the rest of
 // the file (header, separators, spacing, other rows) byte-for-byte. Pure.
 //
@@ -700,21 +710,15 @@ export function removeRowByNum(content, num, { expectRow = null } = {}) {
   lines.forEach((line, lineIdx) => {
     const t = line.trim();
     if (!t.startsWith('|')) return; // non-table line
-    const parts = t.split('|').map((c) => c.trim());
-    const numCell = parts[colmap.num] ?? '';
-    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return; // header / separator
-    // parseTrackerRow folds a pipe typed in Notes back into its cell. When Notes
-    // sits left of #, the raw split has the number in the wrong place, so a
-    // duplicate would be missed and the other row deleted.
+    if (rowNumber(t, colmap) !== Number(target)) return;
     const row = parseTrackerRow(t, colmap);
-    if (row ? row.num !== Number(target) : numCell !== target) return;
     matches.push({
       lineIdx,
       identity: row ? trackerRowIdentity(row) : null,
       date: row?.date ?? '',
       company: row?.company ?? '',
       role: row?.role ?? '',
-      report: (row ? row.report : colmap.report != null ? parts[colmap.report] : '') || null,
+      report: (row ? row.report : t.split('|')[colmap.report]?.trim()) || null,
     });
   });
   const picked = expectRow === null ? matches : matches.filter((m) => m.identity === expectRow);
@@ -1565,12 +1569,8 @@ function trackerRowNums(content) {
   for (const line of lines) {
     const t = line.trim();
     if (!t.startsWith('|')) continue;
-    const parts = t.split('|').map(c => c.trim());
-    const numCell = parts[colmap.num] ?? '';
-    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) continue;
-    const row = parseTrackerRow(t, colmap);
-    if (row) nums.add(row.num);
-    else if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
+    const num = rowNumber(t, colmap);
+    if (num !== null) nums.add(num);
   }
   return nums;
 }
