@@ -423,7 +423,8 @@ function callCli(cli, prompt, model, timeout) {
       encoding: 'utf-8',
       maxBuffer: 10 * 1024 * 1024,
       timeout,
-      killSignal: 'SIGKILL',
+      // The fallback wrapper has to live long enough to stop the CLI it runs.
+      killSignal: launch.args[0]?.endsWith('claude-fallback.mjs') ? 'SIGTERM' : 'SIGKILL',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } finally {

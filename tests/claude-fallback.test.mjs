@@ -25,7 +25,8 @@ const fs = require('fs');
 const t = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 if (process.env.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) throw new Error('the fallback variable reached the CLI');
 fs.appendFileSync(${JSON.stringify(calls)}, t + '\\n');
-if (process.env.FAKE_HANG) { const idle = setInterval(() => {}, 1000); process.on('SIGTERM', () => { fs.appendFileSync(${JSON.stringify(calls)}, 'stopped\\n'); clearInterval(idle); }); console.log('ready'); }
+if (process.env.FAKE_STUBBORN) { process.on('SIGTERM', () => {}); setTimeout(() => {}, 12000); console.log('ready'); }
+else if (process.env.FAKE_HANG) { const idle = setInterval(() => {}, 1000); process.on('SIGTERM', () => { fs.appendFileSync(${JSON.stringify(calls)}, 'stopped\\n'); clearInterval(idle); }); console.log('ready'); }
 else if (process.env.FAKE_FAIL === 'other') { console.error('boom'); process.exitCode = 2; }
 else if (process.env.FAKE_SLOW_LIMIT && t === 'primary-token') setTimeout(() => { console.log('usage limit reached'); process.exitCode = 1; }, 500);
 else if (t === 'primary-token' || process.env.FAKE_ALWAYS_LIMIT) { console.log(${JSON.stringify(LIMIT)}); process.exitCode = 1; }
@@ -224,5 +225,20 @@ test('a later stored reset is not replaced by an earlier one', { skip }, async (
     writeFileSync(f.state, JSON.stringify({ until: later }));
     await once(child, 'close');
     assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).until >= later, true);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a CLI that ignores the forwarded TERM is killed by the wrapper', { skip }, async () => {
+  const f = fixture();
+  try {
+    const child = spawn(process.execPath, [WRAPPER, f.fake], { env: { PATH: process.env.PATH, CAREER_OPS_CLAUDE_FALLBACK_STATE: f.state, CLAUDE_CODE_OAUTH_TOKEN: 'primary-token', CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'x', CAREER_OPS_CLAUDE_FALLBACK_HOLD_MS: '100', FAKE_STUBBORN: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    await once(child.stdout, 'data');
+    const sent = Date.now();
+    child.kill('SIGTERM');
+    const kill = setTimeout(() => child.kill('SIGKILL'), 9000);
+    const [code] = await once(child, 'close');
+    clearTimeout(kill);
+    assert.equal(code, 143);
+    assert.ok(Date.now() - sent < 9000);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
