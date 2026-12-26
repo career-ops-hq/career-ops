@@ -4,6 +4,7 @@ import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 import { prepareGeminiFence, watchGeminiPolicyLoad } from "./gemini-fence.mjs";
 import { prepareOpencodeFence, watchOpencodeAgent } from "./opencode-fence.mjs";
+import { withSavedProviderEnv } from "./saved-provider-env.mjs";
 import { withSpendTierModel } from "./spend-tier-model.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
@@ -74,13 +75,14 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
     );
   }
   if (fencing.cliId === "pi") assertPiVersionSupported(binPath);
+  const envOptions = withSavedProviderEnv(options);
   const gemini =
     fencing.cliId === "gemini"
       ? prepareGeminiFence({
           binPath,
           capabilities: fencing.capabilities,
-          env: options?.env ?? process.env,
-          cwd: options?.cwd ? String(options.cwd) : process.cwd(),
+          env: envOptions?.env ?? process.env,
+          cwd: envOptions?.cwd ? String(envOptions.cwd) : process.cwd(),
         })
       : null;
   const opencode =
@@ -88,13 +90,13 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
       ? prepareOpencodeFence({
           binPath,
           capabilities: fencing.capabilities,
-          env: options?.env ?? process.env,
-          cwd: options?.cwd ? String(options.cwd) : process.cwd(),
+          env: envOptions?.env ?? process.env,
+          cwd: envOptions?.cwd ? String(envOptions.cwd) : process.cwd(),
         })
       : null;
   const env = gemini?.env ?? opencode?.env;
   try {
-    return spawnFenced(binPath, args, env ? { ...options, env } : options, fencing, gemini, opencode);
+    return spawnFenced(binPath, args, env ? { ...envOptions, env } : envOptions, fencing, gemini, opencode);
   } catch (error) {
     gemini?.cleanup();
     throw error;
@@ -148,6 +150,26 @@ function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
   if (gemini) watchGeminiPolicyLoad(child);
   if (opencode) watchOpencodeAgent(child);
   return child;
+}
+
+/**
+ * Spawn a non-prompt CLI command (such as an interactive `auth login` flow)
+ * through the shared Windows-shim and console-hiding boundary without agent
+ * fencing or closing stdin prematurely.
+ *
+ * @param {string} binPath
+ * @param {string[]} args
+ * @param {import("node:child_process").SpawnOptions} [options]
+ */
+export function spawnDetachedCli(binPath, args, options = {}) {
+  const launch = prepareCliLaunch(binPath, args);
+  const detached = process.platform !== "win32";
+  return spawn(launch.command, launch.args, {
+    ...options,
+    stdio: options.stdio ?? "ignore",
+    windowsHide: true,
+    detached,
+  });
 }
 
 // A CLI can trap SIGTERM and keep writing after Stop. The routes only call

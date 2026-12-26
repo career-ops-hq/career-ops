@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
+import { spawnHeadlessCli, spawnDetachedCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS } from "../../src/lib/worker-capabilities.mjs";
 import { claudeCliArgs } from "../../src/lib/claude-invocation.mjs";
 import { CLAUDE_TIER_MODELS } from "../../src/lib/spend-tier-model.mjs";
@@ -120,7 +120,7 @@ test("spawnHeadlessCli refuses to spawn without a fencing declaration", () => {
   assert.throws(() => spawnHeadlessCli(...spawnArgs, { capabilities: CAPS.localReadOnly }), /without \{cliId, capabilities\}/);
 });
 
-test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", () => {
+test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", (t) => {
   // Given: on Windows a child attaches to the parent's console, and a long-lived
   // dev server whose console has gone stale makes EVERY such child die at DLL
   // init with 0xC0000142, in ~20 ms and with no output at all (#3809). The flag
@@ -128,6 +128,8 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   // handed: record them instead of starting a process. spawn-cli.mjs holds a
   // live ESM binding to node:child_process, which syncBuiltinESMExports()
   // repoints at the recorder.
+  const isolatedCwd = mkdtempSync(join(tmpdir(), "spawn-cli-cwd-"));
+  t.after(() => rmSync(isolatedCwd, { recursive: true, force: true }));
   const realSpawn = childProcess.spawn;
   const calls = [];
   childProcess.spawn = (command, args, options) => {
@@ -138,7 +140,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   try {
     // When: a caller spawns through the shared spawner, once with no opinion
     // and once explicitly asking for the console back.
-    const base = { cwd: process.cwd(), env: process.env };
+    const base = { cwd: isolatedCwd, env: process.env };
     spawnHeadlessCli(process.execPath, ["-e", ""], base, PASSTHROUGH);
     spawnHeadlessCli(process.execPath, ["-e", ""], { ...base, windowsHide: false }, PASSTHROUGH);
   } finally {
@@ -152,7 +154,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   for (const { options } of calls) {
     assert.equal(options.windowsHide, true);
     assert.equal(options.detached, process.platform !== "win32");
-    assert.equal(options.cwd, process.cwd());
+    assert.equal(options.cwd, isolatedCwd);
     assert.equal(options.env, process.env);
   }
 });
@@ -397,4 +399,31 @@ test("a comment-only profile.yml does not stop a Claude spawn", posixOnly, async
   // Then it runs on the standard tier, as with no profile at all
   assert.equal(code, 0);
   assert.equal(stdout, CLAUDE_TIER_MODELS.standard);
+});
+
+test("spawnDetachedCli enforces windowsHide and platform-aware detached without fencing", () => {
+  const realSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { unref() {}, once() {} };
+  };
+  syncBuiltinESMExports();
+  try {
+    spawnDetachedCli(process.execPath, ["auth", "login"], {
+      cwd: process.cwd(),
+      windowsHide: false,
+      detached: process.platform === "win32",
+    });
+  } finally {
+    childProcess.spawn = realSpawn;
+    syncBuiltinESMExports();
+  }
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, process.execPath);
+  assert.deepEqual(calls[0].args, ["auth", "login"]);
+  assert.equal(calls[0].options.windowsHide, true);
+  assert.equal(calls[0].options.detached, process.platform !== "win32");
+  assert.equal(calls[0].options.stdio, "ignore");
 });
