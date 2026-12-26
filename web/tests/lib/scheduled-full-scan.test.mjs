@@ -109,3 +109,17 @@ test("a digest the sweep could not write is named in the scheduled result", () =
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a sweep with missing sources says so in the scheduled result", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-fullscan-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive:\n    - Platform\n", "utf8");
+    const result = executeJob(temp, { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC", fullScan: { report: true } }, {
+      spawnFn: () => ({ status: 0, stdout: JSON.stringify({ postingsKept: 2, incompleteSearch: true }), stderr: "" }),
+    });
+    assert.equal(result.state, "success");
+    assert.match(result.message, /2 matching roles\. The search was incomplete/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

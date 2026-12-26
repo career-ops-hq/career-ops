@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -27,7 +27,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
 provider.fetch = async () => {
-  if (!${fail}) return Object.assign([], { icimsTruncated: ${capped} });
+  if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
+    title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
+  })), { icimsTruncated: ${capped} });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
@@ -64,12 +66,12 @@ if (${diskFull}) {
 }
 `);
     const out = join(dir, 'digests');
-    const sweep = (extra = []) => {
+    const sweep = (extra = [], env = {}) => {
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'),
         '--ats', 'greenhouse', '--md-out', out, '--json', ...extra], {
         cwd: dir, encoding: 'utf8', timeout: 120000,
         // Each override outranks CAREER_OPS_ROOT, so an inherited one would reach real files.
-        env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0' },
+        env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...env },
       });
       assert.equal(result.status, 0, describeSpawn(result));
       return JSON.parse(result.stdout);
@@ -186,4 +188,18 @@ test('a digest from a sweep that hit a page cap says its coverage is partial', (
     assert.equal(summary.cappedBoards, 1);
     assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board hit the page cap/m);
   }, { capped: true });
+});
+
+test('a digest with matches says when part of the search is missing', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep(['--seeds', 'yc']);
+    assert.equal(summary.postingsKept, 1);
+    assert.equal(summary.incompleteSearch, true);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Incomplete search:/m);
+  }, { offers: 1 });
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.incompleteSearch, undefined);
+    assert.doesNotMatch(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /Incomplete search/);
+  }, { offers: 1 });
 });
