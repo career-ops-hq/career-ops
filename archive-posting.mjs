@@ -24,8 +24,8 @@
  */
 
 import { open, unlink, readFile } from 'fs/promises';
-import { createHash } from 'crypto';
-import { existsSync, mkdirSync } from 'fs';
+import { createHash, randomUUID } from 'crypto';
+import { existsSync, linkSync, lstatSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -36,6 +36,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -521,28 +522,39 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
     const baseFilename = captureFilename(company, role, url);
+    const token = BigInt('0x' + randomUUID().replaceAll('-', '')).toString();
+    const stagedPath = join(JDS_DIR, `.capture-${token}.tmp`);
+    let moved = false;
     let filename;
-    // URL identity separates requisitions; exclusive creation also preserves
-    // older snapshots of the same URL, including simultaneous captures.
-    for (let attempt = 0; ; attempt++) {
-      filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
-      const outputPath = join(JDS_DIR, filename);
-      let file;
-      try {
-        file = await open(outputPath, 'wx');
-      } catch (err) {
-        if (err.code === 'EEXIST') continue;
-        throw err;
+    const file = await open(stagedPath, 'wx');
+    try {
+      await file.writeFile(pdfBuffer);
+      await file.close();
+      // Publish complete bytes exclusively, even against writers that do
+      // not coordinate with us. A copy would expose a partial PDF again.
+      for (let attempt = 0; ; attempt++) {
+        filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
+        try {
+          linkSync(stagedPath, join(JDS_DIR, filename));
+          break;
+        } catch (err) {
+          if (err.code === 'EEXIST') continue;
+          if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err;
+          // The exclusive staging name reserves this numeric suffix for this
+          // writer. It is beyond the sequential suffixes used by older writers.
+          filename = baseFilename.replace(/\.pdf$/, `-${token}.pdf`);
+          const target = join(JDS_DIR, filename);
+          if (lstatSync(target, { throwIfNoEntry: false })) throw err;
+          renameSyncWithRetry(stagedPath, target);
+          moved = true;
+          break;
+        }
       }
-      try {
-        await file.writeFile(pdfBuffer);
-        await file.close();
-      } catch (err) {
-        await file.close().catch(() => {});
-        await unlink(outputPath).catch(() => {});
-        throw err;
-      }
-      break;
+    } catch (err) {
+      await file.close().catch(() => {});
+      throw err;
+    } finally {
+      if (!moved) await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }
     const reference = `local:jds/${filename}`;
     console.log(`   Output:  jds/${filename}`);
