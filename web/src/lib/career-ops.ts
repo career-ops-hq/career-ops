@@ -183,7 +183,8 @@ function linkedReportValueReader<V>(root: string, caller: string, kind: string, 
         }
         if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
         const value = cachedFileValue(file, kind, parse);
-        if (value) return value;
+        // The first report read answers, as readLinkedReport does.
+        return value;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         // Keyed by the row's link: a symlinked folder gives one report two paths.

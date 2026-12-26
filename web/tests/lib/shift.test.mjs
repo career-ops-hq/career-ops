@@ -60,7 +60,12 @@ test("a tracker row takes the shift of its own linked report only", (t2) => {
   writeFileSync(join(root, "data", "applications.md"), "# Applications Tracker\n");
   writeFileSync(join(root, "reports", "001-acme-2026-01-01.md"), report(NIGHT));
   mkdirSync(join(root, "reports", "002-dir-2026-01-01.md"));
+  // The tracker folder's report comes first and states no shift: the second candidate must not answer.
+  mkdirSync(join(root, "data", "reports"));
+  writeFileSync(join(root, "data", "reports", "004-two-2026-01-01.md"), "# Eval\n");
+  writeFileSync(join(root, "reports", "004-two-2026-01-01.md"), report(NIGHT));
   const shiftOf = linkedShiftReader();
+  assert.equal(shiftOf({ n: "4", report: "[4](reports/004-two-2026-01-01.md)" }), null, "only the first report read");
   assert.equal(shiftOf({ n: "1", report: "[1](../reports/001-acme-2026-01-01.md)" })?.shiftClass, "night");
   assert.equal(shiftOf({ n: "1", report: "—" }), null, "never the report that shares the row's number");
   assert.equal(shiftOf({ n: "3", report: "[3](../reports/003-gone-2026-01-01.md)" }), null);
