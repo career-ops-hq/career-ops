@@ -1717,8 +1717,8 @@ blacklist_hold_line() {
 }
 
 # Print the host of a posting URL that sits on a job aggregator, or nothing.
-# The URL reaches node as argv, never as code. A job is scored only from an
-# employer or ATS URL; the list is url-key.mjs's isAggregatorUrl.
+# The URL reaches node as argv, never as code. The list is url-key.mjs's
+# isAggregatorUrl, the one sync-batch-input.mjs drops Pending rows by.
 aggregator_host() {
   node --input-type=module -e '
     import { pathToFileURL } from "node:url";
@@ -1738,30 +1738,30 @@ process_offer() {
   local retries
   retries=$(get_retries "$id")
 
-  # Aggregator gate: an aggregator row is never reserved or scored. It is
-  # recorded as skipped before a report number, a worker or any artifact
-  # exists. A check that cannot run leaves the offer pending. Skipped only
-  # when url-key.mjs is not shipped alongside this script (minimal fixtures).
+  # Aggregator gate: an aggregator row is held before a report number, a worker
+  # or any artifact exists, the same needs_confirmation hold the blacklist gate
+  # below uses. The row may be the user's own pick (sync-batch-input.mjs --url),
+  # so the user decides. A check that cannot run leaves the offer pending.
+  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
+  # fixtures).
   local aggregator_site=""
   if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
     echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
   if [[ -n "$aggregator_site" ]]; then
-    local aggregator_reason="aggregator: no employer posting" aggregator_rc=0
-    # A failed earlier attempt can leave a report and tracker addition; the
-    # skipped row replaces the failed report number that kept them unmerged.
+    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
+    local aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the hold
+    # row replaces the failed report number that kept them unmerged.
     local report_num
     report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
     [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts aggregator-skip
-    update_state_retrying "$id" "$url" "skipped" "$started_at" "$started_at" "-" "-" "$aggregator_reason" "$retries" || aggregator_rc=$?
-    if (( aggregator_rc != 2 )); then
-      log_discard "$id" "$url" "$aggregator_reason"
-    fi
-    echo "    Skipped: $url — $aggregator_reason ($aggregator_site)"
+    quarantine_attempt_artifacts aggregator-hold
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
+    echo "    Needs confirmation: $url — $aggregator_hold"
     if (( aggregator_rc == 2 )); then
-      echo "    ERROR: aggregator skip could not be persisted; stop and repair state before rerunning this posting." >&2
+      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
       return 2
     fi
     return 0

@@ -9,12 +9,11 @@ import { ROOT, getBash, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { isAggregatorUrl } from '../url-key.mjs';
 
-// A job is scored only from an employer or ATS URL. An aggregator row is never
-// given a report number or a worker: it is recorded as skipped. Two gaps let
-// aggregator rows reach scoring: hosts missing from the list, and
-// pipeline-to-batch-input.mjs keeping a group that has only aggregator URLs.
+// A job is scored only from an employer or ATS URL. An aggregator row is held
+// for the user, like a blacklisted one, before a report number or a worker is
+// spent on it: the row may be the user's own pick (sync-batch-input.mjs --url).
 
-const SKIP_REASON = 'aggregator: no employer posting';
+const holdLine = (host) => `aggregator (${host}) - rerun in a session with "evaluate anyway" to evaluate, or queue the employer's URL`;
 
 test('aggregator hosts a search query or a state job bank surfaces are on the list', () => {
   for (const url of [
@@ -100,7 +99,7 @@ for (const url of [
   'https://passwp.com/job-listing/job/lab-technician-at-example-co-abc123',
   'https://www.indeed.com/viewjob?jk=abc',
 ]) {
-  test(`an aggregator row (${new URL(url).hostname}) is skipped with no report number, worker or reservation`, () => {
+  test(`an aggregator row (${new URL(url).hostname}) is held with no report number, worker or reservation`, () => {
     const f = runnerFixture({ url });
     try {
       const result = f.run();
@@ -111,16 +110,40 @@ for (const url of [
       assert.equal(existsSync(f.marker), false, 'a worker was launched for an aggregator row');
       const row = stateRow(f.state(), 1);
       assert.ok(row, `no state row:\n${f.state()}`);
-      assert.equal(row[2], 'skipped');
+      assert.equal(row[2], 'needs_confirmation');
       assert.equal(row[5], '-');
-      assert.equal(row[7], SKIP_REASON);
+      assert.equal(row[7], holdLine(new URL(url).hostname));
+      assert.match(output, /Needs confirmation: 1/);
       const rerun = f.run();
       assert.doesNotMatch(rerun.stdout + rerun.stderr, /Report-number reservation/);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
 
-test('a failed aggregator row that ran out of retries is skipped by a retry-failed run', () => {
+test('a row the user queued with sync-batch-input.mjs --url is held with the reason, not skipped', () => {
+  const url = 'https://www.indeed.com/viewjob?jk=abc';
+  const f = runnerFixture({ url: 'http://localhost/unused' });
+  try {
+    const input = join(f.workBatch, 'batch-input.tsv');
+    const pipeline = join(f.root, 'pipeline.md');
+    rmSync(input, { force: true });
+    writeFileSync(pipeline, `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Example Co | Lab Technician\n\n## Processed\n`);
+    const queued = spawnSync(process.execPath, [join(ROOT, 'sync-batch-input.mjs'), '--url', url,
+      '--pipeline', pipeline, '--input', input, '--state', join(f.workBatch, 'batch-state.tsv')],
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_ROOT: f.root } });
+    assert.equal(queued.status, 0, describeSpawn(queued));
+    assert.ok(readFileSync(input, 'utf8').includes(url), 'the row was not queued');
+    const result = f.run();
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.equal(existsSync(f.marker), false, 'a worker was launched for the held row');
+    const row = f.state().split('\n').map((line) => line.split('\t')).find((cells) => cells[1] === url);
+    assert.ok(row, `no state row:\n${f.state()}`);
+    assert.equal(row[2], 'needs_confirmation');
+    assert.equal(row[7], holdLine('www.indeed.com'));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a failed aggregator row that ran out of retries is held by a retry-failed run', () => {
   const url = 'https://illinoisjoblink.illinois.gov/jobs/1000001';
   const f = runnerFixture({ url });
   try {
@@ -131,12 +154,12 @@ test('a failed aggregator row that ran out of retries is skipped by a retry-fail
     assert.equal(result.status, 0, describeSpawn(result));
     assert.doesNotMatch(result.stdout + result.stderr, /Report-number reservation/);
     const row = stateRow(f.state(), 1);
-    assert.equal(row[2], 'skipped');
-    assert.equal(row[7], SKIP_REASON);
+    assert.equal(row[2], 'needs_confirmation');
+    assert.equal(row[7], holdLine('illinoisjoblink.illinois.gov'));
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('a skip moves aside what an earlier failed attempt left, so the merge cannot pick it up', () => {
+test('a hold moves aside what an earlier failed attempt left, so the merge cannot pick it up', () => {
   const url = 'https://illinoisjoblink.illinois.gov/jobs/1000003';
   const f = runnerFixture({ url });
   try {
@@ -149,7 +172,7 @@ test('a skip moves aside what an earlier failed attempt left, so the merge canno
     writeFileSync(join(f.batch, 'tracker-additions', '1.tsv'), 'fictional row\n');
     const result = f.run('--retry-failed', '--max-retries', '9');
     assert.equal(result.status, 0, describeSpawn(result));
-    assert.equal(stateRow(f.state(), 1)[2], 'skipped');
+    assert.equal(stateRow(f.state(), 1)[2], 'needs_confirmation');
     assert.equal(existsSync(join(f.batch, 'tracker-additions', '1.tsv')), false);
     assert.equal(existsSync(join(f.root, 'reports', '042-fabrikam-2026-01-31.md')), false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
