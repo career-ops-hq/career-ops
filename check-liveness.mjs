@@ -36,8 +36,9 @@ import {
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls, trackerTargetLabel, livenessScopeLines } from './liveness-core.mjs';
-import { appendToScanHistory, seenJobKey, atomicWriteFile, DATA_ROOT, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { appendToScanHistory, seenJobKey, atomicWriteFile, DATA_ROOT, PIPELINE_PATH, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
+import { createRecruiteeApiLookup, recheckRecruiteeOffer } from './providers/_recruitee-custom-domain.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -416,11 +417,12 @@ async function main() {
   // An Ashby board answers for every posting under its org: fetch each board
   // once per run, not once per posting.
   const boardCache = new Map();
+  const recruiteeApisFor = createRecruiteeApiLookup({ historyPath: SCAN_HISTORY_PATH, portalsPath: PORTALS_PATH });
 
   // Sequential — project rule: never Playwright in parallel
   for (let i = 0; i < urls.length; i++) {
     const url = urls[i];
-    let result, reason, code;
+    let result, reason, code, postingUrl;
 
     // Rung 1: zero-token ATS API check. A conclusive active/expired wins; otherwise fall through.
     const api = await checkLivenessViaApi(url, { boardCache });
@@ -450,6 +452,11 @@ async function main() {
           // A failed visit counts too: that is when a WAF is most likely involved.
           spacer.visited(url);
         }
+        // A Recruitee tenant's own domain can 404 a posting its board still
+        // publishes, so the board is asked about a missing page. A page that
+        // says the role is closed is evidence, and is not asked about.
+        const recheck = code === 'http_gone' ? await recheckRecruiteeOffer(url, recruiteeApisFor) : null;
+        if (recheck) ({ result, reason, code, postingUrl } = recheck);
       } catch (err) {
         result = 'uncertain';
         code = 'browser_unavailable';
@@ -460,11 +467,11 @@ async function main() {
 
     const icon = { active: '✅', expired: '❌', uncertain: '⚠️' }[result];
     console.log(`${icon} ${result.padEnd(10)} ${api ? '(api) ' : '      '}${labels.has(url) ? `${labels.get(url)}  ` : ''}${url}`);
-    if (result !== 'active') console.log(`           ${reason}`);
+    if (result !== 'active' || postingUrl) console.log(`           ${reason}`);
     if (result === 'active') active++;
     else if (result === 'expired') expired++;
     else uncertain++;
-    verdicts.push({ url, result, code, checkedAt: localStamp() });
+    verdicts.push({ url, result, code, postingUrl, checkedAt: localStamp() });
   }
 
   if (headed) await headed.close();

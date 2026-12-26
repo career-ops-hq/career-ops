@@ -49,7 +49,7 @@ test('each verdict carries its local observation time, so a late commit cannot r
   assert.equal(Date.parse(stamp), when.getTime());
   const src = readFileSync(join(ROOT, 'check-liveness.mjs'), 'utf-8');
   const body = src.slice(src.indexOf('async function main('));
-  assert.match(body, /verdicts\.push\(\{ url, result, code, checkedAt: localStamp\(\) \}\)/);
+  assert.match(body, /verdicts\.push\(\{ url, result, code, postingUrl, checkedAt: localStamp\(\) \}\)/);
 });
 
 test('a tracker or pipeline sweep paces browser visits by default; --file and a spot check keep the old default', () => {
