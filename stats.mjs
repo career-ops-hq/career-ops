@@ -19,7 +19,15 @@ import { validateFlags } from './lib/cli-flags.mjs';
  * #1604 PR-2) — null until the first non-dry scan creates the file.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -30,11 +38,127 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
+import { StringDecoder } from 'node:string_decoder';
 import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib/scan-history-columns.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
+const MAX_STATS_FILE_BYTES = 32 * 1024 * 1024;
+
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// Sources are read through a link: `main` supports a user layer whose tracker,
+// scan history and portals file are links into a private repo, and stats must
+// read the same files the other scripts read. The size cap stays.
+function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats file') {
+  const lst = statOrNull(filePath);
+  if (!lst) return null;
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  let fd;
+  try {
+    // O_NONBLOCK so a FIFO swapped in for a source cannot hang the open: without
+    // it, opening a FIFO for reading waits for a writer and stats never returns.
+    // The fstat below then refuses it, since it is not a regular file.
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+// scan-history.tsv is appended to for the life of the install and grows to
+// hundreds of megabytes (lib/scan-history-columns.mjs), so it is read a line at a
+// time: the whole history is aggregated, and the memory held is one line's
+// (CodeRabbit on #8671). The guards are the ones the text reader keeps - a link
+// is followed, a non-regular file is refused, and the open cannot hang on a FIFO.
+// Returns false when the file is missing.
+function forEachScanHistoryLine(filePath, onLine, label = 'scan-history.tsv') {
+  const lst = statOrNull(filePath);
+  if (!lst) return false;
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    const decoder = new StringDecoder('utf8');
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let pending = '';
+    // Bytes of `pending` already searched: everything before it holds no line
+    // break. Without this the search restarted at the head of the buffer after
+    // every chunk, so a long line was re-read once per 64 KB
+    // (lib/scan-history-columns.mjs does the same, at byte level).
+    let searched = 0;
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      pending += decoder.write(buf.subarray(0, bytesRead));
+      let index = pending.indexOf('\n', searched);
+      if (index < 0) {
+        searched = pending.length;
+        continue;
+      }
+      // One slice at the end rather than one per line: slicing per line is
+      // quadratic in the number of lines a chunk carries.
+      let from = 0;
+      while (index >= 0) {
+        onLine(pending.slice(from, index).replace(/\r$/, ''));
+        from = index + 1;
+        index = pending.indexOf('\n', from);
+      }
+      pending = pending.slice(from);
+      searched = pending.length;
+    }
+    pending += decoder.end();
+    if (pending) onLine(pending.replace(/\r$/, ''));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
 const SCAN_HISTORY_FILE = join(DATA_ROOT, 'data', 'scan-history.tsv');
 const FOLLOWUPS_FILE = join(DATA_ROOT, 'data', 'follow-ups.md');
 const SCAN_RUNS_FILE = join(DATA_ROOT, 'data', 'scan-runs.tsv');
@@ -248,36 +372,51 @@ export function isoWeek(dateStr) {
  * @param {string} content - Raw scan-history.tsv text.
  * @param {{weeks?: number}} [opts] - How many trailing weeks of addedPerWeek to keep.
  */
-export function computeScanStats(content, { weeks = 8 } = {}) {
-  const lines = String(content ?? '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
+/** Incremental scan-history aggregate: one line in, the same totals out. */
+function scanStatsAccumulator({ weeks = 8 } = {}) {
   const byPortal = {}, byStatus = {};
   const companies = new Set();
   const weekCounts = new Map();
   let totalRecorded = 0, added = 0, firstSeen = null, lastSeen = null;
-  for (const line of lines) {
-    const { url, first_seen: date, portal, company, status: statusRaw } = parseScanHistoryLine(line);
-    if (url === 'url') continue; // header
-    if (!/^https?:\/\//.test(url)) continue; // torn/malformed row
-    totalRecorded++;
-    const status = (statusRaw || 'added').trim() || 'added';
-    byStatus[status] = (byStatus[status] || 0) + 1;
-    if (portal) byPortal[portal] = (byPortal[portal] || 0) + 1;
-    if (company) companies.add(company.toLowerCase());
-    if (status === 'added') {
-      added++;
-      const wk = isoWeek(date);
-      if (wk) weekCounts.set(wk, (weekCounts.get(wk) || 0) + 1);
-    }
-    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      if (!firstSeen || date < firstSeen) firstSeen = date;
-      if (!lastSeen || date > lastSeen) lastSeen = date;
-    }
-  }
-  const addedPerWeek = [...weekCounts.entries()]
-    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-    .slice(-weeks)
-    .map(([week, count]) => ({ week, count }));
-  return { totalRecorded, added, byStatus, byPortal, distinctCompanies: companies.size, firstSeen, lastSeen, addedPerWeek };
+  return {
+    add(line) {
+      const { url, first_seen: date, portal, company, status: statusRaw } = parseScanHistoryLine(line);
+      if (url === 'url') return; // header
+      if (!/^https?:\/\//.test(url)) return; // torn/malformed row
+      totalRecorded++;
+      const status = (statusRaw || 'added').trim() || 'added';
+      byStatus[status] = (byStatus[status] || 0) + 1;
+      if (portal) byPortal[portal] = (byPortal[portal] || 0) + 1;
+      if (company) companies.add(company.toLowerCase());
+      if (status === 'added') {
+        added++;
+        const wk = isoWeek(date);
+        if (wk) weekCounts.set(wk, (weekCounts.get(wk) || 0) + 1);
+      }
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        if (!firstSeen || date < firstSeen) firstSeen = date;
+        if (!lastSeen || date > lastSeen) lastSeen = date;
+      }
+    },
+    finish() {
+      const addedPerWeek = [...weekCounts.entries()]
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+        .slice(-weeks)
+        .map(([week, count]) => ({ week, count }));
+      return { totalRecorded, added, byStatus, byPortal, distinctCompanies: companies.size, firstSeen, lastSeen, addedPerWeek };
+    },
+  };
+}
+
+/** The scan-history aggregate over lines, so a streamed history needs no whole copy. */
+export function computeScanStatsFromLines(lines, options = {}) {
+  const acc = scanStatsAccumulator(options);
+  for (const line of lines) if (String(line).trim()) acc.add(line);
+  return acc.finish();
+}
+
+export function computeScanStats(content, options = {}) {
+  return computeScanStatsFromLines(String(content ?? '').replace(/\r/g, '').split('\n'), options);
 }
 
 // Rows a scanner recorded only so a drop stays visible (modes/scan.md): the
@@ -300,6 +439,36 @@ export function scanCompanyNames(content) {
     if (company) names.add(company.toLowerCase());
   }
   return [...names];
+}
+
+/**
+ * The company names a scan history produced, and the last date each was seen,
+ * accumulated a line at a time so a streamed history needs no whole copy.
+ */
+function scanCompanyIndex(now = Date.now()) {
+  const names = new Set();
+  const lastMatch = new Map();
+  const validDate = (value) => /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(value || '')
+    && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now;
+  return {
+    add(line) {
+      const row = parseScanHistoryLine(line);
+      if (!/^https?:\/\//.test(row.url)) return;
+      const company = String(row.company ?? '').trim();
+      if (!company) return;
+      // A row the filters rejected never reached the pipeline: it neither
+      // produced the board nor dates its last match, so it advances neither
+      // index (CodeRabbit on #8671).
+      if (FILTER_REJECTED_STATUSES.has(row.status.trim())) return;
+      const key = company.toLowerCase();
+      names.add(key);
+      const seen = row.first_seen;
+      if (validDate(seen) && (!lastMatch.has(key) || seen > lastMatch.get(key))) lastMatch.set(key, seen);
+    },
+    finish() {
+      return { names: [...names], lastMatch };
+    },
+  };
 }
 
 // ── Portal coverage ─────────────────────────────────────────────────
@@ -414,7 +583,7 @@ export function computePortalStats(portalsYmlContent, scanStats, producingCompan
  * Company identity deliberately uses the same exact-lowercase contract as
  * computePortalStats. Missing evidence never proves a board is dead.
  */
-export function computePortalRecommendations(portalsContent, scanContent, healthContent, now = Date.now()) {
+export function computePortalRecommendations(portalsContent, scanContent, healthContent, now = Date.now(), preScanned = null) {
   let cfg;
   try { cfg = loadYaml(String(portalsContent ?? '')) || {}; } catch { return null; }
   const positive = (n, fallback) => Number.isInteger(n) && n > 0 ? n : fallback;
@@ -422,13 +591,19 @@ export function computePortalRecommendations(portalsContent, scanContent, health
   const threshold = positive(cfg.portal_health_threshold, 3);
   const cutoff = now - days * 86400000;
   const validDate = (s) => /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(s || '') && Number.isFinite(Date.parse(s)) && Date.parse(s) <= now;
-  const produced = new Set(scanCompanyNames(scanContent));
-  const lastMatch = new Map();
-  for (const line of String(scanContent ?? '').split('\n')) {
-    const { url, first_seen: seen, company, status } = parseScanHistoryLine(line.trimEnd());
-    if (!/^https?:\/\//.test(url) || !validDate(seen) || !company || FILTER_REJECTED_STATUSES.has(status.trim())) continue;
-    const key = company.trim().toLowerCase();
-    if (!lastMatch.has(key) || seen > lastMatch.get(key)) lastMatch.set(key, seen);
+  // The scan history can be read once, a line at a time, by the caller: a
+  // lifetime history is too large to hold twice (CodeRabbit on #8671).
+  let produced;
+  let lastMatch;
+  if (preScanned) {
+    produced = preScanned.produced;
+    lastMatch = preScanned.lastMatch;
+  } else {
+    const index = scanCompanyIndex(now);
+    for (const line of String(scanContent ?? '').split('\n')) index.add(line.trimEnd());
+    const scanned = index.finish();
+    produced = new Set(scanned.names);
+    lastMatch = scanned.lastMatch;
   }
   const health = new Map();
   const healthRows = [];
@@ -449,7 +624,10 @@ export function computePortalRecommendations(portalsContent, scanContent, health
     health.set(key, h);
   }
   const buckets = { neverProduced: [], rotted: [], healthyButQuiet: [] };
-  if (scanContent == null) return { quietDays: days, failureThreshold: threshold, ...buckets };
+  // A streamed history never arrives here as text: the caller passes the
+  // indexes it accumulated, and their presence is what says the file was
+  // read. Without either there is no evidence to judge a board by.
+  if (scanContent == null && !preScanned) return { quietDays: days, failureThreshold: threshold, ...buckets };
   const seen = new Set();
   for (const company of Array.isArray(cfg.tracked_companies) ? cfg.tracked_companies : []) {
     if (!company?.name || company.enabled === false || company.scan_method === 'websearch') continue;
@@ -653,16 +831,27 @@ export function computeAllStats({
   statusLogFile = join(dirname(appsFile), 'status-log.tsv'),
   prune = false,
 } = {}) {
-  const read = (f) => (existsSync(f) ? readFileSync(f, 'utf-8') : null);
-  const apps = read(appsFile);
-  const scanHist = read(scanHistoryFile);
-  const fups = read(followupsFile);
-  const portals = read(portalsFile);
-  const runs = read(scanRunsFile);
-  const portalHealth = read(portalHealthFile);
-  const statusLog = read(statusLogFile);
+  const read = (f, label = 'stats file') => readOptionalRegularFileUtf8Bounded(f, MAX_STATS_FILE_BYTES, label);
+  const apps = read(appsFile, 'tracker file');
+  const scanStats = scanStatsAccumulator();
+  const scanIndex = scanCompanyIndex();
+  const hasScanHistory = forEachScanHistoryLine(scanHistoryFile, (line) => {
+    if (!line.trim()) return;
+    scanStats.add(line);
+    scanIndex.add(line);
+  });
+  // Only a history that was read can say what a board has produced. Handing the
+  // empty indexes over anyway let --prune read a missing scan-history.tsv as
+  // "nothing was ever produced" and list every tracked board as never produced
+  // (santifer on #8671); main passes no names in that case and neither do we.
+  const scannedHistory = hasScanHistory ? scanIndex.finish() : null;
+  const fups = read(followupsFile, 'follow-ups.md');
+  const portals = read(portalsFile, 'portals.yml');
+  const runs = read(scanRunsFile, 'scan-runs.tsv');
+  const portalHealth = read(portalHealthFile, 'portal-health.tsv');
+  const statusLog = read(statusLogFile, 'status-log.tsv');
   const trackerBase = apps ? computeTrackerStats(apps) : null;
-  const scan = scanHist ? computeScanStats(scanHist) : null;
+  const scan = hasScanHistory ? scanStats.finish() : null;
 
   // Cold-classification wiring (#2123): activeApps is purely status-based and
   // stays untouched for backward compatibility. activeAppsLive subtracts rows
@@ -693,7 +882,7 @@ export function computeAllStats({
       generatedAt: localToday(),
       sources: {
         tracker: !!apps,
-        scanHistory: !!scanHist,
+        scanHistory: hasScanHistory,
         followups: !!fups,
         portals: !!portals,
         scanRuns: !!runs,
@@ -710,8 +899,8 @@ export function computeAllStats({
         ? computeFunnelWithHistory(trackerStatusByNum(apps), parseStatusLogStages(statusLog))
         : computeFunnel(tracker.byStatus),
     scan,
-    portals: portals ? computePortalStats(portals, scan, scanHist ? scanCompanyNames(scanHist) : [], portalHealth) : null,
-    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, scanHist, portalHealth) : null } : {}),
+    portals: portals ? computePortalStats(portals, scan, scannedHistory ? scannedHistory.names : [], portalHealth) : null,
+    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, null, portalHealth, Date.now(), scannedHistory ? { produced: new Set(scannedHistory.names), lastMatch: scannedHistory.lastMatch } : null) : null } : {}),
     followups: fups && apps ? computeFollowupStats(fups, trackerStatusByNum(apps)) : null,
     runs: runs ? computeRunStats(runs) : null,
   };
@@ -833,15 +1022,30 @@ const USAGE = `Usage:
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
 
-  validateFlags(args, KNOWN_FLAGS, USAGE);
+  // stats takes no positional operand at all, so validateFlags rejects a stray
+  // word itself (`rejectPositionals`). Its check runs before the --help branch,
+  // which is what makes `--help extra` a usage error rather than a request for
+  // the usage block, and an unrecognized flag is still reported first.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { rejectPositionals: true });
 
-  const stats = computeAllStats({ prune: args.includes('--prune') });
-  let migration = null;
-  if (args.includes('--summary') && stats.runs?.driftedRows > 0 && existsSync(SCAN_RUNS_FILE)) {
-    // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
-    const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
-    migration = migrateScanRuns(readFileSync(SCAN_RUNS_FILE, 'utf-8'));
+  try {
+    const stats = computeAllStats({ prune: args.includes('--prune') });
+    let migration = null;
+    if (args.includes('--summary') && stats.runs?.driftedRows > 0) {
+      // The same guarded read the other sources get: a link is followed, a
+      // non-regular file is refused and the size is bounded. A plain
+      // readFileSync here read whatever the path pointed at (santifer on #8671).
+      const scanRuns = readOptionalRegularFileUtf8Bounded(SCAN_RUNS_FILE, MAX_STATS_FILE_BYTES, 'scan-runs.tsv');
+      if (scanRuns != null) {
+        // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
+        const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
+        migration = migrateScanRuns(scanRuns);
+      }
+    }
+    if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
+    else console.log(JSON.stringify(stats, null, 2));
+  } catch (err) {
+    console.error(`stats: ${err.message}`);
+    process.exit(1);
   }
-  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
-  else console.log(JSON.stringify(stats, null, 2));
 }
