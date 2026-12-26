@@ -48,7 +48,7 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { writeEvaluationArtifactPair } from './persist-evaluation-report.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
-import { QuotaExhaustedError, withLlmRetry } from './lib/llm-failure.mjs';
+import { QuotaExhaustedError, finishedGeminiText, geminiOutputCap, withLlmRetry } from './lib/llm-failure.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
@@ -233,7 +233,7 @@ function setupEnvironment(modelArg) {
   const genAI = new GoogleGenerativeAI(apiKey);
   model = genAI.getGenerativeModel({
     model: modelName,
-    generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
+    generationConfig: { temperature: 0.4, maxOutputTokens: geminiOutputCap() },
   });
 }
 
@@ -421,7 +421,7 @@ export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) 
       { text: userTurn },
     ]);
     tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
-    return result.response.text();
+    return finishedGeminiText(result.response);
   }, {
     attempts: typeof retries === 'number' && retries >= 1 ? retries : 1,
     baseMs: 5000,
