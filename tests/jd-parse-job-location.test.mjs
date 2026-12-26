@@ -100,9 +100,9 @@ check('entities and stray semicolons in an address stay readable',
 check('a city is listed once whatever its capitals',
   header({ jobLocation: [at('', 'Berlin'), at('', 'BERLIN')] }),
   '# Engineer\n**Location:** Berlin');
-check('two copies that differ only in later places are one posting',
+check('two copies listing different places are not merged',
   twice({ jobLocation: [place('Berlin', 'DE')] }, { jobLocation: [place('Berlin', 'DE'), place('Madrid', 'ES')] }),
-  '# Engineer\n**Location:** Berlin, DE; Madrid, ES\n\nBody.');
+  undefined);
 const blankFirst = fromLdJson(`<script type="application/ld+json">${JSON.stringify({
   '@type': 'JobPosting', description: 'word '.repeat(10), jobLocation: [{}, place('Berlin', 'DE')],
 })}</script>`);

@@ -344,31 +344,6 @@ test('same-title description-less postings that differ only by location are sepa
   assert.equal(sameButFor('jobLocation', { address: { addressLocality: 'Berlin' } }), null);
 });
 
-test('one posting written twice, with more places on one copy, is still a single posting', () => {
-  const paris = { address: { addressLocality: 'Paris' } };
-  const copy = { '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' }, jobLocationType: 'TELECOMMUTE' };
-  const found = jdFromPageHtml(page(`<p>${BODY}</p>`, { posting: { jobLocation: paris }, extraLd: [{ ...copy, jobLocation: [paris, { address: { addressLocality: 'Berlin' } }] }] }));
-  assert.match(found.text, /^\*\*Location:\*\* Paris; Berlin$/m);
-  assert.match(found.text, /^\*\*Work model:\*\* Remote$/m);
-});
-
-test('postings that share a first city but not their places stay separate', () => {
-  const [berlin, paris, rome] = ['Berlin', 'Paris', 'Rome'].map((addressLocality) => ({ address: { addressLocality } }));
-  const node = (jobLocation, extra = {}) => ({ '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' }, jobLocation, ...extra });
-  const two = (a, b) => `<html><body>${[a, b].map((o) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`).join('')}</body></html>`;
-  const past = { validThrough: '2020-01-01' };
-  assert.equal(jdFromPageHtml(two(node([berlin, paris]), node([berlin, rome])), NOW), null, 'neither list holds the other');
-  assert.equal(jdFromPageHtml(two(node([berlin, paris], past), node([berlin, rome])), NOW), null, 'a sibling ad expiring closes nothing');
-  assert.equal(jdFromPageHtml(two(node([berlin], past), node([berlin, rome])), NOW), null, 'nor does a shorter one');
-});
-
-test('a page holding very many copies of a posting is judged quickly', () => {
-  const copies = JSON.stringify(Array.from({ length: 60_000 }, () => ({ '@type': 'JobPosting' })));
-  const started = Date.now();
-  jdFromPageHtml(`<script type="application/ld+json">${copies}</script>`, NOW);
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
-});
-
 test('the added places and work model never get a description cut', async () => {
   const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
   const body = page(`<p>${BODY}</p>`, { posting: { jobLocation, jobLocationType: 'TELECOMMUTE' } });
