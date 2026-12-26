@@ -348,7 +348,7 @@ Do not present posted compensation as take-home pay unless the posting says so.
 
 - The floor is `compensation.minimum`, else the low end of `compensation.target_range`.
 - The target line is the midpoint of `target_range`, else the floor x 1.2.
-- Compare annual figures in the profile currency: a stated hourly figure x 2080, weekly x 52, monthly x 12; another currency at `compensation.fx_rates`, else the `FX_TO_USD` table in `lib/comp-fields.mjs`.
+- Compare annual figures in the profile currency: a stated hourly figure x 2080, daily x 260, weekly x 52, fortnightly x 26, semimonthly x 24, monthly x 12 (a stated number of payments a year, such as 14, replaces 12); another currency at `compensation.fx_rates`, else the `FX_TO_USD` table in `lib/comp-fields.mjs`.
 - 5 = the posted midpoint is at or above the target line.
 - 3 = the top of the posted range clears the floor.
 - 1 = the top of the posted range is below the floor.

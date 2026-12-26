@@ -67,3 +67,10 @@ test('a market file that points at the shared pay section uses its current name'
     assert.match(read(f), /Posting Legitimacy \(Block G\), Company Type and Posted Pay, Archetype Detection/, f);
   }
 });
+
+test('every pay period and a stated payment count convert to a year', () => {
+  assert.ok(read('modes/_shared.md').includes('daily x 260'), 'daily x 260');
+  assert.ok(read('modes/_shared.md').includes('fortnightly x 26'), 'fortnightly x 26');
+  assert.ok(read('modes/_shared.md').includes('semimonthly x 24'), 'semimonthly x 24');
+  assert.ok(read('modes/_shared.md').includes('stated number of payments a year'), 'stated number of payments a year');
+});
