@@ -26,7 +26,7 @@ reviews:
   suggested_reviewers: true
   auto_assign_reviewers: false      # CODEOWNERS already requests the right person
   abort_on_close: true
-  auto_title_instructions: "Conventional Commits: fix, feat, docs, chore, test, refactor or i18n, then a scope in parentheses when the change is confined to one area, then a factual summary in the imperative. Release Please reads this prefix on the squash commit, so feat is reserved for a change a user notices."
+  auto_title_instructions: "Conventional Commits: chore, ci, docs, feat, fix, i18n, perf, refactor or test, then a scope in parentheses when the change is confined to one area, then a factual summary in the imperative. Release Please reads this prefix on the squash commit, so feat is reserved for a change a user notices."
 
   # Low-effort and machine-generated PRs are a real cost on a repo this size.
   # The label is a routing signal for a human to read it first: nothing is ever
@@ -146,7 +146,7 @@ reviews:
     docstrings: { mode: off }
     title:
       mode: warning
-      requirements: "Conventional Commits prefix (feat, fix, docs, chore, test, refactor, i18n) followed by a scope in parentheses when the change is confined to one area, then a factual summary. Release Please reads the prefix."
+      requirements: "Conventional Commits prefix (chore, ci, docs, feat, fix, i18n, perf, refactor, test) followed by a scope in parentheses when the change is confined to one area, then a factual summary. Release Please reads the prefix."
     description:
       mode: warning
     issue_assessment:
