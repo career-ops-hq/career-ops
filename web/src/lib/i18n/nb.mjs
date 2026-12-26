@@ -652,6 +652,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Paste the job description (optional, for Add to pipeline)": "Lim inn stillingsbeskrivelsen (valgfritt, for «Legg til i pipeline»)",
   "Paste your CV here — or drop a PDF, TeX or Markdown file below. We'll convert it to cv.md.": "Lim inn CV-en din her – eller dra og slipp en PDF-, TeX- eller Markdown-fil nedenfor. Vi konverterer den til cv.md.",
   "Pattern analysis isn't available": "Mønsteranalyse er ikke tilgjengelig",
+  "Pay from the posting: {pay}": "Lønn fra stillingsannonsen: {pay}",
   "paused": "pauset",
   "Pay appears when tracker notes contain a USD-denominated posted or estimated range.": "Lønn vises når tracker-notatene inneholder et oppgitt eller estimert lønnsintervall i USD.",
   "PDF": "PDF",
