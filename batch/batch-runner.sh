@@ -815,7 +815,8 @@ get_status() {
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  # One answer when an offer has two rows: a two-line status equals none of them.
+  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3; exit }' "$STATE_FILE")
   echo "${status:-none}"
 }
 
@@ -827,8 +828,14 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
-  echo "${retries:-0}"
+  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9; exit }' "$STATE_FILE")
+  retries="${retries%$'\r'}"
+  # Callers use this in (( )), which stops the run on text and reads 08 as octal.
+  if [[ -n "$retries" && ! "$retries" =~ ^[0-9]+$ ]]; then
+    echo "    WARN: offer id=$id has a retry count that is not a number in batch-state.tsv; using 0" >&2
+    retries=0
+  fi
+  echo "$((10#${retries:-0}))"
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -1163,7 +1170,13 @@ update_state_unlocked() {
     while IFS= read -r sline; do
       IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
       [[ "$sid" == "id" ]] && continue  # skip header
+      # A blank line, or text that is not an offer row: main() takes numeric ids only.
+      if [[ ! "$sid" =~ ^[0-9]+$ ]]; then
+        [[ -z "$sline" ]] || echo "    WARN: dropped a batch-state.tsv line that is not an offer: ${sline:0:80}" >&2
+        continue
+      fi
       if [[ "$sid" == "$id" ]]; then
+        [[ "$found" == "false" ]] || continue  # the row just written replaces every copy
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
         found=true
