@@ -473,7 +473,7 @@ export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {
   // Right of Notes, every possible reading has the column in another cell.
   const unsure = (at) => at > colmap.notes && others.length > 0;
   if (columns !== null) {
-    return columns.some((k) => unsure(colmap[k])) ? null : joinedBy(Math.min(joined, ...others));
+    return columns.some((k) => unsure(colmap[k])) ? null : joinedBy(others.reduce((a, b) => Math.min(a, b), joined));
   }
 
   const carried = new Set([...Object.keys(FITS), 'company', 'role'].map((k) => colmap[k]));
