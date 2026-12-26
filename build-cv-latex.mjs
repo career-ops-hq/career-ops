@@ -12,6 +12,7 @@ import { resolveTemplate } from './cv-templates.mjs';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-schema.mjs';
 import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
+import { definesTexCommand, stripTexComments, texMask } from './lib/tex-macros.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
@@ -120,9 +121,11 @@ function buildProjects(entries) {
   return blocks.join('\n\n');
 }
 
-// Awards are one line each — no bullet list — so they reuse
-// \resumeProjectHeading (bold left column, year right) rather than
-// \resumeSubheading, which would leave an empty second row. The issuing body
+// Awards are one line each — no bullet list — so they use
+// \resumeAwardHeading (bold left column, year right): \resumeProjectHeading
+// would fit the row but its -7pt tail pulls whatever follows into the award
+// line, and a blank line between two awards would start a new paragraph and
+// widen the gap. One newline keeps them a single list. The issuing body
 // follows the title in the same $|$ style buildProjects() uses for context.
 function buildAwards(entries) {
   if (!Array.isArray(entries) || entries.length === 0) return '';
@@ -130,9 +133,84 @@ function buildAwards(entries) {
   for (const e of entries) {
     if (!hasRequiredFields(e, 'awards', 'tex')) continue;
     const org = e.org ? ` \\emph{$|$ ${escapeLatex(e.org)}}` : '';
-    blocks.push(`    \\resumeProjectHeading\n      {\\textbf{${escapeLatex(e.title)}}${org}}{${escapeLatex(e.year)}}`);
+    blocks.push(`    \\resumeAwardHeading\n      {\\textbf{${escapeLatex(e.title)}}${org}}{${escapeLatex(e.year)}}`);
   }
-  return blocks.join('\n\n');
+  return blocks.join('\n');
+}
+
+// The award macros ship with the templates in this release. A user's own .tex
+// copied from an earlier template (data/templates/cv-template.<name>.tex) has
+// only \resumeProjectHeading and the shared subheading list, while the awards
+// body now calls \resumeAwardHeading and its list pair — three undefined
+// control sequences that stop the document compiling the moment the core
+// updates, with no build-side complaint to explain it. Define the missing
+// names as the rendering that template already had, and use \providecommand
+// so a template that does define its own keeps it.
+//
+// "Missing" means no DEFINITION, not no mention: a comment that names the
+// command (`% \resumeAwardHeading is unavailable here`) or a template that
+// calls it does not provide it, and counting either would leave the built .tex
+// with an undefined control sequence.
+const LEGACY_AWARD_MACROS = [
+  ['\\resumeAwardHeading', '\\providecommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}'],
+  ['\\resumeAwardListStart', '\\providecommand{\\resumeAwardListStart}{\\resumeSubHeadingListStart}'],
+  ['\\resumeAwardListEnd', '\\providecommand{\\resumeAwardListEnd}{\\resumeSubHeadingListEnd}'],
+];
+
+function withLegacyAwardMacros(template) {
+  const missing = LEGACY_AWARD_MACROS
+    .filter(([cmd]) => !definesTexCommand(template, cmd.slice(1)))
+    .map(([, def]) => def);
+  if (missing.length === 0) return template;
+  // Preamble, ahead of \begin{document}: \providecommand is legal there and
+  // lands before the awards list can call the names. The boundary is the one
+  // TeX actually runs: a commented `% Body starts at \begin{document}` is not
+  // it, and inserting there would comment out the first definition and turn
+  // the comment into a second, live document boundary. The fallbacks get a
+  // line of their own, so a boundary that follows preamble text on the same
+  // line keeps its line.
+  const head = `${missing.join('\n')}\n`;
+  const at = texMask(template).indexOf('\\begin{document}');
+  if (at === -1) return `${head}${template}`;
+  const before = template.slice(0, at);
+  const lead = before === '' || before.endsWith('\n') ? before : `${before}\n`;
+  return `${lead}${head}${template.slice(at)}`;
+}
+
+// The portfolio link in the header. Email, LinkedIn and GitHub each have a
+// URL and a display placeholder of their own; the portfolio is one block, so
+// the label is built here.
+//
+// The label falls back to the URL itself when the payload carries no display
+// text, and it is that raw URL that is escaped — not the sanitized one.
+// sanitizeUrl() has already escaped the URL for the link target (`&` becomes
+// `\&`), and escapeLatex() on top of that escapes the backslash again, so the
+// label rendered `\textbackslash{}\&` instead of `&`. One escaping per value:
+// the sanitized URL goes in the target, the raw one is text-escaped for the
+// label.
+// The live document body for the final-text gate. texMask blanks comments,
+// skipped conditionals and macro-definition bodies at the same offsets, so a
+// `\\begin{document}`/`\\end{document}` pair stored in an unused preamble
+// definition cannot stand in for the document TeX runs. The boundary tokens
+// are left out of the returned text so the verifier treats all of it as content,
+// and TeX comments are removed from it: they are not printed, so a template's
+// own `% old line: grew revenue 45% ...` must not read as a claim the CV makes.
+// An escaped `\%` is printed text and stays.
+function liveLatexBody(tex) {
+  const raw = String(tex ?? '');
+  const masked = texMask(raw);
+  const open = /\\begin\{document\}/.exec(masked);
+  if (!open) return stripTexComments(raw);
+  const start = open.index + open[0].length;
+  const close = /\\end\{document\}/.exec(masked.slice(start));
+  return stripTexComments(raw.slice(start, close ? start + close.index : masked.length));
+}
+
+function portfolioBlock(portfolio) {
+  const url = sanitizeUrl(portfolio?.url || '');
+  if (!url) return '';
+  const label = escapeLatex(portfolio?.display || portfolio?.url || '');
+  return ` ~ \\href{${url}}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{${label}}}`;
 }
 
 function buildSkills(categories) {
@@ -253,6 +331,10 @@ async function main() {
 
   let template = await readFile(TEMPLATE_PATH_RESOLVED, 'utf-8');
 
+  // A template predating the award macros still compiles: fill in what it
+  // lacks before anything is substituted into it.
+  template = withLegacyAwardMacros(template);
+
   // Drop the optional sections (projects, education) that have no entries, so
   // an absent one leaves no bare header behind. See cv-sections-core.mjs.
   template = stripEmptySections(template, payload, 'tex');
@@ -262,7 +344,8 @@ async function main() {
   // text gate; their macro semantics cannot be inferred from a JSON key.
   let factCheck = { verdict: 'skipped', reason: 'structured fact gate supports bundled LaTeX templates only' };
   const bundledTemplates = [TEMPLATE_PATH, resolve(__dirname, 'templates', 'cv-template.cjk.tex')];
-  if (bundledTemplates.includes(resolve(TEMPLATE_PATH_RESOLVED))) {
+  const isBundledTemplate = bundledTemplates.includes(resolve(TEMPLATE_PATH_RESOLVED));
+  if (isBundledTemplate) {
     const root = getCareerOpsRoot();
     if (!existsSync(join(root, 'cv.md'))) {
       factCheck = { verdict: 'skipped', reason: `no cv.md in ${root}` };
@@ -311,6 +394,11 @@ async function main() {
     LINKEDIN_DISPLAY: escapeLatex(linkedinDisplay),
     GITHUB_URL: githubUrl,
     GITHUB_DISPLAY: escapeLatex(githubDisplay),
+    // The Professional Summary section and the portfolio link in the header.
+    // Both render empty when the payload omits them, so the template can carry
+    // the slots unconditionally (the LaTeX CV layout requires both).
+    SUMMARY: escapeLatex(payload.summary || ''),
+    PORTFOLIO_BLOCK: portfolioBlock(payload.portfolio),
     EDUCATION: buildEducation(payload.education),
     EXPERIENCE: buildExperience(payload.experience),
     PROJECTS: buildProjects(payload.projects),
@@ -331,6 +419,34 @@ async function main() {
   if (unresolved) {
     console.error(`Unresolved placeholders: ${[...new Set(unresolved)].join(', ')}`);
     process.exit(1);
+  }
+
+  // A custom template's macro semantics cannot be mapped to payload keys, so
+  // its structured projection is skipped. Its rendered text still passes the
+  // final-text gate before the .tex is published: a standalone export never
+  // runs the compiler, so the builder is the last gate that can catch newly
+  // rendered prose (Summary, portfolio, any slot the custom file uses).
+  if (!isBundledTemplate) {
+    const root = getCareerOpsRoot();
+    if (!existsSync(join(root, 'cv.md'))) {
+      factCheck = { verdict: 'skipped', reason: `no cv.md in ${root}` };
+    } else {
+      const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
+      try {
+        const result = assertFacts(liveLatexBody(template), {
+          sourcePaths: [join(root, 'cv.md'), join(root, 'article-digest.md')],
+          configPath: join(root, 'config', 'cv-facts.json'), label: basename(absOutput),
+        });
+        factCheck = { verdict: result.verdict, configMissing: result.configMissing };
+        if (result.configMissing) console.error('Warning: no config/cv-facts.json — forbidden/advisory phrase checks did not run.');
+        if (result.verdict === 'warn') printFactWarnings(result, console.error);
+      } catch (err) {
+        console.error(err.message);
+        console.log(JSON.stringify({ valid: false, errors: [err.message], warnings,
+          factCheck: { verdict: 'block', reason: err.message } }, null, 2));
+        process.exit(1);
+      }
+    }
   }
 
   if (!existsSync(outDir)) {
@@ -559,17 +675,20 @@ async function runSelfTest() {
     process.exit(1);
   }
 
-  // An unsupported section given a scalar value must warn too: the .tex
-  // template drops summary whatever shape it arrives in.
-  for (const scalar of [2026, 0, true, false, 'hi']) {
+  // A summary that is not text must warn: the .tex builder passes the value
+  // through `escapeLatex(payload.summary || '')`, so 0 and false vanish and a
+  // number or boolean prints its String() form — neither is what the author
+  // wrote. A STRING is not in this list: {{SUMMARY}} renders it, so warning
+  // would be a false positive on every valid payload.
+  for (const scalar of [2026, 0, true, false]) {
     if (!validatePayload({ ...sample, summary: scalar }, 'tex').warnings.some(w => w.startsWith('summary:'))) {
-      console.error(`Self-test failed: scalar unsupported section ${JSON.stringify(scalar)} was not reported`);
+      console.error(`Self-test failed: non-string summary ${JSON.stringify(scalar)} was not reported`);
       process.exit(1);
     }
   }
-  for (const empty of [null, undefined, '', '   ']) {
+  for (const empty of [null, undefined, '', '   ', 'hi']) {
     if (validatePayload({ ...sample, summary: empty }, 'tex').warnings.some(w => w.startsWith('summary:'))) {
-      console.error(`Self-test failed: empty unsupported section ${JSON.stringify(empty)} warned`);
+      console.error(`Self-test failed: empty or valid summary ${JSON.stringify(empty)} warned`);
       process.exit(1);
     }
   }
@@ -643,6 +762,8 @@ async function runSelfTest() {
       LINKEDIN_DISPLAY: escapeLatex(linkedinDisplay),
       GITHUB_URL: githubUrl,
       GITHUB_DISPLAY: escapeLatex(githubDisplay),
+      SUMMARY: escapeLatex(sample.summary || ''),
+      PORTFOLIO_BLOCK: portfolioBlock(sample.portfolio),
       EDUCATION: buildEducation(sample.education),
       EXPERIENCE: buildExperience(sample.experience),
       PROJECTS: buildProjects(sample.projects),

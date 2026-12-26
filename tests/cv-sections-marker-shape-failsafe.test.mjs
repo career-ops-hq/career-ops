@@ -135,3 +135,51 @@ check('html: an in-body comment does not stop the strip early',
   inBodyStripped.includes('note to self'), false);
 check('html: the section after an in-body comment is untouched',
   inBodyStripped.includes('{{SKILLS}}'), true);
+
+// --- LaTeX placeholders are evidence too -----------------------------------
+//
+// A LaTeX template fills its sections through {{...}} slots, and filling runs
+// AFTER the strip. A block that still holds a slot belonging to a populated
+// section is the same overrun evidence as an unrecognised marker: an absent
+// Summary whose banner pattern ran on to the END sentinel would otherwise take
+// an unmarked {{EXPERIENCE}} with it, and the section would vanish silently.
+
+const texSummaryOverExperience = `\\documentclass{article}
+\\begin{document}
+%%%%  Summary  %%%%
+{{SUMMARY}}
+{{EXPERIENCE}}
+%%%%  END  %%%%
+\\end{document}
+`;
+
+const summaryEmpty = { summary: '', experience: [{ company: 'E' }] };
+
+check('tex: an empty summary does not take an unmarked {{EXPERIENCE}} with it',
+  stripEmptySections(texSummaryOverExperience, summaryEmpty, 'tex'), texSummaryOverExperience);
+check('tex: the populated experience placeholder is still there',
+  stripEmptySections(texSummaryOverExperience, summaryEmpty, 'tex').includes('{{EXPERIENCE}}'), true);
+
+// --- Summary is one of the sections the guard knows ------------------------
+//
+// The LaTeX Education pattern stops at a banner that starts a line, so an
+// indented `%%%%  Summary  %%%%` banner is not a boundary: stripping an empty
+// Education runs on to END and takes the Summary with it. The guard catches
+// that only when it knows how a Summary banner is written.
+
+const texIndentedSummary = `\\documentclass{article}
+\\begin{document}
+%%%%  Education  %%%%
+{{EDUCATION}}
+    %%%%  Summary  %%%%
+Five years of backend work.
+%%%%  END  %%%%
+\\end{document}
+`;
+
+const educationEmpty = { education: [], summary: 'Five years of backend work.' };
+
+check('tex: an empty education keeps an indented Summary banner and its text',
+  stripEmptySections(texIndentedSummary, educationEmpty, 'tex'), texIndentedSummary);
+check('tex: the indented Summary text is still there',
+  stripEmptySections(texIndentedSummary, educationEmpty, 'tex').includes('Five years of backend work.'), true);
