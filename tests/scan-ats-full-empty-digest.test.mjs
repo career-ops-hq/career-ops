@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, planted = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, planted = false, capped = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
 provider.fetch = async () => {
-  if (!${fail}) return [];
+  if (!${fail}) return Object.assign([], { icimsTruncated: ${capped} });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
@@ -132,4 +132,12 @@ test('a symlink planted at a guessable temporary name is not written through', (
     assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep me\n');
     assert.match(readFileSync(join(out, `${date}.md`), 'utf8'), /^> 0 jobs \|/m);
   }, { planted: true });
+});
+
+test('a digest from a sweep that hit a page cap says its coverage is partial', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.cappedBoards, 1);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board hit the page cap/m);
+  }, { capped: true });
 });
