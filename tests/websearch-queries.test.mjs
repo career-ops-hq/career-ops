@@ -44,6 +44,27 @@ console.log('\nwebsearch-queries — headless search_queries executor');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 
+  // A CLI that ignores SIGTERM must still end at the timeout, or it holds its
+  // slot and the scan waits for it. A shebang script does not start on Windows.
+  if (process.platform !== 'win32') {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const dir = mkdtempSync(join(tmpdir(), 'co-websearch-stuck-'));
+    const before = process.env.CAREER_OPS_CLAUDE_BIN;
+    try {
+      const bin = join(dir, 'claude');
+      writeFileSync(bin, "#!/usr/bin/env node\nprocess.on('SIGTERM', () => {});\nsetTimeout(() => {}, 8000);\n", { mode: 0o755 });
+      process.env.CAREER_OPS_CLAUDE_BIN = bin;
+      const started = Date.now();
+      const err = await m.runClaude(['-p', 'q'], { timeout: 1500 }).then(() => null, (e) => e);
+      check(err?.killed === true && Date.now() - started < 6000, 'a claude run that ignores SIGTERM ends at the timeout', { ms: Date.now() - started, killed: err?.killed });
+    } finally {
+      if (before === undefined) delete process.env.CAREER_OPS_CLAUDE_BIN;
+      else process.env.CAREER_OPS_CLAUDE_BIN = before;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   // searchQueryTargets
   const targets = m.searchQueryTargets({
     search_queries: [
@@ -224,6 +245,7 @@ tracked_companies: []
         const childEnv = { ...process.env };
         for (const name of Object.keys(childEnv)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[name];
         let out = '';
+        let status = 0;
         try {
           out = execFileSync(NODE, [join(ROOT, 'scan.mjs'), ...extra], {
             cwd: dir,
@@ -237,10 +259,12 @@ tracked_companies: []
           });
         } catch (err) {
           out = `${err.stdout || ''}${err.stderr || ''}`;
+          status = err.status ?? 1;
         }
         const read = (p) => (existsSync(p) ? readFileSync(p, 'utf-8') : '');
         return {
           out,
+          status,
           runs: read(marker).split('\n').filter(Boolean).length,
           pipeline: read(join(dir, 'data', 'pipeline.md')),
           health: read(join(dir, 'data', 'portal-health.tsv')),
@@ -253,11 +277,12 @@ tracked_companies: []
     // Whole-token match: the URL is one cell of a pipeline line.
     const urlsIn = (text) => new Set(text.split(/\s+/));
     const off = runScan([]);
-    check(off.runs === 0 && !urlsIn(off.pipeline).has(HIT), 'without --search-queries, no claude run and no search hit', off);
+    check(off.status === 0 && off.runs === 0 && !urlsIn(off.pipeline).has(HIT), 'without --search-queries, no claude run and no search hit', off);
 
     const wrongCli = runScan(['--search-queries'], '', { CAREER_OPS_CLI: 'codex' });
     check(wrongCli.runs === 0 && /no runner for CAREER_OPS_CLI=codex/.test(wrongCli.out), 'a non-claude CAREER_OPS_CLI stops the run with a message and spawns nothing', wrongCli);
-    check(runScan([], '', { CAREER_OPS_CLI: 'codex' }).runs === 0, 'a default scan is unaffected by CAREER_OPS_CLI');
+    const otherCli = runScan([], '', { CAREER_OPS_CLI: 'codex' });
+    check(otherCli.status === 0 && otherCli.runs === 0, 'a default scan is unaffected by CAREER_OPS_CLI', otherCli);
 
     // The fake claude is a shebang script, which execFile cannot start on Windows.
     if (process.platform !== 'win32') {
