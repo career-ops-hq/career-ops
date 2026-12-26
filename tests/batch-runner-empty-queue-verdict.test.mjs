@@ -16,7 +16,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 // `rows` are the state-file rows as [status, started_at, completed_at, error].
 // The input file is empty, so every case here takes the empty-queue path.
@@ -60,7 +60,7 @@ const LATER = '2099-01-01T00:00:00Z';
 test('an empty queue whose summary reports a hard failure exits non-zero', () => {
   const result = run([['completed', OLD, OLD, ''], ['failed', OLD, LATER, 'worker exited 1']]);
   assert.match(result.stdout, /Hard failures: 1/, describeSpawn(result, '\n'));
-  assert.notEqual(result.status, 0, describeSpawn(result, '\n'));
+  assert.ok(exitedNonZero(result), describeSpawn(result, '\n'));
 });
 
 test('a hard failure from an earlier run does not fail an empty run', () => {
@@ -79,5 +79,5 @@ test('a row with no completed_at is attributed by its started_at, not to the cur
 test('a row with no completed_at that this run started still counts', () => {
   const result = run([['completed', OLD, OLD, ''], ['failed', LATER, '', 'worker exited 1']]);
   assert.match(result.stdout, /Hard failures: 1/, describeSpawn(result, '\n'));
-  assert.notEqual(result.status, 0, describeSpawn(result, '\n'));
+  assert.ok(exitedNonZero(result), describeSpawn(result, '\n'));
 });

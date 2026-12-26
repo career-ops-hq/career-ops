@@ -2841,26 +2841,6 @@ report_progress() {
   echo "=== Progress: $1/$2 offers finished, $((SECONDS - BATCH_START))s elapsed ==="
 }
 
-# Print summary
-# Is this state row's outcome this run's, or an earlier run's?
-#
-# The state file keeps a row's status, error and retry count after the run that
-# wrote them, so a summary that counted every row would report an old failure as
-# this run's and fail a clean rerun. completed_at is the signal when it is there;
-# a recovery record leaves it empty (see the notes at the state-file writer), and
-# for those the started_at cell answers the same question. A row with neither
-# stamp cannot be shown to be this run's, so it is not counted as one: an
-# unstamped old row must not fail a later run, and a run that did not touch it
-# has nothing to report about it.
-row_is_this_runs() {
-  local completed="$1" started="$2"
-  [[ -z "${BATCH_STARTED_AT:-}" ]] && return 0
-  local stamp="$completed"
-  [[ -z "$stamp" ]] && stamp="$started"
-  [[ -z "$stamp" ]] && return 1
-  ! [[ "$stamp" < "$BATCH_STARTED_AT" ]]
-}
-
 # The run's verdict, from the summary the user just read. Every path that
 # prints the summary ends here, so a run that says "this run failed" cannot
 # exit 0: the summary is the only place a hard failure shows, and the exit
@@ -2892,6 +2872,31 @@ print_summary() {
   local -a dealbreaker_lines=()
   local -a dead_lines=()
   local -a rowless_lines=()
+
+  # Print summary
+  # Is this state row's outcome this run's, or an earlier run's?
+  #
+  # The state file keeps a row's status, error and retry count after the run that
+  # wrote them, so a summary that counted every row would report an old failure
+  # as this run's and fail a clean rerun. completed_at is the signal when it is
+  # there; a recovery record leaves it empty (see the notes at the state-file
+  # writer), and for those the started_at cell answers the same question. A row
+  # with neither stamp cannot be shown to be this run's, so it is not counted as
+  # one: an unstamped old row must not fail a later run, and a run that did not
+  # touch it has nothing to report about it.
+  #
+  # Defined inside print_summary so the function stands on its own: the suites
+  # that lift a runner function out by name (batch-completed-without-addition)
+  # run the extracted body alone, and a helper left at the top level would be
+  # missing there.
+  row_is_this_runs() {
+    local completed="$1" started="$2"
+    [[ -z "${BATCH_STARTED_AT:-}" ]] && return 0
+    local stamp="$completed"
+    [[ -z "$stamp" ]] && stamp="$started"
+    [[ -z "$stamp" ]] && return 1
+    ! [[ "$stamp" < "$BATCH_STARTED_AT" ]]
+  }
 
   while IFS= read -r sline || [[ -n "$sline" ]]; do
     [[ -z "$sline" ]] && continue

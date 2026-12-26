@@ -19,6 +19,12 @@ import { ROOT, getBash, rmSync } from './helpers.mjs';
 // failure, and the summary says which of the two it saw.
 
 const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n';
+// A stamp after any real BATCH_STARTED_AT. The summary counts only the rows this
+// run wrote, so a fixture row that has to count has to look newer than the run;
+// a live `new Date()` can land before the runner's own clock read and read as an
+// earlier run, which is how these rows first went red a week after they were
+// written.
+const THIS_RUN = '2099-01-01T00:00:00Z';
 
 function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n', mergeRc = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-failure-exit-'));
@@ -42,7 +48,10 @@ function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n', merg
   writeFileSync(join(root, 'merge-tracker.mjs'),
     mergeRc === 0
       ? '// stub: the merge succeeds and records nothing\n'
-      : `process.exit(${mergeRc});\n`);
+      // exitCode, not process.exit(): a discovered suite may not call
+      // process.exit (test-all refuses the file), and the stub only has to
+      // leave a non-zero status behind.
+      : `process.exitCode = ${mergeRc};\n`);
   writeFileSync(join(bin, 'claude'), cli, { mode: 0o755 });
   return {
     root, batch,
@@ -87,7 +96,7 @@ test('a hard failure in the run makes the exit status non-zero', () => {
 
 test('a failed row that a rerun can pick up keeps exit 0', () => {
   const f = fixture({ stateRows: HEADER
-    + '1\thttp://localhost/jobs/1\tfailed\t2026-12-23T00:00:00Z\t2026-12-23T00:01:00Z\t1\t-\tposting-guard.mjs could not run on the JD — retryable\t9\n' });
+    + '1\thttp://localhost/jobs/1\tfailed\t' + THIS_RUN + '\t' + THIS_RUN + '\t1\t-\tposting-guard.mjs could not run on the JD — retryable\t9\n' });
   try {
     const r = f.run();
     assert.match(r.stdout, /Failed: 1/);
@@ -117,7 +126,7 @@ test('a missing Playwright install reads as resumable in the summary', () => {
 
 test('a paused row is counted as paused, not as pending work', () => {
   const f = fixture({ stateRows: HEADER
-    + '1\thttp://localhost/jobs/1\tpaused_rate_limit\t2026-12-23T00:00:00Z\t2026-12-23T00:01:00Z\t1\t-\trate limit; retrying\t0\n' });
+    + '1\thttp://localhost/jobs/1\tpaused_rate_limit\t' + THIS_RUN + '\t' + THIS_RUN + '\t1\t-\trate limit; retrying\t0\n' });
   try {
     const r = f.run();
     assert.match(r.stdout, /Pending: 0 \| Needs confirmation: 0 \| Rate limited: 0 \| Paused: 1/);
@@ -140,7 +149,7 @@ test('a real rate limit pauses the batch and keeps exit 0', () => {
 
 test('a run with nothing failed still exits 0', () => {
   const f = fixture({ stateRows: HEADER
-    + '1\thttp://localhost/jobs/1\tcompleted\t2026-12-23T00:00:00Z\t2026-12-23T00:01:00Z\t1\t4.1\t\t0\n' });
+    + '1\thttp://localhost/jobs/1\tcompleted\t' + THIS_RUN + '\t' + THIS_RUN + '\t1\t4.1\t\t0\n' });
   try {
     const r = f.run();
     assert.equal(r.status, 0, `expected a clean run to exit 0, got ${r.status}\n${r.stdout}\n${r.stderr}`);
@@ -189,7 +198,7 @@ test('a row with an empty cell is read on the right fields', () => {
   // hands the summary "9" as the error and the retries value as the report
   // number, so a resumable row counts as a hard failure.
   const f = fixture({ stateRows: HEADER
-    + '1\thttp://localhost/jobs/1\tfailed\t-\t\t-\t-\trate limit; retrying\t9\n' });
+    + '1\thttp://localhost/jobs/1\tfailed\t' + THIS_RUN + '\t\t-\t-\trate limit; retrying\t9\n' });
   try {
     const r = f.run();
     assert.match(r.stdout, /Resumable rows: 1 \(rate limit, pause or retryable\)/);
@@ -202,8 +211,8 @@ test('an empty error is a hard failure, not a resumable one', () => {
   // can write without one is a worker that died without output, which a rerun
   // does not pick up by design.
   const f = fixture({ stateRows: HEADER
-    + '1\thttp://localhost/jobs/1\tfailed\t-\t-\t-\t-\t\t9\n'
-    + '2\thttp://localhost/jobs/2\tfailed\t-\t-\t-\t-\trate limit; retrying\t9\n' });
+    + '1\thttp://localhost/jobs/1\tfailed\t' + THIS_RUN + '\t' + THIS_RUN + '\t-\t-\t\t9\n'
+    + '2\thttp://localhost/jobs/2\tfailed\t' + THIS_RUN + '\t' + THIS_RUN + '\t-\t-\trate limit; retrying\t9\n' });
   try {
     const r = f.run();
     assert.match(r.stdout, /Hard failures: 1 — this run failed; 1 resumable row\(s\) picked up next run/);
