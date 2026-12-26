@@ -94,19 +94,43 @@ const USAGE = `Usage:
 
 export { parseFromHeader };
 
+// The sender calls themselves the hiring manager: "I'm the hiring manager". A recruiter
+// only mentions one: "I shared your profile with the hiring manager".
+const SENDER_IS_HIRING_MANAGER = /\b(?:i am|i['’]m) (?:(?:the|your|a) )?hiring manager\b/;
+// "As your hiring manager", "message from the hiring manager": a recruiter can write
+// "feedback from the hiring manager" too, so a recruiter's signature comes first.
+const SPEAKS_AS_HIRING_MANAGER = /\b(?:as|from) (?:(?:the|your|a) )?hiring manager\b/;
+// The same in a signature line: "Hiring Manager", "Jane Doe, Hiring Manager, Acme",
+// "Engineering Hiring Manager", "Regards, the Hiring Manager for this role".
+const HIRING_MANAGER_SIGNATURE = /^(?:[^\n]{0,60}[,|–—-] ?)?(?:the |(?:(?!(?:with|to|by|from|the|your|our|my)\b)[\w&/'’-]+ ){0,4})hiring manager(?: ?[,|–—-][^\n]{0,60}| (?:for|at) [^\n]{1,60})?[.!]?$/;
+// "Please contact the recruiter" names someone else.
+const RECRUITER_SIGNATURE = /^(?!.*\b(?:the|your|our|my|a) (?:[\w-]+ ){0,3}(?:recruit|talent|sourcer))[^\n.!?]{0,60}\b(?:recruiter|recruit(?:ing|ment) (?:coordinator|manager|partner|specialist|team|lead)|talent (?:acquisition|partner|team|sourcer)|sourcer)\b[^\n.!?]{0,60}$/;
+// A sentence about someone is no signature: "the hiring manager for this role will ...".
+// Read before lowercasing: "Will Smith | Hiring Manager" is a name.
+const SENTENCE_VERB = /\b(?:am|is|are|was|were|has|have|had|will|would|can|could|may|might|should|wants?|likes?|meet|speak|talk)\b/;
+// A signature closes the email, so only its last lines can hold one. An address and
+// contact footer can follow the title.
+const SIGNATURE_LINES = 20;
+
 /**
- * Infer a contacts.tsv `type` value from the reply text. Defaults to
- * 'recruiter' — the common case for an interview-invite or rejection sender —
- * and only overrides that when the body itself names a more specific role.
- * Checked in this order because a rejection sent BY a hiring manager who
- * calls themselves that in the signature is a stronger, more specific signal
- * than a generic mention of "the interview panel" elsewhere in the same email.
+ * Infer a contacts.tsv `type` value for the SENDER of the reply. Defaults to
+ * 'recruiter', the common case for an interview-invite or rejection sender.
+ * 'hiring-manager' needs the sender to call themselves that, in a sentence or
+ * in the signature, since recruiters mention the hiring manager all the time.
+ * It is checked first because it is a more specific signal than a mention of
+ * "the interview panel". A recruiter's signature outranks that mention too.
  *
  * Exported for direct unit testing.
  */
 export function inferContactType(text) {
   const t = (text || '').toLowerCase();
-  if (/\bhiring manager\b/.test(t)) return 'hiring-manager';
+  const signature = String(text || '').split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('>')).slice(-SIGNATURE_LINES)
+    .filter((line) => !SENTENCE_VERB.test(line)).map((line) => line.toLowerCase());
+  const ownWords = t.replace(/^[ \t]*>.*$/gm, '');
+  if (SENDER_IS_HIRING_MANAGER.test(ownWords) || signature.some((line) => HIRING_MANAGER_SIGNATURE.test(line))) return 'hiring-manager';
+  if (signature.some((line) => RECRUITER_SIGNATURE.test(line))) return 'recruiter';
+  if (SPEAKS_AS_HIRING_MANAGER.test(ownWords)) return 'hiring-manager';
   if (/\b(interview panel|interview team|panelist|panellist|interviewer)\b/.test(t)) return 'interviewer';
   return 'recruiter';
 }
