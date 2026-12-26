@@ -77,10 +77,53 @@ const V4_BLOCKED = [
   [0xAC100000, 12],  // 172.16.0.0/12  RFC1918
   [0xC0000000, 24],  // 192.0.0.0/24   IETF protocol assignments
   [0xC0A80000, 16],  // 192.168.0.0/16 RFC1918
-  [0xC6120000, 15],  // 198.18.0.0/15  benchmarking
+  [0xC6120000, 15],  // 198.18.0.0/15  benchmarking + Fake-IP TUN (opt-in, #9469)
   [0xE0000000, 4],   // 224.0.0.0/4    multicast
   [0xF0000000, 4],   // 240.0.0.0/4    reserved (includes 255.255.255.255)
 ];
+
+// Fake-IP TUN range (RFC 2544 benchmarking): Clash/Mihomo and sing-box hand out
+// 198.18.x.x addresses in Fake-IP TUN mode, so every provider host resolves
+// into it and the guard refuses every fetch. Allowed ONLY when the operator
+// sets CAREER_OPS_ALLOW_FAKE_IP=1 (#9469); every other blocked range, IPv4 and
+// IPv6 alike, keeps its verdict. The switch is read on each call so a test (or
+// a runner that loads .env late) sees the current value.
+const V4_FAKE_IP_TUN = [0xC6120000, 15];
+
+/** True only when CAREER_OPS_ALLOW_FAKE_IP is exactly "1" (#9469). */
+export function allowFakeIpTun(env = process.env) {
+  return env?.CAREER_OPS_ALLOW_FAKE_IP === '1';
+}
+
+/** Startup notice printed when the opt-in is on (#9469). */
+export const FAKE_IP_TUN_NOTICE = '[ip-guard] Fake-IP TUN range 198.18.0.0/15 allowed via CAREER_OPS_ALLOW_FAKE_IP=1';
+
+/** The notice when the opt-in is on, else null. */
+export function fakeIpTunNotice(env = process.env) {
+  return allowFakeIpTun(env) ? FAKE_IP_TUN_NOTICE : null;
+}
+
+let fakeIpNoticeShown = false;
+
+/**
+ * Say once per process that the guard is open to 198.18.0.0/15, so the switch
+ * is never silent. Called at module load (scan.mjs reaches this module through
+ * providers/_http.mjs and doctor.mjs through plugins/_net.mjs) and again on
+ * the first check, which is what covers a value that arrives later from the
+ * .env scan.mjs loads after its imports. stderr keeps --json stdout clean.
+ */
+function announceFakeIpTunOnce() {
+  if (fakeIpNoticeShown) return;
+  const notice = fakeIpTunNotice();
+  if (!notice) return;
+  fakeIpNoticeShown = true;
+  process.stderr.write(`${notice}\n`);
+}
+
+function inV4Range(value, [net, bits]) {
+  const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
+  return (value & mask) >>> 0 === net;
+}
 
 /** Dotted-quad -> uint32, or null when it is not a well-formed IPv4 literal. */
 function v4ToInt(address) {
@@ -168,6 +211,7 @@ function normalizeDottedTail(address) {
  * @returns {boolean} True when the address is private/loopback/reserved.
  */
 export function isBlockedAddress(address) {
+  announceFakeIpTunOnce();
   const raw = String(address ?? '').trim();
   if (!raw) return true; // nothing to validate is not the same as safe
 
@@ -176,10 +220,10 @@ export function isBlockedAddress(address) {
 
   const asV4 = v4ToInt(addr);
   if (asV4 !== null) {
-    return V4_BLOCKED.some(([net, bits]) => {
-      const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
-      return (asV4 & mask) >>> 0 === net;
-    });
+    // The one opt-in range (#9469): 198.18.0.0/15 only, and only with the
+    // switch on. Checked before V4_BLOCKED because that list still holds it.
+    if (allowFakeIpTun() && inV4Range(asV4, V4_FAKE_IP_TUN)) return false;
+    return V4_BLOCKED.some(([net, bits]) => inV4Range(asV4, [net, bits]));
   }
 
   if (!addr.includes(':')) return true; // neither v4 nor v6 — refuse to guess
@@ -265,6 +309,9 @@ export function isBlockedAddress(address) {
   if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
+
+// Load-time announcement for a switch exported in the shell; see above.
+announceFakeIpTunOnce();
 
 // What a DNS filter answers for a name it blocks: 0.0.0.0 and ::. That is
 // Pi-hole's default, and what AdGuard DNS and Control D answered for the
