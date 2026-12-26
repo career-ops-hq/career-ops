@@ -2801,7 +2801,7 @@ merge_leftover_results() {
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
     $3 == "processing" || $3 == "rate_limited" {
       print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
-    }' "$INPUT_FILE" "$STATE_FILE")
+    }' "$INPUT_FILE" <(effective_state_rows))
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
 }
