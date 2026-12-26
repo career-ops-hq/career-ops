@@ -18,8 +18,12 @@
 // to the TTL, and only when scan-history is what released it. A pipeline-only
 // URL has no scan-history row to have released it, so it stays pinned whatever
 // its checkbox says.
-import { pass, fail } from './helpers.mjs';
-import { collectSeenUrls, seenJobKey } from '../scan.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pass, fail, ROOT, NODE } from './helpers.mjs';
+import { collectSeenUrls, companyRoleDedupKey, loadDedupSnapshot, matchesSeenCompanyRole, seenJobKey } from '../scan.mjs';
 
 const pin = (url) => seenJobKey(url);
 
@@ -146,4 +150,164 @@ if (applied.seen.has(pin(DONE)) && applied.recheckEligible === 2) {
   pass('a released row that applications.md pins is neither rescanned nor counted as eligible');
 } else {
   fail(`applications.md pin leaked: seen=${applied.seen.has(pin(DONE))} eligible=${applied.recheckEligible} (want true/2)`);
+}
+
+// ── A ticked row lets go of its company and title with its URL ──────────────
+// Freeing the URL is half of it: the same `- [x]` line went on blocking its
+// company and title, so a job the user ticked off never came back while its
+// title stayed the same. Only a row that was merely ticked may let go. An
+// evaluated or tracked job must stay away, and the tracker often records
+// neither the URL nor the requisition, so the pipeline row can be all that says so.
+const check = (ok, good, bad) => (ok ? pass(good) : fail(bad));
+const inSandbox = (fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-recheck-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const TRACKER = `# Applications Tracker
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |
+|---|------|---------|------|-------|--------|-----|--------|-------|-----|
+`;
+const tracked = (role, { url = '', company = 'Acme' } = {}) => `${TRACKER}| 143 | 2026-02-01 | ${company} | ${role} | 4.2/5 | Applied | ✅ | [143](reports/143-acme-2026-02-01.md) | | ${url} |\n`;
+const HISTORY_COLUMNS = `${HEADER}\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\trequisition_id`;
+const historyRow = ({ date = '2026-01-01', status = 'added', url = DONE } = {}) => `${url}\t${date}\tgreenhouse\tQuant\tAcme\t${status}\tNY\t\t\t\t\tacme\tR-1`;
+const TICKED = `- [x] ${DONE} | Acme | Quant | NY`;
+const key = companyRoleDedupKey('Acme', 'Quant');
+
+const snapshotOf = ({ history = [historyRow()], rows = [TICKED], tracker = TRACKER, report = null, reports = null, policy = POLICY, canonicalize = undefined }) => inSandbox((dir) => {
+  const paths = {
+    scanHistoryPath: join(dir, 'data', 'scan-history.tsv'),
+    pipelinePath: join(dir, 'data', 'pipeline.md'),
+    applicationsPath: join(dir, 'data', 'applications.md'),
+    reportsDir: join(dir, 'reports'),
+  };
+  writeFileSync(paths.scanHistoryPath, [HISTORY_COLUMNS, ...history, ''].join('\n'));
+  writeFileSync(paths.pipelinePath, `# Pipeline\n\n## Pending\n\n${rows.join('\n')}\n`);
+  if (tracker !== null) writeFileSync(paths.applicationsPath, tracker);
+  if (report) {
+    mkdirSync(paths.reportsDir);
+    writeFileSync(join(paths.reportsDir, '143-acme-2026-02-01.md'), report);
+  }
+  if (reports) reports(paths.reportsDir);
+  return loadDedupSnapshot(policy, canonicalize, paths);
+});
+
+// Does the next scan take the job again? Asked the way main() asks: the URL,
+// then the role with the requisition id the board gives.
+const comesBack = ({ url = DONE, ...setup }) => {
+  const snapshot = snapshotOf(setup);
+  return !snapshot.seen.has(pin(url)) && !matchesSeenCompanyRole({
+    key,
+    baseKey: key,
+    seen: snapshot.seenCompanyRoles,
+    requisitions: snapshot.seenCompanyRoleRequisitions,
+    locatedRequisitions: snapshot.locatedRequisitionsByBase,
+  }, ['R-1']);
+};
+// As the scanner saw it, and as sanitizePipelineUrl writes it into a row.
+const BRACKETS = 'https://jobs.example.com/view?id[]=7';
+const ESCAPED = 'https://jobs.example.com/view?id\\[\\]=7';
+const BRACKET_JOB = { url: BRACKETS, history: [historyRow({ url: BRACKETS })], rows: [`- [x] ${ESCAPED} | Acme | Quant | NY`] };
+
+for (const [label, setup] of [
+  ['ticked off without an evaluation', {}],
+  ['the same, under ## Processed with an open box', { rows: ['## Processed', '', `- [ ] ${DONE} | Acme | Quant | NY`] }],
+  ['the same, with a report about another posting', { report: `# Evaluation\n\n**URL:** ${OPEN}\n` }],
+  ['the same, with a tracker row for another company', { tracker: tracked('Quant', { company: 'Globex' }) }],
+  ['the same, with brackets in its URL', BRACKET_JOB],
+]) {
+  check(comesBack(setup), `comes back after the window: ${label}`, `still blocked after the window: ${label}`);
+}
+
+for (const [label, setup] of [
+  ['no window is set', { policy: { today: POLICY.today } }],
+  ['a cooldown has ended but no window is set', { history: [historyRow({ status: 'cooldown:refused:2026-02-01' })], policy: { today: POLICY.today } }],
+  ['the window has not passed', { history: [historyRow({ date: '2026-08-01' })] }],
+  ['it was found again inside the window', { history: [historyRow(), historyRow({ date: '2026-08-01' })] }],
+  ['scan-history has no row for it', { history: [] }],
+  ['its scan-history date cannot be read', { history: [historyRow({ date: 'unknown' })] }],
+  ['it is queued again', { rows: [TICKED, `- [ ] ${DONE} | Acme | Quant | NY`] }],
+  ['it was evaluated: a report number leads the row', { rows: [`- [x] #143 | ${DONE} | Acme | Quant | 4.2/5 | PDF ✅`] }],
+  ['it was evaluated: a report link leads the row', { rows: [`- [x] [143](reports/143-acme-2026-02-01.md) | ${DONE} | Acme | Quant | 4.2/5 | PDF ❌`] }],
+  ['it was evaluated, and the tracker words the title differently', { rows: [`- [x] #143 | ${DONE} | Acme | Quant | 4.2/5 | PDF ✅`], tracker: tracked('Researcher, Quantitative') }],
+  ['it was evaluated by a runner that only ticks the row', { report: `# Evaluation\n\n**URL:** ${DONE}?utm_source=x\n` }],
+  ['that runner copied the URL with the row\'s escapes', { ...BRACKET_JOB, report: `# Evaluation\n\n**URL:** ${ESCAPED}\n` }],
+  ['its report and tracker row name the employer URL and another title', { tracker: tracked('Researcher, Quantitative', { url: OPEN }), report: `# Evaluation\n\n**URL:** ${OPEN}\n` }],
+  ['the tracker has another title and no URL', { tracker: tracked('Researcher, Quantitative') }],
+  ['the tracker is not there', { tracker: null }],
+  ['the tracker has another job at the company', { tracker: tracked('Analyst', { url: OPEN }) }],
+  ['the tracker names the company by an alias', { tracker: tracked('Quant', { url: OPEN, company: 'Acme Trading' }), canonicalize: (name) => (/^acme/i.test(name) ? 'acme' : String(name)) }],
+  ['its report names the URL inline, in angle brackets', { report: `# Evaluation\n\n**Score:** 2.1/5 | **URL:** <${DONE}> | **Legitimacy:** High\n` }],
+  ['a batch run skipped it', { rows: [`- [x] SKIP | ${DONE} | Acme | Quant | N/A | PDF ❌`] }],
+  ['the tracker has the title, under another URL', { tracker: tracked('Quant', { url: OPEN }) }],
+  ['the tracker has the URL under another title', { tracker: tracked('Researcher, Quantitative', { url: DONE }) }],
+  ['the reports folder is a link to one that is gone', { reports: (dir) => symlinkSync(`${dir}-gone`, dir, 'junction') }],
+  ['a report cannot be read', { reports: (dir) => mkdirSync(join(dir, '143-acme.md'), { recursive: true }) }],
+]) {
+  check(!comesBack(setup), `stays away: ${label}`, `came back although ${label}`);
+}
+
+// The row's own URL was never recorded, so no window released it, and the same
+// role at another URL must still find its company and title taken.
+check(snapshotOf({ history: [] }).seenCompanyRoles.has(key) && !snapshotOf({}).seenCompanyRoles.has(key),
+  'only the row whose URL was released lets go of its company and title',
+  'a ticked row let go of its company and title although its URL was not released');
+
+// Through the CLI: once per window, and never for a job that was applied to.
+try {
+  inSandbox((dir) => {
+    const portals = join(dir, 'portals.yml');
+    const pipeline = join(dir, 'data', 'pipeline.md');
+    const history = join(dir, 'data', 'scan-history.tsv');
+    const applications = join(dir, 'data', 'applications.md');
+    const writePortals = (window) => writeFileSync(portals, `${window}title_filter:
+  positive:
+    - "Strategic Finance"
+tracked_companies:
+  - name: Fixture Defense
+    careers_url: https://boards.example.com/fixture
+    parser:
+      command: node
+      script: tests/fixtures/three-city-board.mjs
+`);
+    const outside = Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('CAREER_OPS_'));
+    const env = { ...Object.fromEntries(outside), CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals };
+    const edit = (file, from, to) => writeFileSync(file, readFileSync(file, 'utf-8').replace(from, to));
+    const tick = () => edit(pipeline, '- [ ] http', '- [x] http');
+    const queuedAfterScan = () => {
+      execFileSync(NODE, [join(ROOT, 'scan.mjs')], { cwd: dir, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return readFileSync(pipeline, 'utf-8').split('\n').filter((line) => line.startsWith('- [ ] http')).length;
+    };
+
+    writeFileSync(applications, TRACKER);
+    writePortals('');
+    const queued = [queuedAfterScan()];
+    // Ticked off today, but found long before the window.
+    tick();
+    edit(history, /\t\d{4}-\d{2}-\d{2}\t/g, '\t2020-01-01\t');
+    queued.push(queuedAfterScan());
+    writePortals('scan_history:\n  recheck_after_days: 30\n');
+    const applied = '| 1 | 2026-02-01 | Fixture Defense | Head of Finance | 4.2/5 | Applied | ✅ | — | | |\n';
+    writeFileSync(applications, TRACKER + applied);
+    queued.push(queuedAfterScan());
+    writeFileSync(applications, TRACKER);
+    const report = join(dir, 'reports', '001-fixture-defense-2026-02-01.md');
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+    writeFileSync(report, `# Evaluation\n\n**URL:** ${readFileSync(pipeline, 'utf-8').match(/- \[x\] (http\S+)/)[1]}\n`);
+    queued.push(queuedAfterScan());
+    rmSync(report);
+    queued.push(queuedAfterScan());
+    tick();
+    queued.push(queuedAfterScan());
+    check(queued.join() === '1,0,0,0,1,0',
+      'scan.mjs queues a ticked job once more per window: not without one, not while tracked or reported, not again once re-ticked',
+      `queued rows per scan: ${queued.join()} (first, no window, tracked, reported, past the window, ticked again; want 1,0,0,0,1,0)`);
+  });
+} catch (err) {
+  fail(`recheck scan runs failed: ${err.message}`);
 }

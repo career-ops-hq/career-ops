@@ -147,6 +147,7 @@ for (const [label, policy] of [['no recheck window', {}], ['a recheck window', {
           scanHistoryPath: join(dir, 'scan-history.tsv'),
           pipelinePath: join(dir, 'pipeline.md'),
           applicationsPath: join(dir, 'applications.md'),
+          reportsDir: join(dir, 'reports'),
         };
         writeFileSync(paths.scanHistoryPath, historyText);
         writeFileSync(paths.pipelinePath, PIPELINE);
@@ -162,7 +163,10 @@ for (const [label, policy] of [['no recheck window', {}], ['a recheck window', {
           languagesByBase: new Map(),
           locatedLanguagesByBase: new Map(),
         };
-        const roles = collectSeenCompanyRoles(sources, policy, fold, { includeLocation, ...maps });
+        // No report names the ticked row, so the window alone decides on it.
+        const freesTickedRow = policy.recheckAfterDays ? (key) => urls.released.has(key) : null;
+        const roles = collectSeenCompanyRoles(sources, policy, fold, { includeLocation, ...maps, freesTickedRow });
+        assert.equal(roles.has('globex::old'), !policy.recheckAfterDays, 'fixture exercises a ticked row the window released');
 
         assert.deepEqual(snap.seen, urls.seen);
         assert.equal(snap.recheckEligible, urls.recheckEligible);
