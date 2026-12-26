@@ -63,7 +63,7 @@ import { captureWorkplaceEvidence } from './providers/_country.mjs';
 import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync, linkSync } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -2098,9 +2098,16 @@ let mainSettled = false;
 // Creates `file` only when there is none, and only once its content is whole.
 // Returns false when one is already there.
 function createWholeFile(file, data) {
-  const tmp = `${file}.${process.pid}.tmp`;
+  // A random name opened exclusively: a symlink planted beforehand is not followed.
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  let ours = true;
   try {
-    writeFileSync(tmp, data);
+    try {
+      writeFileSync(tmp, data, { flag: 'wx' });
+    } catch (err) {
+      ours = err.code !== 'EEXIST';
+      throw err;
+    }
     try {
       linkSync(tmp, file);
     } catch (err) {
@@ -2109,7 +2116,7 @@ function createWholeFile(file, data) {
     }
     return true;
   } finally {
-    try { unlinkSync(tmp); } catch { /* never created */ }
+    if (ours) try { unlinkSync(tmp); } catch { /* never created */ }
   }
 }
 
