@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
 
 // JustJoin.it provider — hits the current candidate offers API.
 // Browser URLs under https://justjoin.it/job-offers/... are accepted for
@@ -115,7 +116,7 @@ export default {
 
     const jobs = [];
     let from = 0;
-    const maxPages = Number(entry.max_pages || MAX_PAGES);
+    const maxPages = resolvePageBound(entry, ctx, { defaultMax: MAX_PAGES });
     for (let page = 0; page < maxPages; page++) {
       const url = buildApiUrl(entry, from);
       const json = await ctx.fetchJson(url, { redirect: 'error' });
