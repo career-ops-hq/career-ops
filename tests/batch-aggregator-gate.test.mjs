@@ -179,8 +179,9 @@ test('a hold moves aside what an earlier failed attempt left, so the merge canno
 });
 
 test('a hold keeps a report another offer holds, and one the tracker links to', () => {
-  const url = 'https://illinoisjoblink.illinois.gov/jobs/1000004';
-  for (const owner of ['another offer', 'the tracker']) {
+  const aggregatorUrl = 'https://illinoisjoblink.illinois.gov/jobs/1000004';
+  const cases = ['another offer', 'the tracker'].flatMap((owner) => [[owner, 'aggregator', aggregatorUrl], [owner, 'blacklist', 'http://localhost/jobs/1']]);
+  for (const [owner, gate, url] of cases) {
     const f = runnerFixture({ url });
     try {
       const other = owner === 'another offer' ? '2\thttp://localhost/jobs/2\tcompleted\ts\te\t042\t4.0\t-\t0\n' : '';
@@ -194,12 +195,14 @@ test('a hold keeps a report another offer holds, and one the tracker links to', 
       writeFileSync(join(f.root, 'data', 'applications.md'), '# Applications Tracker\n\n'
         + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n'
         + (owner === 'the tracker' ? '| 1 | 2026-01-31 | Fabrikam | Lab Technician | 4.0/5 | Evaluated | - | [042](reports/042-fabrikam-2026-01-31.md) | - |\n' : ''));
+      if (gate === 'blacklist') writeFileSync(join(f.root, 'data', 'blacklist.md'), '| localhost | 2026-03-01 | domain | Fixture host |\n');
       mkdirSync(join(f.batch, 'tracker-additions'));
       writeFileSync(join(f.batch, 'tracker-additions', '1.tsv'), 'fictional row\n');
       const result = f.run('--retry-failed', '--max-retries', '9');
       assert.equal(result.status, 0, describeSpawn(result));
       assert.equal(stateRow(f.state(), 1)[2], 'needs_confirmation');
-      assert.equal(existsSync(report), true, `the report of ${owner} was moved aside`);
+      assert.match(stateRow(f.state(), 1)[7], new RegExp(`^${gate}`));
+      assert.equal(existsSync(report), true, `${gate}: the report of ${owner} was moved aside`);
       assert.equal(existsSync(join(f.batch, 'tracker-additions', '1.tsv')), false);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }

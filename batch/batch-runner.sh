@@ -1728,6 +1728,20 @@ aggregator_host() {
   ' "$PROJECT_DIR" "$1"
 }
 
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local report_num keep_report=false
+  report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+    report_num="none"
+  elif report_in_tracker "$report_num"; then
+    keep_report=true
+  fi
+  quarantine_attempt_artifacts "$1"
+}
+
 # Process a single offer
 process_offer() {
   trap stop_offer INT TERM HUP
@@ -1754,10 +1768,7 @@ process_offer() {
     # A failed earlier attempt can leave its report and tracker addition. The
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
-    local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts blacklist-hold
+    quarantine_held_attempt blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
     echo "    Needs confirmation: $url — $blacklist_hold"
@@ -1785,16 +1796,7 @@ process_offer() {
     local aggregator_rc=0
     # A failed earlier attempt can leave a report and tracker addition; the hold
     # row replaces the failed report number that kept them unmerged.
-    local report_num keep_report=false
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    # As for an ordinary rerun below, a report another offer holds or the
-    # tracker links to stays where it is.
-    if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
-      report_num="none"
-    elif report_in_tracker "$report_num"; then
-      keep_report=true
-    fi
-    quarantine_attempt_artifacts aggregator-hold
+    quarantine_held_attempt aggregator-hold
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
     echo "    Needs confirmation: $url — $aggregator_hold"
     if (( aggregator_rc == 2 )); then
