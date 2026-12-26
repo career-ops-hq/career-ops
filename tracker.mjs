@@ -73,7 +73,7 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget, withoutUnstatedPeriod,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, parseCompText, readProfileTarget, withoutUnstatedPeriod,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
@@ -388,6 +388,11 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
       statedPeriod = found.statedPeriod ?? null;
       posted = found.posted;
     }
+  }
+  // comp_* hold the annual figure; the record of a range with no currency shows it as posted.
+  if (fields && !posted) {
+    const adv = parseCompText(text);
+    if (adv && adv.min === fields.comp_min && adv.max === fields.comp_max) posted = adv.posted;
   }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });

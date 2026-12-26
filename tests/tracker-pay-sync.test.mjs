@@ -264,3 +264,10 @@ test('a stored period stays when Block D writes the currency code before the ran
   const r = payOf(payForReport('[001](../reports/001-acme.md)', { mdPath: ws.mdPath }), ws);
   assert.deepEqual([r.comp_min, r.comp_max, r.comp_period], [30, 35, 'hour']);
 });
+
+test('a posted summary with a period and no currency keeps the posted bounds', () => {
+  const ws = workspace('monthly-structured', { reports: { '001-acme.md': summary('"4k - 5k per month"', 'comp_source: "jd_stated"\ncomp_min: 48000\ncomp_max: 60000\ncomp_currency: null\ncomp_period: "year"\ncomp_type: "base"\n') } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-acme.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.pay_mid, p.period_original, p.salary_min, p.pay_usd_min], [4000, 5000, 4500, 'month', null, null]);
+});
