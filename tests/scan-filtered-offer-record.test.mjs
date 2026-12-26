@@ -43,9 +43,10 @@ check(row(filteredOfferRecord(bare, 'fixture-api')) === row({ ...bare, source: '
 // and a call wrapped across lines is still read.
 const source = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
 const slimPushes = (text) => {
-  const pushes = text.match(/\b\w*FilteredOffers\s*\.push\(\s*[\w{]*/g) || [];
-  return pushes.length > 0 && pushes.every((call) => /\(\s*filteredOfferRecord$/.test(call));
+  const pushes = text.match(/\b\w*FilteredOffers\s*\.push\(\s*[\w{]*\(?/g) || [];
+  return pushes.length > 0 && pushes.every((call) => /\(\s*filteredOfferRecord\($/.test(call));
 };
 check(slimPushes(source), 'every filter bucket stores the slim record');
 check(!slimPushes(`${source}\nsalaryFilteredOffers.push({ ...job, source });`), 'a new filter bucket that stores the whole job is caught');
 check(!slimPushes(`${source}\ntitleFilteredOffers\n  .push({ ...job, source });`), 'a wrapped call that stores the whole job is caught');
+check(!slimPushes(`${source}\ntitleFilteredOffers.push(filteredOfferRecord);`), 'the helper passed without being called is caught');
