@@ -30,6 +30,10 @@ check('an entity in a later place survives',
   line([place('Paris', 'FR'), place('Saint-&Eacute;tienne', 'FR'), place('L&#39;Aquila', 'IT')]),
   "**Location:** Paris, FR; Saint-Étienne, FR; L'Aquila, IT");
 
+check('a later city written with and without an entity is one, on one line',
+  line([place('A'), place('M&uuml;nchen'), place('München'), place('x&#10;y')]),
+  '**Location:** A; München; x y');
+
 const one = fromLdJson(page({ jobLocation: place('Berlin', 'DE') }));
 check('a single place adds no floor figure', [one.floorWords, one.bareText].join(), ',');
 const many = [place('Berlin', 'DE'), place('New York', 'US'), place('San Francisco', 'US')];
