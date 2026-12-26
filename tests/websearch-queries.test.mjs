@@ -318,6 +318,19 @@ tracked_companies: []`));
           'a posting one search words past the filter and another words into it is added with no skipped_title row', two.history || two.out);
       }
       {
+        const preload = pathToFileURL(join(ROOT, 'tests', 'fixtures', 'stub-senior-jd-fetch.mjs')).href;
+        const dropped = runScan(['--search-queries'], '', { NODE_OPTIONS: `--import=${preload}` }, PORTALS.replace('tracked_companies: []', `  - name: Lever Retitled
+    query: 'site:jobs.lever.co "Platform" retitled'
+    enabled: true
+tracked_companies: []
+experience_filter:
+  years: 3
+  action: drop`));
+        const rows = dropped.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(!urlsIn(dropped.pipeline).has(HIT) && rows.includes('skipped_experience') && rows.includes('skipped_title'),
+          'a title rejection is still recorded when the other wording is dropped by a later filter', dropped.history || dropped.out);
+      }
+      {
         const seeded = runScan(['--search-queries'],
           `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HIT}\t2026-11-04\twebsearch-api\tOld title\tAcme Co\tskipped_title\n`);
         const cells = seeded.out.split('\n').find((l) => /^\s+\(tracked companies\)/.test(l))?.trim().split(/\s{2,}/).slice(1).map(Number) || [];
