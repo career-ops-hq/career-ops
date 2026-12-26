@@ -46,3 +46,15 @@ test("no fallback token: the limit passes through untouched", { skip }, async ()
   assert.equal(r.code, 1);
   assert.match(r.out, /weekly limit/);
 });
+
+test("a core without the wrapper script runs claude directly", { skip }, async () => {
+  const root = process.env.CAREER_OPS_CODE_ROOT;
+  process.env.CAREER_OPS_CODE_ROOT = dir;
+  try {
+    const r = await run({ CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: "fallback-token" });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /weekly limit/);
+  } finally {
+    process.env.CAREER_OPS_CODE_ROOT = root;
+  }
+});

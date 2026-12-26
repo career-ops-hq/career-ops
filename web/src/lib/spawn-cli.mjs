@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { resolveCodeRoot } from "./core/code-root.mjs";
 import { fenceArgs } from "./cli-fencing.mjs";
@@ -141,7 +142,8 @@ function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
   // (lib/claude-fallback.mjs). POSIX only.
   if (fencing.cliId === "claude" && detached && (spawnOptions?.env ?? process.env).CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) {
     const wrapper = path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "scripts", `claude-fallback${".mjs"}`);
-    launch = { command: process.execPath, args: [wrapper, launch.command, ...launch.args] };
+    // A web-only update can leave an older core without the script.
+    if (existsSync(/* turbopackIgnore: true */ wrapper)) launch = { command: process.execPath, args: [wrapper, launch.command, ...launch.args] };
   }
   const child = spawn(launch.command, launch.args, { ...spawnOptions, windowsHide: true, detached });
   if (gemini) {
