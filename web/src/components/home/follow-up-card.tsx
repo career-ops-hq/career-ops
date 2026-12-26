@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Clock, FileText, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { CompanyLogo } from "@/components/company-logo";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
@@ -30,6 +31,12 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
   const [state, setState] = useState<"idle" | "logging" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNextDate, setShowNextDate] = useState(false);
+  // A list loaded after the save that still has this follow-up: it is due again.
+  const [listed, setListed] = useState(followup);
+  if (listed !== followup) {
+    setListed(followup);
+    if (state === "done") setState("idle");
+  }
   if (state === "done") return null;
 
   const log = async () => {
@@ -110,11 +117,16 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
         </button>
       </div>
       {showNextDate && followup.num != null && (
-        <NextDateDialog
-          entry={{ ...followup, num: followup.num }}
-          onClose={() => setShowNextDate(false)}
-          onChanged={() => onLogged?.()}
-        />
+        // Outside the card: Today hides its cards while the list loads, and a
+        // dialog hidden with them would still hold the keyboard.
+        createPortal(
+          <NextDateDialog
+            entry={{ ...followup, num: followup.num }}
+            onClose={() => setShowNextDate(false)}
+            onChanged={() => onLogged?.()}
+          />,
+          document.body,
+        )
       )}
     </div>
   );
