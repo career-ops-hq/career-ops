@@ -337,3 +337,39 @@ quarantine_attempt_artifacts rate-retry`);
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-7.tsv'), 'utf8'), 'row\n');
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-001-acme.tsv'), 'utf8'), 'match\n');
 }));
+
+// A 429 inside a longer number or an id (a request number, a request id, a
+// posting id) is not a rate limit. Counted as one, the offer slept and
+// retried instead of failing, and at --rate-limit-sleep 0 it paused the batch.
+test('a 429 inside a longer number or id is not a rate limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['429', true],
+    ['API Error: Request rejected (429) · this may be a temporary capacity issue.', true],
+    ['Error: 429 status code (no body)', true],
+    ['HTTP/2 429\nRetry-After: 30', true],
+    ['status=429, retrying', true],
+    ['HTTP_429', true],
+    ['Error: tool crashed on request #14291', false],
+    ['Error: posting 4290 could not be read', false],
+    ['Error: expected salary 1429000 did not parse', false],
+    ['Error: request failed, "request_id":"req_011CV8a429bQ"', false],
+    ['Error: posting 3f2a429c-1d0e could not be read', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_rate_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only contains 429 inside a longer number neither retries nor pauses', () => fixture(ctx => {
+  for (const cap of [300, 0]) {
+    const out = runLoop(ctx, { cap, log: 'Error: tool crashed on request #14291' });
+    assert.doesNotMatch(out, /rate_limited|paused_rate_limit|SLEEP:/, `cap ${cap}`);
+    assert.match(out, /END:1:0:false:1/, `cap ${cap}`);
+  }
+}));

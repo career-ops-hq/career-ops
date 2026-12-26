@@ -53,7 +53,7 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
+import { accessSync, copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
 import { tmpdir } from 'os';
 import { randomBytes, timingSafeEqual } from 'crypto';
@@ -3036,6 +3036,12 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
   return merged;
 }
 
+const UPDATE_PACK_REFUSAL = 'Refusing to update because the update could overwrite an installed template pack. '
+  + 'Fix the lock or restore it from a backup; without it, `apply --force` can replace pack files.';
+const ROLLBACK_PACK_REFUSAL = 'Refusing to roll back because that could overwrite an installed template pack. Nothing was changed. '
+  + 'Fix the lock or restore it from a backup, then run rollback again. If you cannot, move it aside: rollback then '
+  + 'treats pack files like any other file, and can replace them.';
+
 /**
  * The template pack files `templates.mjs` installed in the checkout `root`, as
  * templates.lock in the data root records them (#5951). They are the user's
@@ -3046,14 +3052,15 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
  * inside its own `templates/<id>/` is ignored, so a bad lock cannot hold back
  * system files elsewhere.
  *
- * @param {{root?: string, dataRoot?: string}} [ctx]
+ * @param {{root?: string, dataRoot?: string, refusal?: string}} [ctx] - `refusal`:
+ *   what the caller refuses to do, and how to go on, for the error below.
  * @returns {string[]} repo-relative paths, whether or not each is on disk
  * @throws when the lock exists but cannot be read: it could name any file
  */
-export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
+export function installedPackFiles({ root = ROOT, dataRoot = root, refusal = UPDATE_PACK_REFUSAL } = {}) {
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const refuse = (reason, cause) => new Error(
-    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack. Fix the lock or restore it from a backup; without it, \`apply --force\` can replace pack files.`,
+    `templates.lock ${reason}. ${refusal}`,
     { cause },
   );
   let lock;
@@ -3150,25 +3157,67 @@ export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles,
 }
 
 /**
+ * The modules the template pack installer locks with. The first update that
+ * brings the installer runs before they are on disk, so apply() reads them from
+ * its target. They import only node builtins, so a copy loads from a folder of
+ * its own.
+ *
+ * @param {string} ref - Commit whose copies to use, if it has them, or '' for
+ *   the ones on disk. This runs them, so it must be a target apply() has
+ *   verified: the ref it leaves for rollback is written before that check.
+ * @returns {Promise<{tryAcquireDirLockSync: Function, releaseOrWarn: Function, canonicalLockPath: Function} | null>}
+ *   null when neither loads: the installer imports them too, so it cannot run either.
+ */
+async function templateLockModules(ref) {
+  const names = ['dir-lock.mjs', 'lock-path.mjs'];
+  // A file cut off by a kill can load and export nothing.
+  const complete = (m) => (['tryAcquireDirLockSync', 'releaseOrWarn', 'canonicalLockPath'].every((name) => typeof m[name] === 'function') ? m : null);
+  let dir = '';
+  if (ref) try {
+    dir = mkdtempSync(join(tmpdir(), 'career-ops-lock-'));
+    for (const name of names) writeFileSync(join(dir, name), gitShowRaw(`${ref}:lib/${name}`));
+    const [dirLock, lockPath] = await Promise.all(names.map((name) => import(pathToFileURL(join(dir, name)).href)));
+    const loaded = complete({ ...dirLock, ...lockPath });
+    if (loaded) return loaded;
+  } catch {
+    // Not in that commit.
+  } finally {
+    // A copy left in the temp folder is no reason to stop.
+    try { if (dir) rmSync(dir, { recursive: true, force: true }); } catch { /* left behind */ }
+  }
+  try {
+    return complete({ ...await import('./lib/dir-lock.mjs'), ...await import('./lib/lock-path.mjs') });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Take the lock `templates.mjs add` and `remove` hold on this checkout
  * (acquireLocks() in lib/templates-install.mjs), so no pack file can appear
- * between reading templates.lock and the end of the checkout and prune. They
- * always hold the checkout's own lock, wherever the data root is, so that one
- * is enough, and it is only tried, never waited for.
+ * between reading templates.lock and the last write. They always hold the
+ * checkout's own lock, wherever the data root is, so that one is enough, and it
+ * is only tried, never waited for.
  *
+ * @param {string} ref - See templateLockModules().
+ * @param {string} busy - What to say when another process holds it.
  * @returns {Promise<() => void>} releases it; safe to call twice
  */
-async function lockTemplateInstalls() {
-  // An install from before template packs has no installer to lock out.
-  if (!existsSync(join(ROOT, 'lib', 'templates-install.mjs'))) return () => {};
-  const { tryAcquireDirLockSync, releaseOrWarn } = await import('./lib/dir-lock.mjs');
-  const { canonicalLockPath } = await import('./lib/lock-path.mjs');
+async function lockTemplateInstalls(ref, busy) {
+  const modules = await templateLockModules(ref);
+  if (!modules) return () => {};
+  const { tryAcquireDirLockSync, releaseOrWarn, canonicalLockPath } = modules;
   const lockDir = `${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`;
-  /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
-  let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
+  let held;
+  try {
+    held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
+    // A folder the lock cannot be made in answers like a busy one.
+    if (!held) accessSync(dirname(lockDir), fsConstants.W_OK);
+  } catch (err) {
+    throw new Error(`cannot lock templates.lock: ${err.message}`, { cause: err });
+  }
   if (!held) {
-    throw new Error('A template pack is being installed or removed, or a backup is copying one, so the update stopped. '
-      + `Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
+    throw new Error(`${busy} Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
   }
   return () => {
     if (held) releaseOrWarn(held);
@@ -7119,7 +7168,10 @@ async function apply() {
     // keep, and one no record names is a local file like any other (3b). After a
     // self-bootstrap the updater's own files are already the target's here; the
     // parent puts them back when this throws.
-    releaseTemplateInstalls = await lockTemplateInstalls();
+    releaseTemplateInstalls = await lockTemplateInstalls(
+      targetCommit,
+      'A template pack is being installed or removed, or a backup is copying one, so the update stopped.',
+    );
     const packFiles = installedPackFiles({ dataRoot });
     const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));
     const packPreserved = [...packProtected.existing, ...packProtected.aliases];
@@ -8166,10 +8218,63 @@ export function saveRollbackBackups(files, ctx = {}) {
   return { dir, saved };
 }
 
-function rollback() {
+/**
+ * Why rollback leaves a path alone for the sake of an installed template pack
+ * (#5951): it is a recorded pack file, or it stands where a folder that holds
+ * one does. A real folder is refused by rollbackSkipReason() anyway, but a
+ * symlink to one would be replaced.
+ *
+ * @param {string[]} packFiles - installedPackFiles().
+ * @param {string[]} paths - Every path rollback may restore or remove.
+ * @param {string} [root]
+ * @returns {Map<string, string>} path to reason
+ */
+function rollbackPackReasons(packFiles, paths, root = ROOT) {
+  const { existing, aliases } = protectedPackFiles(packFiles, paths, root);
+  const files = new Set([...existing, ...aliases]);
+  const reasons = new Map();
+  for (const path of paths) {
+    if (files.has(path)) reasons.set(path, 'is an installed template pack file; leaving it untouched');
+    else if (existing.some((file) => foldedPath(file).startsWith(`${foldedPath(path)}/`))) {
+      reasons.set(path, 'stands where an installed template pack has its folder; leaving it untouched');
+    }
+  }
+  return reasons;
+}
+
+/**
+ * The data root, whose templates.lock says which pack files rollback must
+ * leave alone. A path-resolver.mjs that is damaged or gone, as a killed update
+ * can leave it, may be hiding another data root, so rollback stops. Only an
+ * install that never had the file keeps its data in ROOT.
+ *
+ * @param {string} backup - The backup branch.
+ */
+async function rollbackDataRoot(backup) {
+  const file = 'path-resolver.mjs';
+  const source = [backup, 'HEAD'].find((ref) => {
+    try { gitQuiet('cat-file', '-e', `${ref}:${file}`); return true; } catch { return false; }
+  });
+  const present = existsSync(join(ROOT, file));
+  if (!present && !source) return ROOT;
+  try {
+    return (await import('./path-resolver.mjs')).getCareerOpsRoot();
+  } catch (err) {
+    if (err?.name === 'UnsafeDataRootError') throw err;
+    throw new Error(
+      `${file} could not be loaded (${err.message}), so rollback cannot tell where templates.lock is. Nothing was changed. `
+      + `${source ? `Run \`git checkout ${source} -- ${file}\`` : `Move ${file} aside`}, then run rollback again.`,
+      { cause: err },
+    );
+  }
+}
+
+async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  // Set once the template install lock is held; every exit releases it.
+  let releaseTemplateInstalls = () => {};
   try {
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
@@ -8179,6 +8284,13 @@ function rollback() {
     }
 
     console.log(`Rolling back to: ${latest}`);
+    // Pack files this templates.lock records are the user's, as in apply().
+    // Read before anything is written, and no pack may change until the end.
+    releaseTemplateInstalls = await lockTemplateInstalls(
+      '',
+      'A template pack is being installed or removed, a backup is copying one, or an update is still running, so the rollback stopped. Nothing was changed.',
+    );
+    const packFiles = installedPackFiles({ dataRoot: await rollbackDataRoot(latest), refusal: ROLLBACK_PACK_REFUSAL });
     const userPaths = effectiveUserPaths();
     const warnRejected = (origin) => (path, reason) => {
       console.error(`Rollback: ignoring unsafe ${origin} path ${JSON.stringify(path)} — ${reason}.`);
@@ -8308,9 +8420,11 @@ function rollback() {
     // Why rollback leaves a path untouched, read before anything is written,
     // so the dirty check below counts only files rollback will change.
     const skipReasons = new Map();
-    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+    const rollbackPaths = mergePathLists(restoreFiles, removalCandidates);
+    const packReasons = rollbackPackReasons(packFiles, rollbackPaths);
+    for (const file of rollbackPaths) {
       try {
-        const reason = rollbackSkipReason(file);
+        const reason = packReasons.get(file) || rollbackSkipReason(file);
         if (reason) skipReasons.set(file, reason);
       } catch (err) {
         throw new Error(`could not inspect ${file}: ${err.message}`);
@@ -8507,8 +8621,10 @@ function rollback() {
       console.error('Run `npm install` so it matches the restored package.json.');
       process.exitCode = 1;
     }
+    releaseTemplateInstalls();
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
   } catch (err) {
+    releaseTemplateInstalls();
     console.error('Rollback failed:', err.message);
     process.exit(1);
   }
@@ -8613,7 +8729,7 @@ if (isCli) {
       case 'check': await check(); break;
       case 'status': console.log(`career-ops v${formatLocalVersion()}`); break;
       case 'apply': await apply(); break;
-      case 'rollback': rollback(); break;
+      case 'rollback': await rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
         console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');

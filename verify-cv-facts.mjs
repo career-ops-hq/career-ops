@@ -1191,6 +1191,8 @@ const ZH_TOOL_ITEM_RE = new RegExp(String.raw`^\s*(${ZH_TOOL_NAME})\s*(?:等)?\s
 // Chinese list, a Han character beside it is a boundary too.
 function sourceNamesZhTool(sourceNormalized, name) {
   if (sourceContainsFact(sourceNormalized, name)) return true;
+  // The lookup's own limit: past it the pattern can be too large to compile.
+  if (name.length > MAX_SOURCE_LOOKUP_LENGTH) return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]|(?<=\\p{Script=Han}))${escaped}(?=$|[^\\p{L}\\p{N}+#/-]|\\p{Script=Han})`, 'iu').test(sourceNormalized);
 }
@@ -4498,7 +4500,7 @@ export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
   const norm = text => normalizeFact(collapseMarkdownLinks(stripMarkup(String(text ?? ''), { keepLineBreaks: true })));
   const original = norm(originalText);
   const added = [...new Set(factClaims(rewriteText).filter(claim => claim.kind === 'tool').map(claim => claim.value))]
-    .filter(tool => !sourceContainsFact(original, tool));
+    .filter(tool => !sourceNamesZhTool(original, tool));
   if (!added.length) return [];
   const entries = [];
   for (const line of String(cvMarkdown ?? '').split(/\r?\n/)) {
@@ -4507,9 +4509,12 @@ export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
   }
   const entryTexts = entries.map(lines => norm(lines.join('\n')));
   const originalLines = String(originalText ?? '').split(/\r?\n/).map(norm).filter(Boolean);
-  const homes = entryTexts.filter(entry => originalLines.some(line => sourceContainsFact(entry, line)));
+  // A line past the lookup's length limit is compared as plain text: read as
+  // absent, it left the bullet without an entry and every added tool reported.
+  const holds = (entry, line) => (line.length > MAX_SOURCE_LOOKUP_LENGTH ? entry.includes(line) : sourceContainsFact(entry, line));
+  const homes = entryTexts.filter(entry => originalLines.some(line => holds(entry, line)));
   const cv = norm(cvMarkdown);
-  return added.filter(tool => sourceContainsFact(cv, tool) && !(homes.length === 1 && sourceContainsFact(homes[0], tool)));
+  return added.filter(tool => sourceNamesZhTool(cv, tool) && !(homes.length === 1 && sourceNamesZhTool(homes[0], tool)));
 }
 
 /**

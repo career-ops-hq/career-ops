@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { installPack } from '../lib/templates-install.mjs';
@@ -214,4 +215,15 @@ test('an installed file is never pruned as stale, even where upstream once shipp
   const stale = (userPaths) => staleSystemFiles([FILE, 'templates/gone.html'], ['VERSION'], ['templates/'], userPaths);
   assert.deepEqual(stale([]), [FILE, 'templates/gone.html']);
   assert.deepEqual(stale([FILE]), ['templates/gone.html']);
+});
+
+// The updater loads these two from git into a folder of their own, before the
+// first update that brings the installer has checked anything out (#5951).
+test('the modules the installer locks with import only node builtins', () => {
+  for (const file of ['dir-lock.mjs', 'lock-path.mjs']) {
+    const source = readFileSync(new URL(`../lib/${file}`, import.meta.url), 'utf8');
+    const imported = [...source.matchAll(/^import\b[^;]*?from\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/gm)].map((m) => m[1] || m[2]);
+    assert.ok(imported.length > 0, file);
+    assert.deepEqual(imported.filter((name) => !isBuiltin(name)), [], file);
+  }
 });
