@@ -470,7 +470,10 @@ const NOUN_SYNONYMS = new Map([
 //
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
-const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+// A Chinese magnitude belongs to the figure too: read without it, "¥500万" was
+// the claim "¥500", which no source written "500万元" contains.
+const ZH_MAGNITUDE_ALT = '百万|百萬|千万|千萬|[万萬亿億]';
+const MAGNITUDE_ALT = String.raw`(?:\s?(?:${ZH_MAGNITUDE_ALT})|\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
 // ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
 // crore" produced no claim, so a salary or budget in any other currency was
 // never checked (#9137). USD, EUR, GBP and INR fold onto their
@@ -489,7 +492,7 @@ const PERCENT_CLAIM_PATTERNS = [
 
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
-  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
+  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:${ZH_MAGNITUDE_ALT})|\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
@@ -530,12 +533,12 @@ function canonicalMetric(raw) {
   if (multiplier) return `${multiplier[1]}x`;
   const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
   if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;
-  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
+  const amount = String.raw`(\d[\d.]*)(?: ?(${ZH_MAGNITUDE_ALT}|thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
   const lead = new RegExp(String.raw`^(${CURRENCY_KEY_ALT}) ?${amount}$`).exec(claim);
   const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
-  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude) : '';
+  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude.replace('萬', '万').replace('億', '亿')) : '';
   return `${CURRENCY_SYMBOLS.get(symbol)}${number}${suffix}`;
 }
 
@@ -1533,9 +1536,14 @@ export function structuredFieldClaims(text) {
  */
 const LATEX_SKILL_ROW_RE = /^\s*(?:\\textbf\{(?:[^{}]|\{[^{}]*\})*\}\{: \})?\{((?:[^{}]|\{[^{}]*\})*)\}\s*\\\\/gm;
 
+// Chinese lists names with 、 or a full-width comma, and joins the last one with
+// 和 / 与 / 及 / 或. The word is a separator only between two Latin names, since
+// inside a Chinese phrase it can be part of a word ("和谐").
+const SKILL_SEPARATOR_RE = /[,;|•·、，；]|(?<=[A-Za-z0-9+#.)])\s*(?:以及|和|与|與|及|或)\s*(?=[A-Za-z.])/u;
+
 function skillTokens(text) {
   const tokens = [];
-  for (const piece of String(text).split(/[,;|•·]/)) {
+  for (const piece of String(text).split(SKILL_SEPARATOR_RE)) {
     for (const part of piece.split(/\s+\b(?:and|or)\b\s+/i)) {
       const trimmed = withoutUnopenedClosers(part.replace(/^(?:and|or)\b\s+/i, '').trim());
       if (trimmed) tokens.push(trimmed);
@@ -3851,16 +3859,21 @@ function compactMagnitude(raw) {
 // spelling ("3-5年", "3至5年", "三到五年": neither end is a claim, so two
 // spellings of one range cannot disagree), and a number glued to a Latin
 // name ("Python3", "GPT-4").
-const ZH_MEASURES = `年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|位(?!数)|个|次(?![方元])|倍|家|项(?!目)`;
+// "3个人" counts people, as "3人" does. "3个人项目" is left to 个: there 个人 is
+// "personal".
+const ZH_PEOPLE_COUNTER = `个人(?![${CJK_COUNTER_EXCLUSIONS.人}项信简账帐作网])`;
+const ZH_MEASURES = `年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|位(?!数)|${ZH_PEOPLE_COUNTER}|个|次(?![方元])|倍|家|项(?!目)`;
+// A comma or stop before the number is part of a figure only after a digit. A
+// full-width ， reaches this as ",", so "，8个月上线" was never read at all.
 const ZH_COUNT_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9.,_/#+\-–—－~～第])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
+  String.raw`(?<![A-Za-z0-9_/#+\-–—－~～第])(?<!\d[.,])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
   'gu',
 );
 // "五年", "十余人", "二十名", "两倍": a spelled number before the measure words
 // a CV counts with. 一 is left alone, as "one" is in English ("一名工程师"), and
 // so are 个 and 次, which follow a numeral in ordinary words ("二次开发").
 const ZH_NUMERAL_RE = new RegExp(
-  String.raw`(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|倍))`,
+  String.raw`(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|${ZH_PEOPLE_COUNTER}|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|倍))`,
   'gu',
 );
 const ZH_NUMERAL_DIGITS = '一二三四五六七八九';
@@ -3916,7 +3929,7 @@ function zhCountClaims(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh
     const number = rawNumber.replace(/,/g, '');
     if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
     if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
-    const unit = magnitude ? '' : /^[人名位]$/.test(measure) ? '人' : measure;
+    const unit = magnitude ? '' : /^(?:个?人|名|位)$/.test(measure) ? '人' : measure;
     claims.push(`${number}${magnitude ?? ''}${unit}`);
   }
   return claims;
@@ -4427,12 +4440,69 @@ function countPhraseWords(span) {
  * percentage), so replacing normalizeClaim outright would drop those exceptions
  * instead of widening them. The union can only ever allow more, never less.
  */
+// What an English headcount may be called in Chinese, where 人 names no job.
+// The reverse direction adds only "people": 30人 does not say they were engineers.
+const HEADCOUNT_NOUNS = new Set([
+  'people', 'staff', 'employees', 'engineers', 'technicians', 'operators', 'contractors', 'consultants', 'scientists',
+  'researchers', 'volunteers', 'crew', 'interns', 'mentees', 'apprentices', 'hires', 'managers', 'directors', 'specialists',
+  'analysts', 'coordinators', 'supervisors', 'administrators', 'designers', 'architects', 'associates', 'representatives',
+]);
+const MAGNITUDE_VALUES = { k: 1e3, m: 1e6, b: 1e9 };
+
+/** 3000000 -> "300万", or null when Chinese would not round-trip it in two decimals. */
+function zhMagnitude(value) {
+  for (const [size, unit] of [[1e8, '亿'], [1e4, '万']]) {
+    if (value < size) continue;
+    const scaled = Math.round((value / size) * 100) / 100;
+    return Math.abs(scaled * size - value) < 1e-6 * value ? `${scaled}${unit}` : null;
+  }
+  return null;
+}
+
+/**
+ * The other language's key for a count, when a CV and cv.md are in different
+ * ones. Chinese text is read into keys of its own ("8年", "30人"), so without
+ * this "8 years" never backed a truthful "8年". A Chinese figure with 万 or 亿
+ * already carries no noun, so it is not turned into an English claim, which does.
+ */
+function translatedCounts(claim) {
+  const multiplier = /^(\d+(?:\.\d+)?)(x|倍)$/.exec(claim);
+  if (multiplier) return [`${multiplier[1]}${multiplier[2] === 'x' ? '倍' : 'x'}`];
+  const zh = /^(\d+(?:\.\d+)?)(年|个月|人)$/.exec(claim);
+  if (zh) return [`${zh[1]} ${{ 年: 'years', 个月: 'months', 人: 'people' }[zh[2]]}`];
+  const en = /^(\d+(?:\.\d+)?)([kmb])? ([a-z]+)$/.exec(claim);
+  if (!en) return [];
+  const [, number, suffix, noun] = en;
+  if (!suffix && noun === 'years') return [`${number}年`];
+  if (!suffix && noun === 'months') return [`${number}个月`];
+  const keys = [];
+  if (!suffix && HEADCOUNT_NOUNS.has(noun)) keys.push(`${number}人`);
+  const large = zhMagnitude(Number(number) * (MAGNITUDE_VALUES[suffix] ?? 1));
+  if (large && !TIME_NOUNS.has(noun)) keys.push(large);
+  return keys;
+}
+
+// "500万元" and "500万美元" name their currency after the figure. Read from the
+// sources only, so that they back "¥500万" or "$500万" in the CV.
+const ZH_CURRENCY_RE = new RegExp(String.raw`(人民币|人民幣|RMB\s?)?(\d[\d,.]*)\s?(${ZH_MAGNITUDE_ALT})\s?(元|人民币|人民幣|美元|美金)?`, 'gu');
+function zhCurrencyClaims(text) {
+  const claims = [];
+  for (const [, lead, number, magnitude, trail] of stripMarkup(text).matchAll(ZH_CURRENCY_RE)) {
+    if (!lead && !trail) continue;
+    const symbols = /^美/.test(trail ?? '') ? ['$'] : ['¥', 'CNY '];
+    for (const symbol of symbols) claims.push(canonicalMetric(`${symbol}${number}${magnitude}`));
+  }
+  return claims;
+}
+
 function allowedMetricSet(sourceText, allowMetrics, options) {
   const allowed = sourceMetricClaims(sourceText, options);
   for (const entry of allowMetrics || []) {
     allowed.add(normalizeClaim(entry));
     for (const canonical of sourceMetricClaims(String(entry), options)) allowed.add(canonical);
   }
+  for (const text of [sourceText, ...(allowMetrics || []).map(String)]) for (const claim of zhCurrencyClaims(text)) allowed.add(claim);
+  if (options?.zhOwned) for (const claim of [...allowed]) for (const key of translatedCounts(claim)) allowed.add(key);
   return allowed;
 }
 
@@ -4834,7 +4904,30 @@ function sourceSpellsFact(sourceText, value) {
     .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/\s+/g, '\\s+')
     .replace(/-/g, `[-${FOLDED_DASH}]`);
-  return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-])${escaped}(?=$|[^\\p{L}\\p{N}+#/-])`, 'iu').test(normSrc);
+  // Chinese, Japanese and Korean are written flush against a Latin name
+  // ("使用Go搭建"), and their characters are letters. Where the script changes,
+  // the name has ended all the same.
+  const before = /^[a-z]/i.test(normVal) ? `|(?<=${CJK_CHAR})` : '';
+  const after = /^[a-z].*[a-z0-9+#]$/is.test(normVal) ? `|${CJK_CHAR}` : '';
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]${before})${escaped}(?=$|[^\\p{L}\\p{N}+#/-]${after})`, 'iu').test(normSrc);
+}
+
+const CJK_CHAR = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]`;
+
+/**
+ * Whether a Chinese sentence in the sources names this school, degree or
+ * employer. "2012-2016 清华大学计算机科学与技术学士" states both the school and the
+ * degree, with no character between them to end a token on.
+ *
+ * Narrow on purpose, since a substring can be a different name. Only a name of
+ * four or more Han characters counts. It has to start where a name can start: at
+ * a token boundary, after a word that introduces one ("毕业于"), or right after a
+ * school. And it must not run on into another institution ("南京大学附属中学").
+ */
+const ZH_EMBEDDED_KINDS = new Set(['education', 'employer']);
+function sourceEmbedsZhName(sourceText, { kind, value }) {
+  if (!ZH_EMBEDDED_KINDS.has(kind) || !/^\p{Script=Han}{4,60}$/u.test(value)) return false;
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}]|(?<=[于於在从從自入读讀职職]|大学|大學|学院|學院))${value}(?!附属|附屬|附中|附小|分校|医院|醫院|出版|科技园|科技園|城)`, 'u').test(sourceText);
 }
 
 /**
@@ -5374,7 +5467,7 @@ export function verifyFacts(targetText, {
     .map(text => collapseMarkdownLinks(stripMarkup(text, { keepLineBreaks: true, keepBlankLines: true })))
     .join('\n'));
   const allowedFacts = new Set(config.allow_facts.map(normalizeFact));
-  const unsourced = ({ value }) => !sourceContainsFact(sourceLookup, value) && !allowedFacts.has(value);
+  const unsourced = (claim) => !sourceContainsFact(sourceLookup, claim.value) && !sourceEmbedsZhName(sourceLookup, claim) && !allowedFacts.has(claim.value);
   const fieldClaims = structuredFieldClaims(targetText).filter(unsourced);
   const associations = structuredAssociationClaims(targetText, sourceTexts, config);
   const skillClaims = skillToolClaims(targetText);
