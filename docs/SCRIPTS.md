@@ -1735,6 +1735,12 @@ npm run or:pipeline             # process pending URLs
 npm run or:apply                # application assistance
 ```
 
+`or:scan` reads each company's `api:` endpoint with the provider request
+timeout, `CAREER_OPS_HTTP_TIMEOUT_MS` (10 s by default), and moves on to the
+next company when one does not answer in time. It drops `content=true` from
+that URL: the scan uses only titles, links and locations, and the inline
+descriptions can push a large board past the response size limit.
+
 Each request asks for at most 8192 output tokens and waits 120 s. A reasoning
 model pinned with `CAREER_OPS_MODEL` (glm-5.3, a thinking Qwen) can spend the
 whole cap thinking through a full evaluation: the reply then fails as cut off at

@@ -57,8 +57,8 @@ if (/await assertSafeRemoteUrl\(url\)/.test(body)
 } else {
   fail('fetchJobPage lost a guard: initial check, per-hop check with redirect: manual, or the hardened chromium');
 }
-if (/await assertSafeRemoteUrl\(c\.api\);\s*(?:\/\/[^\n]*\n\s*)*const r = await fetch\(c\.api, \{ redirect: 'error' \}\)/.test(src)) {
+if (/await assertSafeRemoteUrl\(c\.api\);\s*(?:\/\/[^\n]*\n\s*)*const boardUrl = new URL\(c\.api\);\s*boardUrl\.searchParams\.delete\('content'\);\s*(?:\/\/[^\n]*\n\s*)*const r = await fetchResponse\(boardUrl\.href, \{ redirect: 'error' \}\)/.test(src)) {
   pass('the Greenhouse scan awaits the guard and refuses redirects');
 } else {
-  fail('the Greenhouse scan must await assertSafeRemoteUrl and fetch with redirect: error');
+  fail('the Greenhouse scan must await assertSafeRemoteUrl and fetchResponse with redirect: error');
 }
