@@ -117,3 +117,32 @@ async function reserveIn(dir) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// An unfinished offer keeps its number once its sentinel is gone: the runner
+// starts it again by moving every report and tracker row under that number to
+// batch/logs/quarantine, whoever wrote them. A finished one is never started
+// again, so its row alone holds nothing.
+for (const [status, expected] of [
+  ['processing', '002'],
+  ['rate_limited', '002'],
+  ['paused_rate_limit', '002'],
+  ['completed', '001'],
+]) {
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-unfinished-'));
+  try {
+    mkdirSync(join(dir, 'batch'), { recursive: true });
+    writeFileSync(
+      join(dir, 'batch/batch-state.tsv'),
+      'id\turl\tstatus\tstarted\tcompleted\treport_num\tscore\terror\tretries\n'
+      + `job-1\thttps://example.com/job\t${status}\t2026-09-01T00:00:00Z\t\t001\t\t-\t0\n`
+    );
+
+    const got = await reserveIn(dir);
+    assert.equal(got, expected);
+    pass(`reserve next to a batch-state "${status}" row holding 001 → ${got}`);
+  } catch (err) {
+    fail(`reserve-report-num "${status}" batch-state test: ${err.message.split('\n')[0]}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
