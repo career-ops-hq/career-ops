@@ -203,3 +203,12 @@ test('a reset time is read across a daylight-saving change', () => {
 test('tomorrow is the next calendar day in the named zone, not 24 hours on', () => {
   assert.equal(parseResetMs('resets 9am (America/New_York)', Date.UTC(2027, 2, 13, 15)), Date.UTC(2027, 2, 14, 13));
 });
+
+test('a missing binary reads like the shim swap the batch retries', { skip }, () => {
+  const f = fixture();
+  try {
+    const r = spawnSync(process.execPath, [WRAPPER, join(f.dir, 'claude-gone')], { encoding: 'utf8', env: { PATH: process.env.PATH, CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'x', CAREER_OPS_CLAUDE_FALLBACK_STATE: f.state } });
+    assert.equal(r.status, 127);
+    assert.match(r.stderr, /claude:.*not found/);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
