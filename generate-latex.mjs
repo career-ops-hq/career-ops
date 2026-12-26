@@ -352,7 +352,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       if (stagedPdf) {
         await rm(stagedPdf, { force: true }).catch(() => {});
       }
-      if (!finalized && engine === 'tectonic' && resolve(compiledPdf) !== resolve(targetPdf)) {
+      // Both engines compile a uniquely named snapshot: a pdfLaTeX finalize
+      // failure leaves a temporary PDF that no retry would reclaim either.
+      if (!finalized && resolve(compiledPdf) !== resolve(targetPdf)) {
         await rm(compiledPdf, { force: true }).catch(() => {});
       }
     }

@@ -12,7 +12,7 @@ import { resolveTemplate } from './cv-templates.mjs';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-schema.mjs';
 import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
-import { definesTexCommand, texMask } from './lib/tex-macros.mjs';
+import { definesTexCommand, stripTexComments, texMask } from './lib/tex-macros.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
@@ -192,15 +192,18 @@ function withLegacyAwardMacros(template) {
 // skipped conditionals and macro-definition bodies at the same offsets, so a
 // `\\begin{document}`/`\\end{document}` pair stored in an unused preamble
 // definition cannot stand in for the document TeX runs. The boundary tokens
-// are left out of the returned text so the verifier treats all of it as content.
+// are left out of the returned text so the verifier treats all of it as content,
+// and TeX comments are removed from it: they are not printed, so a template's
+// own `% old line: grew revenue 45% ...` must not read as a claim the CV makes.
+// An escaped `\%` is printed text and stays.
 function liveLatexBody(tex) {
   const raw = String(tex ?? '');
   const masked = texMask(raw);
   const open = /\\begin\{document\}/.exec(masked);
-  if (!open) return raw;
+  if (!open) return stripTexComments(raw);
   const start = open.index + open[0].length;
   const close = /\\end\{document\}/.exec(masked.slice(start));
-  return raw.slice(start, close ? start + close.index : masked.length);
+  return stripTexComments(raw.slice(start, close ? start + close.index : masked.length));
 }
 
 function portfolioBlock(portfolio) {
