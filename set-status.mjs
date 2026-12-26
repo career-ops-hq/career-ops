@@ -1193,6 +1193,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   if (flags.repairFollowup && !statusChanged) authoredNotes = await notesForRepair(target.num, authoredNotes);
   followupSeeded = await seedFollowupOnApplied(target.num, {
     trackerPath: APPS_FILE,
+    expectRow: target,
     // --on is the only explicit date. An Applied date in the notes the user
     // wrote, or in --note, still outranks the cell. Text moved out of the old
     // status cell is left out above, including on a repair. The cell day is
@@ -1301,7 +1302,8 @@ if (flags.json) {
   // Only when seeding did NOT happen. The advisory predates the seeding above
   // and asked the user to do by hand what now runs for them; leaving it
   // unconditional would read as a contradiction right under "Follow-up seeded".
-  if (!undone && statusChanged && !flags.dryRun && newStatus === 'Applied' && !followupSeeded?.seeded && followupSeeded?.reason !== 'disabled') {
+  // A failure has already said why, and the number may be another job's by now.
+  if (!undone && statusChanged && !flags.dryRun && newStatus === 'Applied' && !followupSeeded?.seeded && !['disabled', 'error'].includes(followupSeeded?.reason)) {
     console.error('ℹ️  Status is Applied — consider seeding follow-ups in data/follow-ups.md (#1430: node followup-cadence.mjs)');
   }
 }
