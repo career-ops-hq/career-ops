@@ -45,6 +45,9 @@
  * A JD in Chinese states the same bar as "5年以上工作经验", "3-5年" or
  * "至少三年". Those are read by the same steps with their own patterns (see
  * "Chinese" below); the figure counts only when experience is named with it.
+ * French, German and Spanish ("au moins 5 ans d'expérience", "3-5 Jahre
+ * Berufserfahrung", "al menos 3 años de experiencia") are read by
+ * lib/jd-years-european.mjs, under the same rule.
  */
 
 import {
@@ -60,6 +63,7 @@ import {
 } from './browser-extract.mjs';
 import { JD_TEXT_API_ATS, throttleProviderRequest } from './liveness-api.mjs';
 import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
+import { europeanHeadingKind, europeanMentionsIn, statesEuropeanYears, opensEuropeanAlternative } from './lib/jd-years-european.mjs';
 
 /**
  * @typedef {Object} YearsMention
@@ -361,7 +365,7 @@ function headingKind(line, item) {
 function hasFigure(text) {
   // A form value ("Years of experience: five") is a figure with the unit left off.
   return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text)
-    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1;
+    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1 || statesEuropeanYears(text);
 }
 
 /**
@@ -383,7 +387,8 @@ function latinHeadingKind(line, item) {
   if (!/:$/.test(bare) && (words > 6 || /[.!?]$/.test(bare))) return null;
   // A digit only inside a parenthetical is allowed for a heading that names
   // its section; "Ability to travel (50%+)" is a bullet, not a heading.
-  const known = PREFERRED_HEADING.test(bare) ? 'preferred'
+  // "Qualifications souhaitées" holds an English required word: the French one decides.
+  const known = PREFERRED_HEADING.test(bare) || europeanHeadingKind(bare) === 'preferred' ? 'preferred'
     // "Additional Qualifications" may be required or preferred: unclear.
     : REQUIRED_HEADING.test(bare) && !/^additional\b/i.test(bare) ? 'required' : null;
   if (hasFigure(line) && !known) return null;
@@ -392,8 +397,9 @@ function latinHeadingKind(line, item) {
   // Qualifications turned the bars after it into a confident drop. A colon
   // makes a list item a heading, but "Experience in fintech:" introduces the
   // items after it, not a section.
-  if (known === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
-  return known ?? 'other';
+  const kind = known ?? europeanHeadingKind(bare);
+  if (kind === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
+  return kind ?? 'other';
 }
 
 /**
@@ -633,7 +639,7 @@ function mentionsIn(sentence, sectionKind) {
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
-  found.push(...zh);
+  found.push(...zh, ...europeanMentionsIn(sentence, sectionKind));
 
   // Degree-conditional alternatives: two or more overall bars in one sentence,
   // each with a degree named beside it.
@@ -732,7 +738,8 @@ export function parseYearsRequirement(jd) {
   let previous = [];
   for (const { text: line, item } of lines) {
     if (NO_EXPERIENCE_RE.test(line)) noExperience = true;
-    const heading = headingKind(line, item);
+    // "Ou diplôme équivalent" is as short as a title, but goes on with the line before.
+    const heading = opensEuropeanAlternative(line) ? null : headingKind(line, item);
     if (heading) {
       section = heading === 'other' ? 'unclear' : heading;
       continue;
@@ -743,6 +750,8 @@ export function parseYearsRequirement(jd) {
         // Its own bars, or the ones just before it ("5+ years.\n- Or an
         // equivalent combination ...").
         for (const m of found.length ? found : previous) m.alternative = true;
+      } else if (!found.length && opensEuropeanAlternative(sentence)) {
+        for (const m of previous) m.alternative = true;
       }
       mentions.push(...found);
       if (found.length) previous = found;
