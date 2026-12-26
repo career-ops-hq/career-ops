@@ -659,8 +659,8 @@ test("prepareOpencodeFence defines a fresh agent in the environment, writes noth
   put(path.join(env.HOME, ".config", "opencode", "opencode.json"), { mcp: { playwright: { type: "local", command: ["npx", "x"] } } });
   const beforeHome = snapshot(env.HOME);
   const beforeCwd = snapshot(cwd);
-  const ours = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("career-ops-opencode")).sort();
-  const beforeTmp = ours();
+  const tmp = privateTmp(t);
+  Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   const first = prepareOpencodeFence({ binPath: bin, capabilities: CAPS.workspaceWrite, env, cwd, plists: [] });
   const second = prepareOpencodeFence({ binPath: bin, capabilities: CAPS.workspaceWrite, env, cwd, plists: [] });
   assert.match(first.agentName, OPENCODE_AGENT_NAME);
@@ -670,7 +670,7 @@ test("prepareOpencodeFence defines a fresh agent in the environment, writes noth
   assert.equal(env.OPENCODE_CONFIG_CONTENT, undefined, "the caller's environment is not changed");
   assert.deepEqual(snapshot(env.HOME), beforeHome);
   assert.deepEqual(snapshot(cwd), beforeCwd);
-  assert.deepEqual(ours(), beforeTmp, "nothing is written to the temp folder");
+  assert.deepEqual(fs.readdirSync(tmp), [], "nothing is written to the temp folder");
 });
 
 test("each condition the fence cannot vouch for refuses before anything starts", (t) => {
