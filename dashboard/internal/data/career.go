@@ -238,6 +238,7 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	// This matches the Node tracker tooling, which became header-aware in #954.
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
+	tableWidth := trackerTableWidth(lines, cols)
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -273,6 +274,7 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
 			continue
 		}
+		fields = foldNotesPipes(fields, cols, tableWidth)
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
 		// characters, so a cell of `3<US>2` would sanitize to `32` and the write
 		// would land on whichever row genuinely holds 32. Sanitization still
@@ -1140,6 +1142,52 @@ func trackerRowWidth(cols map[string]int) int {
 		}
 	}
 	return width
+}
+
+// trackerTableWidth is how many columns the table has: the cells of the header
+// cols came from, counting a column no field reads (a user's own Contact). With no
+// header it is the width of cols.
+func trackerTableWidth(lines []string, cols map[string]int) int {
+	for _, line := range lines {
+		if detectTrackerColumns([]string{line}) != nil {
+			return len(splitTrackerRow(line))
+		}
+	}
+	return trackerRowWidth(cols)
+}
+
+// foldNotesPipes joins the extra cells of a row wider than its table back into
+// Notes, as parseTrackerRow in tracker-parse.mjs does: a pipe typed into a note
+// splits it and moves every column to its right.
+//
+// A row with one of the cells below right of Notes is returned as it is. A status
+// write is addressed and checked with them, and set-status.mjs then writes by
+// position in the unfolded line, so folding here would let a write through that is
+// refused today and would replace the wrong cell. Company and Role say whose
+// unfinished repair a retry finishes (ownedBy).
+//
+// So is a row whose URL cell would come out of the fold with no link though it has
+// one now: the extra cell was most likely typed after the URL. A note with a link
+// after its pipe and no posting URL looks the same, and stays split too.
+func foldNotesPipes(fields []string, cols map[string]int, tableWidth int) []string {
+	notesAt, ok := cols["notes"]
+	extra := len(fields) - tableWidth
+	if !ok || extra <= 0 {
+		return fields
+	}
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
+		if at, ok := cols[name]; ok && at > notesAt {
+			return fields
+		}
+	}
+	end := notesAt + extra + 1
+	folded := append([]string{}, fields[:notesAt]...)
+	folded = append(folded, strings.Join(fields[notesAt:end], " | "))
+	folded = append(folded, fields[end:]...)
+	if at, ok := cols["url"]; ok && trackerPostingURL(folded[at]) == "" && trackerPostingURL(fields[at]) != "" {
+		return fields
+	}
+	return folded
 }
 
 // resolveTrackerColumns returns the header-detected column map, falling back to
