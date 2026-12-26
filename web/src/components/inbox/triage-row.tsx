@@ -12,14 +12,16 @@ import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
 import { ageLabels } from "@/lib/home/awaiting-age.mjs";
-import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
+import { canScoreInboxJob, inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
 import type { T } from "@/lib/i18n";
 import { inboxName } from "@/lib/inbox-name.mjs";
+import { rowScoreState } from "@/lib/pipeline-health.mjs";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
-export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean };
+export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean; startedAt?: number; question?: string };
 
 function agoLabel(t: T, age: number | null): string | null {
   if (age == null) return null;
@@ -45,6 +47,7 @@ export function TriageRow({
   targetSeniority,
   scored,
   postingAge,
+  scoreState,
   selected,
   shortlisted,
   onToggleSelect,
@@ -63,6 +66,8 @@ export function TriageRow({
   scored?: RowScore;
   /** Days since found, days since posted, and the last open or closed check. */
   postingAge?: AwaitingAge;
+  /** What the batch scorer last did with this posting. Absent: no run has taken it. */
+  scoreState?: { state: string; detail: string; startedAt: string };
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
@@ -148,7 +153,7 @@ export function TriageRow({
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <span className="italic text-muted">{t("not scored")}</span>}
+          {!evaluated && <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />}
         </p>
       </div>
 
@@ -209,4 +214,38 @@ export function TriageRow({
       )}
     </li>
   );
+}
+
+// Why a found role has no score. Four different situations used to read as
+// the same "not scored": never tried, in progress, stopped, and failed.
+// canRetry is false while a browser hold blocks Save, so the way on is its review.
+function ScoreStateChip({ state, detail, canRetry }: { state: string; detail: string; canRetry: boolean }) {
+  const t = useT();
+  if (state === "failed") {
+    return (
+      <span className="basis-full text-red-700 [overflow-wrap:anywhere] dark:text-red-400">
+        {rich(canRetry ? t("<b>Scoring failed.</b> Save it and score the shortlist to retry.") : t("<b>Scoring failed.</b> Open Needs review to continue."), { b: (chunk) => <span className="font-semibold">{chunk}</span> })}
+        <span className="mt-0.5 line-clamp-3 text-muted" title={detail}>{t("Reason: {detail}", { detail: detail || t("the run ended in an error.") })}</span>
+      </span>
+    );
+  }
+  if (state === "unknown") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring state unknown")}</span>;
+  if (state === "scoring") return <span className="rounded bg-brand-soft px-1.5 py-px font-medium text-brand-text">{t("Scoring now")}</span>;
+  if (state === "unconfirmed") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring may have stopped")}</span>;
+  if (state === "paused") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring paused on a rate limit")}</span>;
+  if (state === "held") {
+    return (
+      <span className="basis-full text-amber-800 [overflow-wrap:anywhere] dark:text-amber-400">
+        <span className="font-semibold">{t("Held for review.")}</span>{detail ? ` ${t("Question: {detail}", { detail })}` : ""}
+      </span>
+    );
+  }
+  if (state === "skipped") {
+    return (
+      <span className="basis-full text-muted [overflow-wrap:anywhere]">
+        <span className="font-semibold">{t("Closed without a score.")}</span>{detail ? ` ${t("Reason: {detail}", { detail })}` : ""}
+      </span>
+    );
+  }
+  return <span className="rounded border border-dashed border-border px-1.5 py-px text-muted">{t("Not scored yet")}</span>;
 }
