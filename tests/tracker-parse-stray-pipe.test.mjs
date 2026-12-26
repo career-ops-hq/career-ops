@@ -11,12 +11,13 @@
  *
  * The repair is the one tracker.mjs already makes for its own parser (#9704):
  * the extra cells fold back into Notes, and the columns the layout declares to
- * its right keep their own values.
+ * its right keep their own values. One cell stays out of Notes: one that was
+ * certainly typed after the last column, like words behind the job link.
  */
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, splitTrackerRow } from '../tracker-parse.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 
@@ -63,6 +64,69 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     const row = '| 7 | 2026-10-12 | Acme | Engineer | 4.0/5 | Applied | ❌ | — | Recruiter promised an interview | recruiter@example.test |';
     const r = parse([header, row], row);
     assert.equal(r.notes, 'Recruiter promised an interview', 'Notes keeps its own value');
+  });
+
+  // The extra cell is a piece of the note, unless it is certain that it was typed
+  // after the last column.
+  const START = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) |';
+  const JOB = 'https://acme.test/jobs/1';
+  const FAQ = 'https://acme.test/faq';
+  for (const [name, end, notes, url] of [
+    ['text after the job link', ` called | ${JOB} | ask Sam |`, 'called', JOB],
+    ['a link in the note and no job link', ` see|${FAQ} | |`, `see | ${FAQ}`, ''],
+    ['a link and a date in the note and no job link', ` see|${FAQ} Applied 2026-12-20 | |`, `see | ${FAQ} Applied 2026-12-20`, ''],
+    ['a link in the note and a job link without https', ` see|${FAQ} | acme.test/jobs/1 |`, `see | ${FAQ}`, 'acme.test/jobs/1'],
+    ['a link in the note', ` see|${FAQ} | ${JOB} |`, `see | ${FAQ}`, JOB],
+    ['a link in the note and a dash for the job link', ` see|${FAQ} | — |`, `see | ${FAQ}`, '—'],
+    ['a split note and no job link', ' C|C++ | |', 'C | C++', ''],
+    ...['TBD', '❌', `<${JOB}>`, `Greenhouse: ${JOB}`, '[careers](acme.test/jobs/1)', 'acme.test/jobs/1 (closed)', 'local:jds/acme.md']
+      .map((odd) => [`a link in the note and ${odd} for the job link`, ` see|${FAQ} | ${odd} |`, `see | ${FAQ}`, odd]),
+  ]) {
+    test(`${name} is read where it belongs`, () => {
+      const row = START + end;
+      const r = parse([HEADER, row], row);
+      assert.equal(r.notes, notes);
+      assert.equal(r.url, url);
+    });
+  }
+
+  test('a cell that may be another one is not handed to a script that writes it', () => {
+    const cells = (end, columns, header = HEADER) => splitTrackerRow(START + end, resolveColumns([header]), columns);
+    // A second link: a piece of the note, or typed after the job link.
+    const twoLinks = ` see|${FAQ} | ${JOB} |`;
+    assert.equal(cells(twoLinks, ['url']), null);
+    assert.equal(cells(twoLinks, ['notes'])[9], ' see', 'an entry goes where every reading has the note');
+    assert.ok(cells(twoLinks, ['status']), 'Status is left of Notes, so it is where it was');
+    // A link in the note with no job link reads like a job link with a cell after it.
+    const oneLink = ` see|${FAQ} | |`;
+    assert.equal(cells(oneLink, ['url']), null);
+    assert.equal(cells(oneLink, ['notes'])[9], ' see');
+    // C++ may also be what the user typed in place of a job link.
+    assert.equal(cells(` C|C++ | ${JOB} |`, ['notes'])[9], ' C');
+    // A script that removes the row must not drop text, or miss its job link.
+    assert.equal(cells(oneLink, null), null);
+    assert.equal(cells(' called |  | ask Sam |', null), null);
+    assert.equal(cells(` called | ${JOB} | ask Sam |`, null), null);
+    assert.ok(cells(` C|C++ | ${JOB} |`, null));
+    assert.ok(cells(` called | ${JOB} |`, null));
+  });
+
+  test('without a column right of Notes every piece belongs to the note', () => {
+    const header = HEADER.replace(' URL |', '');
+    const row = `${START} called | ask Sam | see|${FAQ} |`;
+    const colmap = resolveColumns([header, row]);
+    assert.equal(parseTrackerRow(row, colmap).notes, `called | ask Sam | see | ${FAQ}`);
+    assert.ok(splitTrackerRow(row, colmap, null));
+  });
+
+  test('the cells joined again are the line as it was', () => {
+    for (const row of [
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | — |  C|C++ |https://acme.test/jobs/1 |\r',
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | — | a|b | c | https://acme.test/jobs/1',
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | — | called | https://acme.test/jobs/1 | |',
+    ]) {
+      assert.equal(splitTrackerRow(row, resolveColumns([HEADER, row]), []).join('|'), row);
+    }
   });
 
   test('a row with no stray pipe is untouched', () => {
