@@ -32,10 +32,34 @@ test('a "+" after the figure does not separate it from its period', () => {
   assert.deepEqual([code.min, code.statedPeriod], [120000, 'year']);
 });
 
+test('a currency code behind the figure does not separate it from its period either', () => {
+  assert.deepEqual(read('30,000 GBP pa, paid monthly'), [30000, 30000, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('30,000+ GBP pa'), [30000, null, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('30,000+ GBP pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('30,000 - 35,000+ GBP pa, paid monthly'), [30000, 35000, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('500+ GBP pd'), [130000, null, 'GBP', 'year', 'day']);
+  // Joined to the code, as the shorthand can be to the figure.
+  assert.deepEqual(read('£30,000 GBPpa, paid monthly'), [30000, 30000, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('£3,000+ GBPpm'), [36000, null, 'GBP', 'year', 'month']);
+});
+
+test('"pm" and "pw" take the "+" as well', () => {
+  for (const text of ['£3,000+ pm', '£3,000+pm', '£3,000+ p.m.', '3,000+ GBP pm', '£3,000+ pm, paid weekly', '£3,000+ pm shift allowance included']) {
+    assert.deepEqual(read(text), [36000, null, 'GBP', 'year', 'month'], text);
+  }
+  for (const text of ['£700+ pw', '£700+ p/w', '700+ GBP pw', '£700+ pw, paid monthly']) {
+    assert.deepEqual(read(text), [36400, null, 'GBP', 'year', 'week'], text);
+  }
+  assert.deepEqual(read('£2,500 - £3,000+ pm'), [30000, 36000, 'GBP', 'year', 'month']);
+  // Still a job title behind the plus.
+  assert.deepEqual(read('$180k+ PM role'), [180000, null, 'USD', 'year', null]);
+});
+
 test('a plus that introduces the next item leaves the figure its own period', () => {
   // Read as "per day", the training days of a teaching post made it 11,700,000 a year.
   for (const text of [
     '£45,000 + PD days', '£45,000+ PD days', '£45,000 PD days', '£45,000 P.D. days', '£45,000 + PD budget', '£45,000 + PH',
+    '45,000 GBP PD days', '45,000 GBP + PD days', '£45,000 + pm tools',
   ]) {
     const pay = parseCompText(text);
     assert.deepEqual([pay.min, pay.period, pay.statedPeriod], [45000, 'year', null], text);
