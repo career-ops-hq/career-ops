@@ -24,6 +24,10 @@ const DEFAULT_MAX_PAGES = 100;  // whole board is ~2260 postings ≈ 23 pages (2
 // Every request after the first pays it — across pages and keyword switches
 // (same idiom as avature/workday).
 const INTER_PAGE_DELAY_MS = 250;
+// A 200 that is not a board may be the rate limit answering, so it is asked
+// again before it counts (same rule as meituan).
+const SHAPE_RETRIES = 2;
+const RETRY_BACKOFF_MS = 1500;
 
 /** Parse "2026年06月23日" → epoch ms. NaN-safe. */
 function parseCnDate(value) {
@@ -149,21 +153,31 @@ export default {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
         let parsed;
+        let badShape = false;
         try {
-          const json = /** @type {any} */ (
-            await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
-          );
-          parsed = parseTencentResponse(json, entry.name || '腾讯');
+          for (let attempt = 0; !parsed; attempt++) {
+            if (attempt > 0) await sleep(RETRY_BACKOFF_MS * attempt, ctx);
+            const json = /** @type {any} */ (
+              await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
+            );
+            try {
+              parsed = parseTencentResponse(json, entry.name || '腾讯');
+            } catch (err) {
+              if (attempt < SHAPE_RETRIES) continue;
+              badShape = true;
+              throw err;
+            }
+          }
         } catch (err) {
           // A dead board should still read as a failure, but a mid-run blip
           // must not discard what's already collected (same idiom as
           // workday/jobstreet/glints). Track successes directly — a keyword
           // can legitimately match 0 jobs, so seen.size is not the signal.
           if (!succeededOnce) throw err;
-          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} ${badShape ? 'was not a board' : 'failed'} (${err.message}) — keeping the ${seen.size} jobs collected so far`);
           // The rest of the board was never read: the result says so, so scan.mjs
           // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? (badShape ? 'unrecognised-page' : 'fetch-error'), { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
         }
         succeededOnce = true;
         const { jobs, total, rawCount } = parsed;

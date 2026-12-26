@@ -159,6 +159,7 @@ export default {
           else await sleep(attempt > 0 ? RETRY_BACKOFF_MS * attempt : INTER_PAGE_DELAY_MS, ctx);
 
           let parsed;
+          let badShape = false;
           try {
             const json = await ctx.fetchJson(API, {
               method: 'POST',
@@ -172,6 +173,7 @@ export default {
               // A 200 that is not a board may be the rate limit answering, so
               // it gets the same retries as an empty page before it fails.
               if (attempt < EMPTY_RETRIES) continue;
+              badShape = true;
               throw err;
             }
           } catch (err) {
@@ -180,10 +182,10 @@ export default {
             // workday/jobstreet/glints). Track successes directly — a keyword
             // can legitimately match 0 jobs, so seen.size is not the signal.
             if (!succeededOnce) throw err;
-            console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+            console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} ${badShape ? 'was not a board' : 'failed'} (${err.message}) — keeping the ${seen.size} jobs collected so far`);
             // The rest of the board was never read: the result says so, so scan.mjs
             // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? (badShape ? 'unrecognised-page' : 'fetch-error'), { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
           }
           succeededOnce = true;
           if (parsed.total) total = parsed.total;

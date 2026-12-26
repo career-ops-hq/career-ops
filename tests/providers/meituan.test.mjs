@@ -381,8 +381,26 @@ try {
   const badLater = mkCtx(({ keywords }) => (keywords === 'AI' ? { data: { page: { totalCount: 1 }, list: [mkJob(77, '保留岗位')] } } : {}));
   const { result: keptJobs } = await captureConsoleErrors(() =>
     meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, badLater.ctx));
-  if (keptJobs.length === 1 && keptJobs.truncated) pass('meituan.fetch() keeps earlier jobs and marks the board partial on a later bad response');
+  if (keptJobs.length === 1 && keptJobs.truncated?.reason === 'unrecognised-page') pass('meituan.fetch() keeps earlier jobs and marks the board partial on a later bad response');
   else fail(`meituan.fetch() later bad response: ${keptJobs.length} jobs, truncated=${JSON.stringify(keptJobs.truncated)}`);
+
+  // A challenge or rate-limit page in HTML never parses: ctx.fetchJson throws,
+  // so it counts as a fetch error, not as a changed board.
+  const htmlLater = mkCtx(({ keywords: keyword }) => {
+    if (keyword !== 'AI') throw new SyntaxError('Unexpected token < in JSON');
+    return { data: { page: { totalCount: 1 }, list: [mkJob(88, '保留岗位')] } };
+  });
+  const { result: htmlKept } = await captureConsoleErrors(() =>
+    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, htmlLater.ctx));
+  if (htmlKept.length === 1 && htmlKept.truncated?.reason === 'fetch-error') pass('meituan.fetch() marks a later HTML body as a fetch error');
+  else fail(`meituan.fetch() later HTML body: ${htmlKept.length} jobs, truncated=${JSON.stringify(htmlKept.truncated)}`);
+
+  let htmlFirst;
+  try {
+    await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, mkCtx(() => { throw new SyntaxError('Unexpected token < in JSON'); }).ctx);
+  } catch (e) { htmlFirst = e.name; }
+  if (htmlFirst === 'SyntaxError') pass('meituan.fetch() fails the board when the first response is HTML');
+  else fail(`meituan.fetch() on a first HTML body: ${htmlFirst ?? 'returned a list'}`);
 } catch (e) {
   fail(`meituan provider tests crashed: ${e.message}`);
 }
