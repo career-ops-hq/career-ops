@@ -1001,7 +1001,7 @@ const invitePhraseHits = (text) => [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_
 // A reply keeps the thread's "Subject: Invitation to interview" after the body
 // refuses it, so a phrase only in the subject does not outvote that refusal.
 const subjectSpan = (text) => {
-  const m = /^[ \t]*(?:subject|betreff|тема)[ \t]*:.*$/im.exec(text);
+  const m = /^[ \t]*(?:subject|betreff|тема|objet)[ \t]*:.*$/im.exec(text);
   return m ? { start: m.index, end: m.index + m[0].length } : null;
 };
 const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
@@ -1423,7 +1423,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // wording with no such signal ("if there is a match, we will invite you")
   // stops a confirmation reading as one. A rejection stays a rejection.
   // A pasted email often keeps its headers: the Subject line is evidence too.
-  const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
+  const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема|objet)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
   // The evidence pass reads this module's invite phrases for refusals too: a
   // body that refuses the interview and invites nowhere else stays a refusal,
   // whatever the subject or calendar markers promote ("Subject: Invitation to
