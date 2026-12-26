@@ -485,3 +485,11 @@ test('a browser evaluation is found under any spelling of its posting URL', () =
   const adjusted = countsWithBrowser(counts, byUrl, [pending], browser);
   assert.deepEqual([adjusted.unscored, adjusted.scoring], [0, 1]);
 });
+
+test('a long evaluation that just finished keeps the inbox reading', () => {
+  const now = Date.parse('2026-11-20T12:00:00Z');
+  for (const status of ['completed', 'skipped']) {
+    const row = { status, error: '', startedAt: '2026-11-20T09:00:00Z', completedAt: '2026-11-20T11:50:00Z' };
+    assert.equal(scoresMayChange({ u: scoreState(row) }, now), true, status);
+  }
+});

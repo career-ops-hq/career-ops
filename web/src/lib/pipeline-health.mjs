@@ -370,8 +370,8 @@ export function rowScoreState(browser, batch) {
  * the end of its run. An older one is not waiting for that step.
  */
 export function scoresMayChange(byUrl, now = Date.now()) {
-  return Object.values(byUrl ?? {}).some(({ state, startedAt }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state)
-    || (["unscored", "skipped"].includes(state) && now - Date.parse(startedAt) < 3_600_000));
+  return Object.values(byUrl ?? {}).some(({ state, startedAt, completedAt }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state)
+    || (["unscored", "skipped"].includes(state) && now - Date.parse(completedAt || startedAt) < 3_600_000));
 }
 
 /**
@@ -440,18 +440,20 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
  * keeps its start time, so it can end an older browser hold.
  *
  * @param {{status: string, error: string, startedAt: string} | null | undefined} row
- * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown", detail: string, startedAt: string}}
+ * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown", detail: string, startedAt: string, completedAt?: string}}
  */
 export function scoreState(row) {
   const status = String(row?.status ?? "").trim().toLowerCase();
   const detail = String(row?.error ?? "").trim();
   const startedAt = String(row?.startedAt ?? "").trim();
+  const completedAt = String(row?.completedAt ?? "").trim();
+  const finished = completedAt ? { completedAt } : {};
   if (status === "processing") return { state: "scoring", detail: "", startedAt };
   if (status === "paused_rate_limit" || status === "rate_limited") return { state: "paused", detail, startedAt };
   if (status === "needs_confirmation") return { state: "held", detail, startedAt };
   if (status === "failed") return { state: "failed", detail, startedAt };
-  if (status === "skipped") return { state: "skipped", detail, startedAt };
-  return { state: "unscored", detail: "", startedAt: status === "completed" ? startedAt : "" };
+  if (status === "skipped") return { state: "skipped", detail, startedAt, ...finished };
+  return { state: "unscored", detail: "", startedAt: status === "completed" ? startedAt : "", ...(status === "completed" ? finished : {}) };
 }
 
 /**
@@ -463,7 +465,7 @@ export function scoreState(row) {
  *   to be alive. A `processing` row is then `unconfirmed`: a stopped run left it
  *   behind, or the workers of a killed runner are still finishing it.
  *   `batchError` marks every pending URL `unknown`.
- * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
+ * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string, completedAt?: string}>}}
  */
 export function inboxScoreStates(pendingUrls, batch, { runnerActive = true, batchError = false } = {}) {
   const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
