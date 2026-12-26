@@ -3,6 +3,9 @@
 // cleanup skipped pdfLaTeX (only Tectonic removed its copy), leaving
 // `{base}._pdflatex.<pid>.<uuid>.pdf` in the user's directory after a failed
 // finalize; a failed last pass must leave nothing behind either.
+//
+// The fake pdflatex ends through process.exitCode, never process.exit():
+// the runner refuses any discovered suite whose source calls process.exit().
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -46,7 +49,7 @@ if (args[0] === '--version') {
   writeFileSync(join(outdir, base + '.pdf'), '%PDF-1.4 partial');
   if (readFileSync(process.env.FAKE_PDFLATEX_LOG, 'utf8').length > 4) {
     writeFileSync(join(outdir, base + '.log'), '! Undefined control sequence.');
-    process.exit(1);
+    process.exitCode = 1;
   }
 }`;
   const { dir, work } = makeWorkspace(t, fakeSource);
