@@ -105,14 +105,15 @@ test("the paced view does not swallow a failed request", async () => {
   await assert.rejects(() => paceRequests(ctx, 10).fetchText("x"), /boom/);
 });
 
-test("an aborted board stops waiting for the stated gap", async () => {
+test("an aborted board stops waiting and sends no further request", async () => {
   // The watchdog aborts a board it has given up on. The clock here never
   // resolves, so only the abort can end the wait before the second request.
   const controller = new AbortController();
+  const calls = [];
   let startWait;
   const waiting = new Promise((resolve) => { startWait = resolve; });
   const ctx = {
-    async fetchText() { return "x"; },
+    async fetchText(url) { calls.push(url); return "x"; },
     sleep() { startWait(); return new Promise(() => {}); },
   };
 
@@ -127,9 +128,10 @@ test("an aborted board stops waiting for the stated gap", async () => {
       const second = paced.fetchText("child");
       await Promise.race([waiting, timeout]);
       controller.abort();
-      await Promise.race([second, timeout]);
+      await assert.rejects(Promise.race([second, timeout]), { name: "AbortError" });
     });
   } finally {
     clearTimeout(timer);
   }
+  assert.deepEqual(calls, ["root"], "the aborted board does not send the second request");
 });

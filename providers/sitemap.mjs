@@ -96,8 +96,11 @@ export function paceRequests(ctx, paceMs) {
   return {
     ...ctx,
     async fetchText(url, opts) {
+      const signal = currentAbortSignal();
       const waitMs = last + paceMs - Date.now();
-      if (waitMs > 0) await abortableSleep(waitMs, ctx, currentAbortSignal());
+      if (waitMs > 0) await abortableSleep(waitMs, ctx, signal);
+      // The abort ends the wait early, so the gap has not passed: do not send.
+      signal?.throwIfAborted();
       try {
         return await ctx.fetchText(url, opts);
       } finally {
