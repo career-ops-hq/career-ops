@@ -1,6 +1,6 @@
 # Keep this version aligned with the exact playwright dependency in package.json.
 # The image digest below also pins Chromium, Node, and the base operating system.
-FROM mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
 
 # Freeze font files and Poppler (including transitive dependencies) independently
 # of when CI rebuilds the image. Only the Ubuntu archive signing key is trusted.
