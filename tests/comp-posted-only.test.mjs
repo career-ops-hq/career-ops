@@ -83,3 +83,7 @@ test('a one-sided posted figure has a score', () => {
   assert.ok(read('modes/_shared.md').includes('"from X"'), '"from X"');
   assert.ok(read('modes/_shared.md').includes('"up to X"'), '"up to X"');
 });
+
+test('an unknown comp weight is divided out', () => {
+  assert.match(read('modes/ofertas.md'), /divide the weighted sum by the sum of the weights used/);
+});
