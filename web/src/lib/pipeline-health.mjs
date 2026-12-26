@@ -363,9 +363,12 @@ export function rowScoreState(browser, batch) {
   return { state: batch?.state ?? "unscored", detail: batch?.detail ?? "" };
 }
 
-/** True while a row can still change on disk, so the open page keeps reading it. */
+/**
+ * True while a row can still change on disk, so the open page keeps reading it.
+ * `unknown` counts: the state file may be readable again on the next read.
+ */
 export function scoresMayChange(byUrl) {
-  return Object.values(byUrl ?? {}).some(({ state }) => state === "scoring" || state === "paused" || state === "unconfirmed");
+  return Object.values(byUrl ?? {}).some(({ state }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state));
 }
 
 /**

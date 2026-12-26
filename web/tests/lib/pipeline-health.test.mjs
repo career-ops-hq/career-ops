@@ -411,8 +411,8 @@ test('the inbox re-reads scoring state on a timer and on return, only while visi
 });
 
 test('the inbox is re-read while a row can still change on disk', () => {
-  for (const state of ['scoring', 'paused', 'unconfirmed']) assert.equal(scoresMayChange({ u: { state } }), true, state);
-  for (const state of ['held', 'failed', 'skipped', 'unscored', 'unknown']) assert.equal(scoresMayChange({ u: { state } }), false, state);
+  for (const state of ['scoring', 'paused', 'unconfirmed', 'unknown']) assert.equal(scoresMayChange({ u: { state } }), true, state);
+  for (const state of ['held', 'failed', 'skipped', 'unscored']) assert.equal(scoresMayChange({ u: { state } }), false, state);
   assert.equal(scoresMayChange({}), false);
 });
 
