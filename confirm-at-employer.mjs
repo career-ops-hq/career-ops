@@ -273,7 +273,9 @@ const liveOf = (v) => (v?.result === 'active' ? 'open' : v?.result === 'expired'
 // the shared list names builtin.com only, so the allowlist in providers/builtin.mjs covers the rest.
 // AGENTS.md (Aggregator Listings) also names boards the shared list lacks. They are
 // added here only: the shared list also drives dedup in merge-tracker and scan.
-const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com'];
+// t.me/telegram.me are Telegram channel posts (the opt-in post_link_fallback
+// uses the permalink as a stand-in url): a message page, never the employer's.
+const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com', 't.me', 'telegram.me'];
 // A board configured under `job_boards` in portals.yml lists other employers'
 // postings: Getro's vanity domains (#8844), and every other board the scanner
 // reads there (Senjob, Just Join IT, Kalibrr, a Consider VC board, ...). Use

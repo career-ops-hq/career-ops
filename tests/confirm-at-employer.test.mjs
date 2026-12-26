@@ -241,6 +241,21 @@ test('step 1: aggregators AGENTS.md names but the shared list lacks are not the 
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 
+test('step 1: a Telegram post permalink is a channel message, not the employer posting', async () => {
+  const r = await confirmAtEmployer(
+    { url: 'https://t.me/DotNetRuJobsFeed/5972', company: 'Acme', title: 'Senior .NET Developer' },
+    { checkLiveness: noLiveness, candidates: () => [] },
+  );
+  assert.equal(r.verdict, 'no_board');
+  assert.equal(r.employerUrl, '');
+  const origin = await confirmAtEmployer(
+    { url: AGG, origin: 'https://t.me/DotNetRuJobsFeed/5972', company: '', title: 'Senior .NET Developer' },
+    { checkLiveness: noLiveness, candidates: () => [] },
+  );
+  assert.equal(origin.verdict, 'unidentified');
+  assert.equal(origin.match, '');
+});
+
 test('step 1: listings from boards the scanner itself reads are not the employer (#8844)', async () => {
   for (const url of [
     'https://www.arbeitsagentur.de/jobsuche/jobdetail/15158-2026286309-S',

@@ -56,6 +56,18 @@ const P_HASHTAG_ROLE = post(12477, '2026-09-04T07:00:00+00:00', `#middle #уда
 // The shapes the policy drops.
 const P_NO_NAME = post(12503, '2026-08-25T10:00:00+00:00', `Ищем UE5 разработчика (кооп / прототип выживача)<br/>О проекте: делаем прототип.<br/>Писать: @hr_handle · ${A('https://ll-games.com/en/jobs/ue5')}`);
 const P_NO_LINK = post(12502, '2026-08-24T10:00:00+00:00', `🔵 Финансовый аналитик<br/>🏢 Компания: deeplay<br/>📍 Локация: Санкт-Петербург${FOOTER}`);
+// An attributable post whose only "apply" path is a Telegram contact: kept
+// only when the entry opts into post_link_fallback, with its permalink as url.
+const P_POST_LINK_ONLY = post(12454, '2026-08-24T11:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme<br/>🕒 Удалённо, full-time<br/>Писать: @username`);
+// An attributable post whose only links are the channel/social footers: the
+// footer is still a link, so post_link_fallback does not fire.
+const P_FOOTER_ONLY = post(12452, '2026-08-24T09:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme${FOOTER}`);
+// An attributable post whose only link is the channel itself (a hashtag link
+// on its own preview page): no application path, but nothing else points off
+// the channel, so post_link_fallback fires.
+const P_CHANNEL_ONLY = post(12451, '2026-08-24T08:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme<br/><a href="https://t.me/s/devjobs?q=%23dotnet">#dotnet</a>`);
+// An attributable post with literally no anchors at all.
+const P_NO_LINKS = post(12453, '2026-08-24T10:00:00+00:00', `Go Developer<br/>🏢 Компания: NoLink Corp`);
 const P_HOMEPAGE = post(12501, '2026-08-23T10:00:00+00:00', `Project Manager | Last Level<br/>Студия Last Level ищет PM.<br/>${A('https://ll-games.com/')}`);
 const P_FORM = post(12500, '2026-08-22T10:00:00+00:00', `Backend Developer | Acme Studio<br/>Анкета: ${A('https://forms.gle/xB6AMK2STtF6G9vG8')}`);
 const P_SHORTENER = post(12499, '2026-08-21T10:00:00+00:00', `Senior Magento Developer. #Grana<br/>Company: Grana<br/>${A('https://goo.gl/E5F9Zx', 'Apply')}`);
@@ -307,15 +319,39 @@ try {
   if (prefer?.url === 'https://ozon.tech/vacancies/senior-python-7788' && prefer.kind === 'employer') pass('applicationLink() prefers the employer\'s own page over the board mirror, wherever it sits');
   else fail(`applicationLink(prefer) = ${JSON.stringify(prefer)}`);
   const digest = applicationLink(['https://geeklink.io/job/a', 'https://geeklink.io/job/b', 'https://geeklink.io/job/c']);
-  if (digest === null) pass('applicationLink() refuses a digest carrying several vacancies');
+  if (digest.url === null && digest.kind === null && digest.isFallbackEligible === false) pass('applicationLink() refuses a digest carrying several vacancies and marks it not fallback-eligible');
   else fail(`applicationLink(digest) = ${JSON.stringify(digest)}`);
   const sameTwice = applicationLink(['https://getmatch.ru/vacancies/33927-x?s=header', 'https://getmatch.ru/vacancies/33927-x?s=footer', 'https://getmatch.ru/companies/ostrovok']);
   if (sameTwice?.url === 'https://getmatch.ru/vacancies/33927-x?s=header') pass('the same vacancy linked twice with different tracking is one vacancy, and the company page does not count');
   else fail(`applicationLink(sameTwice) = ${JSON.stringify(sameTwice)}`);
-  if (applicationLink(['https://vk.com/x', 'https://forms.gle/y']) === null && applicationLink([]) === null) pass('applicationLink() is null when nothing qualifies');
-  else fail('applicationLink() accepted a non-qualifying set');
+  const rejectedSet = applicationLink(['https://vk.com/x', 'https://forms.gle/y']);
+  const noHrefs = applicationLink([]);
+  if (rejectedSet.url === null && rejectedSet.isFallbackEligible === false
+      && noHrefs.url === null && noHrefs.isFallbackEligible === true) {
+    pass('applicationLink() marks a set with a rejected link as not fallback-eligible and an empty post as eligible');
+  } else fail(`applicationLink() eligibility = ${JSON.stringify({ rejectedSet, noHrefs })}`);
+  const footerOnly = applicationLink(['https://vk.com/x', 'https://max.ru/x', 'https://t.me/s/devjobs?q=%23senior']);
+  if (footerOnly.url === null && footerOnly.isFallbackEligible === false) pass('applicationLink() does not treat a post with social-footer links as fallback-eligible');
+  else fail(`applicationLink(footerOnly) = ${JSON.stringify(footerOnly)}`);
+  const ownChannelLinks = [
+    ['https://t.me/devjobs', 'the channel page'],
+    ['https://t.me/s/devjobs?q=%23senior', 'its hashtag preview link'],
+    ['?q=%23dotnet', 'a relative hashtag link'],
+    ['https://t.me/devjobs/123', 'one of its own posts'],
+  ];
+  for (const [href, label] of ownChannelLinks) {
+    const own = applicationLink([href], 'devjobs');
+    if (own.url === null && own.isFallbackEligible === true) pass(`applicationLink() treats ${label} as the channel itself`);
+    else fail(`applicationLink([${href}], 'devjobs') = ${JSON.stringify(own)}`);
+  }
+  const ownWithSocial = applicationLink(['https://t.me/s/devjobs?q=%23senior', 'https://vk.com/x'], 'devjobs');
+  if (ownWithSocial.url === null && ownWithSocial.isFallbackEligible === false) pass('applicationLink() does not treat a mixed channel/social-footer set as the channel itself');
+  else fail(`applicationLink(ownWithSocial) = ${JSON.stringify(ownWithSocial)}`);
+  const otherChannel = applicationLink(['https://t.me/otherjobs/123'], 'devjobs');
+  if (otherChannel.url === null && otherChannel.isFallbackEligible === false) pass('applicationLink() does not treat a link to a different Telegram channel as the channel itself');
+  else fail(`applicationLink(otherChannel) = ${JSON.stringify(otherChannel)}`);
   const queryDigest = applicationLink(['https://jobs.example.com/?gh_jid=1', 'https://jobs.example.com/?gh_jid=2']);
-  if (queryDigest === null) pass('two vacancies that differ only by an identifying query key are a digest, not one vacancy');
+  if (queryDigest.url === null && queryDigest.isFallbackEligible === false) pass('two vacancies that differ only by an identifying query key are a digest, not one vacancy');
   else fail(`applicationLink(queryDigest) = ${JSON.stringify(queryDigest)}`);
   const sameByUtm = applicationLink(['https://jobs.example.com/?gh_jid=1&utm_source=a', 'https://www.jobs.example.com/?utm_source=b&gh_jid=1']);
   if (sameByUtm?.url === 'https://jobs.example.com/?gh_jid=1&utm_source=a') pass('the same vacancy with different tracking tails, key order and a www. prefix is one vacancy');
@@ -346,6 +382,52 @@ try {
   const leaked = dropped.filter(([, j]) => j !== null);
   if (dropped.length === 10 && leaked.length === 0) pass('no employer, no link, homepage, form, shortener, LinkedIn post, hidden employer, agency, digest and date-title posts are all dropped');
   else fail(`leaked through the policy: ${JSON.stringify(leaked.map(([id, j]) => [id, j.company, j.url]))}`);
+
+  // Opt-in post_link_fallback: an attributable post with no qualifying link
+  // uses its t.me permalink as url; digests and unattributable posts stay dropped.
+  const postLinkOnlyPost = parseChannelPage(page(P_POST_LINK_ONLY), 'devjobs').posts[0];
+  if (postToJob(postLinkOnlyPost) === null) pass('without post_link_fallback, a post with an employer and no vacancy link is still dropped');
+  else fail('default policy emitted a linkless post');
+  const fallbackJob = postToJob(postLinkOnlyPost, { postLinkFallback: true });
+  if (fallbackJob?.company === 'Acme' && fallbackJob.url === 'https://t.me/devjobs/12454'
+      && fallbackJob.title === 'Senior .NET Developer'
+      && fallbackJob.description.endsWith('\n\nSource: https://t.me/devjobs/12454')) {
+    pass('post_link_fallback: true uses the t.me permalink as url and keeps the Source line');
+  } else {
+    fail(`post_link_fallback job = ${JSON.stringify(fallbackJob)}`);
+  }
+  const digestPost = parseChannelPage(page(P_DIGEST), 'devjobs').posts[0];
+  if (postToJob(digestPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a digest carrying several vacancy links');
+  else fail(`post_link_fallback emitted a digest: ${JSON.stringify(postToJob(digestPost, { postLinkFallback: true }))}`);
+  const anonymousPost = parseChannelPage(page(P_ANON), 'devjobs').posts[0];
+  if (postToJob(anonymousPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a hidden-employer post');
+  else fail(`post_link_fallback emitted a hidden-employer post: ${JSON.stringify(postToJob(anonymousPost, { postLinkFallback: true }))}`);
+  const footerOnlyPost = parseChannelPage(page(P_FOOTER_ONLY), 'devjobs').posts[0];
+  if (postToJob(footerOnlyPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a post whose only links are channel/social footers');
+  else fail(`post_link_fallback emitted a footer-only post: ${JSON.stringify(postToJob(footerOnlyPost, { postLinkFallback: true }))}`);
+  const channelOnlyPost = parseChannelPage(page(P_CHANNEL_ONLY), 'devjobs').posts[0];
+  if (postToJob(channelOnlyPost) === null) pass('without post_link_fallback, a post whose only link is the channel itself is still dropped');
+  else fail('default policy emitted a channel-only post');
+  const channelOnlyJob = postToJob(channelOnlyPost, { postLinkFallback: true });
+  if (channelOnlyJob?.company === 'Acme' && channelOnlyJob.url === 'https://t.me/devjobs/12451'
+      && channelOnlyJob.title === 'Senior .NET Developer') {
+    pass('post_link_fallback: true uses the t.me permalink for a post whose only link is the channel itself');
+  } else {
+    fail(`post_link_fallback channel-only job = ${JSON.stringify(channelOnlyJob)}`);
+  }
+  const noLinksPost = parseChannelPage(page(P_NO_LINKS), 'devjobs').posts[0];
+  if (postToJob(noLinksPost) === null) pass('without post_link_fallback, a post with no anchors at all is still dropped');
+  else fail('default policy emitted a linkless post');
+  const noLinksJob = postToJob(noLinksPost, { postLinkFallback: true });
+  if (noLinksJob?.company === 'NoLink Corp' && noLinksJob.url === 'https://t.me/devjobs/12453') pass('post_link_fallback: true uses the t.me permalink as url for a post with no links at all');
+  else fail(`post_link_fallback no-links job = ${JSON.stringify(noLinksJob)}`);
+  // A rejected link (form, shortener, homepage) was the post's intended
+  // application path: post_link_fallback must not replace it with a t.me URL.
+  for (const [fixture, label] of [[P_FORM, 'form-only'], [P_SHORTENER, 'shortener-only'], [P_HOMEPAGE, 'homepage-only']]) {
+    const rejectedPost = parseChannelPage(page(fixture), 'devjobs').posts[0];
+    if (postToJob(rejectedPost, { postLinkFallback: true }) === null) pass(`post_link_fallback still drops a ${label} post`);
+    else fail(`post_link_fallback emitted a ${label} post: ${JSON.stringify(postToJob(rejectedPost, { postLinkFallback: true }))}`);
+  }
 
   // A hashtag-only first line must not become the title, even though
   // parseChannelPage() already set post.title = headline(lines) = lines[0]
@@ -491,6 +573,14 @@ try {
   const dated = await tg.fetch({ channel: 'devjobs' }, { ...quiet, fetchText: async () => page(P_NO_TIME) });
   if (dated.length === 1 && !('postedAt' in dated[0])) pass('an undated post is kept (no since_days cutoff applies) and carries no postedAt key');
   else fail(`undated job = ${JSON.stringify(dated)}`);
+
+  // The entry flag reaches postToJob through fetch().
+  const withFallback = await tg.fetch({ channel: 'devjobs', since_days: 36500, post_link_fallback: true }, { ...quiet, fetchText: async () => page(P_POST_LINK_ONLY, P_NO_LINK) });
+  if (withFallback.length === 1 && withFallback[0].company === 'Acme' && withFallback[0].url === 'https://t.me/devjobs/12454') pass('fetch() passes entry.post_link_fallback: true through to postToJob()');
+  else fail(`post_link_fallback through fetch() = ${JSON.stringify(withFallback)}`);
+  const withChannelOnly = await tg.fetch({ channel: 'devjobs', since_days: 36500, post_link_fallback: true }, { ...quiet, fetchText: async () => page(P_CHANNEL_ONLY) });
+  if (withChannelOnly.length === 1 && withChannelOnly[0].url === 'https://t.me/devjobs/12451') pass('fetch() passes the channel so own-channel links stay fallback-eligible');
+  else fail(`channel-only fallback through fetch() = ${JSON.stringify(withChannelOnly)}`);
 
   // ctx.maxPages (verify-portals passes 1) wins over the entry's max_pages, silently.
   const capped = [];

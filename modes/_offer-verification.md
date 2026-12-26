@@ -24,7 +24,7 @@ For LinkedIn job URLs, this guard takes precedence over generic extraction/fallb
 
 ### Aggregator Listings -- Confirm at the Employer
 
-Job aggregators keep stale, filled, and ghost listings live long after the employer closed the req. A closed role's aggregator page still renders a title, a description, and an Apply button, so `check-liveness.mjs` reads it as `active`, and the aggregator page proves nothing. **A listing sourced from an aggregator is UNCONFIRMED by default: it is not a real opening until the employer says so.** This covers Wellfound / LinkedIn / Instahyre / Cutshort / Internshala / Naukri and similar, however the listing arrived (pasted, scanned, or found via WebSearch).
+Job aggregators keep stale, filled, and ghost listings live long after the employer closed the req. A closed role's aggregator page still renders a title, a description, and an Apply button, so `check-liveness.mjs` reads it as `active`, and the aggregator page proves nothing. **A listing sourced from an aggregator is UNCONFIRMED by default: it is not a real opening until the employer says so.** This covers Wellfound / LinkedIn / Instahyre / Cutshort / Internshala / Naukri and similar, however the listing arrived (pasted, scanned, or found via WebSearch). A Telegram channel post permalink (`https://t.me/<channel>/<id>`, used as a stand-in url by the Telegram provider's opt-in `post_link_fallback`) is a message on the channel, not an employer page: it needs the same confirmation at the employer, and a 404/410 or deletion there never closes the vacancy.
 
 **Before an aggregator listing is evaluated, applied to, or presented to the user as live:**
 
