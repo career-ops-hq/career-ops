@@ -13,9 +13,12 @@ const OTHER_UUID = '22222222-2222-4222-8222-222222222222';
 const WORKDAY = 'https://exampleco.wd1.myworkdayjobs.com/External/job/Remote/Product-Lead_JR-024565';
 const CAREERS = 'https://jobs.exampleco.test/en/job/remote/product-lead/47263/103170829808';
 
-async function merge({ oldUrl, oldNotes = 'first', newUrl, newNotes = 'second', role = 'Product Lead' }) {
+async function merge({ oldUrl, oldNotes = 'first', newUrl, newNotes = 'second', role = 'Product Lead', company = 'ExampleCo' }) {
   const root = mkdtempSync(join(tmpdir(), 'tracker-shared-id-'));
   const warnings = [];
+  // The entry-number reservation reads this path too, outside dataRoot.
+  const followups = process.env.CAREER_OPS_FOLLOWUPS;
+  process.env.CAREER_OPS_FOLLOWUPS = join(root, 'data', 'follow-ups.md');
   try {
     mkdirSync(join(root, 'data'));
     mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
@@ -27,7 +30,7 @@ async function merge({ oldUrl, oldNotes = 'first', newUrl, newNotes = 'second', 
     ].join('\n'));
     writeFileSync(join(root, 'batch', 'tracker-additions', '102-exampleco.tsv'), [
       'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
-      `102\t2026-10-02\tExampleCo\t${role}\tEvaluated\t4.0/5\t❌\t—\t${newNotes}\t${newUrl}`, '',
+      `102\t2026-10-02\t${company}\t${role}\tEvaluated\t4.0/5\t❌\t—\t${newNotes}\t${newUrl}`, '',
     ].join('\n'));
     const code = await mergeTracker({
       appsFile: tracker, dataRoot: root,
@@ -37,6 +40,8 @@ async function merge({ oldUrl, oldNotes = 'first', newUrl, newNotes = 'second', 
     const rows = readFileSync(tracker, 'utf8').split('\n').filter((line) => /^\| \d+ \|/.test(line));
     return { rows, warning: warnings.find((line) => line.includes('same opening')) };
   } finally {
+    if (followups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = followups;
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -49,7 +54,34 @@ test('the same req ID on two employer URLs adds the row and names the existing o
   const cells = rows[0].split('|').map((cell) => cell.trim());
   assert.equal(cells[6], 'Applied', 'the submitted row keeps its status');
   assert.equal(cells[10], WORKDAY, 'the submitted row keeps its URL');
-  assert.match(warning ?? '', /#102 .*#101 .*job ID 024565/);
+  assert.match(warning ?? '', /#102 .*#101 .*job ID 024565, but their URLs differ/);
+});
+
+test('a corporate form on one side is the same company', async () => {
+  const { rows, warning } = await merge({
+    oldUrl: WORKDAY, oldNotes: 'req JR-024565', newUrl: CAREERS, newNotes: 'req JR-024565', company: 'ExampleCo Inc.',
+  });
+  assert.equal(rows.length, 2);
+  assert.match(warning ?? '', /job ID 024565/);
+});
+
+test('a row without a URL is not said to have a different one', async () => {
+  const { rows, warning } = await merge({
+    oldUrl: WORKDAY, oldNotes: 'req JR-024565', newUrl: '', newNotes: 'req JR-024565',
+  });
+  assert.equal(rows.length, 2);
+  assert.match(warning ?? '', /job ID 024565, but at least one has no URL to compare/);
+});
+
+test('a number in a report or JD file name in Notes is not a req ID', async () => {
+  for (const oldNotes of ['Report: [9](reports/009-fixture-co-job-1234.md).', 'JD: local:jds/fixture-co-job-1234.md']) {
+    const { rows, warning } = await merge({
+      oldUrl: `https://jobs.ashbyhq.com/exampleco/${UUID}`, oldNotes,
+      newUrl: `https://www.exampleco.test/careers?ashby_jid=${UUID}`, newNotes: 'req 987654',
+    });
+    assert.equal(rows.length, 2);
+    assert.ok(warning?.includes(UUID), oldNotes);
+  }
 });
 
 test('an ID that only the two URLs carry is enough', async () => {

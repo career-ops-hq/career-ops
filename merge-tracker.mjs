@@ -980,6 +980,19 @@ export async function mergeTracker(options = {}) {
   }
 
   /**
+   * Notes without the file names they reference. extractReqNumber() takes the
+   * first req-like token, and a name such as `acme-job-1234.md`, in a JD
+   * reference or in the Report link buildRow() adds on a layout with no Report
+   * column, reads as one.
+   *
+   * @param {string} notes
+   * @returns {string}
+   */
+  function withoutFileNames(notes) {
+    return withoutReportLinks(String(notes ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, ''));
+  }
+
+  /**
    * The Notes clause for an aggregator URL that an update kept out of the URL
    * column (#6621), or '' when the row already records it.
    *
@@ -2846,12 +2859,8 @@ export async function mergeTracker(options = {}) {
           const fillUrl = COLMAP.url != null && provenMatch
             && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
             && urlRoundTrips && !isAggregatorUrl(addition.url);
-          // The req reader takes the first req-like token in Notes, and a file
-          // name such as `acme-job-1234.md`, in a JD reference or in the Report
-          // link buildRow() adds on a layout with no Report column, reads as one.
-          // Both sides are read without those names, and the req number is
-          // written where the row reads it back (see below).
-          const withoutFileNames = (text) => withoutReportLinks(String(text ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, ''));
+          // Both sides are read without file names (withoutFileNames above), and
+          // the req number is written where the row reads it back (see below).
           let reqClause = '';
           let jdClause = '';
           if (provenMatch) {
@@ -3106,14 +3115,18 @@ export async function mergeTracker(options = {}) {
         // when both rows carry one job ID: an ATS board and the company's own
         // careers site can publish the same opening. An ID is not proof enough
         // to merge an application away, so the row is added and the pair named.
-        const incoming = { url: postingUrl(addition), notes: addition.notes };
+        const incoming = { url: postingUrl(addition), notes: withoutFileNames(addition.notes) };
         for (const app of existingApps) {
-          if (!companiesMatch(app.company, addition.company) || !roleFuzzyMatch(addition.role, app.role)) continue;
-          const id = sharedPostingId(incoming, { url: postingUrl(app), notes: app.notes });
+          if (!companiesMatch(app.company, addition.company)
+              && !companiesMatchIgnoringCorporateForm(app.company, addition.company)) continue;
+          if (!roleFuzzyMatch(addition.role, app.role)) continue;
+          const existing = { url: postingUrl(app), notes: withoutFileNames(app.notes) };
+          const id = sharedPostingId(incoming, existing);
           if (!id) continue;
+          const bothUrls = normalizeUrl(incoming.url) && normalizeUrl(existing.url);
           console.warn(
             `⚠️  ${file}: #${entryNum} may be the same opening as #${app.num} (${app.company}, ${app.role}): `
-            + `both carry job ID ${id}, but their URLs differ. Added as a new row; check the two before you apply.`,
+            + `both carry job ID ${id}, but ${bothUrls ? 'their URLs differ' : 'at least one has no URL to compare'}. Added as a new row; check the two before you apply.`,
           );
           sharedIdRows++;
           break;
