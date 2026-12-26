@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
-import { COMP_FIELDS, parseCompText } from '../lib/comp-fields.mjs';
+import { COMP_FIELDS, compFromReport, parseCompText } from '../lib/comp-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -277,4 +277,11 @@ test('a small non-pay range does not replace the one posted salary', () => {
   assert.deepEqual([salary?.min, salary?.max], [120000, 120000]);
   const rate = parseCompText('30–35 USD; sign-on bonus 5,000 USD');
   assert.deepEqual([rate?.min, rate?.max], [30, 35]);
+});
+
+test('a bonus the size of a salary does not replace the posted rate', () => {
+  for (const text of ['Base $30-$35; annual bonus $20,000', 'Base $30-$35; $25,000 sign-on bonus']) {
+    const got = parseCompText(text);
+    assert.deepEqual([got?.min, got?.max, got?.period], [30, 35, null], text);
+  }
 });
