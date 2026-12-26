@@ -74,3 +74,7 @@ test('every pay period and a stated payment count convert to a year', () => {
   assert.ok(read('modes/_shared.md').includes('semimonthly x 24'), 'semimonthly x 24');
   assert.ok(read('modes/_shared.md').includes('stated number of payments a year'), 'stated number of payments a year');
 });
+
+test('a top equal to the floor has a score', () => {
+  assert.ok(read('modes/_shared.md').includes('is at or above the floor'), 'is at or above the floor');
+});
