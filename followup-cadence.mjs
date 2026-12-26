@@ -895,6 +895,17 @@ export function resolveRedirect(num, redirects, live) {
   return current;
 }
 
+// The kept row's own pin or retirement wins over one carried from a removed row.
+export function carryFollowupDirectives(map, homeOf) {
+  const out = new Map();
+  for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
+  for (const [n, v] of map) {
+    const home = homeOf(n);
+    if (home !== n && !out.has(home)) out.set(home, v);
+  }
+  return out;
+}
+
 // --- Extract contacts from notes ---
 // Outreach recorded in notes is usually a NAME, not an email — LinkedIn, the
 // most common channel, never produces one. An email-only parser therefore
@@ -1200,18 +1211,8 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   const redirects = parseRedirects(followupsContent);
   const liveNums = new Set(apps.map(a => a.num));
   const homeOf = (n) => resolveRedirect(n, redirects, liveNums);
-  // The kept row's own pin or retirement wins over one carried from a removed row.
-  const carry = (map) => {
-    const out = new Map();
-    for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
-    for (const [n, v] of map) {
-      const home = homeOf(n);
-      if (home !== n && !out.has(home)) out.set(home, v);
-    }
-    return out;
-  };
-  const overrides = carry(overridesRaw);
-  const cleared = carry(clearedRaw);
+  const overrides = carryFollowupDirectives(overridesRaw, homeOf);
+  const cleared = carryFollowupDirectives(clearedRaw, homeOf);
 
   // Group follow-ups by app number
   const followupsByApp = new Map();
