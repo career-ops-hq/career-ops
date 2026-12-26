@@ -21,7 +21,7 @@
  */
 import { constants as fsConstants, copyFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -35,6 +35,7 @@ import { normalizeWebsite } from './seeds/employers-import.mjs';
 import { readBoard } from './employers-gap.mjs';
 import { dedupeAgainstPortals, insertIntoTrackedCompanies, partitionBlacklisted, renderPortalEntry, splicedCorrectly } from './discover-ats.mjs';
 import { loadBlacklist } from './scan.mjs';
+import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -304,7 +305,11 @@ export async function run(args, deps = {}) {
   const root = getCareerOpsRoot();
   const boardsDir = deps.boardsDir ?? join(HERE, 'employers', 'boards');
   const portalsPath = deps.portalsPath ?? (process.env.CAREER_OPS_PORTALS || join(root, 'portals.yml'));
-  const blacklistPath = deps.blacklistPath ?? (process.env.CAREER_OPS_BLACKLIST || join(root, 'data', 'blacklist.md'));
+  // The list the scanners read, under either name: employers-pick shipped after
+  // the rename and still read only data/blacklist.md, so a user who moved to
+  // data/blocklist.md had their do-not-apply employers offered back (santifer on
+  // #8929).
+  const blacklistPath = deps.blacklistPath ?? resolveBlocklistPath(root);
   const now = deps.now ?? (() => new Date());
 
   if (!existsSync(boardsDir)) return { code: 1, stdout: '', stderr: `Error: the employer registry is not at ${boardsDir}. Update career-ops, then run again.\n` };
@@ -385,7 +390,7 @@ export async function run(args, deps = {}) {
     else head.push(`${n} would be added (run again with --write).`);
     out.push(head.filter(Boolean).join(' '));
     for (const ats of termsAts) out.push(`Left out ${plural(r.termsByAts[ats], 'board', 'boards')} on ${EXCLUDED_ATS[ats]}${EXCLUDED_WHY[ats] ? `: ${EXCLUDED_WHY[ats]}` : ''}.`);
-    if (r.blacklisted.length) out.push(`Left out ${plural(r.blacklisted.length, 'board', 'boards')} on your blacklist (data/blacklist.md).`);
+    if (r.blacklisted.length) out.push(`Left out ${plural(r.blacklisted.length, 'board', 'boards')} on your blocklist (data/${basename(blacklistPath)}).`);
     if (r.sameName.length) out.push(`Left out ${plural(r.sameName.length, 'board', 'boards')} that share a name with another match: portals.yml keeps one board per name.`);
     if (r.noReader.length) out.push(`Left out ${plural(r.noReader.length, 'board', 'boards')} on a system the scanner cannot read.`);
     if (r.already.length) { out.push('', 'Already in portals.yml:'); for (const e of r.already.slice(0, max)) out.push(line('=', e)); if (r.already.length > max) out.push(`  ...and ${r.already.length - max} more`); }

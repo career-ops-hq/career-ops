@@ -1697,7 +1697,49 @@ reserve_report_num_retrying() {
   return 1
 }
 
-# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# The candidate's do-not-apply list, resolved the way the CLI resolves it
+# (lib/blocklist-path.mjs, #8638): an explicit CAREER_OPS_BLOCKLIST or
+# CAREER_OPS_BLACKLIST, then data/blocklist.md when the user has renamed the
+# file, then data/blacklist.md. Prints the path; it may not exist, which means
+# no gate.
+#
+# The override can live in DATA_ROOT/.env rather than the shell environment:
+# scan.mjs loads that file before it resolves the list, so the runner has to ask
+# the same module after the same load, or a batch run falls back to the legacy
+# filename and misses a company that is only in the override (#8638 review).
+# Resolved once, since neither the file nor the environment changes mid-run.
+BLACKLIST_PATH=""
+blacklist_path() {
+  if [[ -z "$BLACKLIST_PATH" ]]; then
+    local resolved=""
+    # A resolution that fails is not an absent list, and it is not a licence to
+    # read some other filename: the gate cannot run, so the caller leaves the
+    # offer pending for the next run (#8638 review).
+    # A runner copied out of the project (a fixture, or batch/ shipped on its
+    # own) has no shared resolver to ask, and that is the same state as an
+    # install with no list file: no gate. It is not a failed resolution.
+    if [[ ! -f "$PROJECT_DIR/lib/blocklist-path.mjs" ]]; then
+      return 0
+    fi
+    if ! resolved="$(node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const [, project, dataRoot] = process.argv;
+      // Importing scan.mjs is the .env load: it runs dotenv on DATA_ROOT/.env
+      // before anything resolves a path, exactly as a CLI run does.
+      await import(pathToFileURL(`${project}/scan.mjs`).href);
+      const { resolveBlocklistPath } = await import(pathToFileURL(`${project}/lib/blocklist-path.mjs`).href);
+      process.stdout.write(resolveBlocklistPath(dataRoot));
+    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)"; then
+      return 1
+    fi
+    [[ -n "$resolved" ]] || return 1
+    BLACKLIST_PATH="$resolved"
+  fi
+  printf '%s' "$BLACKLIST_PATH"
+}
+
+# Print the hold line for a posting on the candidate's do-not-apply list
+# (data/blocklist.md or data/blacklist.md), or nothing (#8735).
 # scan.mjs owns the match (#1742): a domain rule against the URL's host, a
 # company rule against the company in the notes, read the way --company reads
 # them (batch/company-scope.mjs). The URL and notes reach node as argv, never
@@ -1715,7 +1757,7 @@ blacklist_hold_line() {
       const reason = entry.reason ? `: ${one(entry.reason)}` : "";
       process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
     }
-  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+  ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
 # Process a single offer
@@ -1736,7 +1778,12 @@ process_offer() {
   # 1.4). No file means no gate; a check that cannot run leaves the offer
   # pending.
   local blacklist_hold=""
-  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+  local blacklist_file
+  if ! blacklist_file=$(blacklist_path); then
+    echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -2144,6 +2191,13 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # The worker gate has to read the same list the runner just checked (#8638
+  # review): an override or a renamed file would otherwise leave the worker
+  # looking at a file this run never opened. The path is already resolved, so
+  # it travels in the per-job prompt instead of a sed replacement.
+  if [[ -f "$blacklist_file" ]]; then
+    prompt="$prompt Do-not-apply list: $blacklist_file"
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 
