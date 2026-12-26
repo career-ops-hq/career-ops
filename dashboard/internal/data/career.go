@@ -778,6 +778,14 @@ func NormalizeStatus(raw string) string {
 	// Most restrictive first — accepts English, Spanish, Turkish, Chinese and French
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職" || s == "embauché" || s == "embauchée" || s == "embauche" || s == "embauchee":
 		return "hired"
+	// Timeout and Offline are terminal (#9470): a row applied to, with no
+	// answer, or one whose posting closed after the application. Both spellings
+	// and translations listed here are the aliases in templates/states.yml,
+	// which TestNormalizeStatusCoversStatesYAML checks.
+	case s == "timeout" || s == "timed out" || s == "timed_out" || s == "no response" || s == "no_response" || s == "no reply" || s == "no_reply" || s == "sin respuesta" || s == "已超时" || s == "已超時" || s == "超时" || s == "超時" || s == "sans réponse" || s == "sans_reponse" || s == "yanıt yok" || s == "yanit_yok" || s == "yanit yok":
+		return "timeout"
+	case s == "offline" || s == "posting closed" || s == "posting_closed" || s == "closed" || s == "已下线" || s == "已下線" || s == "下线" || s == "下線" || s == "offre fermée" || s == "offre_fermee":
+		return "offline"
 	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過" || s == "ne pas postuler":
 		return "skip"
 	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || s == "entretien":
@@ -1252,7 +1260,7 @@ func IsCanonicalStatusName(status string) bool {
 // Reject malformed UI input cheaply; the writer validates against states.yml.
 func isCanonicalStatusName(status string) bool {
 	switch strings.ToLower(status) {
-	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "skip":
+	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "timeout", "offline", "skip":
 		return true
 	}
 	return false
@@ -1338,7 +1346,9 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 	// canonical funnel definition, whose docstring already describes this exact
 	// math as mirroring this function.
 	total := len(apps)
-	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	// Timeout and Offline were applied to and never answered (#9470): they count
+	// into applied only, matching computeFunnel() in stats.mjs.
+	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"] + statusCounts["timeout"] + statusCounts["offline"]
 	responded := statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	assessment := statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
 	interview := statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]

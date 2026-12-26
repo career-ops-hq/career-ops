@@ -125,6 +125,33 @@ export const STATUS_ALIAS = {
   abandonnee: "DISCARDED",
   duplicado: "DISCARDED", // web-only: not in states.yml
   repost: "DISCARDED", // web-only: not in states.yml
+  // Timeout — states.yml `timeout`
+  "timed out": "TIMEOUT",
+  timed_out: "TIMEOUT",
+  "no response": "TIMEOUT",
+  no_response: "TIMEOUT",
+  "no reply": "TIMEOUT",
+  no_reply: "TIMEOUT",
+  "sin respuesta": "TIMEOUT",
+  "已超时": "TIMEOUT",
+  "已超時": "TIMEOUT",
+  "超时": "TIMEOUT",
+  "超時": "TIMEOUT",
+  "sans réponse": "TIMEOUT",
+  sans_reponse: "TIMEOUT",
+  "yanıt yok": "TIMEOUT",
+  yanit_yok: "TIMEOUT",
+  "yanit yok": "TIMEOUT",
+  // Offline — states.yml `offline`
+  "posting closed": "OFFLINE",
+  posting_closed: "OFFLINE",
+  closed: "OFFLINE",
+  "已下线": "OFFLINE",
+  "已下線": "OFFLINE",
+  "下线": "OFFLINE",
+  "下線": "OFFLINE",
+  "offre fermée": "OFFLINE",
+  offre_fermee: "OFFLINE",
   // SKIP — states.yml `skip`
   no_aplicar: "SKIP",
   "no aplicar": "SKIP",

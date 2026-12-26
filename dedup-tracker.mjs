@@ -148,6 +148,11 @@ function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { follow
 const STATUS_RANK = {
   'skip': 0,
   'discarded': 0,
+  // Timeout and Offline are terminal dead ends (#9470), ranked with Discarded:
+  // a duplicate row for the same role outranks neither, and a live row of the
+  // same role wins the dedup contest against either.
+  'timeout': 0,
+  'offline': 0,
   // Evaluated must not outrank Rejected. A higher score used to promote a
   // rejection to Evaluated, or delete the rejected row, on a title match.
   'rejected': 2,

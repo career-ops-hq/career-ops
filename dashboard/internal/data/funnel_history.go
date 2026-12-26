@@ -14,7 +14,9 @@ import (
 
 func funnelRank(status string) int {
 	switch NormalizeStatus(status) {
-	case "applied":
+	case "applied", "timeout", "offline":
+		// Timeout and Offline prove an application was sent and nothing more
+		// (#9470), the same rank funnel-stages.mjs gives them.
 		return 1
 	case "responded", "rejected":
 		return 2

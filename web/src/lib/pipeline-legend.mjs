@@ -19,6 +19,8 @@ export const TAB_MEANING = Object.freeze({
   HIRED: "You took the job.",
   REJECTED: "The company said no.",
   DISCARDED: "You passed on it, or the posting closed.",
+  TIMEOUT: "Applied, with no answer after six months.",
+  OFFLINE: "The posting closed after you applied.",
   SKIP: "The evaluation found it does not fit, often on a dealbreaker. No action needed.",
   OTHER: "Rows whose status is not one of the standard words.",
 });
