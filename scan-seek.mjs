@@ -562,12 +562,15 @@ async function main(args) {
   // review); the exit decision still reads `errors` and `searchesRead`.
   const errorCount = errors + configErrors.length;
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let newAdded = added.length;
   if (!dryRun) {
     if (added.length > 0) {
-      await appendToPipeline(added);
+      newAdded = await appendToPipeline(added);
+      gate.counts.seen += added.length - newAdded;
       await appendToScanHistory(added, localToday(), 'added');
     }
-    await writeRunLog({ found, counts: gate.counts, newAdded: added.length, queries: searches.length, errors: errorCount });
+    await writeRunLog({ found, counts: gate.counts, newAdded, queries: searches.length, errors: errorCount });
   }
 
   // Literal per site, not a template: the banner title is a contract tests/
@@ -579,7 +582,7 @@ async function main(args) {
   }
   console.log(`Queries:            ${searches.length}`);
   console.log(`Postings fetched:   ${found}`);
-  console.log(`New offers:         ${added.length}${dryRun ? ' (dry run, nothing written)' : ''}`);
+  console.log(`New offers:         ${newAdded}${dryRun ? ' (dry run, nothing written)' : ''}`);
   const skipped = formatLocalSkips(gate.counts);
   if (skipped) console.log(`Skipped:            ${skipped}`);
   if (errorCount) console.log(`Errors:             ${errorCount} of ${searches.length} queries`);

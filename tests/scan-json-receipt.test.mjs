@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -129,6 +130,33 @@ test('atomicWriteFile cannot be redirected through the old predictable temporary
     assert.equal(lstatSync(predictableTemp).isSymbolicLink(), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('atomicWriteFile flushes the folder before it throws an onReplaced error', { skip: process.platform === 'win32' }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-atomic-callback-'));
+  const fsync = fs.fsyncSync;
+  t.after(() => {
+    fs.fsyncSync = fsync;
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const flushFails of [false, true]) {
+    const steps = [];
+    fs.fsyncSync = (fd) => {
+      if (!fstatSync(fd).isDirectory()) return fsync(fd);
+      steps.push('flush');
+      if (flushFails) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      return fsync(fd);
+    };
+    syncBuiltinESMExports();
+    const target = join(root, 'pipeline.md');
+    assert.throws(() => atomicWriteFile(target, 'after\n', {
+      onReplaced: () => { steps.push('callback'); throw new Error('callback failed'); },
+    }), /^Error: callback failed$/);
+    assert.deepEqual(steps, ['callback', 'flush']);
+    assert.equal(readFileSync(target, 'utf-8'), 'after\n');
+    assert.deepEqual(readdirSync(root), ['pipeline.md']);
   }
 });
 

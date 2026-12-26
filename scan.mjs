@@ -250,7 +250,10 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
     || (platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code));
 }
 
-export function atomicWriteFile(filePath, text) {
+// `onReplaced` runs once the new text is in place. The call can still throw
+// after that, when the folder cannot be flushed. An error from `onReplaced`
+// itself is thrown after the flush, so the new text is on disk either way.
+export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
@@ -265,15 +268,22 @@ export function atomicWriteFile(filePath, text) {
     closeSync(fd);
     fd = null;
     renameSyncWithRetry(tempPath, targetPath);
+    let replacedError = null;
+    try {
+      onReplaced?.();
+    } catch (err) {
+      replacedError = { err };
+    }
     try {
       directoryFd = openSync(path.dirname(targetPath), 'r');
       fsyncSync(directoryFd);
     } catch (err) {
-      if (!isIgnorableDirectoryFsyncError(err)) throw err;
+      if (!replacedError && !isIgnorableDirectoryFsyncError(err)) throw err;
     } finally {
       if (directoryFd !== null) closeSync(directoryFd);
       directoryFd = null;
     }
+    if (replacedError) throw replacedError.err;
   } catch (err) {
     if (fd !== null) closeSync(fd);
     if (directoryFd !== null) closeSync(directoryFd);
@@ -4629,8 +4639,7 @@ export async function appendToPipeline(offers, {
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
-    atomicWriteFile(pipelinePath, text);
-    onWritten?.(written);
+    atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
   });
 }

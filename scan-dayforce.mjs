@@ -783,8 +783,10 @@ async function main() {
     foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers });
   }
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let addedOffers = dryRun ? newOffers : [];
   if (!dryRun) {
-    if (newOffers.length > 0) await appendToPipeline(newOffers);
+    if (newOffers.length > 0) await appendToPipeline(newOffers, { onWritten: (written) => { addedOffers = written; } });
     if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
     // Every run hands the same skipped postings back, so each is recorded
     // once per status, not once per run (#2695, as scan.mjs records its own).
@@ -804,17 +806,17 @@ async function main() {
   console.log(`Filtered content:   ${contentSkipped.length}`);
   console.log(`Country ineligible: ${countryEligibilitySkipped.length}`);
   console.log(`Filtered by visa:   ${visaSkipped.length}`);
-  console.log(`Duplicates:         ${dupeSkipped.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`Duplicates:         ${dupeSkipped.length + newOffers.length - addedOffers.length}`);
+  console.log(`New offers:         ${addedOffers.length}`);
 
   if (errors.length > 0) {
     console.log(`\nErrors (${errors.length}):`);
     for (const e of errors) console.log(`  ✗ ${e.tenant}: ${e.error}`);
   }
 
-  if (newOffers.length > 0) {
+  if (addedOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of addedOffers) {
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}`);
     }
     if (dryRun) {

@@ -370,6 +370,10 @@ async function main() {
   let totalFound = 0;
   let keywordsRead = 0;
   const newOffers = [];
+  // What the pipeline took. Another scan may have added some of newOffers since
+  // this one read the pipeline.
+  const addedOffers = new Set();
+  let alreadyThere = 0;
   const titleSkipped = [];
   const locationSkipped = [];
   const dateSkipped = [];
@@ -440,7 +444,12 @@ async function main() {
         // same accumulated arrays plus new entries is safe — already-written
         // rows are simply skipped.
         if (!DRY_RUN) {
-          if (newOffers.length > 0) await appendToPipeline(newOffers);
+          if (newOffers.length > 0) {
+            await appendToPipeline(newOffers, { onWritten: (written) => written.forEach((o) => addedOffers.add(o)) });
+            // Set only once the write returned: an offer whose save failed is
+            // in the errors, not a duplicate.
+            alreadyThere = newOffers.length - addedOffers.size;
+          }
           if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
           await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
           await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
@@ -468,6 +477,8 @@ async function main() {
     await withPipelineLock(SWEEP_STATE_PATH, () => recordSweepComplete(date));
   }
 
+  const reported = DRY_RUN ? newOffers : [...addedOffers];
+
   // Summary
   printScanSummaryHeader('Interamt Scan', date);
   console.log(`Keywords searched:  ${keywords.length}`);
@@ -476,17 +487,17 @@ async function main() {
   console.log(`Filtered location:  ${locationSkipped.length}`);
   console.log(`Blacklisted:        ${gate.counts.blacklisted}`);
   console.log(`Filtered by date:   ${dateSkipped.length}`);
-  console.log(`Duplicates:         ${dupeSkipped.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`Duplicates:         ${dupeSkipped.length + alreadyThere}`);
+  console.log(`New offers:         ${reported.length}`);
 
   if (errors.length > 0) {
     console.log(`\nErrors (${errors.length}):`);
     for (const e of errors) console.log(`  ✗ "${e.keyword}": ${e.error}`);
   }
 
-  if (newOffers.length > 0) {
+  if (reported.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of reported) {
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}`);
     }
     if (DRY_RUN) {
