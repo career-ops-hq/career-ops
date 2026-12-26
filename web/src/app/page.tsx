@@ -28,7 +28,7 @@ export default async function Home() {
   const reasons: Record<string, CardReason> = {};
   const legitimacy: Record<string, string> = {};
   const postingUrls: Record<string, string> = {};
-  const readReport = requestReportReader();
+  const readReport = requestReportReader(snapshot.applications);
   const loaded = new Map<string, { reason: CardReason | null; legitimacy: string; reportUrl: string; reportFile: string | null }>();
   const readApp = (app: (typeof applications)[number]) => {
     const hit = loaded.get(app.n);

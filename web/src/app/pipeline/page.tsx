@@ -21,7 +21,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const { tab } = await searchParams;
   const onInbox = pipelineTab(tab) === "INBOX";
   const summary = pipelineSummary();
-  const reportUrlOf = reportUrlReader();
+  const reportUrlOf = reportUrlReader(summary.applications);
   const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), linkedReportUrlOf);
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
@@ -107,8 +107,8 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
 /** The report's `**URL:**` field per tracker row, read once per row for both
  *  the closed-posting check and the commute join. "" when the row has no
  *  report or it cannot be read. */
-function reportUrlReader(): (app: Application) => string {
-  const readReport = requestReportReader();
+function reportUrlReader(applications: Application[]): (app: Application) => string {
+  const readReport = requestReportReader(applications);
   const urls = new Map<string, string>();
   return (app) => {
     const key = `${app.n}\0${app.report}`;
