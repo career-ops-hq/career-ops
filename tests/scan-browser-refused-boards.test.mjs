@@ -1,0 +1,116 @@
+// scan.mjs with rate_limit_retry.browser: boards that answer every plain
+// request with a Cloudflare 429 are read through the headless browser, last.
+// The real scan runs; fetch and Chromium are stubbed in a preload.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { ROOT, NODE } from './helpers.mjs';
+
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
+
+function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'] }) {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    writeFileSync(join(dir, 'profile.yml'), '');
+    writeFileSync(join(dir, 'portals.yml'), [
+      'title_filter:', '  positive: [Engineer]',
+      'rate_limit_retry:', '  rounds: 0', ...(browser === undefined ? [] : [`  browser: ${browser}`]),
+      'browser_retry:', '  retries: 1', '  base_delay_s: 0',
+      'tracked_companies:',
+      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.wd5.myworkdayjobs.com/Jobs`, '    enabled: true']), '',
+    ].join('\n'));
+    const at = (name) => pathToFileURL(join(dir, name)).href;
+    writeFileSync(join(dir, 'chromium.mjs'), `
+import { appendFileSync } from 'node:fs';
+import { fakeCdpContext } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tests', 'helpers', 'fake-cdp.mjs')).href)};
+const log = (line) => appendFileSync(new URL('./browser.log', import.meta.url), line + '\\n');
+const refused = ${JSON.stringify(refusedInBrowser)};
+const failsOnce = ${JSON.stringify(failsOnce)};
+let url = 'about:blank';
+const page = {
+  url: () => url,
+  goto: async (target) => { url = target; },
+  context: fakeCdpContext(async (_fn, req) => {
+    const name = new URL(req.url).hostname.split('.')[0];
+    log('request ' + name);
+    const failure = failsOnce[name];
+    delete failsOnce[name];
+    if (failure) return failure;
+    if (refused.includes(name)) return { status: 429, ok: false, retryAfter: null, cfMitigated: null, body: '' };
+    return { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 1, jobPostings: [
+      { title: 'Platform Engineer', externalPath: '/job/Pune/Platform-Engineer_R-1', locationsText: 'Pune', postedOn: 'Posted Today', bulletFields: ['R-1'] }] }) };
+  }),
+};
+export const chromium = { launch: async () => { log('launch'); return { newContext: async () => ({ newPage: async () => page }), close: async () => log('close') }; } };
+`);
+    writeFileSync(join(dir, 'hooks.mjs'), `
+export async function resolve(specifier, context, next) {
+  if (specifier.endsWith('/hardened-chromium.mjs')) return { url: ${JSON.stringify(at('chromium.mjs'))}, shortCircuit: true };
+  return next(specifier, context);
+}
+`);
+    writeFileSync(join(dir, 'preload.mjs'), `
+import { register } from 'node:module';
+register(${JSON.stringify(at('hooks.mjs'))});
+globalThis.fetch = async () => new Response('challenge', { status: 429, headers: { 'cf-mitigated': 'challenge' } });
+`);
+    const r = spawnSync(NODE, ['--import', at('preload.mjs'), join(ROOT, 'scan.mjs')], {
+      cwd: dir, encoding: 'utf-8', timeout: 60000,
+      env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_PROFILE: join(dir, 'profile.yml'), CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '' },
+    });
+    const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf-8') : '');
+    return { status: r.status, out: r.stderr + r.stdout, browser: read('browser.log').split('\n').filter(Boolean), pipeline: read('data/pipeline.md') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('three tenants refusing in a row stop the round, and the boards cut off go first in the next', () => {
+  const boards = ['alpha', 'beta', 'gamma', 'delta', 'omega'];
+  const r = scan({ browser: true, boards, refusedInBrowser: boards });
+  const asked = r.browser.filter((l) => l.startsWith('request ')).map((l) => l.slice(8));
+  assert.equal(new Set(asked.slice(0, 3)).size, 3, r.out);
+  assert.equal(new Set(asked.slice(0, 5)).size, 5, 'the second round starts with the two that were not asked');
+  assert.equal(asked.length, 6, `three requests in each of the two rounds: ${asked}`);
+});
+
+test('browser: true reads both refused boards with one browser', () => {
+  const r = scan({ browser: true });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(r.browser.filter((l) => l === 'launch').length, 1, r.out);
+  assert.equal(r.browser.at(-1), 'close');
+  assert.match(r.pipeline, /alpha\.wd5\.myworkdayjobs\.com/);
+  assert.match(r.pipeline, /beta\.wd5\.myworkdayjobs\.com/);
+});
+
+test('without the key no browser starts and the boards are reported as failed', () => {
+  const r = scan({});
+  assert.deepEqual(r.browser, []);
+  assert.doesNotMatch(r.pipeline, /myworkdayjobs/);
+  assert.match(r.out, /429/);
+});
+
+test('a board refused in the browser too gets its retry, and the other one is still read', () => {
+  const r = scan({ browser: true, refusedInBrowser: ['alpha'] });
+  assert.equal(r.browser.filter((l) => l === 'request alpha').length, 2, r.browser.join('\n') + r.out);
+  assert.match(r.pipeline, /beta\.wd5\.myworkdayjobs\.com/);
+  assert.doesNotMatch(r.pipeline, /alpha\.wd5/);
+  assert.match(r.out, /alpha/);
+});
+
+test('a server error or a timeout in the browser gets the retry too; a 404 or a challenge does not', () => {
+  const http = (status) => ({ status, ok: false, retryAfter: null, cfMitigated: null, body: '' });
+  const r = scan({ browser: true, failsOnce: { alpha: http(503), beta: { failed: 'signal is aborted', timedOut: true } } });
+  assert.match(r.pipeline, /alpha\.wd5/, r.browser.join('\n') + r.out);
+  assert.match(r.pipeline, /beta\.wd5/, r.browser.join('\n') + r.out);
+  const gone = scan({ browser: true, failsOnce: { alpha: http(404) } });
+  assert.equal(gone.browser.filter((l) => l === 'request alpha').length, 1, gone.browser.join('\n') + gone.out);
+  assert.match(gone.pipeline, /beta\.wd5/);
+  const walled = scan({ browser: true, failsOnce: { alpha: { ...http(429), cfMitigated: 'challenge' } } });
+  assert.equal(walled.browser.filter((l) => l === 'request alpha').length, 1, walled.browser.join('\n') + walled.out);
+});

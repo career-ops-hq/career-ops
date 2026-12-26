@@ -2056,7 +2056,7 @@ process_offer() {
             jd_thin_retryable=1
             jd_thin_note="browser-extract: Playwright is not installed — run 'npx playwright install chromium' and retry"
             ;;
-          empty_text|navigation_error)
+          empty_text|navigation_error|rate_limited|http_error)
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
             ;;

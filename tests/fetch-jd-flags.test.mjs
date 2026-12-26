@@ -39,7 +39,7 @@ test('--visible is a known option: it is not refused, and a mistyped one still i
   const typo = run(POSTING, '--visble');
   assert.equal(typo.status, 1, describeSpawn(typo));
   assert.match(typo.stderr, /unknown option\(s\): --visble/, typo.stderr);
-  assert.match(typo.stderr, /usage: node fetch-jd\.mjs <url> \[--page-only\] \[--visible\]/, typo.stderr);
+  assert.match(typo.stderr, /usage: node fetch-jd\.mjs <url> \[--page-only\] \[--visible\] \[--browser\]/, typo.stderr);
   const accepted = run(POSTING, '--visible', '--bogus');
   assert.match(accepted.stderr, /unknown option\(s\): --bogus\n/, 'only the unknown flag is named, not --visible');
 });

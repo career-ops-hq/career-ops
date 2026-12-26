@@ -60,6 +60,12 @@ globalThis.fetch = async (input, options) => {
       fs.appendFileSync(config.bodies, publisher ? 'html\n' : 'redirect\n');
       yield Buffer.from(publisher ? config.html : 'redirect body');
     })() : null,
+    // providers/_http.mjs reads the text and parses it itself.
+    async text() {
+      if (config.bodies) fs.appendFileSync(config.bodies, 'json\n');
+      if (config.parses) fs.appendFileSync(config.parses, 'parsed\n');
+      return JSON.stringify(config.json);
+    },
     async json() {
       if (config.bodies) fs.appendFileSync(config.bodies, 'json\n');
       if (config.parses) fs.appendFileSync(config.parses, 'parsed\n');

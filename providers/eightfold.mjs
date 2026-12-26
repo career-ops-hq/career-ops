@@ -561,7 +561,8 @@ export default {
     const isTransientError = (/** @type {any} */ e) => !(e instanceof SyntaxError) && isRetryableError(e);
     // A Cloudflare challenge (cf-mitigated: challenge, even when served as a
     // 429) is not throttling: waiting never clears it, so the walk stops.
-    const isWaitable = (/** @type {any} */ e) => !isCloudflareChallenge(e) && (e?.status === 429 || isTransientError(e));
+    // Nor is a refusal the caller waits out itself (scan.mjs, browser pass).
+    const isWaitable = (/** @type {any} */ e) => !isCloudflareChallenge(e) && !e?.retriedByCaller && (e?.status === 429 || isTransientError(e));
     // The page delay the walk is currently running at.
     const pacingMs = () => (api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor;
     // The status that ended a walk with pages already read (kept as partial).

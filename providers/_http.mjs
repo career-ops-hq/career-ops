@@ -90,6 +90,32 @@ async function getDirectTransport() {
   return directTransportPromise;
 }
 
+/**
+ * Set on a globalThis.fetch that observes requests and must see those sent
+ * through the trusted proxy too. fetchInContext() then calls it, naming the
+ * fetch the proxy's dispatcher belongs to under the same key.
+ */
+export const OBSERVES_TRANSPORT = Symbol('career-ops.observesTransport');
+
+/**
+ * `fetchFn` with this module's direct transport underneath, for a caller that
+ * wraps globalThis.fetch: fetchInContext() takes a wrapper for a test stub and
+ * sends through it as it is, which on Node's own fetch means the TLS handshake
+ * Workday's edge answers with a 429. A stub, or a request that brings its own
+ * dispatcher, is passed through.
+ *
+ * @param {typeof fetch} fetchFn
+ * @returns {typeof fetch}
+ */
+export function withDirectTransport(fetchFn) {
+  return async (input, init) => {
+    const paired = /** @type {any} */ (init)?.[OBSERVES_TRANSPORT];
+    if (paired) return paired(input, init);
+    const direct = isNativeFetch(fetchFn) && !(/** @type {any} */ (init)?.dispatcher) ? await getDirectTransport() : null;
+    return direct ? direct.fetch(input, { ...init, dispatcher: direct.agent }) : fetchFn(input, init);
+  };
+}
+
 async function proxyFor(url) {
   if (process.env.CAREER_OPS_TRUST_PROXY_EGRESS !== '1') return { dispatcher: undefined, proxyHost: undefined };
   const target = new URL(url);
@@ -235,6 +261,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
     const scope = dispatcher ? undefined : currentConnectionScope();
     let requestDispatcher = dispatcher ?? scope?.agent;
     let requestFetch = scope?.fetch ?? fetchImpl;
+    const observer = dispatcher && /** @type {any} */ (globalThis.fetch)[OBSERVES_TRANSPORT] ? globalThis.fetch : null;
     if (!requestDispatcher && requestFetch === globalThis.fetch && isNativeFetch(globalThis.fetch)) {
       const direct = await getDirectTransport();
       if (direct) {
@@ -253,7 +280,8 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
       : controller.signal;
     let res;
     try {
-      res = await requestFetch(url, {
+      res = await (observer ?? requestFetch)(url, {
+        ...(observer ? { [OBSERVES_TRANSPORT]: requestFetch } : {}),
         method,
         headers: requestHeaders,
         body,
@@ -914,6 +942,8 @@ export function isCloudflareChallenge(err) {
 export function isRetryableError(err) {
   const status = err?.status;
   if (isCloudflareChallenge(err)) return false;
+  // The caller has its own waits for this one (scan.mjs, browser pass).
+  if (err?.retriedByCaller) return false;
   if (status === 429) return true;
   if (typeof status === 'number' && status >= 500) return true;
   if (isRefusedRedirectError(err)) return false;
