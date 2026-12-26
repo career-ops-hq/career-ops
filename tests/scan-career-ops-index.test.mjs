@@ -55,6 +55,7 @@ const INDEX = {
 // Values come from the environment, never spliced into this source.
 const PRELOAD = [
   "import fs, { appendFileSync } from 'node:fs';",
+  "import { spawn } from 'node:child_process';",
   "import { syncBuiltinESMExports } from 'node:module';",
   'const log = process.env.FAKE_LOG;',
   'let indexCalls = 0;',
@@ -76,6 +77,42 @@ const PRELOAD = [
   "    if (/career-ops-map-held\\.jsonl\\.lock$/.test(String(path))) {",
   "      if (process.env.FAKE_AT_HELD_LOCK === 'stop') process.kill(process.pid, 'SIGKILL');",
   "      fs.writeFileSync('data/.career-ops-map-recheck.jsonl', process.env.FAKE_AT_HELD_LOCK);",
+  '    }',
+  '    return mkdir(path, ...rest);',
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
+  // As the scan goes to replace the Map's state file, someone runs
+  // --index-consent no. The scan goes on once that no is in the file, or once
+  // that command stands before the file's lock.
+  'const STATE = /\\.career-ops-index\\.json$/;',
+  "if (process.env.FAKE_NO_AT_STATE_SAVE === 'scan') {",
+  '  const rename = fs.renameSync;',
+  '  let said = false;',
+  '  fs.renameSync = (from, to) => {',
+  '    if (said || !STATE.test(String(to))) return rename(from, to);',
+  '    said = true;',
+  // It shares stderr, so the test's spawnSync waits for it too.
+  "    spawn(process.execPath, [...process.execArgv, process.env.FAKE_SCAN, '--index-consent', 'no'], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, FAKE_NO_AT_STATE_SAVE: 'no' } });",
+  '    const deadline = Date.now() + 20_000;',
+  "    while (!fs.existsSync(log + '.at-lock') && !/\"no\"/.test(fs.readFileSync(to, 'utf-8'))) {",
+  "      if (Date.now() > deadline) throw new Error('--index-consent no never got to the state file');",
+  '      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);',
+  '    }',
+  '    return rename(from, to);',
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
+  // Someone at a terminal, so the scan can ask its question.
+  "if (process.env.FAKE_TTY) for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, 'isTTY', { value: true });",
+  // The state file's lock: the no above says it got there; or another command
+  // saves the file just before this scan gets the lock.
+  "if (process.env.FAKE_NO_AT_STATE_SAVE === 'no' || process.env.FAKE_AT_STATE_LOCK) {",
+  '  const mkdir = fs.mkdirSync;',
+  '  fs.mkdirSync = (path, ...rest) => {',
+  "    if (/\\.career-ops-index\\.json\\.lock$/.test(String(path))) {",
+  "      if (process.env.FAKE_AT_STATE_LOCK) fs.writeFileSync('data/.career-ops-index.json', process.env.FAKE_AT_STATE_LOCK);",
+  "      else fs.writeFileSync(log + '.at-lock', '');",
   '    }',
   '    return mkdir(path, ...rest);',
   '  };',
@@ -108,7 +145,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0 }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0, input }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -117,8 +154,8 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HISTORY_URL}\t2026-11-20\tgreenhouse-api\tData Engineer\tExampleCo\tadded\n`);
   writeFileSync(join(dir, 'data', 'pipeline.md'), `# Pipeline — Pending URLs\n\n## Pending\n\n- [ ] ${PIPELINE_URL} | BigCo | Backend Engineer\n\n## Processed\n`);
   if (state) writeFileSync(join(dir, 'data', '.career-ops-index.json'), JSON.stringify(state));
-  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   for (const name of dirs) mkdirSync(join(dir, name), { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   const portals = [
     ...(index === undefined ? [] : [`index: ${index}`]),
     'title_filter:',
@@ -142,6 +179,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     : INDEX;
   const spawn = (argv) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs'), '--quiet', ...argv], {
     cwd: dir,
+    input,
     encoding: 'utf-8',
     timeout: 60_000,
     env: {
@@ -150,6 +188,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
       CAREER_OPS_PORTALS: join(dir, 'portals.yml'),
       CAREER_OPS_HTTP_CACHE: '0',
       FAKE_LOG: log,
+      FAKE_SCAN: join(ROOT, 'scan.mjs'),
       FAKE_GH: JSON.stringify(GREENHOUSE),
       FAKE_INDEX: JSON.stringify(indexBody),
       FAKE_LIVE: JSON.stringify(live),
@@ -439,6 +478,84 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
   assert.deepEqual(last.savedState.searches['[["query","Engineer*"]]'], { since: firstSince(last.indexRequests) });
   assert.equal(Object.keys(last.savedState.searches).length, 200);
+});
+
+test('index: a no saved while a scan saves its place stays a no', () => {
+  const state = { consent: 'yes', consent_at: '2026-12-01T10:00:00.000Z' };
+  const extraEnv = { FAKE_NO_AT_STATE_SAVE: 'scan' };
+  const { result, savedState, indexRequests } = runScan({ index: 'ask', args: ['--json'], state, extraEnv });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(indexRequests.length, 1, 'the scan had a yes when it started');
+  assert.equal(savedState.consent, 'no', describeSpawn(result));
+  assert.notEqual(savedState.consent_at, state.consent_at);
+  assert.equal(savedState.last_catalog_built_at, BUILT, 'the place the scan saved is there too');
+  // The same when a list could not be read and the scan keeps its searches where they were.
+  const kept = runScan({ index: 'ask', args: ['--json'], state, extraEnv, dirs: ['data/.career-ops-map-recheck.jsonl'] });
+  assert.match(kept.result.stderr, /searches keep their place/, describeSpawn(kept.result));
+  assert.equal(kept.savedState.consent, 'no', describeSpawn(kept.result));
+  assert.deepEqual(Object.values(kept.savedState.searches), [{ since: firstSince(kept.indexRequests) }]);
+});
+
+test('index: a scan that keeps its place leaves one another scan saved while it waited for the state file', () => {
+  const theirs = { consent: 'no', searches: { '[["query","Nurse*"]]': { since: '2026-11-02T00:00:00Z' } } };
+  const { result, savedState, indexRequests } = runScan({
+    index: 'ask', args: ['--json'], state: { consent: 'yes' }, dirs: ['data/.career-ops-map-recheck.jsonl'],
+    extraEnv: { FAKE_AT_STATE_LOCK: JSON.stringify(theirs) },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(savedState, { ...theirs, searches: { ...theirs.searches, '[["query","Engineer*"]]': { since: firstSince(indexRequests) } } });
+});
+
+test('index: with the state file locked by a running process, a no is not reported as saved and a scan still finishes', () => {
+  const lock = 'data/.career-ops-index.json.lock';
+  const locked = {
+    state: { consent: 'yes' }, dirs: [lock],
+    files: { [`${lock}/owner.json`]: JSON.stringify({ pid: process.pid, token: 'another-command', started_at: new Date().toISOString() }) },
+    extraEnv: { CAREER_OPS_PIPELINE_LOCK_TIMEOUT_MS: '200' },
+  };
+  const said = runScan({ ...locked, args: ['--index-consent', 'no'] });
+  assert.equal(said.result.status, 1, describeSpawn(said.result));
+  assert.match(said.result.stderr, /^Error: your no was not saved, run this again: .*lock timeout: .*\.career-ops-index\.json\.lock/m);
+  assert.ok(!said.result.stderr.includes(INDEX_OFF_LINE), said.result.stderr);
+  assert.deepEqual(said.savedState, { consent: 'yes' });
+  const scan = runScan({ ...locked, index: 'ask', args: ['--json'] });
+  assert.equal(scan.result.status, 0, describeSpawn(scan.result));
+  assert.match(scan.result.stderr, /could not save the career-ops index state: .*lock timeout/);
+  assert.ok(scan.pipeline.includes(` ${NEW_URL} `), scan.pipeline);
+  assert.deepEqual(scan.savedState, { consent: 'yes' });
+  // An answer typed at the question counts for this scan and is not called saved.
+  for (const [input, sent, line] of [['n\n', 0, INDEX_OFF_LINE], ['y\n', 1, INDEX_ON_LINE]]) {
+    const asked = runScan({ ...locked, index: 'ask', state: null, args: [], input, extraEnv: { ...locked.extraEnv, FAKE_TTY: '1' } });
+    assert.equal(asked.result.status, 0, describeSpawn(asked.result));
+    assert.match(asked.result.stderr, new RegExp(`could not save the career-ops index state: .*lock timeout.* Your ${sent ? 'yes' : 'no'} counts for this scan only`));
+    assert.ok(!asked.result.stderr.includes(line), asked.result.stderr);
+    assert.equal(asked.indexRequests.length, sent);
+    assert.ok(asked.pipeline.includes(` ${PORTAL_URL} `), 'the scan went on');
+    assert.equal(asked.savedState, null);
+  }
+});
+
+test('index: the summary says the next scan goes on from where this one stopped only when that place was saved', () => {
+  const results = Array.from({ length: 50 }, (_, i) => card(`jc_${String(100 + i).padStart(24, '0')}`, 'Platform Engineer', `Company ${i}`, `https://jobs.example.com/c${i}/1`));
+  const page = { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results, next_cursor: 'go-on-here' } } };
+  const extraEnv = { FAKE_INDEX: JSON.stringify(page) };
+  const lock = 'data/.career-ops-index.json.lock';
+  const more = 'career-ops Map: 1 of 1 searches had more than this scan reads';
+  for (const [name, opts, cursor] of [
+    ['saved', { args: [] }, 'go-on-here'],
+    ['state file locked by a running process', {
+      args: [], dirs: [lock],
+      files: { [`${lock}/owner.json`]: JSON.stringify({ pid: process.pid, token: 'another-command', started_at: new Date().toISOString() }) },
+      extraEnv: { ...extraEnv, CAREER_OPS_PIPELINE_LOCK_TIMEOUT_MS: '200' },
+    }, undefined],
+    ['recheck list unreadable', { args: [], dirs: ['data/.career-ops-map-recheck.jsonl'] }, undefined],
+    ['dry run', { args: ['--dry-run'] }, undefined],
+  ]) {
+    const { result, savedState } = runScan({ index: 'on', extraEnv, ...opts });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.equal(Object.values(savedState?.searches ?? {})[0]?.cursor, cursor, name);
+    assert.ok(result.stdout.split('\n').includes(`${more}${cursor ? '; the next scan goes on from where it stopped' : ''}.`), `${name}: ${result.stdout}`);
+  }
 });
 
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
