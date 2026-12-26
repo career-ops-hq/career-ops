@@ -3009,7 +3009,7 @@ print_status_table() {
       target="${target:0:47}..."
     fi
     printf "%-4s | %-17s | %-6s | %-5s | %-50s\n" "$sid" "$sstatus" "$sreport" "$sscore" "$target"
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 }
 
 watch_status() {

@@ -92,3 +92,8 @@ test('the summary counts an offer recorded twice once', (t) => {
   const { out } = run(t, row(1, 'completed', 0) + row(1, 'completed', 0), []);
   assert.match(out, /Total: 1 \| Completed: 1 /);
 });
+
+test('the status table lists an offer recorded twice once', (t) => {
+  const { out } = run(t, row(1, 'completed', 0) + row(1, 'completed', 0), ['--status']);
+  assert.equal(out.split('\n').filter((l) => /^1\s+\| completed/.test(l)).length, 1, out);
+});
