@@ -825,6 +825,8 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Score {n} now": "Vurder {n} nå",
   "score ≥ {min}": "poengsum ≥ {min}",
   "Score distribution": "Poengfordeling",
+  "Score this": "Vurder denne",
+  "Score this: {company}": "Vurder denne: {company}",
   "Score, best first": "Poengsum, høyest først",
   "Score, lowest first": "Poengsum, laveste først",
   "Scored roles grouped by the evaluation threshold.": "Roller med poengsum gruppert etter evalueringsterskelen.",
