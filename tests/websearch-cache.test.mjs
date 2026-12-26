@@ -2,7 +2,7 @@
 // WebSearch run per query between users who point at the same cache file.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, statSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, statSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -194,6 +194,22 @@ test('the cache mode does not follow the writer umask', { skip: process.platform
   } finally {
     process.umask(umask);
   }
+});
+
+test('a replaced cache keeps its group', async (t) => {
+  const group = process.getgroups?.().find((g) => g !== process.getegid());
+  if (group === undefined) return t.skip('the test user is in one group only');
+  await provider({ cache }).fetch(target());
+  try {
+    chownSync(cache.file, -1, group);
+  } catch (err) {
+    if (err.code === 'EPERM') return t.skip('cannot give a file to a second group');
+    throw err;
+  }
+  chmodSync(cache.file, 0o660);
+  await provider({ cache }).fetch(target('site:jobs.lever.co "Chef"'));
+  const { gid, mode } = statSync(cache.file);
+  assert.deepEqual([gid, mode & 0o777], [group, 0o660]);
 });
 
 test('the cache mode is set on the open file, never by path', () => {
