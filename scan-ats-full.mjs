@@ -3292,7 +3292,8 @@ async function main() {
       assertNotSymlink(mdFile);
       // A continued sweep keeps its first run's cutoff, which can be older than --since.
       const daysSearched = (Date.now() - cutoff) / 86_400_000;
-      const windowDays = Math.abs(daysSearched - opts.sinceDays) < 1 ? opts.sinceDays : Math.round(daysSearched);
+      const windowDays = Math.abs(daysSearched - opts.sinceDays) < 1 ? opts.sinceDays
+        : daysSearched < 1 ? Number(daysSearched.toFixed(2)) : Math.round(daysSearched);
       const digest = [
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
