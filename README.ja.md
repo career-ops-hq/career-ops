@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>この翻訳は英語版 README より古い場合があります。内容が異なるときは<a href="README.md">英語版</a>が最新です。</sub></p>
+
 <details>
 <summary><strong>2.0 の新機能 · career-ops Map。</strong>スキャンで、数万社の何百万件もの求人を検索できるようになりました。<em>動画を見る（33&nbsp;秒）</em></summary>
 <br>
@@ -328,7 +331,7 @@ npm i -g @santifer/career-ops
 
 `/career-ops` だけを入力するとコマンドメニューが表示されます（これを使う CLI の場合）。普通の言葉は対応するどの CLI でも使えます。Claude Code のプラグインとして使う場合、コマンドは `/career-ops:career-ops` です。
 
-どの CLI も 1 つのルーター `.agents/skills/career-ops/SKILL.md` と同じ `modes/*.md` ファイルを共有しているため、どの CLI でもリクエストは同じように振り分けられます（ブラウザを多用するモードには Playwright ツールも必要です）。Codex ではスラッシュコマンドは保証されません。普通の言葉で頼むか、`codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` でプロンプトを 1 つヘッドレス実行してください（[docs/CODEX.md](docs/CODEX.md)）。対応する各 CLI での実行方法、ヘッドレスコマンドがある CLI のそのコマンド、CLI ごとのセットアップ上の注意は [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) にあります。
+どの CLI も 1 つのルーター `.agents/skills/career-ops/SKILL.md` と同じ `modes/*.md` ファイルを共有しているため、どの CLI でもリクエストは同じように振り分けられます（ブラウザを多用するモードには Playwright ツールも必要です）。Codex ではスラッシュコマンドは保証されません。普通の言葉で頼むか、`codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` でプロンプトを 1 つヘッドレス実行してください（[docs/CODEX.md](docs/CODEX.md)）。対応する各 CLI での実行方法、ヘッドレスコマンドがある CLI のそのコマンド、CLI ごとのセットアップ上の注意は [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) にあります。
 
 ### 日常的に使うコマンド
 
@@ -444,7 +447,7 @@ career-ops には **50,000 社以上**のレジストリが付属しています
 **自動化：** n8n、Zapier、Make.com
 **欧州：** Factorial、Attio、Tinybird、Clarity AI、Travelperk
 
-**検索対象の求人サイト：** 55 以上のプロバイダーモジュールが、ATS の API、サイト全体のフィード、XML/RSS フィード、マークダウンフィード、ローカルパーサーをカバーします。完全な一覧は[対応求人サイト](docs/SUPPORTED_JOB_BOARDS.md)を参照してください。
+**検索対象の求人サイト：** 190 以上のプロバイダーモジュールが、ATS の API、サイト全体のフィード、XML/RSS フィード、マークダウンフィード、ローカルパーサーをカバーします。完全な一覧は[対応求人サイト](docs/SUPPORTED_JOB_BOARDS.md)を参照してください。
 
 デフォルトでは `node scan.mjs`（別名 `npm run scan`）は各 ATS フィードが返す内容を信頼します。一部の企業は募集終了後も公開 API に古い求人を残すため、期限切れの項目が `pipeline.md` に紛れ込むことがあります。`--verify` を付けると、API のパスの後に Playwright を起動し、期限切れの求人がパイプラインに入る前に除外します：
 

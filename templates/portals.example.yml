@@ -4302,8 +4302,8 @@ tracked_companies:
 
   # -- Africa (employers on already-supported ATS) --
   #
-  # The scanner ships 74 providers and a regional section for the UK, the
-  # Nordics, Iberia, Türkiye and Indonesia — and none for Africa. That gap is
+  # The scanner ships regional sections for the UK, the Nordics, Iberia,
+  # Türkiye and Indonesia, and none for Africa. That gap is
   # not a missing provider: these employers already publish through Greenhouse
   # and Ashby, whose public zero-auth APIs the scanner has always read.
   #

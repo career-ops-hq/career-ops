@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Denne oversettelsen kan henge etter den engelske README-en. Der de er ulike, er den <a href="README.md">engelske versjonen</a> gjeldende.</sub></p>
+
 <details>
 <summary><strong>Nytt i 2.0 · career-ops Map.</strong> Skanningen din kan nå søke i millioner av stillingsannonser fra titusenvis av selskaper. <em>Se den (33&nbsp;s)</em></summary>
 <br>
@@ -331,7 +334,7 @@ Lim inn en URL eller en stillingsbeskrivelse i AI-CLI-en din. career-ops sjekker
 
 `/career-ops` uten noe etter viser kommandomenyen i CLI-ene som bruker den. Vanlig språk fungerer i alle støttede CLI-er. Som Claude Code-plugin er kommandoen `/career-ops:career-ops`.
 
-Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Kommandoene til hverdags
 
@@ -447,7 +450,7 @@ career-ops kommer med et register over **50 000+ selskaper**. career-ops Map (va
 **Automatisering:** n8n, Zapier, Make.com
 **Europa:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Jobbportaler det søkes i:** 55+ leverandørmoduler dekker ATS-API-er, feeder for hele portaler, XML/RSS-feeder, markdown-feeder og lokale parsere. Se [Støttede jobbportaler](docs/SUPPORTED_JOB_BOARDS.md) for hele tabellen.
+**Jobbportaler det søkes i:** 190+ leverandørmoduler dekker ATS-API-er, feeder for hele portaler, XML/RSS-feeder, markdown-feeder og lokale parsere. Se [Støttede jobbportaler](docs/SUPPORTED_JOB_BOARDS.md) for hele tabellen.
 
 Hold listen oppdatert: `portals.yml` er laget for å holdes levende, ikke for å settes opp én gang. Se [Keeping portals.yml live](docs/KEEPING_PORTALS_LIVE.md) for husregelen som legger til nye selskaper automatisk, og kommandoene som validerer filen etter hver endring.
 

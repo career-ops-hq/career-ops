@@ -214,6 +214,8 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `templates-registry/` | Curated community template packs, one `<id>.json` per pack (the trust root) |
 | `validate-template-registry.mjs` / `lib/templates-registry.mjs` | Template-pack registry shape gate and loader |
 | `seeds/` | Scanner seed sources: the VC portfolio fetchers (`seeds/vc-portfolios.mjs`) and the employer registry's tools: validator, inbox rules, importer and fold (`seeds/employers-*.mjs`) |
+| `employers/` (except `inbox/`) | The employer registry: community-maintained pointers from an employer to its ATS board, CC BY 4.0 (see `employers/README.md`). Each update ships `boards/`, `contributions/` (the manifests, which carry the attribution), `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `CHANGELOG.md`, `schema.json` and `OWN_DOMAIN_CONTRIBUTORS` |
+| `employers-gap.mjs` | Lists the job boards in your own files (portals, pipeline, scan history; tracker and reports with `--include-applied`) that the registry does not have, after asking each one, through the scanner's provider, whether it lists jobs. Shares nothing on its own: only `--send <file>`, run after your yes to the share question, sends the board addresses in that file to career-ops.org (`lib/share-client.mjs`), and nothing else |
 | `config/plugins.example.yml` | Plugin activation template (seed for `config/plugins.yml`) |
 | `opencode.example.json` | OpenCode project config template (seed for `opencode.json`; ships Playwright MCP registration) |
 | `batch/batch-prompt.md` | Batch worker prompt |
@@ -240,8 +242,7 @@ Tracked in the repository, but `update-system.mjs` never writes, updates or dele
 
 | File | Purpose |
 |------|---------|
-| `employers/` | The employer registry: community-maintained pointers from an employer to its ATS board, CC BY 4.0 (see `employers/README.md`). Each release refreshes `boards/`, `contributions/` (the manifests, which carry the attribution), `LICENSE` and `THIRD_PARTY_NOTICES.md`; `inbox/` stays in the repository. |
-| `employers-gap.mjs` | Lists the job boards in your own files (portals, pipeline, scan history; tracker and reports with `--include-applied`) that the registry does not have, after asking each one, through the scanner's provider, whether it lists jobs. Shares nothing on its own: only `--send <file>`, run after your yes to the share question, sends the board addresses in that file to career-ops.org (`lib/share-client.mjs`), and nothing else |
+| `employers/inbox/` | Where a pull request stages new employer registry rows before the fold moves them into `employers/boards/` (see `employers/README.md`) |
 
 ## The Rule
 

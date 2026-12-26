@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>இந்த மொழிபெயர்ப்பு ஆங்கில README-ஐ விடப் பின்தங்கியிருக்கலாம். இரண்டும் வேறுபட்டால், <a href="README.md">ஆங்கிலப் பதிப்பே</a> நடப்பில் உள்ளது.</sub></p>
+
 <details>
 <summary><strong>2.0-இல் புதியது · career-ops Map.</strong> உங்கள் ஸ்கேன் இப்போது பல்லாயிரக்கணக்கான நிறுவனங்களின் மில்லியன் கணக்கான வேலை அறிவிப்புகளில் தேட முடியும். <em>பாருங்கள் (33&nbsp;வி)</em></summary>
 <br>
@@ -328,7 +331,7 @@ npm i -g @santifer/career-ops
 
 பின்னால் எதுவும் இல்லாத `/career-ops` கட்டளை மெனுவைக் காட்டும் அதைப் பயன்படுத்தும் CLI-களில். சாதாரண மொழி ஆதரிக்கப்படும் எல்லா CLI-களிலும் வேலை செய்யும். Claude Code plugin ஆக இருந்தால் கட்டளை `/career-ops:career-ops`.
 
-இவை அனைத்தும் ஒரே router-ஆன `.agents/skills/career-ops/SKILL.md`-ஐயும் அதே `modes/*.md` கோப்புகளையும் பகிர்கின்றன; எனவே எந்த CLI-யும் கோரிக்கையை ஒரே மாதிரி வழிநடத்தும் (உலாவியை அதிகம் பயன்படுத்தும் mode-களுக்கு Playwright கருவிகளும் தேவை). Codex-இல் slash கட்டளைகளுக்கு உத்தரவாதம் இல்லை: சாதாரண மொழியில் கேளுங்கள், அல்லது `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` மூலம் ஒரு prompt-ஐ headless-ஆக இயக்குங்கள் ([docs/CODEX.md](docs/CODEX.md)). ஆதரிக்கப்படும் ஒவ்வொரு CLI-யிலும் இதை எப்படி இயக்குவது, headless கட்டளை உள்ள CLI-களுக்கு அந்தக் கட்டளைகள், CLI-வாரியான அமைப்புக் குறிப்புகள் ஆகியவை [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md)-இல் உள்ளன.
+இவை அனைத்தும் ஒரே router-ஆன `.agents/skills/career-ops/SKILL.md`-ஐயும் அதே `modes/*.md` கோப்புகளையும் பகிர்கின்றன; எனவே எந்த CLI-யும் கோரிக்கையை ஒரே மாதிரி வழிநடத்தும் (உலாவியை அதிகம் பயன்படுத்தும் mode-களுக்கு Playwright கருவிகளும் தேவை). Codex-இல் slash கட்டளைகளுக்கு உத்தரவாதம் இல்லை: சாதாரண மொழியில் கேளுங்கள், அல்லது `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` மூலம் ஒரு prompt-ஐ headless-ஆக இயக்குங்கள் ([docs/CODEX.md](docs/CODEX.md)). ஆதரிக்கப்படும் ஒவ்வொரு CLI-யிலும் இதை எப்படி இயக்குவது, headless கட்டளை உள்ள CLI-களுக்கு அந்தக் கட்டளைகள், CLI-வாரியான அமைப்புக் குறிப்புகள் ஆகியவை [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md)-இல் உள்ளன.
 
 ### அன்றாடக் கட்டளைகள்
 
@@ -444,7 +447,7 @@ career-ops **50,000+ நிறுவனங்களின்** பதிவே�
 **Automation:** n8n, Zapier, Make.com
 **European:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**தேடப்படும் job boards:** 55+ provider modules ATS API-கள், board-wide feeds, XML/RSS feeds, markdown feeds, லோக்கல் parsers ஆகியவற்றை உள்ளடக்குகின்றன. முழு அட்டவணைக்கு [ஆதரிக்கப்படும் job boards](docs/SUPPORTED_JOB_BOARDS.md) பார்க்கவும்.
+**தேடப்படும் job boards:** 190+ provider modules ATS API-கள், board-wide feeds, XML/RSS feeds, markdown feeds, லோக்கல் parsers ஆகியவற்றை உள்ளடக்குகின்றன. முழு அட்டவணைக்கு [ஆதரிக்கப்படும் job boards](docs/SUPPORTED_JOB_BOARDS.md) பார்க்கவும்.
 
 இயல்பாக `node scan.mjs` (அதாவது `npm run scan`) ஒவ்வொரு ATS feed-ஐயும் நம்புகிறது. சில நிறுவனங்கள் பதவி மூடப்பட்ட பிறகும் பழைய விளம்பரங்களைத் தங்கள் பொது API-யில் விட்டுவிடுகின்றன, எனவே காலாவதியான பதிவுகள் `pipeline.md`-க்குள் நுழையலாம். API கட்டத்திற்குப் பிறகு Playwright-ஐ இயக்கி, காலாவதியான விளம்பரங்கள் பைப்லைனை அடையும் முன் நீக்க `--verify` கொடுங்கள்:
 
