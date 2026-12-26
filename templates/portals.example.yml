@@ -3099,6 +3099,54 @@ tracked_companies:
     careers_url: https://vgregion.varbi.com/se/
     enabled: true
 
+  # CAI Labs — careers page parser. Disabled so copying this file does not scan it.
+  - name: CAI Labs
+    careers_url: https://www.cailabs.com/fr/nos-offres-demploi/
+    provider: cailabs
+    enabled: false
+
+  # Aerospacelab — careers page parser. Disabled so copying this file does not scan it.
+  - name: Aerospacelab
+    careers_url: https://www.aerospacelab.com/jobs
+    provider: aerospacelab
+    enabled: false
+
+  # AVILUS — careers page parser. Disabled so copying this file does not scan it.
+  - name: AVILUS
+    careers_url: https://www.avilus.com/career
+    provider: avilus
+    enabled: false
+
+  # GomSpace — HR-On ATS open positions parser. Disabled so copying this file does not scan it.
+  - name: GomSpace
+    careers_url: https://gomspace.com/open-positions/
+    provider: gomspace
+    enabled: false
+
+  # Infinite Orbits — jobs board parser. Disabled so copying this file does not scan it.
+  - name: Infinite Orbits
+    careers_url: https://jobs.infiniteorbits.io/jobs
+    provider: infiniteorbits
+    enabled: false
+
+  # Sybilla Technologies — careers page parser. Disabled so copying this file does not scan it.
+  - name: Sybilla Technologies
+    careers_url: https://sybillatechnologies.com/career/
+    provider: sybilla
+    enabled: false
+
+  # Telesat — careers page parser. Disabled so copying this file does not scan it.
+  - name: Telesat
+    careers_url: https://www.telesat.com/careers/jobs/
+    provider: telesat
+    enabled: false
+
+  # THEVA — careers page parser (PDF postings). Disabled so copying this file does not scan it.
+  - name: THEVA
+    careers_url: https://www.theva.de/karriere/
+    provider: theva
+    enabled: false
+
   # d.vinci tenant. Disabled so copying this file does not scan it.
   - name: Hansgrohe
     careers_url: https://hansgrohe.dvinci-hr.com/de/jobs
