@@ -225,3 +225,45 @@ test('an hourly band and a monthly band are not mixed', () => {
   const monthlyFirst = parseCompText('$5,000-$6,000 per month, or $30-$35 per hour');
   assert.deepEqual([monthlyFirst.min, monthlyFirst.max, monthlyFirst.period], [60000, 72000, 'year']);
 });
+
+// adityajai119 on #8957: "and" joins a range in RANGE_JOIN and in the provider's
+// own amount reader, but not in the expansion, so only the top bound carried a
+// unit and the range collapsed to it ("Between 18 and 24 LPA" read 2400000 alone).
+test('a range joined by "and" expands both bounds', () => {
+  for (const text of ['Between 18 and 24 LPA', '18 and 24 LPA']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'INR', 'year'], text);
+  }
+  const marked = parseCompText('Between ₹18 and ₹24 LPA');
+  assert.deepEqual([marked.min, marked.max, marked.currency], [1800000, 2400000, 'INR']);
+});
+
+// adityajai119 on #8957: the mixed lakh/crore guard aborted the whole text, so a
+// crore mentioned anywhere dropped a valid LPA range, and a bare "Cr" (Cr(VI), or
+// CR for Costa Rica) counted as a crore. The guard belongs to the range that
+// mixes, and a crore needs a figure in front of it.
+test('a crore mentioned elsewhere does not stop a lakh range', () => {
+  for (const text of [
+    '₹18-24 LPA. We are a 500 crore company.',
+    '₹18-24 LPA. Cr(VI) safety training provided.',
+  ]) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'INR', 'year'], text);
+  }
+  // The range that does mix its units is still left alone rather than guessed.
+  assert.equal(parseCompText('₹0.5Cr - ₹90LPA'), null);
+});
+
+test('a bare CR is not a crore', () => {
+  const parsed = parseCompText('Analyst, San José, CR: $30-$35');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [30, 35, 'USD', 'hour']);
+  assert.equal(parseCompText('Cr(VI) safety training, ₹18-24 LPA').currency, 'INR');
+});
+
+// adityajai119 on #8957: "upto" is written as often as "up to", and with LPA now
+// read the spelling shows up in postings.
+test('"upto" marks a ceiling', () => {
+  const parsed = parseCompText('Upto 24 LPA');
+  assert.equal(parsed.upTo, true);
+  assert.equal(parsed.max, 2400000);
+});
