@@ -145,6 +145,8 @@ export function classifyOutcome(status) {
   // 'applied' is SENT, not answered: denominator only, never the numerator.
   // Mirrors ADVANCED_STATUSES, which already excludes it.
   if (s === 'applied') return 'awaiting';
+  // Timeout and Offline: sent, terminal non-response. Denominator only, never awaiting a reply.
+  if (s === 'timeout' || s === 'offline') return 'no_response';
   if (s === 'rejected') return 'negative';
   // Withdrawn by the candidate or the posting died: neither a submission the
   // canonical funnel counts (stats.mjs) nor an employer decision.
@@ -178,7 +180,7 @@ function gapBearingBase(enriched) {
 // Outcome buckets a breakdown row carries. Kept in one place so a new bucket
 // cannot be added to classifyOutcome without every counter learning about it —
 // `entry[outcome]++` on a missing key silently writes NaN.
-export const OUTCOME_BUCKETS = ['positive', 'awaiting', 'negative', 'discarded', 'self_filtered', 'pending'];
+export const OUTCOME_BUCKETS = ['positive', 'awaiting', 'no_response', 'negative', 'discarded', 'self_filtered', 'pending'];
 // Buckets whose rows can carry a skip/discard reason or a blocker: the base for
 // discard-reason shares and the source of blocker / tech-gap harvesting.
 const REASON_BEARING = new Set(['negative', 'discarded', 'self_filtered']);
@@ -206,7 +208,7 @@ export function newOutcomeCounts() {
  * rounded percentage.
  */
 export function withOutcomeRates(data) {
-  const submitted = data.positive + data.negative + data.awaiting;
+  const submitted = data.positive + data.negative + data.awaiting + (data.no_response || 0);
   const decided = data.positive + data.negative;
   return {
     ...data,
@@ -302,7 +304,7 @@ export function knownAtsVendorOf(rawUrl) {
 // or the posting closed) proves neither a submission nor an answer — the same
 // set stats.mjs uses for its canonical funnel. Module-scoped so the self-test
 // can assert membership and the channel-yield pass and self-test share one set.
-const SUBMITTED_STATUSES = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected']);
+const SUBMITTED_STATUSES = new Set(['applied', 'timeout', 'offline', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected']);
 
 // Statuses that count as "advanced past screening" — STRICTER than
 // outcome=='positive': a bare 'applied' (submitted, no reply yet) does NOT
@@ -311,7 +313,7 @@ const ADVANCED_STATUSES = new Set(['responded', 'assessment', 'interview', 'offe
 
 // Print order for the CONVERSION FUNNEL summary. A status absent here is
 // silently omitted from the printed funnel, so this must track states.yml.
-const FUNNEL_ORDER = ['evaluated', 'speculative', 'applied', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected', 'discarded', 'skip'];
+const FUNNEL_ORDER = ['evaluated', 'speculative', 'applied', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected', 'timeout', 'offline', 'discarded', 'skip'];
 
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
@@ -821,7 +823,7 @@ requirement_importance:
   // would silently vanish from the rates.
   for (const st of SUBMITTED_STATUSES) {
     const bucket = classifyOutcome(st);
-    if (!['positive', 'negative', 'awaiting'].includes(bucket)) failures.push(`buckets: '${st}' classifies as '${bucket}', so submitted counts would disagree with the channel-yield pass`);
+    if (!['positive', 'negative', 'awaiting', 'no_response'].includes(bucket)) failures.push(`buckets: '${st}' classifies as '${bucket}', so submitted counts would disagree with the channel-yield pass`);
   }
   if (classifyOutcome('Discarded') !== 'discarded' || SUBMITTED_STATUSES.has('discarded')) failures.push('discarded: withdrawn/closed rows must be their own bucket and not count as submitted');
 

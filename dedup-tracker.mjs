@@ -151,6 +151,8 @@ const STATUS_RANK = {
   // Evaluated must not outrank Rejected. A higher score used to promote a
   // rejection to Evaluated, or delete the rejected row, on a title match.
   'rejected': 2,
+  'timeout': 2,
+  'offline': 2,
   'evaluated': 2,
   // A pitch that went out outranks a report that is still only evaluated, so a
   // later evaluation of the same role cannot demote it. Below Applied: nothing
@@ -234,7 +236,8 @@ function isAdvancedStatus(status) {
  * @returns {boolean}
  */
 function isRejectedStatus(status) {
-  return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
+  const id = resolveCanonicalStateId(status, CANONICAL_STATES);
+  return id === 'rejected' || id === 'timeout' || id === 'offline';
 }
 
 /**
@@ -748,12 +751,15 @@ for (const [company, companyEntries] of groups) {
     let bestStatus = keeper.status;
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
-      // Rejected and Evaluated share a rank. The higher score must not leave
-      // the surviving same-report row as Evaluated.
-      const rejectionWins = rank === bestStatusRank
-        && isRejectedStatus(cluster[k].status)
-        && !isRejectedStatus(bestStatus);
-      if (rank > bestStatusRank || rejectionWins) {
+      // Rejected/Timeout/Offline outrank Evaluated (equal rank) and must not be
+      // rolled back to Applied on a same-report merge.
+      const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
+      const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
+      const candidateIsTerminal = isRejectedStatus(cluster[k].status);
+      const bestIsTerminal = isRejectedStatus(bestStatus);
+      const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
+      const terminalBeatsApplied = (candidateId === 'timeout' || candidateId === 'offline') && bestId === 'applied';
+      if (rank > bestStatusRank || rejectionWins || terminalBeatsApplied) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }
