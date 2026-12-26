@@ -344,6 +344,23 @@ test('same-title description-less postings that differ only by location are sepa
   assert.equal(sameButFor('jobLocation', { address: { addressLocality: 'Berlin' } }), null);
 });
 
+test('added places never get a description cut, nor lift a short one over the web minimum', async () => {
+  const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
+  const read = async (description, cap) => {
+    const body = page(description, { posting: { jobLocation } });
+    const net = stubNetwork(() => html(body));
+    try { return { found: jdFromPageHtml(body), jd: await fetchJdFromPage('https://careers.example.com/job/1', cap) }; } finally { net.restore(); }
+  };
+  const { found, jd } = await read(`<p>${BODY}</p>`, 100_000);
+  assert.equal(jd.text, found.text, 'every place is listed when nothing is at stake');
+  assert.equal((await read(`<p>${BODY}</p>`, found.bareText.length)).jd.text, found.bareText);
+  assert.match((await read(`<p>${BODY}</p>`, found.bareText.length - 1)).jd.text, /truncated here/);
+  // 80 one-letter words: a posting by word count, under 400 characters without the added places.
+  const short = await read(`<p>${'a '.repeat(150)}</p>`, 100_000);
+  assert.ok(short.found.bareText.length < 400);
+  assert.equal(short.jd.text, short.found.bareText);
+});
+
 test('markCappedAtsText turns the bare ellipsis of a capped ATS result into the explicit notice', () => {
   const cap = 50;
   const capped = `${'x'.repeat(cap)}\u2026`;
