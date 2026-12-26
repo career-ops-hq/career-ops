@@ -30,6 +30,21 @@ const urlKey = (url) => {
   }
 };
 
+/** A map keyed by posting URL, so any spelling of one address finds its entry. */
+export class PostingUrlMap extends Map {
+  get(url) {
+    return super.get(urlKey(url));
+  }
+
+  has(url) {
+    return super.has(urlKey(url));
+  }
+
+  set(url, value) {
+    return super.set(urlKey(url), value);
+  }
+}
+
 const validTime = (cell) => {
   const text = String(cell ?? "").trim();
   return text && Number.isFinite(Date.parse(text)) ? text : null;
@@ -359,12 +374,12 @@ export function scoresMayChange(byUrl) {
  * @param {{kind?: string, input?: string, status?: string, startedAt: number, result?: {score?: number | null} | null, reportN?: number | null}[]} jobs
  */
 export function browserEvaluations(jobs) {
-  const latest = new Map();
+  const latest = new PostingUrlMap();
   for (const job of jobs) {
     if (!job.input || job.kind !== "evaluate") continue;
     if (!latest.has(job.input) || job.startedAt > latest.get(job.input).startedAt) latest.set(job.input, job);
   }
-  return new Map([...latest].map(([url, job]) => [url, {
+  return new PostingUrlMap([...latest].map(([url, job]) => [url, {
     running: job.status === "running",
     needsReview: evaluationNeedsReview(job),
     startedAt: job.startedAt,

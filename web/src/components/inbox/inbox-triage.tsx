@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationGateForJob, evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { browserEvaluations, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
+import { browserEvaluations, PostingUrlMap, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -185,13 +185,13 @@ export function InboxTriage({
 
   // EVALUADA lookup: the latest evaluate worker per posting URL (running → badge).
   const scoreByUrl = useMemo(() => {
-    const best = new Map<string, (typeof jobs)[number]>();
+    const best = new PostingUrlMap() as Map<string, (typeof jobs)[number]>;
     for (const j of jobs) {
       if (!j.input || j.kind !== "evaluate") continue;
       const ex = best.get(j.input);
       if (!ex || j.startedAt > ex.startedAt) best.set(j.input, j);
     }
-    const m = new Map<string, RowScore>();
+    const m = new PostingUrlMap() as Map<string, RowScore>;
     for (const [url, j] of best) {
       m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message });
     }

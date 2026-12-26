@@ -468,3 +468,14 @@ test('a finished browser evaluation leaves the waiting counts, and a browser hol
   assert.deepEqual([adjusted.unscored, adjusted.held], [0, 1]);
   assert.deepEqual(rowScoreState(browser.get(urls[2]), byUrl[urls[2]]), { state: 'held', detail: 'Is the Berlin office an option?' });
 });
+
+test('a browser evaluation is found under any spelling of its posting URL', () => {
+  const pending = 'https://jobs.lever.co/acme/123';
+  const browser = browserEvaluations([
+    { kind: 'evaluate', input: 'https://JOBS.LEVER.CO:443/acme/123', status: 'running', startedAt: 5 },
+  ]);
+  assert.equal(browser.get(pending)?.running, true);
+  const { counts, byUrl } = inboxScoreStates([pending], parseBatchState(''));
+  const adjusted = countsWithBrowser(counts, byUrl, [pending], browser);
+  assert.deepEqual([adjusted.unscored, adjusted.scoring], [0, 1]);
+});
