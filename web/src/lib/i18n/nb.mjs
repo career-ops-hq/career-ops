@@ -535,6 +535,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Minimum score": "Minimumsresultat",
   "minutes": "minutter",
   "More evaluated roles are needed to show this breakdown.": "Det kreves flere vurderte roller for å vise denne fordelingen.",
+  "More location controls": "Flere posisjonskontroller",
   "More location controls & scan depth": "Flere posisjonskontroller og skannedybde",
   "most pressing today: {list}": "mest presserende i dag: {list}",
   "Name": "Navn",
