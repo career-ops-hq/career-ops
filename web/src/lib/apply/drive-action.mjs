@@ -282,40 +282,70 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  during the click, whose default action then submits the form (one button
  *  whose type follows the step, a common React shape). So the page itself refuses:
  *  - a gesture on the watched control once it has become a submit control, and a
- *    click on any form's own submit button, before the page's handlers see it;
- *  - every submit event, `form.submit()` and `form.requestSubmit()`.
+ *    click on any form's own submit button, before the form's handlers see it;
+ *  - every submit event, `form.submit()` and `form.requestSubmit()`;
+ *  - a navigation of this window that a form started, for a `submit` that the page
+ *    saved before the first action.
  *
  *  The block outlives the action, because a handler can validate first and submit
  *  a moment later. releaseSubmitBlock() lifts it before the human takes over. A
  *  navigation drops it, and the next action arms the new page.
  *
+ *  Fill (session.ts) arms it with no `el`: its fields come from the form that was
+ *  read, so there is no control to watch. It also opens menus and picks options,
+ *  and those can be buttons without a type, which submit unless the page stops them.
+ *  Only their click goes through, and the submit event is what refuses.
+ *
+ *  A page that rewrites itself loses every listener on its window, so the methods
+ *  that do it, document.open(), write() and writeln(), put these back.
+ *
  *  Not covered, because no form submission passes through here: a handler that
  *  sends the application with its own request from a control that never read as a
- *  submit control, and one that calls a `submit` it saved before the first action.
+ *  submit control, or from a listener it put on the window before the first action;
+ *  a form in another frame or window, and a saved `submit` on a form that targets
+ *  one; and a form that sends itself with its own request or to another window from
+ *  a script inside a write(), or after a rewrite through a method the page saved
+ *  or locked.
  *
- *  @param {Element} el
- *  @param {{ always: RegExp[], inForm: RegExp[] }} wording */
-export const armSubmitBlock = (el, wording) => {
-  const win = /** @type {any} */ (el.ownerDocument.defaultView);
+ *  @param {Element | null} el
+ *  @param {{ always: RegExp[], inForm: RegExp[] }} [wording] needed with `el` */
+export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
+  const win = /** @type {any} */ (el ? el.ownerDocument.defaultView : window);
   // A stop nobody has reported yet belongs to the step before, so it is carried
   // apart from this action's own count.
   const previous = win.__coSubmitBlock;
   const late = previous ? previous.late + previous.stopped - previous.read : 0;
+  // A page can lock these methods between two steps: a frozen prototype ignores the
+  // assignment instead of throwing. So ask before the block of the step before comes
+  // off, and leave that one on, since the answers so far are still on the page.
+  const form = win.HTMLFormElement.prototype;
+  const takes = (/** @type {string} */ name) => {
+    const own = form[name];
+    const probe = () => {};
+    form[name] = probe;
+    const took = form[name] === probe;
+    // Also when not: a page's own setter may have kept the probe in a wrapper.
+    form[name] = own;
+    return took;
+  };
+  if (previous) previous.actedAt = Date.now();
+  if (!["submit", "requestSubmit"].every(takes)) throw new Error("form submission cannot be blocked on this page");
   previous?.release();
   const field = /** @type {HTMLInputElement} */ (el);
-  const reading = () => [
+  const reading = () => !el ? "" : [
     el.getAttribute("aria-label"),
     el.getAttribute("title"),
     // The value of a button is its label. The value of a field is the answer.
     el.tagName === "INPUT" ? field.value : "",
     el.textContent,
   ].map((s) => (s || "").normalize("NFC").replace(/\s+/g, " ").trim()).join("\n");
-  const pressable = el.matches('button, a, input[type="button"], input[type="reset"], [role="button"], [role="link"]');
+  const pressable = !!el && el.matches('button, a, input[type="button"], input[type="reset"], [role="button"], [role="link"]');
   const cleared = pressable ? reading() : "";
   // `.type` and not the attribute: a button that lost its type submits its form.
   const submitsForm = (/** @type {any} */ node) =>
     (node.tagName === "BUTTON" || node.tagName === "INPUT") && (node.type === "submit" || node.type === "image") && !!node.form;
   const becameSubmit = () => {
+    if (!el) return false;
     if (submitsForm(el)) return true;
     const label = reading();
     // A new label alone is not a submit: a menu button may turn from Open to
@@ -324,18 +354,24 @@ export const armSubmitBlock = (el, wording) => {
     const terms = field.form || el.closest("form") ? [...wording.always, ...wording.inForm] : wording.always;
     return label.split("\n").some((name) => terms.some((rx) => rx.test(name)));
   };
-  const proto = win.HTMLFormElement.prototype;
-  const { submit, requestSubmit } = proto;
+  // A stop starts the settling time again: a page that is still trying would
+  // submit as soon as the block is off.
+  const count = (/** @type {any} */ on) => {
+    on.stopped++;
+    on.actedAt = Date.now();
+  };
   const stop = (/** @type {Event} */ event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
-    block.stopped++;
+    count(block);
   };
   const onGesture = (/** @type {Event} */ event) => {
     const path = event.composedPath();
     // The submit event of a form in a shadow root never reaches the window. The
     // click on its button does.
-    if ((path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(submitsForm))) stop(event);
+    const menu = (/** @type {any} */ node) => !el && !!node.closest('[role="option"], .select__option, [role="combobox"]') && node.form.getRootNode() === win.document;
+    const refused = (/** @type {any} */ node) => submitsForm(node) && !menu(node);
+    if ((!!el && path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(refused))) stop(event);
   };
   // A page can keep one of these from an earlier action. So each asks whether ANY
   // block is on now, not whether its own is: it stops during a later action, and
@@ -343,11 +379,37 @@ export const armSubmitBlock = (el, wording) => {
   const guarded = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
     const current = win.__coSubmitBlock;
     if (!current) return original.apply(this, args);
-    current.stopped++;
+    count(current);
   };
-  const heldSubmit = guarded(submit);
-  const heldRequest = guarded(requestSubmit);
+  // A page may have a global of its own called `navigation`.
+  const navigation = win.Navigation && win.navigation instanceof win.Navigation ? win.navigation : null;
+  // The last look, for a submission that got past the rest. A link is not one.
+  const onNavigate = (/** @type {any} */ event) => {
+    const source = event.sourceElement;
+    if (event.formData || source instanceof win.HTMLFormElement || (source && submitsForm(source))) stop(event);
+  };
   const gesture = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+  // Adding a listener that is still there does nothing.
+  const listen = () => {
+    for (const type of gesture) win.addEventListener(type, onGesture, true);
+    win.addEventListener("submit", stop, true);
+  };
+  // The page's own call runs first and as it is: what it refuses, ignores or throws
+  // stays the browser's business. A new page's scripts run inside it, so until it
+  // returns, the navigation listener is the only one there.
+  const relisting = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
+    try {
+      return original.apply(this, args);
+    } finally {
+      win.__coSubmitBlock?.listen();
+    }
+  };
+  // The browser's own methods, two prototypes up. The document's own properties are
+  // the page's, and so is a global called `Document`.
+  const page = Object.getPrototypeOf(Object.getPrototypeOf(win.document));
+  /** @type {[any, string, (original: Function) => Function][]} */
+  const wraps = [[form, "submit", guarded], [form, "requestSubmit", guarded], [page, "open", relisting], [page, "write", relisting], [page, "writeln", relisting]];
+  const swaps = wraps.map(([on, name, wrap]) => ({ on, name, original: on[name], held: wrap(on[name]) }));
   const block = {
     stopped: 0,
     // How many of `stopped` an outcome has already reported, and the unreported
@@ -355,25 +417,26 @@ export const armSubmitBlock = (el, wording) => {
     read: 0,
     late,
     actedAt: Date.now(),
+    listen,
     release: () => {
+      // First, since the wrapped methods pass everything on once it is gone.
+      delete win.__coSubmitBlock;
       for (const type of gesture) win.removeEventListener(type, onGesture, true);
       win.removeEventListener("submit", stop, true);
-      if (proto.submit === heldSubmit) proto.submit = submit;
-      if (proto.requestSubmit === heldRequest) proto.requestSubmit = requestSubmit;
-      delete win.__coSubmitBlock;
+      navigation?.removeEventListener("navigate", onNavigate);
+      for (const { on, name, original, held } of swaps) if (on[name] === held) on[name] = original;
     },
   };
-  // All of it or none: half a block would not protect the human's application,
-  // and one that nobody can find to release would stop the human's own submit.
+  // Every submission is blocked or none is: half a block would not protect the
+  // human's application, and one that nobody can find to release would stop the
+  // human's own submit.
   win.__coSubmitBlock = block;
   try {
-    for (const type of gesture) win.addEventListener(type, onGesture, true);
-    win.addEventListener("submit", stop, true);
-    // submit() fires no event at all, so the method itself has to refuse.
-    proto.submit = heldSubmit;
-    proto.requestSubmit = heldRequest;
-    // A frozen prototype ignores the assignment instead of throwing.
-    if (proto.submit !== heldSubmit || proto.requestSubmit !== heldRequest) throw new Error("form submission cannot be blocked on this page");
+    listen();
+    navigation?.addEventListener("navigate", onNavigate);
+    // submit() fires no event at all, so the method itself has to refuse. A page can
+    // be blocked without the document's, which only matter if it rewrites itself.
+    for (const { on, name, held } of swaps) on[name] = held;
   } catch (error) {
     block.release();
     throw error;
@@ -414,46 +477,164 @@ export async function takeLateStops(frame) {
   return typeof count === "number" ? count : 0;
 }
 
-/** How long after the end of the last action the block stays on. A page that validates over
- *  the network submits a moment after the click. */
+/** How long the block stays on after the last action, and after the last submission
+ *  it stopped. A page that validates over the network submits a moment after the
+ *  click. */
 const SETTLE_MS = 3000;
 
-/** Lift the block. The human submits from this same page, so this has to run on
- *  every way out of the drive: see endDrive().
+/** When to stop waiting for a page that keeps trying to submit. */
+const MAX_SETTLE_MS = 10_000;
+
+/** How long a look may take to answer. */
+const ANSWER_MS = 1000;
+
+/** How soon to look again at a page that could not be read. */
+const RETRY_MS = 250;
+
+/** Lift the block once the page is quiet. The human submits from this same page, so
+ *  this has to run on every way out of the drive: see endDrive().
+ *
+ *  A page that never goes quiet keeps the block: without it, the application would
+ *  be sent at the page's next try. `held` says so, and such a page must not be
+ *  shown to the human, who could not submit it either. Neither must one that could
+ *  not be read all that time, since its block may still be on.
  *
  *  @param {import("playwright-core").Frame} frame
  *  @param {number} [settleMs]
- *  @returns {Promise<number>} the stops nobody has reported, those of the settling
- *    time included: the count goes away with the block */
+ *  @returns {Promise<{ late: number, held: boolean }>} `late` counts the stops nobody
+ *    has reported, those of the settling time included: the count goes away with
+ *    the block */
 export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
-  const left = await frame.evaluate((ms) => {
+  const giveUp = Date.now() + MAX_SETTLE_MS;
+  // One step reads the count, sees that the page is quiet and lifts the block: a
+  // submission stopped in between would go unreported.
+  // A busy page answers late, maybe after we gave up. By then we said that the block
+  // is on, so such a look changes nothing.
+  const look = () => frame.evaluate(({ ms, until }) => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
-    return block ? block.actedAt + ms - Date.now() : 0;
-  }, settleMs).catch(() => 0);
-  if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
-  // The count is read in the same step that lifts the block: a submission stopped
-  // between the two would go unreported.
-  const lift = () => {
-    const block = /** @type {any} */ (window).__coSubmitBlock;
-    if (!block) return 0;
-    block.release();
-    return block.late + block.stopped - block.read;
-  };
-  // A navigation can interrupt the first try. The new page has no block, but the
-  // navigation may also have been abandoned, so look once more.
-  const late = await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => 0));
-  return typeof late === "number" ? late : 0;
+    if (!block) return null;
+    // The browser's own clock: a page can change what Date.now() says.
+    if (new File([], "").lastModified > until) return undefined;
+    const left = block.actedAt + ms - Date.now();
+    if (left <= 0) block.release();
+    const late = block.late + block.stopped - block.read;
+    block.late = 0;
+    block.read = block.stopped;
+    return { left, late };
+  }, { ms: settleMs, until: giveUp + ANSWER_MS / 2 });
+  let late = 0;
+  for (;;) {
+    // A navigation can interrupt a look. The new page has no block, but the
+    // navigation may also have been abandoned, so look again. A frame or page that
+    // is gone took its block along.
+    // A page that is busy for good never answers.
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const seen = await Promise.race([
+      look().catch(() => (frame.isDetached() || frame.page().isClosed() ? null : undefined)),
+      new Promise((resolve) => { timer = setTimeout(resolve, giveUp + ANSWER_MS - Date.now(), undefined); }),
+    ]);
+    clearTimeout(timer);
+    if (typeof seen?.late === "number") late += seen.late;
+    if (seen === null || (seen && !(seen.left > 0))) return { late, held: false };
+    const now = Date.now();
+    if (now >= giveUp) return { late, held: true };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(seen ? Math.min(seen.left, settleMs) : RETRY_MS, giveUp - now)));
+  }
 }
 
-/** The drive that owns each page. On globalThis for the reason session.ts keeps
+/** Follow where a frame goes, as the browser reports it. The page itself is not asked:
+ *  it may never answer, and one that can't be read need not have moved.
+ *
+ *  `replaced` means a new document came, or the frame or its page went away. `moved`
+ *  means that, or another path in the same document: the application may have been
+ *  sent then. In the same document, a change of the query or the fragment alone is no
+ *  move.
+ *
+ *  @typedef {{ replaced: boolean, moved: boolean, stop: () => void }} FrameWatch
+ *  @param {import("playwright-core").Page} page
+ *  @param {import("playwright-core").Frame} frame
+ *  @returns {FrameWatch} */
+export function watchFrame(page, frame) {
+  const placeNow = () => {
+    try {
+      const { protocol, host, pathname, href } = new URL(frame.url());
+      return { site: `${protocol}//${host}`, path: pathname, href };
+    } catch {
+      return { site: "", path: frame.url(), href: frame.url() };
+    }
+  };
+  let place = placeNow();
+  /** The latest request for a new document, until that comes or the request fails. The
+   *  old document can still change its own address meanwhile.
+   *  @type {import("playwright-core").Request | null} */
+  let loading = null;
+  const onRequest = (/** @type {import("playwright-core").Request} */ request) => {
+    if (!request.isNavigationRequest() || request.frame() !== frame) return;
+    loading = request;
+  };
+  // Cancelled, or answered with a download: the document stays.
+  const onFailed = (/** @type {import("playwright-core").Request} */ request) => {
+    if (loading === request) loading = null;
+  };
+  const onNavigated = (/** @type {import("playwright-core").Frame} */ navigated) => {
+    if (navigated !== frame) return;
+    const next = placeNow();
+    // A new document comes after the answer to its request. An error page or a blank
+    // one has no answer, but no document can give itself another site. A blank frame,
+    // or one with its form in `srcdoc`, is filled anew at the same address. If its page
+    // only calls history.replaceState() there, that looks the same and counts too.
+    const answered = loading?.existingResponse();
+    const again = next.site === "about://" && next.href === place.href;
+    const arrived = !!answered || next.site !== place.site || again;
+    if (arrived) watch.replaced = true;
+    if (arrived || next.path !== place.path) watch.moved = true;
+    place = next;
+    if (arrived) loading = null;
+  };
+  const onDetached = (/** @type {import("playwright-core").Frame} */ detached) => {
+    if (detached === frame) onGone();
+  };
+  const onGone = () => {
+    watch.replaced = watch.moved = true;
+  };
+  const watch = {
+    replaced: false,
+    moved: false,
+    stop() {
+      page.off("request", onRequest);
+      page.off("requestfailed", onFailed);
+      page.off("framenavigated", onNavigated);
+      page.off("framedetached", onDetached);
+      page.off("close", onGone);
+    },
+  };
+  page.on("request", onRequest);
+  page.on("requestfailed", onFailed);
+  page.on("framenavigated", onNavigated);
+  page.on("framedetached", onDetached);
+  page.on("close", onGone);
+  return watch;
+}
+
+/** The drive or fill that owns each page. On globalThis for the reason session.ts keeps
  *  its sessions there: the drive and fill routes can load separate copies of this
  *  module.
  *
- *  `ended` means someone else ended it: a newer drive, or the handoff.
+ *  `ended` means someone else ended it: a newer drive, or the handoff. `held` means
+ *  the page kept trying to submit, so its cleanup left the block on. `frames` are
+ *  the ones that may carry the block, null for the main frame.
  *
- *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<number> }} DriveRun
+ *  @typedef {{ late: number, held: boolean }} Release
+ *  @typedef {{ ended: boolean, held: boolean, frames: Set<import("playwright-core").Frame | null>, acting: Promise<unknown>, released?: Promise<Release> }} DriveRun
  *  @type {WeakMap<object, DriveRun>} */
 const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
+
+/** The latest run on each page, also once it no longer owns the page: `ended` then
+ *  still tells it that a newer one has started.
+ *
+ *  @type {WeakMap<object, DriveRun>} */
+const LATEST = (/** @type {any} */ (globalThis).__coApplyLatest ??= new WeakMap());
 
 /** How many handoffs are putting each page in front of the human right now.
  *
@@ -470,46 +651,95 @@ const HANDOFFS = (/** @type {any} */ (globalThis).__coApplyHandoffs ??= new Weak
  *  action by the user.
  *
  *  @param {import("playwright-core").Page} page
+ *  @param {import("playwright-core").Frame | null} [frame] the frame it acts in, the
+ *    main one by default
  *  @returns {Promise<DriveRun>} */
-export async function takeDrive(page) {
-  if (HANDOFFS.has(page)) return { ended: true, acting: Promise.resolve() };
+export async function takeDrive(page, frame = null) {
+  if (HANDOFFS.has(page)) return { ended: true, held: false, frames: new Set(), acting: Promise.resolve() };
   const previous = RUNS.get(page);
-  const run = { ended: false, acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
+  // The older one may leave its block on, in a frame this one never touches.
+  const run = { ended: false, held: false, frames: new Set(previous?.frames).add(frame), acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
   RUNS.set(page, run);
-  if (previous) previous.ended = true;
+  const latest = LATEST.get(page);
+  if (latest) latest.ended = true;
+  LATEST.set(page, run);
   await run.acting;
+  // The older one may only now have found that its block has to stay on.
+  run.held = !!previous?.held;
   return run;
+}
+
+/** @param {import("playwright-core").Page} page
+ *  @param {DriveRun} [run]
+ *  @returns {Promise<Release>} */
+async function release(page, run) {
+  let late = 0;
+  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
+    if (!run) owner.ended = true;
+    const { frames } = owner;
+    const released = owner.released ??= owner.acting.then(async () => {
+      const each = await Promise.all([...frames].map((frame) => releaseSubmitBlock(frame ?? page.mainFrame())));
+      return { late: each.reduce((sum, one) => sum + one.late, 0), held: each.some((one) => one.held) };
+    });
+    const outcome = await released;
+    late += outcome.late;
+    owner.held = outcome.held;
+    if (outcome.held) {
+      // The page keeps its owner, so that a later handoff can try again.
+      if (owner.released === released) owner.released = undefined;
+      return { late, held: true };
+    }
+    if (RUNS.get(page) === owner) RUNS.delete(page);
+  }
+  return { late, held: false };
 }
 
 /** Take the block off the page for the human. With `run`, the drive's own cleanup:
  *  only if it still owns the page. Without, the handoff: whichever drive has the
  *  page is ended, and so is one that starts while the block comes off. Resolves
- *  once the block is off, also when another caller is already taking it off.
+ *  once the block is off, also when another caller is already taking it off, or
+ *  once the page has proved to keep submitting: then `run.held` is true.
  *
  *  @param {import("playwright-core").Page} page
  *  @param {DriveRun} [run]
  *  @returns {Promise<number>} the stops nobody has reported */
 export async function endDrive(page, run) {
-  let late = 0;
-  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
-    if (!run) owner.ended = true;
-    owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
-    late += await owner.released;
-    if (RUNS.get(page) === owner) RUNS.delete(page);
-  }
-  return late;
+  return (await release(page, run)).late;
+}
+
+/** Whether an earlier fill or drive left its block on this page and the page does
+ *  not answer, so that a new one would wait for it for ever. Only asks: the block
+ *  has to stay on until the new one puts its own there, since a page that wakes up
+ *  may submit at once.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @returns {Promise<boolean>} */
+export async function stillHeld(page) {
+  const run = RUNS.get(page);
+  if (!run?.held) return false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const answered = await Promise.race([
+    Promise.all([...run.frames].map((frame) => (frame ?? page.mainFrame()).evaluate(() => true).catch(() => !!frame?.isDetached() || page.isClosed()))),
+    new Promise((resolve) => { timer = setTimeout(resolve, MAX_SETTLE_MS, [false]); }),
+  ]);
+  clearTimeout(timer);
+  return !answered.every(Boolean);
 }
 
 /** Hand the page to the human: end its drive, then `show` the window. No drive
  *  starts in between, nor while the window is being shown.
  *
  *  @param {import("playwright-core").Page} page
- *  @param {() => Promise<void>} show */
+ *  @param {() => Promise<void>} show
+ *  @returns {Promise<boolean>} false when the page keeps trying to submit, or cannot
+ *    be read: its block stays on, and the window is not shown */
 export async function handOver(page, show) {
   HANDOFFS.set(page, (HANDOFFS.get(page) ?? 0) + 1);
   try {
-    await endDrive(page);
+    if ((await release(page)).held) return false;
     await show();
+    return true;
   } finally {
     const others = (HANDOFFS.get(page) ?? 1) - 1;
     if (others) HANDOFFS.set(page, others);
@@ -553,12 +783,12 @@ export async function executeAction(page, frame, act, actionable) {
     // page that cannot be blocked is not acted on, the same as one that cannot be
     // read.
     const armed = handle ? await handle.evaluate(armSubmitBlock, SUBMIT_WORDING).then(() => true, () => false) : false;
-    const now = handle && armed ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
+    const now = handle ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
     const label = now ? snapshotLabel(now) : "";
     // The snapshot stores listedFieldLabel, which can fall through to the
     // placeholder when the raw identity is empty. Compare that same value.
     const identity = now ? listedFieldLabel(now) : "";
-    const target = now && !isSubmitControl(now) ? handle : null;
+    const target = now && armed && !isSubmitControl(now) ? handle : null;
     const expected = act.expected;
     const drifted = !!(expected && now && (
       label !== (expected.label || "")
@@ -568,7 +798,7 @@ export async function executeAction(page, frame, act, actionable) {
       || (expected.identity !== undefined && identity !== expected.identity)
     ));
     if (act.ref !== undefined && !target) {
-      // Three different refusals, told apart: only one of them is the guard
+      // Four different refusals, told apart: only one of them is the guard
       // doing its job, and a UI that calls a vanished element a submit button
       // teaches the user to distrust the message that matters.
       const named = String(act.ref).slice(0, 24);
@@ -580,6 +810,10 @@ export async function executeAction(page, frame, act, actionable) {
         refusal = "gone";
         note = "element gone";
         detail = `blocked ref ${named} (gone)`;
+      } else if (!armed) {
+        refusal = "unblockable";
+        note = "left alone, because this page can't be blocked from submitting itself";
+        detail = `blocked ref ${named} (page not blockable)`;
       } else {
         refusal = "submit-control";
         note = "refused to click a submit control (the human submits)";

@@ -1,7 +1,7 @@
-import { fillSession, handoffSession, getSession, refusedDestination } from "@/lib/apply/session";
+import { fillSession, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
-import { handoffDecision } from "@/lib/apply/handoff-gate.mjs";
+import { fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareFillAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import type { ApplyField } from "@/lib/apply/extract";
@@ -45,6 +45,8 @@ export async function POST(req: Request) {
       profile: readApplyProfile(careerOpsRoot()),
       edited,
     });
+    const held = await heldFill(sessionId);
+    if (held) return Response.json({ ...held, handedOff: false, cvAttached: !!cvPath });
     // A page that moved onto a refused host (Workday, iCIMS, UKG or
     // apply.handoff_hosts) since the session opened is not filled: its window is
     // closed and the answer is the same refusal the session open and the drive
@@ -62,13 +64,26 @@ export async function POST(req: Request) {
       cvAttached: !!cvPath,
       steps: result.steps,
       unmetLabels,
+      issues: result.issues,
+      movedNow: result.movedNow,
     });
     const issues = [...(result.issues ?? [])];
     for (const gap of decision.gaps) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
-    const handedOff = !!handoff && decision.handoff;
-    if (handedOff) await handoffSession(sessionId).catch(() => {});
+    const opening = !!handoff && decision.handoff;
+    // The page can also move onto a refused host during the fill. The refusal closes the
+    // window, so it has to say itself that the application may have been sent.
+    const movedTo = opening && result.movedNow ? await refusedDestination(sessionId) : null;
+    if (movedTo) {
+      const refusal = unsupportedSessionJson(movedTo, application, true);
+      return Response.json({ ...refusal, message: `${fillIssue("page-moved").message} ${refusal.message}` });
+    }
+    // Asked again after that wait, and with none before the handoff: another fill can
+    // have started, and the handoff would end it.
+    const takenOver = opening && !!result.takenOver?.();
+    const handedOff = opening && !takenOver && (await handoffSession(sessionId)) !== false;
+    if (opening && !handedOff) issues.push(fillIssue(takenOver ? "fill-ended" : "submit-held"));
     return Response.json({ ...result, issues, handedOff, cvAttached: !!cvPath });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "fill failed" }, { status: 500 });

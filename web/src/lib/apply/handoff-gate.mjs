@@ -82,6 +82,8 @@ function blank(value) {
  *   steps?: { fieldId?: string, ok?: boolean }[],
  *   unmetLabels?: string[],
  *   blankAnswersBlock?: boolean,
+ *   issues?: { code?: string }[],
+ *   movedNow?: boolean,
  * }} [input]
  * @returns {{ handoff: boolean, gaps: { level: "warn", code: string, message: string, field?: string }[] }}
  */
@@ -92,7 +94,12 @@ export function handoffDecision({
   steps = [],
   unmetLabels = [],
   blankAnswersBlock = true,
+  issues = [],
+  movedNow = false,
 } = {}) {
+  const page = new Set(issues.map((issue) => issue?.code));
+  const unblockable = page.has("submit-unblockable");
+  const kept = unblockable || page.has("submit-held") || page.has("fill-ended");
   // verifyFill names empty fields by label. It does not send field ids, so one
   // unmet label holds every field that shares that label.
   const unmet = new Set(unmetLabels.filter((label) => typeof label === "string" && label));
@@ -131,7 +138,29 @@ export function handoffDecision({
     }
   }
 
-  return { handoff: gaps.length === 0, gaps };
+  // The person has to see what became of a page that moved on during this fill,
+  // whatever is still empty: the application may have been sent. A later fill, of
+  // the page it landed on, is held to its own answers.
+  // Filling an unblockable page again cannot help, so what it still lacks is no advice.
+  return { handoff: !kept && (movedNow || gaps.length === 0), gaps: unblockable ? [] : gaps };
+}
+
+/** What a fill reports about the page itself, as opposed to one of its fields. Only
+ *  what is known: a page that moved on may have sent the application. */
+const FILL_ISSUE = {
+  "submit-stopped": "This form tried to submit itself while it was being filled, and career-ops stopped it. Review it, then submit it yourself.",
+  "submit-held": "This form kept trying to submit itself, or could not be checked, so career-ops is still blocking it. If its window is open, the submit button there may not work. Open the posting in your own browser and fill it in there.",
+  "submit-unblockable": "career-ops could not block this page from submitting itself, so it stopped there. Open the posting in your own browser and fill it in there.",
+  "page-moved": "The form's page changed after career-ops started filling it, so the application may already have been sent. Check the real page before you submit anything.",
+  "fill-ended": "This fill stopped because another one was running on the same form, or the form was being opened for you.",
+};
+
+/**
+ * @param {keyof typeof FILL_ISSUE} code
+ * @returns {{ level: "warn", code: string, message: string }}
+ */
+export function fillIssue(code) {
+  return { level: "warn", code, message: FILL_ISSUE[code] };
 }
 
 const HANDOFF_GAP = new Set(["screening-empty", "resume-missing"]);

@@ -41,6 +41,11 @@ test("the green banner stays off unless read-back passed", () => {
   assert.equal(showPrefilledBanner("done", [{ code: "required-empty" }]), false);
   assert.equal(showPrefilledBanner("done", [{ code: "fill-unverified" }]), false);
   assert.equal(showPrefilledBanner("done", [{ code: "captcha-present" }]), true);
+  assert.equal(showPrefilledBanner("done", [{ code: "submit-stopped" }]), true);
+  for (const code of ["page-moved", "submit-held", "submit-unblockable", "fill-ended"]) {
+    assert.equal(showPrefilledBanner("done", [{ code }]), false, code);
+  }
+  assert.deepEqual(withoutReadbackIssues([{ code: "submit-stopped" }, { code: "page-moved" }, { code: "captcha-present" }]), [{ code: "captcha-present" }]);
   assert.deepEqual(
     readbackIssues([{ code: "fill-mismatch" }, { code: "captcha-present" }, { code: "fill-unverified" }]).map((issue) => issue.code),
     ["fill-mismatch", "fill-unverified"],

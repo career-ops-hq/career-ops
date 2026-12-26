@@ -53,7 +53,7 @@ for (const exactFails of [false, true]) {
       }),
       evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
     };
-    const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+    const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
     const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], "/fixture/cv.pdf"));
     assert.deepEqual(uploads, exactFails ? [] : [{ selector: '[data-co-field="resume"]', file: "/fixture/cv.pdf" }]);
     assert.equal(result.steps.length, 1);
@@ -80,7 +80,7 @@ test("CV upload carries the display name and leaves the file on disk as it was",
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   const result = await withSession(frame, page, (id) => fillSession(id, {}, [resume], onDisk, "Jane-Doe-Data-Engineer-CV.pdf"));
   assert.equal(result.steps[0].ok, true);
   assert.equal(uploads.length, 1);
@@ -102,7 +102,7 @@ test("CV upload without a display name still sends the path", async () => {
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
   assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
 });
