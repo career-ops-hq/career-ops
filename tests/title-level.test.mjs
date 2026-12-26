@@ -70,3 +70,8 @@ test('level one is read at the same boundaries as II and III', async () => {
   const { deriveTitleLevel } = await import('../lib/title-level.mjs');
   for (const [title, level] of [['Level 1 Support', 'I'], ['Software Engineer (I)', 'I'], ['Software Engineer (i)', '']]) assert.equal(deriveTitleLevel(title), level, title);
 });
+
+test('a reporting target does not give the role its level', async () => {
+  const { deriveTitleLevel } = await import('../lib/title-level.mjs');
+  for (const [title, level] of [['Chief of Staff to the CEO', ''], ['Assistant to the Vice President', ''], ['Executive Assistant to the CFO', ''], ['Chief Technology Officer', 'C-Level']]) assert.equal(deriveTitleLevel(title), level, title);
+});
