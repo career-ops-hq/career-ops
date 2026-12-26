@@ -35,14 +35,34 @@
  * Every API fetch runs through fetchJdViaKnownApi() in browser-extract.mjs
  * — the same dispatch its own `jd` mode uses — so this script and the
  * interactive extractor cannot drift on which ATS is API-fetchable.
+ *
+ * A posting whose own address is gone can still be open on its ATS board. When
+ * check-liveness.mjs confirmed that, it recorded the board's address in
+ * data/liveness-checks.tsv, and the JD is read from there.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { parseLivenessLog } from './lib/posting-facts.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { normalizeUrl } from './url-key.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
+
+/** The address the last liveness check confirmed this posting at, or the URL itself. */
+function confirmedUrl(url) {
+  try {
+    const log = process.env.CAREER_OPS_LIVENESS_LOG || join(getCareerOpsRoot(), 'data', 'liveness-checks.tsv');
+    if (!existsSync(log)) return url;
+    return parseLivenessLog(readFileSync(log, 'utf-8')).get(normalizeUrl(url))?.postingUrl ?? url;
+  } catch {
+    return url; // an unreadable log never blocks the fetch
+  }
+}
 
 async function main() {
   const args = process.argv.slice(2);
@@ -76,13 +96,14 @@ Options:
     console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
-  const url = positional[0];
+  const given = positional[0];
   const visible = args.includes('--visible');
 
-  if (!url) {
+  if (!given) {
     console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
+  const url = confirmedUrl(given);
 
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible

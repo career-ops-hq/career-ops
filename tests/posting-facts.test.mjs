@@ -217,3 +217,15 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   assert.equal(facts.postedAt, '');
   assert.equal(facts.repostedAt, '2026-11-20');
 });
+
+test('the address an open posting was confirmed at is kept beside its own url until the next conclusive verdict', () => {
+  const url = 'https://a.example.com/o/1';
+  const postingUrl = 'https://a.recruitee.com/o/1';
+  let log = mergeLivenessLog('', [{ url, result: 'active', code: 'recruitee_board_open', postingUrl }], '2026-11-20');
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-21');
+  assert.deepEqual([...parseLivenessLog(log)], [[url, { result: 'active', day: '2026-11-20', at: '2026-11-20', postingUrl }]]);
+  assert.deepEqual(postingFactsForUrl(postingFactsIndex('', log), url).check, { result: 'active', day: '2026-11-20' });
+  for (const verdict of [{ result: 'active', code: 'ok' }, { result: 'expired', code: 'expired_body' }]) {
+    assert.equal(parseLivenessLog(mergeLivenessLog(log, [{ url, ...verdict }], '2026-11-22')).get(url).postingUrl, undefined);
+  }
+});

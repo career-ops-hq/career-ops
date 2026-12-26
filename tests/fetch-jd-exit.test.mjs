@@ -16,10 +16,12 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const POSTING = 'https://job-boards.greenhouse.io/fictional-employer/jobs/12345';
 
-function runFetchJd(preloadBody, extraArgs = [], posting = POSTING) {
+function runFetchJd(preloadBody, extraArgs = [], posting = POSTING, livenessLog = '') {
   const dir = mkdtempSync(join(tmpdir(), 'fetch-jd-exit-'));
   try {
     const preload = join(dir, 'preload.mjs');
+    const log = join(dir, 'liveness-checks.tsv');
+    writeFileSync(log, livenessLog);
     // The child checks the host with its own DNS before fetch runs; a fixed
     // answer keeps the stubbed status in charge offline.
     writeFileSync(preload, `import { writeSync } from 'node:fs';
@@ -31,7 +33,7 @@ ${preloadBody}`);
     return spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'fetch-jd.mjs'), posting, ...extraArgs],
       // Either variable set in the caller's shell makes the page fetch miss
       // before the stubbed status is read.
-      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '' } });
+      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '', CAREER_OPS_LIVENESS_LOG: log } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -67,4 +69,23 @@ process.stdout.write = () => { throw new Error('stdout closed'); };`);
   assert.equal(result.status, 1, describeSpawn(result));
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, 'fetch-jd: unexpected error — stdout closed\n');
+});
+
+test('the JD of a posting whose own page is gone is read from the address the liveness check confirmed', () => {
+  const gone = 'https://careers.example.com/o/engineer-1';
+  const board = 'https://acmegmbh.recruitee.com/o/engineer-1';
+  const ld = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Engineer', description: '<p>' + 'You will design and run production services. '.repeat(30) + '</p>' })}</script>`;
+  const stub = `globalThis.fetch = async (url) => String(url?.url ?? url) === ${JSON.stringify(board)}
+  ? new Response(${JSON.stringify(`<html><head>${ld}</head><body></body></html>`)}, { status: 200, headers: { 'content-type': 'text/html' } })
+  : new Response('', { status: 404 });`;
+  const row = (result, address) => `url\tchecked_at\tresult\tposting_url\n${gone}\t2026-12-26\t${result}\t${address}\n`;
+
+  const found = runFetchJd(stub, [], gone, row('active', board));
+  assert.equal(found.status, 0, describeSpawn(found));
+  assert.match(found.stdout, /design and run production services/);
+
+  for (const log of ['', row('active', ''), row('expired', board), row('active', 'http://acmegmbh.recruitee.com/o/engineer-1')]) {
+    const closed = runFetchJd(stub, [], gone, log);
+    assert.equal(closed.status, 3, describeSpawn(closed));
+  }
 });

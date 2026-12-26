@@ -2,7 +2,7 @@
 
 /**
  * providers/_recruitee-custom-domain.mjs: second opinion on a Recruitee
- * posting whose page on the employer's own domain reads as closed.
+ * posting whose page on the employer's own domain is gone (HTTP 404 or 410).
  *
  * Recruitee's API gives each offer a `careers_url`, which can sit on a domain
  * the employer points somewhere else. EWOR's API returned
@@ -10,9 +10,12 @@
  * was live, so the liveness check recorded open postings as expired.
  *
  * The tenant is looked up, never guessed: scan history says which company a
- * host was scanned for, and that company's portals.yml entry names its
+ * posting was scanned for, and that company's portals.yml entry names its
  * *.recruitee.com board. The scanned URL stays the posting's key everywhere;
- * this only decides whether an `expired` verdict on it stands.
+ * the board's address travels beside it as `postingUrl`.
+ *
+ * Only the browser check's `http_gone` verdict is asked about. A page that says
+ * the role is closed is closure evidence, and stands.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -43,74 +46,101 @@ function customDomainOffer(rawUrl) {
   return { host: url.hostname.replace(/^www\./, ''), slug };
 }
 
+/** @typedef {{host: string, slug: string}} OfferPage */
+
 /**
- * Custom careers host -> the Recruitee offers APIs of the companies scanned
- * under it.
+ * The Recruitee offers APIs of the companies scanned under each custom careers
+ * host, and of the company each posting itself was scanned for.
  *
  * @param {{historyPath: string, portalsPath: string}} paths
- * @returns {Map<string, Set<string>>}
+ * @returns {{byHost: Map<string, Set<string>>, byPosting: Map<string, Set<string>>}}
  */
-function recruiteeApisByHost({ historyPath, portalsPath }) {
+function recruiteeApis({ historyPath, portalsPath }) {
   const byHost = new Map();
+  const byPosting = new Map();
   let portals;
   try {
     portals = /** @type {any} */ (existsSync(portalsPath) ? loadYaml(readFileSync(portalsPath, 'utf-8')) : null);
   } catch {
-    return byHost; // malformed portals.yml: no tenant is known, verdicts stand
+    return { byHost, byPosting }; // malformed portals.yml: no tenant is known, verdicts stand
   }
   const apisByCompany = new Map();
   for (const entry of Array.isArray(portals?.tracked_companies) ? portals.tracked_companies : []) {
+    if (entry?.enabled === false) continue; // a scan skips it, so this does too
     const api = recruitee.detect?.(entry)?.url;
     const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
     if (!api || !name) continue;
     if (!apisByCompany.has(name)) apisByCompany.set(name, new Set());
     apisByCompany.get(name).add(api);
   }
-  if (apisByCompany.size === 0) return byHost;
+  if (apisByCompany.size === 0) return { byHost, byPosting };
 
   forEachScanHistoryLine(historyPath, (line) => {
     if (!line.includes('\trecruitee-api\t')) return; // skip the parse on every other row
     const { url, company } = parseScanHistoryLine(line);
     const page = customDomainOffer(url);
-    const apis = apisByCompany.get(String(company ?? '').trim());
-    if (!page || !apis) return;
+    if (!page) return;
+    const posting = `${page.host}/${page.slug}`;
     if (!byHost.has(page.host)) byHost.set(page.host, new Set());
-    for (const api of apis) byHost.get(page.host).add(api);
+    if (!byPosting.has(posting)) byPosting.set(posting, new Set());
+    for (const api of apisByCompany.get(String(company ?? '').trim()) ?? []) {
+      byHost.get(page.host).add(api);
+      byPosting.get(posting).add(api);
+    }
   });
-  return byHost;
+  return { byHost, byPosting };
 }
 
 /**
  * A lookup that reads both files on first use and keeps the result, so a run
- * with no closed `/o/{slug}` page never reads them.
+ * with no missing `/o/{slug}` page never reads them.
+ *
+ * A scanned posting is asked about at its own company's board only. One that
+ * was never scanned (a pasted link) uses the host's board when there is just
+ * one, since two tenants on one host leave no way to tell whose it is.
  *
  * @param {{historyPath: string, portalsPath: string}} paths
- * @returns {(host: string) => string[]}
+ * @returns {(page: OfferPage) => string[]}
  */
 export function createRecruiteeApiLookup(paths) {
-  /** @type {Map<string, Set<string>> | null} */
-  let byHost = null;
-  return (host) => [...((byHost ??= recruiteeApisByHost(paths)).get(host) ?? [])];
+  /** @type {ReturnType<typeof recruiteeApis> | null} */
+  let known = null;
+  return ({ host, slug }) => {
+    known ??= recruiteeApis(paths);
+    const own = known.byPosting.get(`${host}/${slug}`);
+    if (own) return [...own];
+    const shared = [...(known.byHost.get(host) ?? [])];
+    return shared.length === 1 ? shared : [];
+  };
 }
 
 /**
- * Ask the tenant's own board about a posting its custom domain calls closed.
+ * Ask the tenant's own board about a posting its custom domain no longer serves.
  *
  * `active` only when the board publishes this offer under this very address.
  * A board that does not list the offer (404) changes nothing. A board that
  * could not answer gives `uncertain`, because an `expired` verdict is written
- * to scan history and the next sweep can ask again.
+ * to scan history and the next sweep can ask again. So does a scan history
+ * that could not be read.
  *
  * @param {string} url
- * @param {(host: string) => string[]} apisFor
- * @returns {Promise<{result: 'active' | 'uncertain', code: string, reason: string} | null>}
- *   null = the original verdict stands.
+ * @param {(page: OfferPage) => string[]} apisFor
+ * @returns {Promise<{result: 'active' | 'uncertain', code: string, reason: string, postingUrl?: string} | null>}
+ *   null = the original verdict stands. `postingUrl` = the board's own page for
+ *   an `active` posting, to read the JD from.
  */
 export async function recheckRecruiteeOffer(url, apisFor) {
   const page = customDomainOffer(url);
   if (!page) return null;
+  let apis;
+  try {
+    apis = apisFor(page);
+  } catch (err) {
+    const why = String(err?.message ?? err).split('\n')[0];
+    return { result: 'uncertain', code: 'recruitee_lookup_failed', reason: `the page on ${page.host} is gone, and its Recruitee board could not be looked up (${why})` };
+  }
   let unanswered = false;
-  for (const api of apisFor(page.host)) {
+  for (const api of apis) {
     let offer;
     try {
       offer = (await fetchJson(`${api}${page.slug}`, { redirect: 'error', timeoutMs: TIMEOUT_MS }))?.offer;
@@ -119,13 +149,15 @@ export async function recheckRecruiteeOffer(url, apisFor) {
       unanswered = true;
       continue;
     }
-    const listed = customDomainOffer(offer?.careers_url);
+    // The provider's own order: `careers_url`, then `url`.
+    const listed = customDomainOffer(offer?.careers_url) ?? customDomainOffer(offer?.url);
     if (offer?.status === 'published' && listed?.host === page.host && listed.slug === page.slug) {
-      const { hostname } = new URL(api);
+      const postingUrl = `https://${new URL(api).hostname}/o/${page.slug}`;
       return {
         result: 'active',
         code: 'recruitee_board_open',
-        reason: `the page on ${page.host} is gone, but Recruitee still publishes it: https://${hostname}/o/${page.slug}`,
+        reason: `the page on ${page.host} is gone, but Recruitee still publishes it: ${postingUrl}`,
+        postingUrl,
       };
     }
   }
