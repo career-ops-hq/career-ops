@@ -272,6 +272,27 @@ try {
     fail(`chooseSplitFacet(single target) returned ${JSON.stringify(oneTarget)}`);
   }
 
+  // remoteType is a workplace flag, not a place. Read as a location, its
+  // "Fully Remote" value matched a location_filter that allows "Remote", so
+  // the split covered 30 of adventhealth's 4,068 postings (2026-12-26).
+  const workplaceFlag = chooseSplitFacet([
+    { facetParameter: 'remoteType', descriptor: 'Remote Type', values: [
+      { id: 'onsite', descriptor: 'On-site', count: 3924 },
+      { id: 'hybrid', descriptor: 'Hybrid', count: 114 },
+      { id: 'remote', descriptor: 'Fully Remote', count: 30 },
+    ] },
+    { facetParameter: 'jobFamily', descriptor: 'Job Family', values: [
+      { id: 'a', descriptor: 'Nursing', count: 1900 },
+      { id: 'b', descriptor: 'Support', count: 1500 },
+      { id: 'c', descriptor: 'Corporate', count: 668 },
+    ] },
+  ], { locationHints: { allow: ['Remote'] } });
+  if (workplaceFlag?.facetParameter === 'jobFamily' && workplaceFlag.values.length === 3 && !workplaceFlag.locationScoped) {
+    pass('chooseSplitFacet() does not treat the remoteType workplace flag as a location');
+  } else {
+    fail(`chooseSplitFacet(remoteType) returned ${JSON.stringify(workplaceFlag)}, expected all jobFamily values`);
+  }
+
 } catch (e) {
   fail(`workday facet-split tests crashed: ${e.message}`);
 }
@@ -769,6 +790,28 @@ try {
     pass('workday.fetch() does not call a location-scoped split incomplete for postings outside the configured locations');
   } else {
     fail(`location-scoped split: workdayTruncated=${scopedJobs.workdayTruncated}, line=${JSON.stringify(scopedLine)}`);
+  }
+
+  // The same board shape end to end: a filter that allows "Remote" must still
+  // read every partition of a clamped board, not just its remote postings.
+  const REMOTE_TYPE = [
+    { facetParameter: 'remoteType', values: [
+      { id: 'onsite', descriptor: 'On-site', count: 2600 },
+      { id: 'remote', descriptor: 'Fully Remote', count: 100 },
+    ] },
+    { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1500 }, { id: 'b', count: 1200 }] },
+  ];
+  const remoteTypeSlices = new Set();
+  const remoteTypeResponder = coverageResponder(REMOTE_TYPE, ['jobFamily=a', 'jobFamily=b', 'remoteType=remote']);
+  await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url, opts) => {
+    const key = sliceKey(JSON.parse(opts.body).appliedFacets);
+    if (key !== '') remoteTypeSlices.add(key);
+    return remoteTypeResponder(url, opts);
+  }, { includeUndated: true, locationHints: { allow: ['Remote'] } })));
+  if ([...remoteTypeSlices].sort().join('|') === 'jobFamily=a|jobFamily=b') {
+    pass('workday.fetch() reads the whole clamped board when location_filter allows "Remote"');
+  } else {
+    fail(`remoteType board split on ${JSON.stringify([...remoteTypeSlices])}, expected both jobFamily slices`);
   }
 
   // A facet covering a sliver of the board is not a partition: circlek's
