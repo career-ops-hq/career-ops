@@ -27,7 +27,17 @@ export function newestGeneratedCv(dir) {
   if (realDir === null) return null;
   // The real path when it is inside `dir`, else null. Checked before a folder is read.
   const inside = (full) => {
-    const real = orNull(() => fs.realpathSync(full), "ENOENT", "ENOTDIR");
+    let real;
+    try {
+      real = orNull(() => fs.realpathSync(full), "ENOENT", "ENOTDIR");
+    } catch (err) {
+      // A link out of `dir` may lead where this account cannot look. It is skipped like any other.
+      const entry = path.join(dir, path.relative(dir, full).split(path.sep)[0]);
+      const leaves = fs.lstatSync(entry).isSymbolicLink()
+        && !path.resolve(realDir, fs.readlinkSync(entry)).startsWith(realDir + path.sep);
+      if (err?.code !== "EACCES" || !leaves) throw err;
+      return null;
+    }
     return real?.startsWith(realDir + path.sep) ? real : null;
   };
   const files = fs.readdirSync(dir)

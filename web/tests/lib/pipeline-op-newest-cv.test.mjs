@@ -96,3 +96,28 @@ test("newestGeneratedCv skips a CV deleted while it looks", (t) => {
   });
   assert.equal(newestGeneratedCv(dir), path.join(dir, "cv-kept.html"));
 });
+
+test("newestGeneratedCv skips an outside link it may not resolve, and reports an inside one", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cv-"));
+  t.after(() => { t.mock.restoreAll(); fs.rmSync(root, { recursive: true, force: true }); });
+  const dir = path.join(root, "output");
+  fs.mkdirSync(path.join(root, "outside"));
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "cv-valid.html"), "x");
+  try {
+    fs.symlinkSync(path.join(root, "outside"), path.join(dir, "linked"));
+    fs.symlinkSync(path.join(root, "outside", "cv.html"), path.join(dir, "cv-link.html"));
+  } catch (err) {
+    if (err.code === "EPERM") return t.skip("no symlink permission");
+    throw err;
+  }
+  let denied = /linked|cv-link/;
+  const real = fs.realpathSync;
+  t.mock.method(fs, "realpathSync", (target, ...rest) => {
+    if (denied.test(String(target))) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    return real(target, ...rest);
+  });
+  assert.equal(newestGeneratedCv(dir), path.join(dir, "cv-valid.html"));
+  denied = /cv-valid/;
+  assert.throws(() => newestGeneratedCv(dir), { code: "EACCES" });
+});
