@@ -1213,7 +1213,7 @@ test('a backup is also refused while a command is changing a checkout inside the
   assert.ok(held, 'the test took the checkout lock');
   let result;
   try { result = runBackup({ dataRoot: data, dest }); } finally { held.release(); }
-  assert.match(JSON.stringify(result.failed), /in use by another templates\.mjs command, a backup or an update; try again in a moment/);
+  assert.match(JSON.stringify(result.failed), /in use by another templates\.mjs command, a backup, an update or a rollback; try again in a moment/);
   assert.deepEqual(readdirSync(dest), []);
 });
 
