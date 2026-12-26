@@ -53,6 +53,9 @@ function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadab
     }
     for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
+    // The reservation fails on purpose, so do not sit through the 2 s pauses
+    // between its attempts. Any other sleep still waits.
+    writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\n[[ "$1" == 2 ]] && exit 0\ncommand -p sleep "$@"\n', { mode: 0o755 });
     const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
       encoding: 'utf8', timeout: 60_000, env: ownRootEnv({
         PATH: bin + delimiter + process.env.PATH,
