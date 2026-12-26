@@ -487,7 +487,8 @@ function doctypeBefore(text) {
 function hidesPage({ whole = '', name }) {
   const start = PAGE_START.exec(whole);
   if (!start) return false;
-  return whole.slice(start.index + start[0].length).toLowerCase().includes(name ? `<${name.toLowerCase()}` : '<!--');
+  const opener = name ? new RegExp(`<${name}${NAME_END}`, 'i') : /<!--/;
+  return opener.test(whole.slice(start.index + start[0].length));
 }
 
 /**

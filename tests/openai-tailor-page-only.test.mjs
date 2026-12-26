@@ -56,6 +56,8 @@ const doctypeNamed = PAGE.replace('</head>', '<!-- <!DOCTYPE html> --><style>/* 
 // Closed comments, scripts and styles can quote a whole page.
 const quoted = PAGE.replace('</head>', '<!-- <!DOCTYPE html><html> --><style>/* <!DOCTYPE html><html><body> */</style></head>')
   .replace('</body>', '<script>const old = "<!DOCTYPE html><html><body>CV</body></html>";</script><textarea><!DOCTYPE html><html></textarea></body>');
+// The names of its elements only start like the one that quotes it.
+const lookalike = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><body><scripture>CV</scripture><script-x></script-x></body></html>";</script></body>');
 const twice = PAGE.replace('\n<html', '\n<!-- outer <!-- inner --><!-- <!DOCTYPE html><html> --!> <!-->\n<html');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
@@ -78,6 +80,7 @@ for (const [name, reply, page = PAGE] of [
   ['the same, with a "<!--" inside that comment', `\`${twice}\``, twice],
   ['the same, with a sentence in front that leaves a comment open', `I kept the <!-- marker.\n\`${twice}\``, twice],
   ['a page that quotes another page in a comment, a style, a script and a textarea', quoted, quoted],
+  ['a page whose script quotes one with a <scripture> element', lookalike, lookalike],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
