@@ -7118,7 +7118,7 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     if (saveJd) {
-      const jd = await saveScanJdsLocked(verifiedOffers, date, path.join(DATA_ROOT, 'jds'), captureLockPath(DATA_ROOT));
+      const jd = await saveScanJdsLocked(addedOffers, date, path.join(DATA_ROOT, 'jds'), captureLockPath(DATA_ROOT));
       console.log(`Saved ${jd.saved} posting description(s) to jds/${jd.kept ? `, ${jd.kept} already captured` : ''}${jd.failed ? `, ${jd.failed} failed` : ''}.`);
     }
     await appendToScanHistory(verifiedOffers, date);
