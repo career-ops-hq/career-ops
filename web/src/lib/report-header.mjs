@@ -16,6 +16,7 @@ const DECISION_LABELS = {
   القرار: "Decision",
   beslutning: "Decision",
   entscheidung: "Decision",
+  απόφαση: "Decision",
   decisión: "Decision",
   décision: "Decision",
   निर्णय: "Decision",

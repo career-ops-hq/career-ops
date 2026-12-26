@@ -34,12 +34,12 @@ import { listTree } from '../lib/walk-tree.mjs';
 console.log('\nMode command arguments: posting values stay out of shell text (#5853)');
 
 const LOCALIZED_ARCHIVE = [
-  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
+  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'el/angelia.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
   'id/lowongan.md', 'it/annuncio.md', 'ja/kyujin.md', 'ko/gonggo.md', 'nl/vacature.md', 'pl/oferta.md',
   'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'zh-TW/oferta.md', 'zh/oferta.md',
 ];
 const LOCALIZED_KEYWORD = [
-  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
+  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'el/angelia.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
   'id/lowongan.md', 'it/annuncio.md', 'ja/kyujin.md', 'ko/gonggo.md', 'nl/vacature.md', 'pl/oferta.md',
   'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'vi/tuyen-dung.md', 'zh-TW/oferta.md',
   'zh/oferta.md',

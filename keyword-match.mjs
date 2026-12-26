@@ -424,6 +424,7 @@ export const KEYWORDS_HEADINGS = [
   'Udtrukne nøgleord',              // da — modes/da/oferta.md
   'Uttrukne nøkkelord',             // nb — modes/nb/stilling.md
   'Extrahierte Keywords',           // de — modes/de/angebot.md
+  'Λέξεις-κλειδιά από την αγγελία', // el: modes/el/angelia.md
   'Palabras clave extraídas',       // es — modes/es/oferta.md
   'Mots-cles extraits',             // fr — modes/fr/offre.md
   'निकाले गए Keywords',             // hi — modes/hi/naukri.md
