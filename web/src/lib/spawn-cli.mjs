@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { resolveCodeRoot } from "./core/code-root.mjs";
 import { fenceArgs } from "./cli-fencing.mjs";
 import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
@@ -119,7 +122,7 @@ function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
   // On Windows an npm-installed CLI is a script shim spawn() cannot run without a
   // shell, so launch the .js/.exe it wraps (a no-op elsewhere; cli-launch.mjs).
   // After fencing, so the fencers see the CLI's own argv rather than node's.
-  const launch = prepareCliLaunch(binPath, fencedArgs);
+  let launch = prepareCliLaunch(binPath, fencedArgs);
   // windowsHide: on Windows a child attaches to the parent's console. A
   // long-lived dev server whose console has gone stale then kills EVERY child
   // at DLL init with 0xC0000142 (STATUS_DLL_INIT_FAILED), in ~20 ms and with no
@@ -135,6 +138,13 @@ function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
   // text, and a variable would look like the child can inherit the console.
   // The model for the user's spend_tier (spend-tier-model.mjs); Claude Code only.
   const spawnOptions = withSpendTierModel(fencing.cliId, options);
+  // With a fallback token set, a usage-limited claude call retries once on it
+  // (lib/claude-fallback.mjs). POSIX only.
+  if (fencing.cliId === "claude" && detached && (spawnOptions?.env ?? process.env).CLAUDE_CODE_OAUTH_TOKEN_FALLBACK) {
+    const wrapper = path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "scripts", `claude-fallback${".mjs"}`);
+    // A web-only update can leave an older core without the script.
+    if (existsSync(/* turbopackIgnore: true */ wrapper)) launch = { command: process.execPath, args: [wrapper, launch.command, ...launch.args] };
+  }
   const child = spawn(launch.command, launch.args, { ...spawnOptions, windowsHide: true, detached });
   if (gemini) {
     // "close" follows "error" when the binary cannot be started, so this one

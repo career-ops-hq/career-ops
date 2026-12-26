@@ -2298,7 +2298,13 @@ process_offer() {
     exit_code=0
     case "$CLI" in
       claude)
-        run_worker claude "${claude_args[@]}" > "$log_file" 2>&1 || exit_code=$?
+        # With a fallback token set, a usage-limited call retries once on it
+        # (lib/claude-fallback.mjs). macOS and Linux only.
+        local -a claude_cmd=(claude)
+        if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN_FALLBACK:-}" && "${OSTYPE:-}" != msys* && "${OSTYPE:-}" != cygwin* ]]; then
+          claude_cmd=(node "${SCRIPT_DIR:-.}/../scripts/claude-fallback.mjs" claude)
+        fi
+        run_worker "${claude_cmd[@]}" "${claude_args[@]}" > "$log_file" 2>&1 || exit_code=$?
         ;;
       opencode)
         if command -v opencode &>/dev/null; then

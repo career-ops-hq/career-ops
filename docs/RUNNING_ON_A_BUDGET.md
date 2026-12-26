@@ -89,6 +89,17 @@ claude setup-token          # requires an active Claude subscription
 
 Then export the value it prints as `CLAUDE_CODE_OAUTH_TOKEN` in the environment the batch runs in. It is a credential: treat it like one, and never commit it.
 
+### A second subscription as a fallback
+
+If you have a second Claude subscription, set its token as `CLAUDE_CODE_OAUTH_TOKEN_FALLBACK`. Run `claude setup-token` while signed in to that account, then export the value next to the first one, in the environment the batch, the CLI scripts, or the web app starts in. It is a credential too.
+
+When a `claude` call fails with a usage-limit message, career-ops runs that call once more on the fallback account. Later calls go straight to the fallback until the reset time in the message, or for one hour when the message names none. If the fallback account is limited too, the call fails and a batch pauses as it does today. Without the variable, nothing changes.
+
+- It works on macOS and Linux, for `batch/batch-runner.sh`, `batch-tailor.mjs`, `rank-pipeline.mjs`, and the web app's Claude runs. A session you start yourself is not affected.
+- `ANTHROPIC_API_KEY` still takes precedence over both tokens, so unset it first.
+- The first 5 seconds of output are held back, so a limit message from the first account does not reach the log. Set `CAREER_OPS_CLAUDE_FALLBACK_HOLD_MS` to change that. A call that reaches its limit after that time fails as it does today.
+- The reset time is kept in `~/.career-ops-claude-fallback.json`, or in the file `CAREER_OPS_CLAUDE_FALLBACK_STATE` names. The file holds no token. Delete it to go back to the first account early.
+
 ### Two things worth expecting
 
 - **Plan limits are windows, not balances.** On a subscription you get rolling usage windows rather than a credit balance, so a heavy scan can pause you until the window resets. `spend_tier: economy` and the pre-screen gate above exist precisely to make high-volume days cheaper.
