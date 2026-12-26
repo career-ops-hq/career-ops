@@ -159,6 +159,32 @@ function fileIdentity(file) {
   return { dev: stats.dev, ino: stats.ino, isLink: stats.isSymbolicLink() };
 }
 
+/**
+ * Where an applied addition goes in merged/: its own name, or `<name>.2.tsv` and
+ * up when that name holds the addition of another report. Batch workers name the
+ * file after the offer id, and ids repeat with a new batch-input.tsv.
+ */
+function archivePathFor(mergedDir, file, content, reportCell) {
+  const report = (text) => /\]\(<?(?:[^)]*\/)?reports\/([^)>\s]+)/.exec(reportCell(text) ?? '')?.[1] ?? null;
+  const incoming = report(content);
+  const taken = (path) => {
+    // A link, or a file with no report to compare, is replaced as before.
+    if (!incoming || !existsSync(path) || fileIdentity(path).isLink) return false;
+    const held = report(readFileSync(path, 'utf-8'));
+    return held !== null && held !== incoming;
+  };
+  const stem = basename(file, '.tsv');
+  // The slot that already holds this report wins, wherever it sits.
+  const slots = existsSync(mergedDir) ? readdirSync(mergedDir).filter((name) => name === file
+    || (name.startsWith(`${stem}.`) && /^\d+\.tsv$/.test(name.slice(stem.length + 1)))) : [];
+  const same = incoming && slots.map((name) => join(mergedDir, name))
+    .find((slot) => !fileIdentity(slot).isLink && report(readFileSync(slot, 'utf-8')) === incoming);
+  if (same) return same;
+  let path = join(mergedDir, file);
+  for (let n = 2; taken(path); n++) path = join(mergedDir, `${stem}.${n}.tsv`);
+  return path;
+}
+
 // Give `from` the name `to` as well, never replacing a file that is already there.
 // False when there was one.
 function putBackUnlessNewer(from, to) {
@@ -3188,7 +3214,10 @@ export async function mergeTracker(options = {}) {
       let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
-        const archived = join(MERGED_DIR, file);
+        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file)?.report);
+        if (basename(archived) !== file) {
+          console.warn(`⚠️  merged/ already has a ${file} for another report, so this one is archived as ${basename(archived)}`);
+        }
         const { dev, ino, isLink } = fileIdentity(pending);
         // After a merge that put a version back and stopped, both names can be
         // the same file. A rename then does nothing, and leaves it pending.
