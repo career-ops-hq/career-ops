@@ -438,7 +438,9 @@ export function hasEmbeddedJdArchive(content) {
   if (isUnfilledTemplatePlaceholder(stripped)) return false;
   if (isPathOnlyPointer(stripped)) return false;
   if (detectJdSectionMarker(content)) return false;
-  return stripped.length >= MIN_ARCHIVE_CHARS;
+  // A bare fence line is formatting, and withJdArchiveSection() can add two.
+  const text = stripped.replace(/^ {0,3}(?:`{3,}|~{3,})[ \t]*$/gm, '').trim();
+  return text.length >= MIN_ARCHIVE_CHARS;
 }
 
 // --- Tracker join (retroactive-enforcement classification) ---
