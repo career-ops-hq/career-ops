@@ -46,6 +46,7 @@ export const GUARDED_PATHS = [
   'output',
   'jds',
   'writing-samples',
+  'templates.lock',
 ];
 
 /**
