@@ -24,6 +24,9 @@ const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const { detailPaceMs, crawlDelayRefusal, paceRequests, MAX_CRAWL_DELAY_S } = await import(
   pathToFileURL(join(ROOT, "providers/sitemap.mjs")).href
 );
+const { withAbortScope } = await import(
+  pathToFileURL(join(ROOT, "providers/_connection-scope.mjs")).href
+);
 
 const DEFAULT_PACE = 250;
 
@@ -100,4 +103,35 @@ test("the paced view does not swallow a failed request", async () => {
     async sleep() {},
   };
   await assert.rejects(() => paceRequests(ctx, 10).fetchText("x"), /boom/);
+});
+
+test("an aborted board stops waiting and sends no further request", async () => {
+  // The watchdog aborts a board it has given up on. The clock here never
+  // resolves, so only the abort can end the wait before the second request.
+  const controller = new AbortController();
+  const calls = [];
+  let startWait;
+  const waiting = new Promise((resolve) => { startWait = resolve; });
+  const ctx = {
+    async fetchText(url) { calls.push(url); return "x"; },
+    sleep() { startWait(); return new Promise(() => {}); },
+  };
+
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the wait did not stop on abort")), 1_000);
+  });
+  try {
+    await withAbortScope(controller.signal, async () => {
+      const paced = paceRequests(ctx, 60_000);
+      await paced.fetchText("root");
+      const second = paced.fetchText("child");
+      await Promise.race([waiting, timeout]);
+      controller.abort();
+      await assert.rejects(Promise.race([second, timeout]), { name: "AbortError" });
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.deepEqual(calls, ["root"], "the aborted board does not send the second request");
 });
