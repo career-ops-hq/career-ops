@@ -449,7 +449,7 @@ const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
 const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*(?:<|$))`;
 const LAST_TAG = String.raw`(?<close><\/html\s*>)`;
 const tagPattern = (...tags) => new RegExp(String.raw`(?<!(?<!\x60)\x60)(?:${tags.join('|')})`, 'gi');
-const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|-->)[\s\S])*-->`);
+const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|--!?>)[\s\S])*--!?>`);
 const INSIDE_PAGE = tagPattern(
   FIRST_TAG,
   LAST_TAG,
@@ -457,10 +457,38 @@ const INSIDE_PAGE = tagPattern(
   String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
   String.raw`<[a-z]${ATTRIBUTES}>`,
 );
-// A page's doctype, with only blanks and comments between it and the end of the text.
-const DOCTYPE_AT_END = /<!doctype\s+html[^<>]*>(?:\s|<!--(?:-?>|(?!-?>)(?:(?!<!--|--!?>)[\s\S])*--!?>))*$/i;
-// A page's doctype and the start of its next tag. A comment or a script that only names it has no tag there.
-const PAGE_START = /<!doctype\s+html[^<>]*>\s*</i;
+// A page's doctype right in front of a tag. A comment or a script that only names it has no tag there.
+const PAGE_START = /<!doctype\s+html[^<>]*>(?=\s*<)/i;
+const DOCTYPE_AT_END = /<!doctype\s+html[^<>]*>\s*$/i;
+// A page's doctype with the blanks and comments behind it.
+const DOCTYPE_RUN = /<!doctype\s+html[^<>]*>(?:\s|<!--(?:-?>|[\s\S]*?--!?>))*/gi;
+
+/**
+ * @param {string} text - What stands in front of a page's <html>.
+ * @returns {number} Where the page's doctype starts, with only blanks and
+ *   comments behind it, or -1.
+ */
+function doctypeBefore(text) {
+  const last = DOCTYPE_AT_END.exec(text);
+  if (last) return last.index;
+  // Where the text ends with a comment, every comment has an end, so each is read once.
+  const runs = /--!?>\s*$/.test(text) ? text.matchAll(DOCTYPE_RUN) : [];
+  for (const run of runs) if (run.index + run[0].length === text.length) return run.index;
+  return -1;
+}
+
+/**
+ * A broken start can leave a comment or a style open. It then ends at the first
+ * comment or style of the page behind it, so that page's start is inside. One
+ * that only quotes a page ends at its own tag.
+ * @param {{whole?: string, name?: string}} groups
+ * @returns {boolean}
+ */
+function hidesPage({ whole = '', name }) {
+  const start = PAGE_START.exec(whole);
+  if (!start) return false;
+  return whole.slice(start.index + start[0].length).toLowerCase().includes(name ? `<${name.toLowerCase()}` : '<!--');
+}
 
 /**
  * @param {string} reply
@@ -490,13 +518,13 @@ function onlyPage(reply) {
       if (page !== null) return null; // the first "</html>" was only text in the page
       if (hasBody) {
         // A backtick in front of the whole page hid its doctype, and without one a browser lays the page out differently.
-        const hidden = reply[start + 1] === '!' ? null : DOCTYPE_AT_END.exec(reply.slice(0, start));
-        page = reply.slice(hidden ? hidden.index : start, at);
+        const doctype = reply[start + 1] === '!' ? -1 : doctypeBefore(reply.slice(0, start));
+        page = reply.slice(doctype < 0 ? start : doctype, at);
       }
       start = -1;
       hasBody = false;
-    } else if (PAGE_START.test(groups.whole ?? '')) {
-      return null; // a broken start left a comment or a style open, and the page is inside it
+    } else if (hidesPage(groups)) {
+      return null;
     }
   }
   return hasBody ? null : page;

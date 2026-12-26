@@ -53,6 +53,10 @@ const nested = PAGE.replace('</head>', '<style>h1::after { content: "<style <htm
 // A comment and a script can name the doctype without starting a page.
 const doctypeNamed = PAGE.replace('</head>', '<!-- <!DOCTYPE html> --><style>/* <!DOCTYPE html> */</style></head>')
   .replace('</body>', '<script>document.write("<!DOCTYPE html>")</script></body>');
+// Closed comments, scripts and styles can quote a whole page.
+const quoted = PAGE.replace('</head>', '<!-- <!DOCTYPE html><html> --><style>/* <!DOCTYPE html><html><body> */</style></head>')
+  .replace('</body>', '<script>const old = "<!DOCTYPE html><html><body>CV</body></html>";</script><textarea><!DOCTYPE html><html></textarea></body>');
+const twice = PAGE.replace('\n<html', '\n<!-- outer <!-- inner --><!-- <!DOCTYPE html><html> --!> <!-->\n<html');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
   ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
@@ -71,6 +75,9 @@ for (const [name, reply, page = PAGE] of [
   ['a page that names the doctype in a comment, a style and a script', doctypeNamed, doctypeNamed],
   ['a page in single backticks, with its doctype', `\`${PAGE}\``],
   ['the same, with a comment behind the doctype', `\`${commented}\``, commented],
+  ['the same, with a "<!--" inside that comment', `\`${twice}\``, twice],
+  ['the same, with a sentence in front that leaves a comment open', `I kept the <!-- marker.\n\`${twice}\``, twice],
+  ['a page that quotes another page in a comment, a style, a script and a textarea', quoted, quoted],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
@@ -93,6 +100,8 @@ for (const [name, reply] of [
   ['a page whose style never ends', PAGE.replace('</head>', '<style>h1 { color: red }</head>')],
   ['a broken start that leaves a style open', `<!DOCTYPE html>\n<html>\n<head>\n<style>h1 {\nLet me start again.\n${nested}`],
   ['a broken start that leaves a comment open', `<!DOCTYPE html>\n<html>\n<head>\n<!-- CV\nLet me start again.\n${commented}`],
+  ['a broken start that leaves a script open', `<!DOCTYPE html>\n<html>\n<head>\n<script>const a =\nLet me start again.\n${quoted}`],
+  ['a broken start that leaves a comment open before a page that quotes one', `<!DOCTYPE html>\n<html>\n<head>\n<!-- CV\nLet me start again.\n${quoted}`],
   ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],
 ]) {
   test(`saves nothing: ${name}`, () => {
