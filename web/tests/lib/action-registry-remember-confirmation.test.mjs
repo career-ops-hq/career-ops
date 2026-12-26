@@ -64,3 +64,13 @@ test("remember with only whitespace is ignored and saves nothing", () => {
   assert.equal(result.status, "ignored");
   assert.equal(remembered.length, 0);
 });
+
+test("a remember that could not be saved says so on its card", async () => {
+  const { ctx } = context();
+  const failure = "This was NOT saved to your profile: could not read or write modes/_profile.md.";
+  ctx.rememberFact = async () => failure;
+  assert.equal(await dispatch("remember", { fact: "Prefers remote-first teams" }, ctx).run().failure, failure);
+
+  ctx.rememberFact = async () => null;
+  assert.equal(await dispatch("remember", { fact: "Prefers remote-first teams" }, ctx).run().failure, null);
+});
