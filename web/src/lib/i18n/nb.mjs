@@ -740,6 +740,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Report": "Rapport",
   "Report #{id}": "Rapport nr. {id}",
   "Report a bug": "Rapporter en feil",
+  "Report's call:": "Rapportens vurdering:",
   "Reports with archetype metadata will populate this view.": "Rapporter med archetype-metadata vil vises i denne visningen.",
   "reposted": "repostet",
   "Reposted": "Repostet",
