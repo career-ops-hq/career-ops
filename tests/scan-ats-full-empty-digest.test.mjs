@@ -3,7 +3,7 @@
 // written that day, and a dry run or a stopped sweep writes none.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, planted = false, capped = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, planted = false, capped = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -39,6 +39,10 @@ if (${planted}) {
   fs.mkdirSync(${JSON.stringify(join(dir, 'digests'))}, { recursive: true });
   fs.writeFileSync(${JSON.stringify(join(dir, 'victim'))}, 'keep me\\n');
   fs.symlinkSync(${JSON.stringify(join(dir, 'victim'))}, ${JSON.stringify(join(dir, 'digests'))} + '/' + date + '.md.' + process.pid + '.tmp');
+  syncBuiltinESMExports();
+}
+if (${noLinks}) {
+  fs.linkSync = () => { throw Object.assign(new Error('operation not permitted, link'), { code: 'EPERM' }); };
   syncBuiltinESMExports();
 }
 if (${diskFull}) {
@@ -100,7 +104,9 @@ test('a stopped sweep with no matches writes no digest', () => {
 
 test('a sweep whose company list could not be loaded writes no digest', () => {
   withSweep(({ sweep, out }) => {
-    assert.equal(sweep().datasetStatus.greenhouse, 'empty');
+    const summary = sweep();
+    assert.equal(summary.datasetStatus.greenhouse, 'empty');
+    assert.match(summary.reportError ?? '', /could not be loaded/);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   }, { cached: false });
 });
@@ -110,6 +116,26 @@ test('a digest that could not be written whole is not left behind', () => {
     assert.match(sweep().reportError, /no space left/);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   }, { diskFull: true });
+});
+
+test('a filesystem without hard links still gets the digest, and keeps the earlier one', () => {
+  withSweep(({ sweep, out }) => {
+    const first = sweep();
+    const file = join(out, `${first.date}.md`);
+    assert.equal(first.reportError, undefined);
+    assert.match(readFileSync(file, 'utf8'), /^> 0 jobs \|/m);
+    writeFileSync(file, 'earlier matches\n');
+    assert.equal(sweep().reportError, undefined);
+    assert.equal(readFileSync(file, 'utf8'), 'earlier matches\n');
+    assert.deepEqual(readdirSync(out), [`${first.date}.md`]);
+  }, { noLinks: true });
+});
+
+test('a digest cut short on a filesystem without hard links is not left behind', () => {
+  withSweep(({ sweep, out }) => {
+    assert.match(sweep().reportError ?? '', /no space left/);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { noLinks: true, diskFull: true });
 });
 
 test('an output path that is a file is reported, not read as a digest already written', () => {
@@ -126,7 +152,19 @@ test('a seed portfolio that could not be fetched writes no empty digest', () => 
   });
 });
 
-test('a symlink planted at a guessable temporary name is not written through', () => {
+// A Windows account may lack the right to create a symlink.
+const canSymlink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-symlink-'));
+  try {
+    symlinkSync(join(dir, 'target'), join(dir, 'link'));
+    return true;
+  } catch (err) {
+    if (err.code === 'EPERM') return false;
+    throw err;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+})();
+
+test('a symlink planted at a guessable temporary name is not written through', { skip: canSymlink ? false : 'no symlink permission' }, () => {
   withSweep(({ sweep, out, dir }) => {
     const { date } = sweep();
     assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep me\n');
