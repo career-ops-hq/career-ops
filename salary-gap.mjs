@@ -71,8 +71,9 @@
  * value specifically.
  */
 
-import { readFileSync, existsSync, readdirSync } from 'fs';
-import { join, dirname } from 'path';
+import { readFileSync, existsSync, readdirSync, lstatSync, realpathSync } from 'fs';
+import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
+import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
@@ -93,6 +94,66 @@ const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // script's own directory, never the (possibly different) user data root.
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const RELOCATION_TABLE_PATH = join(SCRIPT_DIR, 'templates/jurisdiction-relocation-tax.yml');
+
+/**
+ * Read the posting location from the file the agent decoded it into.
+ *
+ * That file is written by the calling agent (the CWE-78 file form above), so
+ * the operand is more than a user-typed path: the agent decodes the JD text
+ * into a temp file the operating system handed it, or into a file under the
+ * data root next to the JD. Accept only a regular file whose canonical path
+ * stays inside one of those two roots — a directory, a symlink escaping
+ * them, or an arbitrary local file must never be read as a "location", and
+ * each refusal says why instead of surfacing a raw EISDIR/ENOENT.
+ *
+ * The system temp directory is allowed on purpose: the documented agent
+ * flow (modes/oferta.md Signal 17, batch/batch-prompt.md) writes the decoded
+ * location to a throwaway temp file, and a reader that refused that would
+ * reject its own documented path. Everything else stays out.
+ *
+ * @param {string} filePath - Operand of --posting-location-file.
+ * @param {string} [dataRoot] - Data root (defaults to the resolved data root).
+ * @param {string} [systemTempDir] - System temp dir (defaults to os.tmpdir()).
+ * @returns {string} The trimmed location text.
+ */
+export function readPostingLocationFile(filePath, dataRoot = CAREER_OPS, systemTempDir = tmpdir()) {
+  let stat;
+  try {
+    stat = lstatSync(filePath);
+  } catch (err) {
+    throw new Error(`could not read --posting-location-file '${filePath}': ${err.message}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`--posting-location-file '${filePath}' is not a regular file`);
+  }
+  let realFile;
+  try {
+    realFile = realpathSync(filePath);
+  } catch (err) {
+    throw new Error(`could not read --posting-location-file '${filePath}': ${err.message}`);
+  }
+  // Resolve each allowed root independently: a data root that does not exist
+  // (a split-root setup mid-move) must not reject a temp file that does, and
+  // vice versa. A root that cannot be resolved simply cannot contain the file.
+  const allowedRoots = [dataRoot, systemTempDir]
+    .map((r) => { try { return realpathSync(r); } catch { return null; } })
+    .filter(Boolean);
+  const inside = allowedRoots.some((root) => {
+    const rel = relative(root, realFile);
+    // isAbsolute: on Windows, relative() of a file on another drive returns
+    // that absolute path (D:\outside\x), which would otherwise pass every
+    // lexical check below. A containment test must reject it.
+    return rel !== '' && !isAbsolute(rel) && !rel.startsWith(`..${sep}`) && rel !== '..';
+  });
+  if (!inside) {
+    throw new Error(`--posting-location-file '${filePath}' resolves outside the data root and the system temp directory`);
+  }
+  const text = readFileSync(realFile, 'utf-8').trim();
+  if (!text) {
+    throw new Error(`--posting-location-file '${filePath}' is empty`);
+  }
+  return text;
+}
 
 /**
  * Canonical form of a tracker#/report# so `29` and `029` are one key.
@@ -1803,7 +1864,7 @@ function main() {
         process.exit(1);
       }
       try {
-        postingLocation = readFileSync(relocPostingLocationFile, 'utf-8').trim();
+        postingLocation = readPostingLocationFile(relocPostingLocationFile, CAREER_OPS);
       } catch (err) {
         console.error(`Could not read --posting-location-file '${relocPostingLocationFile}': ${err.message}`);
         process.exit(1);
