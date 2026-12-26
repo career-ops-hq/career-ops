@@ -710,8 +710,8 @@ if (WANTS_HELP) {
   process.exit(0);
 }
 
-// Below the project's Node floor (lib/node-floor.mjs, #4801) the tracker's
-// node:sqlite cannot load, so every suite that runs tracker.mjs or doctor.mjs
+// Below the project's Node floor (lib/node-floor.mjs, #4801) undici or the
+// tracker's node:sqlite cannot load, so every suite that runs them
 // fails, each with the cause buried in its own output, and only after a full
 // run. Say so once, up front, the way doctor.mjs does, and run nothing. Called
 // where each kind of run starts, after its own flag checks, so a usage error
@@ -4036,8 +4036,8 @@ try {
 }
 
 if (
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] })
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] })
 ) {
   pass('application-answers CLI rejects missing option values');
 } else {
@@ -5550,7 +5550,7 @@ try {
 // still dedup against the bare form, while an identity-bearing param (e.g.
 // Greenhouse's gh_jid) must NOT be stripped.
 try {
-  const { normalizeUrlForDedup } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { normalizeUrlForDedup, seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const bare = 'https://acme.jobs.personio.com/job/2670127';
   const withLang = `${bare}?language=en`;
@@ -5609,10 +5609,10 @@ try {
       pipelinePath: join(fixtureRoot, 'data', 'pipeline.md'),
       applicationsPath: join(fixtureRoot, 'data', 'applications.md'),
     });
-    if (seen.has(normalizeUrlForDedup(bare)) && seen.has(normalizeUrlForDedup(withLang))) {
+    if (seen.has(seenJobKey(bare)) && seen.has(seenJobKey(withLang))) {
       pass('scan.mjs loadSeenUrls dedups a history row against a cosmetic query-suffix variant (#2065)');
     } else {
-      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(normalizeUrlForDedup(bare))} has(withLang)=${seen.has(normalizeUrlForDedup(withLang))}`);
+      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(seenJobKey(bare))} has(withLang)=${seen.has(seenJobKey(withLang))}`);
     }
 
     // Same dedupUrl-once pattern the main-loop and runSeedScan/scan-ats-full
@@ -5621,7 +5621,7 @@ try {
     let dupeCount = 0;
     let newCount = 0;
     for (const jobUrl of [bare, withLang, withTrailingSlash]) {
-      const dedupUrl = normalizeUrlForDedup(jobUrl);
+      const dedupUrl = seenJobKey(jobUrl);
       if (seen.has(dedupUrl)) {
         dupeCount++;
       } else {
@@ -11063,21 +11063,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11089,14 +11079,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11108,26 +11095,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
@@ -11279,44 +11262,7 @@ try {
   }
   rmSync(highRangeTmp, { recursive: true, force: true });
 
-  // Range-vs-range: two concurrent --count 4 reservations must not overlap.
-  // Terminates by construction: each restart strictly advances the base.
-  let reserveRetries = 1;
-  while (reserveRetries >= 0) {
-    const concTmp = mkdtempSync(join(tmpdir(), 'career-ops-reserve-conc-'));
-    try {
-      const spawnReserve = () => new Promise(resolve => {
-        const child = spawn(NODE, [RESERVE, '--count', '4'], {
-          env: { ...process.env, CAREER_OPS_REPORTS_DIR: concTmp, CAREER_OPS_BATCH_STATE: join(concTmp, 'batch-state.tsv') },
-        });
-        let stdout = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.on('close', () => resolve(stdout.trim()));
-      });
-      const [rangeX, rangeY] = await Promise.all([spawnReserve(), spawnReserve()]);
-      const toNums = r => {
-        const [s, e] = r.split('-').map(Number);
-        return Array.from({ length: e - s + 1 }, (_, i) => s + i);
-      };
-      const overlap = toNums(rangeX).filter(n => toNums(rangeY).includes(n));
-      if (rangeX && rangeY && overlap.length === 0) {
-        pass(`concurrent --count 4 reservations are disjoint (${rangeX} vs ${rangeY})`);
-      } else {
-        throw new Error(`concurrent ranges overlap: ${rangeX} vs ${rangeY} share [${overlap}]`);
-      }
-      break;
-    } catch (e) {
-      if (reserveRetries > 0) {
-        warn(`concurrent reservation test flaked (${e.message}). Retrying once...`);
-        reserveRetries -= 1;
-      } else {
-        fail(`concurrent reservation test failed: ${e.message}`);
-        break;
-      }
-    } finally {
-      rmSync(concTmp, { recursive: true, force: true });
-    }
-  }
+  // Range-vs-range contention: tests/reserve-report-num-concurrency.test.mjs.
 
   // --release with a range deletes every sentinel in it.
   const reserveRunFail = (args, dir) => {
@@ -12903,10 +12849,10 @@ try {
 // re-reserved after its stale sentinel was collected. Before #8091 the tier
 // then overwrote the row's score, date, report and notes while keeping its
 // title, so the result looked like a re-evaluation of a req the user never
-// re-evaluated. The tier now requires the same corroboration the fuzzy tier
-// asks for — a fuzzy title match, plus the cross-board seniority check when
-// the URLs sit on different boards — and otherwise appends the row: a visible
-// duplicate the user can merge beats a silent overwrite.
+// re-evaluated. The tier now runs the fuzzy tier's own test (a fuzzy title
+// match, the cross-board seniority check when the URLs sit on different
+// boards, and that tier's Via and req-number guards) and otherwise appends
+// the row: a visible duplicate the user can merge beats a silent overwrite.
 console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
@@ -17684,7 +17630,7 @@ try {
   //
   // In the REQUIRED suite on purpose: web-ci.yml is informative-only, so asserting
   // this only there would gate nothing. Importing is safe — these are
-  // dependency-free ESM modules and the root suite runs on Node >= 22.13.
+  // dependency-free ESM modules and the root suite runs on Node >= 22.19.
   const webLib = join(ROOT, 'web', 'src', 'lib');
   const runRoutePath = join(ROOT, 'web', 'src', 'app', 'api', 'run', 'route.ts');
   if (!existsSync(webLib)) {

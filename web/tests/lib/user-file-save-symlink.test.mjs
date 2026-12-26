@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +38,8 @@ function fixture(t) {
   });
   return { folder, root };
 }
+
+const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
 function link(t, target, alias) {
   try {
@@ -81,10 +84,10 @@ test("saving a CV updates the shared file without replacing its link", async (t)
 
   const updated = original + "\n## Skills\n- Research\n";
   const saved = await saveCv(request("cv", {
-    content: updated, expected: { exists: true, content: original },
+    content: updated, expected: { exists: true, hash: sha256(original) },
   }));
   assert.equal(saved.status, 200);
-  assert.deepEqual(await saved.json(), { ok: true, backedUp: true });
+  assert.deepEqual(await saved.json(), { ok: true, backedUp: true, hash: sha256(updated) });
   assert.ok(fs.lstatSync(alias).isSymbolicLink(), "save replaced the shared CV link");
   assert.equal(fs.readFileSync(target, "utf8"), updated);
   const backups = fs.readdirSync(folder).filter((name) => name.startsWith("shared-cv.md.bak-"));
@@ -93,10 +96,10 @@ test("saving a CV updates the shared file without replacing its link", async (t)
 
   const autosaved = updated + "- Testing\n";
   const reply = await saveCv(request("cv", {
-    backup: false, content: autosaved, expected: { exists: true, content: updated },
+    backup: false, content: autosaved, expected: { exists: true, hash: sha256(updated) },
   }));
   assert.equal(reply.status, 200);
-  assert.deepEqual(await reply.json(), { ok: true, backedUp: false });
+  assert.deepEqual(await reply.json(), { ok: true, backedUp: false, hash: sha256(autosaved) });
   assert.ok(fs.lstatSync(alias).isSymbolicLink());
   assert.equal(fs.readFileSync(target, "utf8"), autosaved);
 });
@@ -131,10 +134,10 @@ test("a first CV save through a dangling file link creates its target", async (t
   if (!link(t, path.relative(root, target), alias)) return;
   const created = "# Fictional candidate\n";
   const reply = await saveCv(request("cv", {
-    content: created, expected: { exists: false, content: "" },
+    content: created, expected: { exists: false, hash: "" },
   }));
   assert.equal(reply.status, 200);
-  assert.deepEqual(await reply.json(), { ok: true, backedUp: false });
+  assert.deepEqual(await reply.json(), { ok: true, backedUp: false, hash: sha256(created) });
   assert.ok(fs.lstatSync(alias).isSymbolicLink(), "first save replaced the CV link");
   assert.equal(fs.readFileSync(target, "utf8"), created);
 });

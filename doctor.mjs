@@ -1760,6 +1760,7 @@ async function main() {
     // The prereq line above already reports the broken file, by position only.
     profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
+    await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
     ...(userLayerWritable
@@ -2007,6 +2008,27 @@ function checkTitleFilterConflicts(root) {
       '  ask your agent: "which title_filter entries contradict each other?"',
     ]),
   };
+}
+
+// The career-ops index: one line. Off (or not agreed to) is said and never
+// probed; on is a short GET of the server's status page, a warning when it
+// does not answer, since a scan then simply runs on the user's portals.
+async function checkCareerOpsIndex(root) {
+  const portalsPath = prereqFile(root, PORTALS_PREREQ);
+  let config = {};
+  if (existsSync(portalsPath)) {
+    try {
+      config = loadYaml(readFileSync(portalsPath, 'utf-8')) ?? {};
+    } catch {
+      // A portals.yml that does not parse is reported by its own check.
+      config = {};
+    }
+  }
+  const { resolveIndexSetting, readIndexState, checkIndexServer } = await import('./lib/career-ops-index.mjs');
+  const { setting } = resolveIndexSetting(config);
+  const stored = readIndexState(root).consent;
+  const { fetchJson } = await import('./providers/_http.mjs');
+  return checkIndexServer({ setting, stored, fetchJson });
 }
 
 async function onboardingState(root) {

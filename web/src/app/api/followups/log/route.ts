@@ -5,6 +5,7 @@ import { CHANNELS, isRealISODate, localISODate } from "@/lib/followups";
 import { parseFollowupId } from "@/lib/followup-id.mjs";
 import { followupsLogPath, withFollowupsWrite, followupsWriteError } from "@/lib/followups-server";
 import { readJsonObject } from "@/lib/json-body";
+import { findFollowupLine, isDisplayedFollowup } from "@/lib/displayed-followup.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -116,22 +117,27 @@ export async function POST(req: Request) {
 // byte of the file (header, other rows, legacy bullets) is preserved. Legacy
 // bullets carry no num and cannot be deleted here.
 export async function DELETE(req: Request) {
-  const body = await readJsonObject<{ num?: string | number }>(req);
+  const body = await readJsonObject<{ num?: string | number; expectFollowup?: unknown }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = parseFollowupId(body.num);
   if (num === null) return Response.json({ error: "num required" }, { status: 400 });
+  // The follow-up the page DISPLAYS. Optional, so an existing caller keeps
+  // working, but an unusable value is a 400 rather than a silently dropped guard.
+  const shown = body.expectFollowup;
+  if (shown !== undefined && !isDisplayedFollowup(shown)) {
+    return Response.json({ error: "expectFollowup must be the displayed follow-up" }, { status: 400 });
+  }
 
   const file = followupsLogPath();
   if (!fs.existsSync(file)) return Response.json({ error: "no follow-up log" }, { status: 404 });
   try {
     return await withFollowupsWrite(file, () => {
       const lines = fs.readFileSync(file, "utf8").split("\n");
-      const idx = lines.findIndex((line) => {
-        if (!line.startsWith("|")) return false;
-        const first = line.split("|")[1]?.trim() ?? "";
-        return Number.parseInt(first, 10) === num && /^\d+$/.test(first);
-      });
-      if (idx === -1) return Response.json({ error: `follow-up #${num} not found` }, { status: 404 });
+      const idx = findFollowupLine(lines, num, shown);
+      if (idx === "moved") {
+        return Response.json({ error: "this entry changed since the page loaded. Check the history and choose again.", code: "row-changed" }, { status: 409 });
+      }
+      if (idx === "gone") return Response.json({ error: `follow-up #${num} not found` }, { status: 404 });
       lines.splice(idx, 1);
       atomicWrite(file, lines.join("\n"));
       return Response.json({ ok: true, num });

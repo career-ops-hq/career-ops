@@ -6,6 +6,7 @@ import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedRepor
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
 import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
+import { parseComeetCareersPage } from './providers/comeet.mjs';
 import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
 import { resolveBoard as resolveDarwinboxBoard } from './providers/darwinbox.mjs';
 import deel from './providers/deel.mjs';
@@ -33,7 +34,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'careerpuck', 'comeet', 'csod', 'darwinbox', 'deel', 'gem', 'homerun',
   'inhire', 'inrecruiting', 'jazzhr', 'jobvite', 'join', 'keka', 'kula', 'manatal', 'mokahr','oraclecloud', 'paycom',
-  'paylocity', 'personio', 'pinpoint', 'polymer',
+  'paylocity', 'peopleforce', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'varbi', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -41,7 +42,7 @@ const HTTPS_VENDORS = new Set([
 // Vendors whose provider reads the board from the tenant subdomain alone, so
 // every posting on one board reduces to the same origin.
 const TENANT_ORIGIN_VENDORS = new Set([
-  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
+  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'peopleforce', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
   'turbohire', 'varbi', 'zoho-recruit',
 ]);
@@ -188,9 +189,13 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     const site = resolveAdpMyjobsSite({ careers_url: u.href });
     return site ? `https://myjobs.adp.com/${site}/cx/job-listing` : null;
   } else if (vendor === 'comeet') {
-    // The provider reads only the careers-api URL with its secret token, which
-    // a posting URL never carries.
-    return null;
+    // A posting (www.comeet.com/jobs/<slug>/<uid>/<title>/<posting uid>) sits
+    // under the tenant's careers page, which the provider reads the
+    // careers-api token from. A careers-api URL gives no seed: it is not a
+    // page anyone browses, and a scan-history row never holds one.
+    u.protocol = 'https:';
+    const tenant = parseComeetCareersPage(u.href);
+    return tenant ? `https://www.comeet.com/jobs/${tenant.slug}/${tenant.uid}` : null;
   } else if (vendor === 'workday') {
     // The provider reads three board forms (providers/workday.mjs):
     //   {tenant}.{wdN}.myworkdayjobs.com[/{locale}]/{site}
@@ -199,7 +204,9 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     //   {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}, the tenant in the path
     // A posting link keeps the board form it came from. A link copied from the
     // browser starts with a locale (/en-US/recruiting/...), which the seed
-    // drops: the provider reads a myworkdaysite board only without one.
+    // drops so every seed for the same board is spelled one way — the board
+    // form the entry names, which providers/workday.mjs reads with or without
+    // the locale (#9544).
     const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
     if (u.hostname.toLowerCase().endsWith('.myworkdaysite.com')) {
       if (segments[0] !== 'recruiting' || !/^[\w-]+$/.test(segments[1] || '') || !segments[2]) return null;

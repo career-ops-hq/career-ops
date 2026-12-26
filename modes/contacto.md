@@ -30,9 +30,9 @@ short message; otherwise run the LinkedIn power move below.
    - **If one or more matches come back:** surface them to the candidate
      ahead of doing any searching, naming each one's name, title, and which
      tracker#/prior role ties them to this company (e.g. "You already have
-     Jane Doe (Eng Manager) saved from tracker #042 — she interviewed you for
-     the SWE role in March. Want to reach out to her for an internal referral
-     on this new role instead of searching cold?"). With more than one match,
+     Jane Doe (Eng Manager) saved from tracker #042, from your SWE application
+     there. Want to reach out to her for an internal referral on this new role
+     instead of searching cold?"). With more than one match,
      list each briefly and let the candidate pick, or say "search cold
      instead."
      - If the candidate says yes → skip step 1 entirely and ask whether
