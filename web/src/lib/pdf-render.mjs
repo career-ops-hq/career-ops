@@ -128,15 +128,24 @@ export function pdfFingerprint(file) {
  * this render has a new identity, one that was kept or never written has the
  * old one (or none). Every caller reads `delivered`, so the judgement lives
  * here and not in one of them.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum: string, dataRoot?: string}} args
+ * `noReport` is for a render with no report behind it (an application kit's
+ * CV): it passes `--no-report` in place of `--report`, so generate-pdf.mjs
+ * neither takes a report number from the file name nor replaces a report's
+ * row in data/pdf-index.tsv. `strictPages` passes `--strict-pages`, making a
+ * page-budget overflow a failed exit rather than a warning. `noUploadCopy`
+ * passes `--no-upload-copy`, so `cv.upload_copy` in the profile writes no
+ * second copy of a draft the caller may still roll back. `env` replaces
+ * process.env as the child's base environment, for a caller that has to hand
+ * the child a resolved CAREER_OPS_PROFILE (coreProfileEnv()).
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReport?: boolean, strictPages?: boolean, noUploadCopy?: boolean, dataRoot?: string, env?: NodeJS.ProcessEnv}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, dataRoot }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReport = false, strictPages = false, noUploadCopy = false, dataRoot, env: baseEnv = process.env }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
   const before = pdfFingerprint(finalPdf);
-  const env = { ...process.env, CAREER_OPS_PDF_SHARED: "1" };
+  const env = { ...baseEnv, CAREER_OPS_PDF_SHARED: "1" };
   if (dataRoot) env.CAREER_OPS_ROOT = dataRoot;
   return new Promise((resolve) => {
     const child = spawnFn(
@@ -145,7 +154,13 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
       // from the template's fixed markup order, so this guard would otherwise
       // hard-fail every web-triggered render — same bypass a human already
       // applies manually via the CLI when this diverges.
-      [path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`, `--report=${reportNum}`, "--allow-reorder"],
+      [
+        path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`,
+        ...(noReport ? ["--no-report"] : [`--report=${reportNum}`]),
+        "--allow-reorder",
+        ...(strictPages ? ["--strict-pages"] : []),
+        ...(noUploadCopy ? ["--no-upload-copy"] : []),
+      ],
       // windowsHide: see api/doctor/route.ts — a stale inherited console
       // kills every child with 0xC0000142 on Windows; never inherit one.
       {

@@ -153,6 +153,28 @@ test("a RELATIVE CAREER_OPS_PROFILE resolves against the checkout, not the cwd",
   assert.equal(rel, "templates/cv-template.mine.html");
 });
 
+test("a resolved profilePath stands in for a RELATIVE CAREER_OPS_PROFILE", { skip: !coreUsable }, async () => {
+  // Given a split install: the checkout has no config/profile.yml, and the
+  // relative override means the DATA root's profile, which the caller (the kit
+  // PDF route) already resolved and reads its page format from
+  const root = fakeCheckout({ profileAt: "elsewhere/unused.yml" });
+  const dataRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cv-template-data-")));
+  const dataProfile = path.join(dataRoot, "config", "profile.yml");
+  fs.mkdirSync(path.dirname(dataProfile), { recursive: true });
+  fs.writeFileSync(dataProfile, "cv:\n  template: mine\n");
+  try {
+    // Then the template comes from that same profile
+    const rel = await asDashboard(root, "config/profile.yml", () => resolveCvTemplate(root, undefined, { profilePath: dataProfile }));
+    assert.equal(rel, "templates/cv-template.mine.html");
+    // and without it the override is resolved against the checkout, where
+    // there is no profile, so cv.template is not seen
+    const fallback = await asDashboard(root, "config/profile.yml", () => resolveCvTemplate(root));
+    assert.equal(fallback, BASE_CV_TEMPLATE);
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("an ABSOLUTE CAREER_OPS_PROFILE is left alone", { skip: !coreUsable }, async () => {
   // Given a profile kept outside the checkout entirely (#524's supported setup),
   // path.resolve must return it unchanged
