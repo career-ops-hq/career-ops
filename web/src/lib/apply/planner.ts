@@ -1,8 +1,9 @@
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
+import { plannerSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import type { CliSpec } from "@/lib/clis";
 
 /**
@@ -31,18 +32,9 @@ import type { CliSpec } from "@/lib/clis";
 // then auto-approves (#2185, #2507).
 const ADVISOR_SCOPE = scopeFrom("Read,Glob,Grep");
 
-/**
- * Secrets the planner must never open. The planner reads a live application
- * form, so a hostile label can ask it to read a file and type the contents into
- * the page. The prompts fence the form text as untrusted data; this deny list
- * is the second layer, on the one runtime that can express it. Claude applies
- * Read rules to Glob and Grep as well, and the patterns are relative to the
- * planner's cwd, the data root, where `.env` holds the API keys (and where
- * docs/BACKUP_STRATEGIES.md suggests `.career-ops.env`). A path outside
- * the cwd is not covered, and neither is any other CLI, which is why the prompt
- * fencing stays the primary fix.
- */
-export const SECRET_READ_DENY = "Read(**/.env),Read(**/.env.*),Read(**/*.env)";
+// The secret deny rules live in a plain .mjs so node --test imports them
+// directly; re-exported here so existing importers keep one entry point.
+export { SECRET_READ_DENY } from "@/lib/apply/planner-secret-deny.mjs";
 
 /**
  * One form control, as much of it as the planner needs. Structurally satisfied
@@ -86,6 +78,14 @@ export function runPlanner(opts: {
    */
   allowed?: string;
   /**
+   * A directory to grant the Claude planner beside its cwd: the code root on a
+   * split-root install, as codeRootAddDir() returns it, and undefined otherwise.
+   * Claude-only, and granted only together with an absolute secret deny for it
+   * (plannerSecretDeny). Other CLIs build their argv from their spec and never
+   * see it.
+   */
+  addDir?: string;
+  /**
    * Whose command-line limit decides if the prompt must move to a file. Defaults
    * to this process's platform; exists so tests can exercise the Windows limit
    * on any OS (mirrors spillOversizedPrompt's own parameter).
@@ -96,12 +96,21 @@ export function runPlanner(opts: {
   const scope = opts.allowed ? scopeFrom(opts.allowed) : ADVISOR_SCOPE;
 
   const isClaude = cliId === "claude";
+  const secrets = plannerSecretDeny(isClaude ? opts.addDir : undefined, platform);
+  if (isClaude && opts.addDir && !secrets.addDir) {
+    log("Code root not granted to the planner: its path cannot be written as a secret deny rule");
+  }
   // --strict-mcp-config with no --mcp-config = load ZERO MCP servers → much
   // faster startup (skips the user's global playwright/gmail/linear/… servers
   // the planner doesn't need; it only reads local files).
   const buildArgs = (p: string) =>
     isClaude
-      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", scope.allowed, "--disallowedTools", `${scope.disallowed},${SECRET_READ_DENY}`]
+      ? [
+          "-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config",
+          "--allowedTools", scope.allowed,
+          "--disallowedTools", `${scope.disallowed},${secrets.deny}`,
+          ...addDirArgs(secrets.addDir),
+        ]
       : spec.args(p);
   // A runtime with no verified fencing mechanism plans with its default access.
   // log() is the caller's non-fatal channel; it surfaces in the collapsed
