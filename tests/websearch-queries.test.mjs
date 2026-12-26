@@ -1,18 +1,15 @@
 // tests/websearch-queries.test.mjs — `scan.mjs --search-queries` executor.
 // Offline: the claude runner is injected; no process is spawned.
-import { pass, fail, warn, ROOT } from './helpers.mjs';
+import { pass, fail, ROOT } from './helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 
 console.log('\nwebsearch-queries — headless search_queries executor');
 
-// lib/websearch-queries.mjs imports web/src/lib, so the suite needs web/.
-if (!existsSync(join(ROOT, 'web', 'src'))) {
-  warn('web/ not present in this checkout — skipping the websearch-queries checks');
-} else {
+{
   const m = await import(pathToFileURL(join(ROOT, 'lib/websearch-queries.mjs')).href);
-  const { argValue, toolNames } = await import(pathToFileURL(join(ROOT, 'web/src/lib/claude-invocation.mjs')).href);
+  const { argValue, toolNames } = await import(pathToFileURL(join(ROOT, 'lib/claude-invocation.mjs')).href);
   const check = (ok, msg, detail) => (ok ? pass(msg) : fail(`${msg}${detail === undefined ? '' : ` — ${JSON.stringify(detail)}`}`));
 
   // CLI support: claude only, and a clear message for any other configured CLI
@@ -180,9 +177,11 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
 
   {
     const { SYSTEM_PATHS } = await import('../lib/update-manifest.mjs');
-    for (const dep of ['web/src/lib/claude-invocation.mjs', 'web/src/lib/worker-capabilities.mjs']) {
+    for (const dep of ['lib/claude-invocation.mjs', 'lib/worker-capabilities.mjs']) {
       check(SYSTEM_PATHS.includes(dep), `updater ships ${dep}, which lib/websearch-queries.mjs imports`);
     }
+    const webPaths = SYSTEM_PATHS.filter((p) => p.startsWith('web/'));
+    check(webPaths.length === 0, 'the updater writes nothing under web/, which an install may not have', webPaths);
   }
 
   // scan.mjs wiring: flag is known and opt-in
