@@ -158,6 +158,11 @@ const report = (comp) => [
   check(miss.parsed === null && miss.bands?.length === 3 && miss.bands[2].label === 'New York, NY' && miss.bands[2].max === 205000,
     `report: no band for home stays unparseable and lists the bands (got ${show(miss.bands)})`);
 
+  const mixed = reportToObservation(report('Springfield, IL: £80,000 - £90,000; New York, NY: USD 150,000 - 170,000'), '007', '2026-11-01', SPRINGFIELD).observation;
+  check(mixed.parsed === null, `report: bands in two currencies give no amount (got ${show(mixed.parsed)} ${mixed.currency})`);
+  const oneCurrency = reportToObservation(report('Springfield, IL: £80,000 - £90,000; New York, NY: £150,000 - £170,000 GBP'), '008', '2026-11-01', SPRINGFIELD).observation;
+  check(oneCurrency.parsed?.mid === 85000 && oneCurrency.currency === 'GBP', `report: a sign that matches the code is one currency (got ${show(oneCurrency.parsed)} ${oneCurrency.currency})`);
+
   const noHome = reportToObservation(report(CITY), '006', '2026-11-01', homePlace('San Francisco')).observation;
   check(noHome.bands?.length === 3 && noHome.homeUnread === true && miss.homeUnread === undefined,
     'report: a home with no US state is told apart from a posting with no band for it');
