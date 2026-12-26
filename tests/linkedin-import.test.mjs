@@ -249,6 +249,75 @@ test('a title that only starts like the alert heading stays the title', () => {
   assert.equal(offer.company, 'Example Corp');
 });
 
+// A recommendations email puts the title on the link's own line and the company
+// with the place on the line below, so there is nothing to read above the link.
+const RECOMMENDATIONS = [
+  'Your job recommendations from LinkedIn',
+  '',
+  'Top job picks for you<https://www.linkedin.com/comm/jobs/collections/recommended?trackingId=x>',
+  '',
+  '[Example Corp]<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Senior Widget Director<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Example Corp · Springfield, IL, US',
+  '',
+  '1 connection',
+  '',
+  '[Sample Industries]<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Widget Operations Manager<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Sample Industries · Springfield, IL, US',
+].join('\n');
+
+test('a title on the link line and the company below it are read from a recommendations email (#8732)', () => {
+  const offers = linkedInOffers(linkedInJobsFromText(RECOMMENDATIONS), RECOMMENDATIONS);
+  assert.equal(offers.length, 2);
+  assert.deepEqual(offers.map(({ title, company, location }) => ({ title, company, location })), [
+    { title: 'Senior Widget Director', company: 'Example Corp', location: 'Springfield, IL, US' },
+    { title: 'Widget Operations Manager', company: 'Sample Industries', location: 'Springfield, IL, US' },
+  ]);
+});
+
+for (const label of ['View job:', 'Jobangebot ansehen:']) {
+  for (const [form, link] of [
+    ['bare', 'https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x'],
+    ['bracketed', '<https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x>'],
+  ]) {
+    test(`a "${label}" ${form} link with nothing above it still takes its title from the slug`, () => {
+      const text = `${label} ${link}`;
+      const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+      assert.equal(offer.title, 'Staff Analyst');
+      assert.equal(offer.company, 'LinkedIn');
+    });
+  }
+}
+
+test('two labelled links on one line each keep their own label', () => {
+  const text = 'Analyst<https://www.linkedin.com/comm/jobs/view/4000000011/?t=x> Engineer<https://www.linkedin.com/comm/jobs/view/4000000012/?t=x>';
+  const offers = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.deepEqual(offers.map((offer) => offer.title), ['Analyst', 'Engineer']);
+});
+
+test('a logo link and a title link for one posting on the same line give both company and title', () => {
+  const text = [
+    '[Acme]<https://www.linkedin.com/comm/jobs/view/4000000014/?t=x> Engineer<https://www.linkedin.com/comm/jobs/view/4000000014/?t=y>',
+    'Acme · Berlin, Germany',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Engineer');
+  assert.equal(offer.company, 'Acme');
+  assert.equal(offer.location, 'Berlin, Germany');
+});
+
+test('a place above a labelled link is kept when no place follows it', () => {
+  const text = ['Remote', '', 'Engineer<https://www.linkedin.com/comm/jobs/view/4000000013/?t=x>'].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Engineer');
+  assert.equal(offer.location, 'Remote');
+});
+
 const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
 
 for (const [label, firstLink] of [
