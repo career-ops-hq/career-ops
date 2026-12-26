@@ -559,8 +559,11 @@ function compileLocationKeyword(keyword) {
   const endsWord = needsLocationBoundary(codePoints.at(-1));
   const prefix = startsWord ? '(?<![\\p{L}\\p{M}\\p{N}])' : '';
   const suffix = endsWord ? '(?![\\p{L}\\p{M}\\p{N}])' : '';
-  const re = new RegExp(`${prefix}${escaped}${suffix}`, 'u');
-  return (lower) => re.test(lower);
+  // Compiled on the first location that contains the keyword: the US state table
+  // below builds about 100 matchers at import, and most never see a match.
+  let re;
+  return (lower) => lower.includes(keyword)
+    && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(lower);
 }
 
 // Washington, DC is written "DC", "D.C." and "District of Columbia", and its
@@ -667,11 +670,12 @@ const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.
 // Unicode letters and marks are part of the token: "Montréal" is not "AL".
 function compileUsStateAbbrev(abbr) {
   const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
+  let re;
+  const pattern = () => (re ??= new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u'));
   // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
   // Australia" names another country, so its WA is not Washington.
   return (lower) => lower.includes(abbr)
-    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => pattern().test(withoutForeignRegionCode(place)));
 }
 
 // A place that ends in a country code other than US has no US state at all
