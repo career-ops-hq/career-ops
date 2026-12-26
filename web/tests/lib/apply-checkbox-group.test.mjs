@@ -1,5 +1,5 @@
 // Checkboxes that share a name stay one question. A lone consent box keeps its label.
-// Served only on 127.0.0.1:3168.
+// Served only on 127.0.0.1, on a free port, so two test runs can overlap.
 //
 // Run from web/: node --experimental-strip-types --test tests/lib/apply-checkbox-group.test.mjs
 
@@ -15,7 +15,6 @@ import "../helpers/web-ts-alias-loader.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "../fixtures/apply-checkbox-group.html"));
-const PORT = 3168;
 
 test("a checkbox group keeps the legend, and one consent box stays alone", async (t) => {
   const server = createServer((req, res) => {
@@ -24,8 +23,9 @@ test("a checkbox group keeps the legend, and one consent box stays alone", async
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(PORT, "127.0.0.1", resolve);
+    server.listen(0, "127.0.0.1", resolve);
   });
+  const port = server.address().port;
   let browser;
   try {
     try {
@@ -37,7 +37,7 @@ test("a checkbox group keeps the legend, and one consent box stays alone", async
       return;
     }
     const page = await browser.newPage();
-    await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     const { extractForm } = await import("../../src/lib/apply/extract.ts");
     const { fillSession } = await import("../../src/lib/apply/session.ts");
     const { verifyFill } = await import("../../src/lib/apply/diagnose.ts");
