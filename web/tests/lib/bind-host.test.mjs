@@ -27,6 +27,8 @@ import {
   isWildcardAddress,
   hasHostFlag,
   planNextRun,
+  nextChildEnv,
+  HOST_FLAG_ENV,
 } from "../../src/lib/bind-host.mjs";
 
 // --- validateAllowedHosts -------------------------------------------------
@@ -415,4 +417,29 @@ test("an allow-list naming a reachable host does grant something", () => {
   // When the run is planned
   // Then the filter is meaningful and the second notice must not fire
   assert.equal(plan.grantsNoNewHost, false);
+});
+
+// --- nextChildEnv ---------------------------------------------------------
+
+test("a run with the caller's own hostname flag is marked for the child", () => {
+  // Given a plan where -H was supplied
+  const plan = planNextRun({ command: "start", extra: ["-H", "0.0.0.0"], envValue: undefined });
+  // When the child's environment is built
+  const env = nextChildEnv({ PATH: "/bin" }, plan);
+  // Then the terminal gate can see it, and the base env is carried over
+  assert.equal(env[HOST_FLAG_ENV], "1");
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.NEXT_TELEMETRY_DISABLED, "1");
+});
+
+test("a run without the flag is not marked, even if the shell already held the variable", () => {
+  const plan = planNextRun({ command: "dev", extra: [], envValue: undefined });
+  const env = nextChildEnv({ [HOST_FLAG_ENV]: "1" }, plan);
+  assert.equal(HOST_FLAG_ENV in env, false);
+});
+
+test("nextChildEnv does not modify the environment it is given", () => {
+  const base = { [HOST_FLAG_ENV]: "1" };
+  nextChildEnv(base, planNextRun({ command: "dev", extra: [], envValue: undefined }));
+  assert.deepEqual(base, { [HOST_FLAG_ENV]: "1" });
 });

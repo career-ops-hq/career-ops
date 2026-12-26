@@ -16,7 +16,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { planNextRun } from "./src/lib/bind-host.mjs";
+import { nextChildEnv, planNextRun } from "./src/lib/bind-host.mjs";
 
 const requireHere = createRequire(import.meta.url);
 const [command, ...extra] = process.argv.slice(2);
@@ -96,6 +96,8 @@ try {
 //
 // NEXT_TELEMETRY_DISABLED in the env, not next.config.mjs alone: `next dev`'s
 // parent CLI process records its session event without ever loading the config.
+// The same env marks a run whose own -H decides the bind (nextChildEnv), which
+// keeps the in-browser terminal off.
 const webDir = dirname(fileURLToPath(import.meta.url));
 const painterScript = join(webDir, "..", "generate-pdf.mjs");
 if (existsSync(painterScript)) {
@@ -117,7 +119,7 @@ if (existsSync(painterScript)) {
 
 const result = spawnSync(process.execPath, [nextEntry, ...plan.argv], {
   cwd: webDir,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
+  env: nextChildEnv(process.env, plan),
   stdio: "inherit",
 });
 
