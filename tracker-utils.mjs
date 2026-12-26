@@ -930,15 +930,19 @@ export function backupFileAtomically(filePath) {
  *
  * @param {string} path - The file to replace (may be a symlink, or not exist yet).
  * @param {string} content - Complete file content to write.
+ * @param {{requireWritable?: boolean}} [options] - `requireWritable: false` for a
+ *   machine-written store (data/contacts.tsv) that a tool has always overwritten:
+ *   refusing there would fail a caller that has already committed its own work,
+ *   such as dedup-tracker's row removal (#9778 review).
  * @returns {void}
  */
-export function replaceUserFile(path, content) {
+export function replaceUserFile(path, content, { requireWritable = true } = {}) {
   const target = userFileWriteTarget(path);
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
   // file the user made read-only. The in-place write refused; so does this
   // (throws EACCES/EPERM).
-  if (exists) accessSync(target, fsConstants.W_OK);
+  if (exists && requireWritable) accessSync(target, fsConstants.W_OK);
   // 0o7777, not 0o777: the setuid/setgid/sticky bits are part of the mode the
   // user set, and followup-seed used to carry them over by hand (#9790 review).
   const mode = exists ? statSync(target).mode & 0o7777 : undefined;
