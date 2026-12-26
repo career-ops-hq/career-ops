@@ -203,3 +203,55 @@ test('stats does not hang on a FIFO swapped in for a source', (t) => {
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /Refusing non-regular/);
 });
+
+test('--prune with no scan history lists no board as never produced', (t) => {
+  // The empty indexes were passed even when scan-history.tsv was missing, so
+  // --prune read "no history" as "nothing was ever produced" and put every
+  // tracked board in neverProduced. Main passes no names in that case and the
+  // recommendation is empty (santifer on #8671).
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'stats-prune-nohistory-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'portals.yml'), [
+    'portal_prune_quiet_days: 30',
+    'portal_health_threshold: 3',
+    'tracked_companies:',
+    '  - name: Acme',
+    '    scan_method: api',
+    '',
+  ].join('\n'));
+  // First seen long ago, probed today: with a history that never mentions it,
+  // this is exactly the board that used to land in neverProduced. The last
+  // observation has to be recent, or the board is not judged at all.
+  const today = new Date().toISOString().slice(0, 10);
+  writeFileSync(join(dir, 'data', 'portal-health.tsv'), `2026-01-01\tAcme\tempty\n${today}\tAcme\tempty\n`);
+
+  const r = spawnSync(process.execPath, [CLI, '--prune'], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 30_000,
+    env: cleanEnv(dir),
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const stats = JSON.parse(r.stdout);
+  assert.deepEqual(stats.metadata.sources.scanHistory, false);
+  assert.deepEqual(
+    [stats.portalRecommendations.neverProduced, stats.portalRecommendations.rotted, stats.portalRecommendations.healthyButQuiet],
+    [[], [], []],
+    'a missing history is no evidence about any board',
+  );
+
+  // With the history present the same board is judged: the fix must not have
+  // turned the recommendation off.
+  writeFileSync(join(dir, 'data', 'scan-history.tsv'), 'https://example.com/job/1\t2026-10-01\tgreenhouse\tBackend Engineer\tGlobex\tscanned\n');
+  const withHistory = spawnSync(process.execPath, [CLI, '--prune'], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 30_000,
+    env: cleanEnv(dir),
+  });
+  assert.equal(withHistory.status, 0, withHistory.stdout + withHistory.stderr);
+  const judged = JSON.parse(withHistory.stdout);
+  assert.deepEqual(judged.metadata.sources.scanHistory, true);
+  assert.deepEqual(judged.portalRecommendations.neverProduced.map((x) => x.company), ['Acme']);
+});

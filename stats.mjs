@@ -25,7 +25,6 @@ import {
   existsSync,
   fstatSync,
   openSync,
-  readFileSync,
   readSync,
   statSync,
 } from 'fs';
@@ -127,15 +126,30 @@ function forEachScanHistoryLine(filePath, onLine, label = 'scan-history.tsv') {
     const decoder = new StringDecoder('utf8');
     const buf = Buffer.allocUnsafe(64 * 1024);
     let pending = '';
+    // Bytes of `pending` already searched: everything before it holds no line
+    // break. Without this the search restarted at the head of the buffer after
+    // every chunk, so a long line was re-read once per 64 KB
+    // (lib/scan-history-columns.mjs does the same, at byte level).
+    let searched = 0;
     while (true) {
       const bytesRead = readSync(fd, buf, 0, buf.length, null);
       if (bytesRead === 0) break;
       pending += decoder.write(buf.subarray(0, bytesRead));
-      let index;
-      while ((index = pending.indexOf('\n')) >= 0) {
-        onLine(pending.slice(0, index).replace(/\r$/, ''));
-        pending = pending.slice(index + 1);
+      let index = pending.indexOf('\n', searched);
+      if (index < 0) {
+        searched = pending.length;
+        continue;
       }
+      // One slice at the end rather than one per line: slicing per line is
+      // quadratic in the number of lines a chunk carries.
+      let from = 0;
+      while (index >= 0) {
+        onLine(pending.slice(from, index).replace(/\r$/, ''));
+        from = index + 1;
+        index = pending.indexOf('\n', from);
+      }
+      pending = pending.slice(from);
+      searched = pending.length;
     }
     pending += decoder.end();
     if (pending) onLine(pending.replace(/\r$/, ''));
@@ -823,7 +837,11 @@ export function computeAllStats({
     scanStats.add(line);
     scanIndex.add(line);
   });
-  const scannedHistory = scanIndex.finish();
+  // Only a history that was read can say what a board has produced. Handing the
+  // empty indexes over anyway let --prune read a missing scan-history.tsv as
+  // "nothing was ever produced" and list every tracked board as never produced
+  // (santifer on #8671); main passes no names in that case and neither do we.
+  const scannedHistory = hasScanHistory ? scanIndex.finish() : null;
   const fups = read(followupsFile, 'follow-ups.md');
   const portals = read(portalsFile, 'portals.yml');
   const runs = read(scanRunsFile, 'scan-runs.tsv');
@@ -878,8 +896,8 @@ export function computeAllStats({
         ? computeFunnelWithHistory(trackerStatusByNum(apps), parseStatusLogStages(statusLog))
         : computeFunnel(tracker.byStatus),
     scan,
-    portals: portals ? computePortalStats(portals, scan, scannedHistory.names, portalHealth) : null,
-    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, null, portalHealth, Date.now(), { produced: new Set(scannedHistory.names), lastMatch: scannedHistory.lastMatch }) : null } : {}),
+    portals: portals ? computePortalStats(portals, scan, scannedHistory ? scannedHistory.names : [], portalHealth) : null,
+    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, null, portalHealth, Date.now(), scannedHistory ? { produced: new Set(scannedHistory.names), lastMatch: scannedHistory.lastMatch } : null) : null } : {}),
     followups: fups && apps ? computeFollowupStats(fups, trackerStatusByNum(apps)) : null,
     runs: runs ? computeRunStats(runs) : null,
   };
@@ -1010,10 +1028,16 @@ if (isMainModule(import.meta.url)) {
   try {
     const stats = computeAllStats({ prune: args.includes('--prune') });
     let migration = null;
-    if (args.includes('--summary') && stats.runs?.driftedRows > 0 && existsSync(SCAN_RUNS_FILE)) {
-      // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
-      const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
-      migration = migrateScanRuns(readFileSync(SCAN_RUNS_FILE, 'utf-8'));
+    if (args.includes('--summary') && stats.runs?.driftedRows > 0) {
+      // The same guarded read the other sources get: a link is followed, a
+      // non-regular file is refused and the size is bounded. A plain
+      // readFileSync here read whatever the path pointed at (santifer on #8671).
+      const scanRuns = readOptionalRegularFileUtf8Bounded(SCAN_RUNS_FILE, MAX_STATS_FILE_BYTES, 'scan-runs.tsv');
+      if (scanRuns != null) {
+        // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
+        const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
+        migration = migrateScanRuns(scanRuns);
+      }
     }
     if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
     else console.log(JSON.stringify(stats, null, 2));
