@@ -352,6 +352,16 @@ test('one posting written twice, with more places on one copy, is still a single
   assert.match(found.text, /^\*\*Work model:\*\* Remote$/m);
 });
 
+test('postings that share a first city but not their places stay separate', () => {
+  const [berlin, paris, rome] = ['Berlin', 'Paris', 'Rome'].map((addressLocality) => ({ address: { addressLocality } }));
+  const node = (jobLocation, extra = {}) => ({ '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' }, jobLocation, ...extra });
+  const two = (a, b) => `<html><body>${[a, b].map((o) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`).join('')}</body></html>`;
+  const past = { validThrough: '2020-01-01' };
+  assert.equal(jdFromPageHtml(two(node([berlin, paris]), node([berlin, rome])), NOW), null, 'neither list holds the other');
+  assert.equal(jdFromPageHtml(two(node([berlin, paris], past), node([berlin, rome])), NOW), null, 'a sibling ad expiring closes nothing');
+  assert.equal(jdFromPageHtml(two(node([berlin], past), node([berlin, rome])), NOW), null, 'nor does a shorter one');
+});
+
 test('the added places and work model never get a description cut', async () => {
   const jobLocation = ['Paris', 'Berlin', 'Madrid'].map((addressLocality) => ({ address: { addressLocality } }));
   const body = page(`<p>${BODY}</p>`, { posting: { jobLocation, jobLocationType: 'TELECOMMUTE' } });
