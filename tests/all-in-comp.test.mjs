@@ -203,7 +203,7 @@ test('a single-figure base in a grouping or digit form parseAmount reads stays o
   for (const [base, n] of [['CHF 120\u02bc000', 120000], ['年薪 ６０ 万', 600000]]) {
     assert.equal(resolvePackageConstants({ current: { base } }).current.base, n, base);
   }
-  for (const base of ['月薪 １０k·１２薪', '$１４０K-$１４０K']) {
+  for (const base of ['月薪 １０k·１２薪', '$１４０K-$１４０K', '月薪 10000，12薪', '月薪 １００００，１２薪', '月薪 10000\u300012薪', '月薪 10000,12薪', '月薪 10000 12薪']) {
     assert.throws(() => resolvePackageConstants({ current: { base } }), /compensation\.current\.base value/, base);
   }
 });

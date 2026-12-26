@@ -94,8 +94,13 @@ const PERCENT_KEYS = new Set(['bonus_pct', 'match_pct', 'match_baseline_pct']);
 // must be one figure, with only a label, currency or "per year" around it.
 // The separators are the ones parseAmount groups by, and digits are counted
 // after NFKC, the form its Chinese reader normalizes full-width digits to.
+// NFKC also turns a full-width comma or space into one a figure groups by,
+// so a month count ("10000，12薪") is checked for on its own.
 const FIGURE_RE = /\d(?:[.,'’ʼ \u00a0\u2009\u202f]?\d)*/g;
-const oneFigure = (text) => !text.includes('•') && (text.normalize('NFKC').match(FIGURE_RE) || []).length === 1;
+const oneFigure = (text) => {
+  const t = text.normalize('NFKC');
+  return !t.includes('•') && !/\d\s*薪/.test(t) && (t.match(FIGURE_RE) || []).length === 1;
+};
 
 // A profile figure may be written the way the neighbouring compensation
 // fields are ("$140,000", "10%"). A value that is present but still does not
