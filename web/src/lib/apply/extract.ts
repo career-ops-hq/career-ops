@@ -1,4 +1,5 @@
 import type { Page, Frame } from "playwright-core";
+import { askedAs } from "./asked-as.mjs";
 
 export type ApplyField = {
   id: string; // our stable handle, also set as data-co-field on the live element
@@ -13,14 +14,35 @@ export type ApplyField = {
   nativeName?: string;
 };
 
-export type ExtractedForm = { title: string; url: string; fields: ApplyField[] };
+export type ExtractedForm = {
+  title: string;
+  url: string;
+  fields: ApplyField[];
+  asked?: Asked[]; // the questions of this read and the ones before it, with their ids
+};
+
+/** A question on the page. `name` is its control's name (an upload without one goes
+ *  by its id), `site` the site that asks it, and `tag` the field id the control still
+ *  has from an earlier read. */
+export type Question = { type: string; label: string; name: string; tag: string; site: string };
+/** `lost`: its control asks something else now, or it could be either of two. Its
+ *  answer goes nowhere from then on, also when the same words turn up elsewhere
+ *  (a slower read that began before this keeps its own list, where it is not lost).
+ *  `file`: the name of the file that a fill put there. */
+export type Asked = Question & { id: string; lost?: boolean; file?: string };
 
 // Extract the application form's STRUCTURE (not pixels) and TAG each control with
 // a stable `data-co-field` id on the LIVE page (which the session keeps open), so
 // the later fill phase can locate each field deterministically. Generic DOM/a11y
 // introspection — clean ATS (Ashby/Lever/Greenhouse) work well; Workday best-effort.
-export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
-  const data = await ctx.evaluate(() => {
+//
+// `known` holds the questions of earlier reads (askedAs). `tag: false` only
+// looks, and leaves the page alone.
+export async function extractForm(ctx: Page | Frame, { tag = true, known }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
+  // This read's own mark on each control. When a later read has marked them since, this
+  // one leaves that read's ids alone: the form may have changed.
+  const read = tag ? crypto.randomUUID() : "";
+  const data = await ctx.evaluate((read) => {
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
     // before this cut, so a star past 160 characters is not lost and a star
@@ -39,7 +61,8 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
     const pure = (node: Element | null): string => {
       if (!node) return "";
       const c = node.cloneNode(true) as Element;
-      c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i]").forEach((n) => n.remove());
+      // Lever keeps the suggestions for a typed place in the label ("dropdown-results").
+      c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i], [class*='dropdown-' i][class*='-results' i]").forEach((n) => n.remove());
       return normalize(c.textContent);
     };
     // A heading that also wraps the radios keeps its own text. Drop each option
@@ -201,13 +224,8 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
       return "";
     }
 
-    // Tags from an earlier pass would point at controls this pass no longer
-    // offers, and an old co0 would share its id with this pass's co0.
-    for (const stale of Array.from(document.querySelectorAll("[data-co-field], [data-co-option], [data-co-consent]"))) {
-      stale.removeAttribute("data-co-field");
-      stale.removeAttribute("data-co-option");
-      stale.removeAttribute("data-co-consent");
-    }
+    // Collected here: the tags are written once each question has its id.
+    const tags: Array<{ el: Element; fid: string; option?: string; consent?: boolean }> = [];
 
     // Radios and checkboxes group by name within one form only, so a
     // newsletter form's "consent" box is not an option of the application's.
@@ -239,10 +257,10 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
       const fid = `co${n++}`;
 
       if (isCombobox) {
-        el.setAttribute("data-co-field", fid);
+        tags.push({ el, fid });
         const labelRaw = labelFor(el);
         const label = clean(labelRaw);
-        fields.push({ id: fid, type: "select", combobox: true, label, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
+        fields.push({ id: fid, type: "select", combobox: true, label, words: labelRaw, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
         continue;
       }
 
@@ -278,13 +296,10 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
         const matchTexts = shared
           ? options
           : fullLabels.map((full, i) => full || normalize((group[i] as HTMLInputElement).value)).filter(Boolean);
-        group.forEach((r, i) => {
-          r.setAttribute("data-co-field", fid);
-          r.setAttribute("data-co-option", options[i] ?? String(i));
-        });
+        group.forEach((r, i) => tags.push({ el: r, fid, option: options[i] ?? String(i) }));
         const radioRaw = groupLabel(el, matchTexts);
         const radioLabel = clean(radioRaw) || name;
-        fields.push({ id: fid, type: "radio", label: radioLabel, required: requiredFor(clean(radioRaw) ? radioRaw : (name || "")), options });
+        fields.push({ id: fid, type: "radio", label: radioLabel, words: radioRaw, required: requiredFor(clean(radioRaw) ? radioRaw : (name || "")), options });
         continue;
       }
 
@@ -325,30 +340,28 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
           // callback runs in the page and cannot import the Node helper.
           const consentLabel = (text: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(text);
           boxes.forEach((box, i) => {
-            box.setAttribute("data-co-field", fid);
             const shown = optionText(box, i) || String(i);
-            box.setAttribute("data-co-option", shown);
             // A shared consent sentence is stored as the control value above.
             // Mark the box from the original words so fill leaves it alone.
-            if (consentLabel(fullLabels[i] || "") || consentLabel(shown)) box.setAttribute("data-co-consent", "1");
+            tags.push({ el: box, fid, option: shown, consent: consentLabel(fullLabels[i] || "") || consentLabel(shown) });
           });
           const matchTexts = shared
             ? options
             : fullLabels.map((full, i) => full || normalize((boxes[i] as HTMLInputElement).value)).filter(Boolean);
           const boxRaw = groupLabel(el, matchTexts.length ? matchTexts : options);
           const boxLabel = clean(boxRaw) || boxName;
-          fields.push({ id: fid, type: "checkbox", label: boxLabel, required: requiredFor(clean(boxRaw) ? boxRaw : (boxName || "")), options });
+          fields.push({ id: fid, type: "checkbox", label: boxLabel, words: boxRaw, required: requiredFor(clean(boxRaw) ? boxRaw : (boxName || "")), options });
           continue;
         }
       }
 
-      el.setAttribute("data-co-field", fid);
+      tags.push({ el, fid });
 
       if (tag === "select") {
         const options = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
         const selectRaw = labelFor(el);
         const selectLabel = clean(selectRaw);
-        fields.push({ id: fid, type: "select", label: selectLabel, required: requiredFor(selectRaw), options, nativeId, nativeName });
+        fields.push({ id: fid, type: "select", label: selectLabel, words: selectRaw, required: requiredFor(selectRaw), options, nativeId, nativeName });
         continue;
       }
       const type = tag === "textarea" ? "textarea" : ["email", "tel", "url", "number", "date", "checkbox", "file", "password"].includes(itype) ? itype : "text";
@@ -359,6 +372,7 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
         id: fid,
         type,
         label,
+        words: labelRaw,
         required: requiredFor(labelRaw),
         maxLength: ml && ml > 0 ? ml : undefined,
         value: (el as HTMLInputElement).value || undefined,
@@ -366,8 +380,40 @@ export async function extractForm(ctx: Page | Frame): Promise<ExtractedForm> {
         nativeName,
       });
     }
-    return { title: document.title, fields };
-  });
+    // Written below, once each question has its id.
+    if (read) {
+      for (const stale of Array.from(document.querySelectorAll("[data-co-read]"))) stale.removeAttribute("data-co-read");
+      tags.forEach(({ el }, i) => el.setAttribute("data-co-read", `${read} ${i}`));
+    }
+    const questions = fields.map(({ words, ...f }) => {
+      // A radio without a name attribute has no group, so no control either.
+      const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
+    });
+    return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
+  }, read);
 
-  return { title: data.title, url: ctx.url(), fields: data.fields as ApplyField[] };
+  const { ids, asked } = askedAs(data.questions ?? [], known, "co");
+  const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));
+  const fields = (data.fields as Array<ApplyField & { words?: string }>).map(({ words: _, ...f }) => ({ ...f, id: idOf.get(f.id) ?? f.id }));
+  if (tag && data.tags) {
+    await ctx.evaluate(({ tags, read }) => {
+      const marked = document.querySelector("[data-co-read]")?.getAttribute("data-co-read");
+      if (marked && !marked.startsWith(read)) return;
+      // Tags from an earlier pass would point at controls this pass no longer
+      // offers, or at one that asks another question now.
+      for (const stale of Array.from(document.querySelectorAll("[data-co-field], [data-co-option], [data-co-consent]"))) {
+        stale.removeAttribute("data-co-field");
+        stale.removeAttribute("data-co-option");
+        stale.removeAttribute("data-co-consent");
+      }
+      tags.forEach(({ id, option, consent }, i) => {
+        const el = document.querySelector(`[data-co-read="${read} ${i}"]`);
+        el?.setAttribute("data-co-field", id);
+        if (option !== undefined) el?.setAttribute("data-co-option", option);
+        if (consent) el?.setAttribute("data-co-consent", "1");
+      });
+    }, { read, tags: data.tags.map(({ fid, option, consent }) => ({ id: idOf.get(fid) ?? fid, option, consent })) });
+  }
+  return { title: data.title, url: ctx.url(), fields, asked };
 }
