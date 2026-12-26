@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'comp-report.mjs');
 
@@ -101,4 +101,13 @@ test('an empty watchlist does not claim unknown pay clears the floor', () => {
   const md = readFileSync(join(docs, readdirSync(docs)[0]), 'utf8');
   assert.doesNotMatch(md, /every high-fit role clears/);
   assert.match(md, /no high-fit role is confirmed below/);
+});
+
+test('importing the module writes nothing and does not exit', () => {
+  const root = mkdtempSync(join(tmpdir(), 'comp-report-import-'));
+  const code = `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.stdout.write('imported');`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'imported');
+  assert.equal(existsSync(join(root, 'documents')), false);
 });

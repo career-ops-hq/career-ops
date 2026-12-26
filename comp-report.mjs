@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
 
 /** Posted pay under the active profile; an unknown currency stays incomparable. */
 function comparable(r, { currency, fxRates }) {
@@ -205,4 +206,4 @@ function main() {
   process.stdout.write(`Wrote ${path.relative(root, outPath)}\n`);
 }
 
-main();
+if (isMainModule(import.meta.url)) main();
