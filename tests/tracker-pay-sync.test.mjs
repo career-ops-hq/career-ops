@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
-import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+import { COMP_FIELDS, parseCompText } from '../lib/comp-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -270,4 +270,11 @@ test('a posted summary with a period and no currency keeps the posted bounds', (
   process.env.CAREER_OPS_ROOT = ws.root;
   const p = payOf(payForReport('[1](../reports/001-acme.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
   assert.deepEqual([p.pay_min, p.pay_max, p.pay_mid, p.period_original, p.salary_min, p.pay_usd_min], [4000, 5000, 4500, 'month', null, null]);
+});
+
+test('a small non-pay range does not replace the one posted salary', () => {
+  const salary = parseCompText('Equipment 30–35 USD; base salary 120,000 USD');
+  assert.deepEqual([salary?.min, salary?.max], [120000, 120000]);
+  const rate = parseCompText('30–35 USD; sign-on bonus 5,000 USD');
+  assert.deepEqual([rate?.min, rate?.max], [30, 35]);
 });
