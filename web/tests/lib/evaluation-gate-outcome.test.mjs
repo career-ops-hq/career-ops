@@ -37,6 +37,16 @@ test("a valid structured stop is terminal and never report success", () => {
   assert.equal(result.reason, "agency_confirmation");
 });
 
+test("a clean low-fit skip keeps the worker score and bypasses report persistence", () => {
+  const skipped = structured({ status: "skipped", reason: "low_fit", message: "Stated requirements do not match the target roles." })
+    .replace("N/A/5", "1.0/5");
+  assert.deepEqual(runOutcome(skipped), { ok: false, gated: true, reason: "low_fit", message: "1.0/5. Stated requirements do not match the target roles.", confirmationRequired: false });
+  assert.equal(runOutcome(skipped, { cleanExit: false }).gated, undefined);
+  assert.equal(runOutcome(skipped.replace("1.0/5", "N/A/5")).gated, undefined);
+  assert.equal(runOutcome(skipped.replace("1.0/5", "5.1/5")).gated, undefined);
+  assert.equal(runOutcome(`${report}\n${skipped}`).ok, false);
+});
+
 for (const signals of [{ cleanExit: false }, { sawError: true }, { noOutputMessage: "CLI produced no output" }]) {
   test(`process integrity wins over an explicit stop: ${JSON.stringify(signals)}`, () => {
     const result = runOutcome(structured(), signals);

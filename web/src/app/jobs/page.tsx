@@ -21,6 +21,8 @@ function translateJobState(t: T, label: string): string {
   switch (label) {
     case "Needs review":
       return t("Needs review");
+    case "Skipped":
+      return t("Skipped");
     case "Completed":
       return t("Completed");
     case "Failed":

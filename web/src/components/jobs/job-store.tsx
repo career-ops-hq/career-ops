@@ -223,7 +223,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           const finish = (status: "done" | "error" | "gated", lastLabel?: string, gate?: JobGate) => {
             if (finished) return;
             finished = true;
-            feedback.current?.push({ ...job, status });
+            feedback.current?.push({ ...job, status, gate });
             const result = status === "done" ? parseVerdict(verdictLine || text) : undefined;
             const cost = status !== "error" && doneTokens > 0 ? { tokens: doneTokens, usd: doneCostUsd ?? undefined } : undefined;
             patch(id, (j) => ({
@@ -284,7 +284,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             doneTokens = completion.tokens ?? 0;
             doneCostUsd = completion.costUsd ?? null;
             if (completion.status === "gated") {
-              finish("gated", "Evaluation stopped — review the reason", {
+              finish("gated", completion.reason === "low_fit" ? "Evaluation skipped" : "Evaluation stopped — review the reason", {
                 reason: completion.reason,
                 message: completion.message,
                 confirmationRequired: completion.confirmationRequired,

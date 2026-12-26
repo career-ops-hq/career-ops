@@ -180,7 +180,7 @@ export function DiscoveryCard({
           </a>
         ) : gate && job ? (
           <a href={`/jobs/${job.id}`} className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-xs font-medium text-amber-800 dark:text-amber-400 max-sm:min-h-[44px]">
-            <CirclePause className="size-3.5" /> {t("Needs review · view reason")}
+            <CirclePause className="size-3.5" /> {gate.reason === "low_fit" ? t("Skipped · view reason") : t("Needs review · view reason")}
           </a>
         ) : working ? (
           <div className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-brand/30 bg-brand-soft/60 px-2.5 py-2 text-xs font-medium text-brand-text">

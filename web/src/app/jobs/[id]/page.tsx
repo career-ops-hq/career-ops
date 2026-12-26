@@ -31,6 +31,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
   if (!job) notFound();
 
   const gate = evaluationGateForJob(job);
+  const skipped = gate?.reason === "low_fit";
   const displayOutput = jobOutputForDisplay(job);
   return (
     <div className="mx-auto max-w-3xl px-6 py-8">
@@ -45,7 +46,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
             {job.status === "running" ? (
               <><Loader2 className="size-3 animate-spin text-brand-text" /> {t("working")}</>
             ) : gate || job.status === "gated" ? (
-              <><CirclePause className="size-3 text-amber-500" /> {t("needs review")}</>
+              <><CirclePause className="size-3 text-amber-500" /> {skipped ? t("Skipped") : t("needs review")}</>
             ) : job.status === "done" ? (
               <><Check className="size-3 text-emerald-500" /> {t("done")}</>
             ) : (
@@ -66,15 +67,15 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
       {job.kind === "evaluate" && job.status === "done" && <JobResultActions key={job.id} job={job} query={query} />}
 
       {gate && (
-        <section aria-label={t("Evaluation needs review")} className="mt-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">
-          <h2 className="font-medium text-foreground">{gate.confirmationRequired ? t("Review your conditions before continuing") : t("Evaluation stopped by your conditions")}</h2>
+        <section aria-label={skipped ? t("Evaluation skipped") : t("Evaluation needs review")} className="mt-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">
+          <h2 className="font-medium text-foreground">{skipped ? t("Skipped for low fit") : gate.confirmationRequired ? t("Review your conditions before continuing") : t("Evaluation stopped by your conditions")}</h2>
           <p className="mt-2 text-sm text-muted">{gate.message}</p>
           <p className="mt-2 text-sm text-muted">
-            {gate.legacy ? t("The saved output records an evaluation stop. The earlier run's process exit could not be verified; its technical details are kept below.") : t("No score or evaluation report was created. Your conditions were kept.")}
+            {skipped ? t("Your low-fit rule skips the report and tracker entry for this score.") : gate.legacy ? t("The saved output records an evaluation stop. The earlier run's process exit could not be verified; its technical details are kept below.") : t("No score or evaluation report was created. Your conditions were kept.")}
           </p>
-          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("co-assistant"))} className="mt-3 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover">
+          {!skipped && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("co-assistant"))} className="mt-3 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover">
             {t("Open assistant to review")}
-          </button>
+          </button>}
           {gate.legacy && (
             <details className="mt-3 text-sm text-muted">
               <summary className="cursor-pointer font-medium">{t("Earlier run details")}</summary>
@@ -93,7 +94,9 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
               <CircleDot className="mt-0.5 size-3.5 shrink-0 text-faint" />
             )}
             <span className={s.kind === "tool" ? "font-medium" : "text-muted"}>
-              {gate?.legacy && isLegacyMissingReportMessage(s.label)
+              {skipped && job.status === "error" && s.label === job.steps.at(-1)?.label
+                ? t("Evaluation skipped")
+                : gate?.legacy && isLegacyMissingReportMessage(s.label)
                 ? t("Earlier run returned no report. Review the recorded stop and technical details above.")
                 : s.kind === "tool" ? t("Using {label}", { label: s.label }) : s.label}
             </span>

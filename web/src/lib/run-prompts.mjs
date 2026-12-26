@@ -416,7 +416,7 @@ ${postingInput}`;
   }
   return `${profileLine}You are running the OFFICIAL career-ops job evaluation, HEADLESS, on the user's own machine. Today is ${today}. Run the REAL career-ops evaluation — do NOT improvise your own scoring.
 
-1. Read these mode files in this order: ${[...resolvedLang.sharedFiles, ...resolvedLang.evaluationFiles].map((rel) => fromCheckout(rel, codeRoot)).join(", ")}. Then follow ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile} and modes/_profile.md.
+1. Read these mode files in this order: ${[...resolvedLang.sharedFiles, ...resolvedLang.evaluationFiles].map((rel) => fromCheckout(rel, codeRoot)).join(", ")}. Then follow ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile}, modes/_profile.md and modes/_custom.md (if it exists; follow its house rules).
 
    ${localJd ? localJdStep(localJd) : prefetchedJd ? prefetchedJdStep(prefetchedJd) : closedEvidence ? closedPostingStep(closedEvidence) : `Use WebFetch to read the posting (you are headless — Playwright is unavailable), and mark the report header "Verification: unconfirmed (batch mode)".
 
