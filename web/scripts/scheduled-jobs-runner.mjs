@@ -19,8 +19,17 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import {
+  acquireScanLock,
+  pipelineMessage,
+  pipelineScanArgs,
+  postScanSteps,
+  releaseScanLock,
+  STEP_TIMEOUT_MS,
+} from "../src/lib/scheduled-pipeline.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+export { STEP_TIMEOUT_MS };
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
@@ -125,7 +134,7 @@ export function buildScanCommand(job) {
   if (job.engine === "portals") {
     return {
       script: "scan.mjs",
-      args: ["--since", String(sinceDays), "--quiet"],
+      args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job)],
     };
   }
 
@@ -290,16 +299,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
     resumable: parsed.outageCheckpointWritten === true,
+    expected: true,
   };
 }
 
 /*
- * A stop the next run continues from a checkpoint is planned, so the process
- * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * A stop the next run continues from a checkpoint, a resolver outage stop, or a
+ * scan-lock timeout is an expected, recoverable state, so the process exits 0
+ * and systemd keeps the unit green. The run record still says failed.
  * Any other failed result throws, which exits 1.
  */
 export function completionOutput(claim, result) {
-  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  if (result.state === "failed" && result.resumable !== true && result.expected !== true) throw new Error(result.message);
   return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
@@ -324,8 +335,8 @@ export function scanTimeoutMs(job, env = process.env) {
   return SCAN_TIMEOUT_MS;
 }
 
-export function executeJob(root, job, options = {}) {
-  const spawnFn = options.spawnFn || spawnSync;
+function runScan(root, job, options) {
+  const spawnFn = options.spawnFn;
   const timeoutMs = scanTimeoutMs(job, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
@@ -450,6 +461,98 @@ export function executeJob(root, job, options = {}) {
   };
 }
 
+function stepEnv(root) {
+  return {
+    ...process.env,
+    CAREER_OPS_ROOT: root,
+    // batch/pipeline-to-batch-input.mjs reads only this one.
+    CAREER_OPS_DATA_DIR: root,
+    ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
+  };
+}
+
+function runStep(root, step, spawnFn) {
+  const result = spawnFn(step.command, step.args, {
+    cwd: CODE_ROOT,
+    env: stepEnv(root),
+    encoding: "utf8",
+    // Step output goes to the runner's stderr, which the scheduler logs.
+    stdio: ["ignore", 2, 2],
+    timeout: STEP_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  return {
+    name: step.name,
+    ok: result.status === 0 && !result.error,
+    optional: step.optional,
+    continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
+  };
+}
+
+/*
+ * Scan, then run the job's follow-up steps. The shared scan lock, when one is
+ * configured, covers the scan and every step that reaches job boards, and is
+ * released before scoring so the next user's scan can start.
+ */
+export function executeJob(root, job, options = {}) {
+  const spawnFn = options.spawnFn || spawnSync;
+  const env = options.env || process.env;
+  const startedAt = Date.now();
+  let lockFd = null;
+  try {
+    lockFd = acquireScanLock(env, spawnFn);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
+  }
+  try {
+    const scan = runScan(root, job, { ...options, spawnFn });
+    if (scan.state !== "success") return scan;
+    const steps = postScanSteps(job, CODE_ROOT, root);
+    const lastLocked = steps.findLastIndex((step) => step.scanLock);
+    if (lastLocked < 0) {
+      releaseScanLock(lockFd);
+      lockFd = null;
+    }
+    const outcomes = [];
+    let failed = false;
+    for (const [index, step] of steps.entries()) {
+      let outcome;
+      // A step that reaches job boards after the lock was released takes it again.
+      if (step.relock && lockFd === null) {
+        try {
+          lockFd = acquireScanLock(env, spawnFn);
+          outcome = runStep(root, step, spawnFn);
+        } catch (error) {
+          process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+          outcome = { name: step.name, ok: false, optional: step.optional };
+        }
+        releaseScanLock(lockFd);
+        lockFd = null;
+      } else {
+        outcome = runStep(root, step, spawnFn);
+      }
+      outcomes.push(outcome);
+      if (index === lastLocked) {
+        releaseScanLock(lockFd);
+        lockFd = null;
+      }
+      if (!outcome.ok && !outcome.optional) {
+        failed = true;
+        if (!outcome.continues) break;
+      }
+    }
+    return {
+      ...scan,
+      state: failed ? "failed" : "success",
+      durationMs: Date.now() - startedAt,
+      message: pipelineMessage(scan.message, outcomes),
+    };
+  } finally {
+    releaseScanLock(lockFd);
+  }
+}
+
 export async function recordCompletion(storePath, claim, result, inMemoryStore = null) {
   const at = nowIso();
   const apply = (store) => {
@@ -515,42 +618,51 @@ async function main() {
   // checking in, so it must not refresh the heartbeat the page reports.
   if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
-  return withResourceLock(
-    runnerResource,
-    async () => {
-      // The inbox belongs to the 15-minute worker. Running one job by hand does not drain it.
-      // The poll shares this lock so two workers cannot plan the same alert.
-      if (!manualJobId) {
-        try {
-          await pollLinkedInInbox(root, {
-            log: (line) => process.stderr.write(`${line}\n`),
-          });
-        } catch (error) {
-          process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+  // A long scoring run holds the runner lock across several 15-minute ticks.
+  // A tick that finds it held has nothing to do, which is not a failure.
+  let entered = false;
+  try {
+    return await withResourceLock(
+      runnerResource,
+      async () => {
+        entered = true;
+        // The inbox belongs to the 15-minute worker. Running one job by hand does not drain it.
+        // The poll shares this lock so two workers cannot plan the same alert.
+        if (!manualJobId) {
+          try {
+            await pollLinkedInInbox(root, {
+              log: (line) => process.stderr.write(`${line}\n`),
+            });
+          } catch (error) {
+            process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
         }
-      }
-      let claim;
-      if (manualJobId) {
-        if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
-        claim = await withScheduledStore(storePath, (store) => {
-          const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
-          if (!job) throw new Error("Scheduled job not found.");
-          const manualClaim = claimManualJob(store, manualJobId);
-          if (!manualClaim) throw new Error("Scheduled job is already running.");
-          return manualClaim;
-        });
-      } else {
-        claim = await takeDueJob(storePath);
-      }
+        let claim;
+        if (manualJobId) {
+          if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
+          claim = await withScheduledStore(storePath, (store) => {
+            const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
+            if (!job) throw new Error("Scheduled job not found.");
+            const manualClaim = claimManualJob(store, manualJobId);
+            if (!manualClaim) throw new Error("Scheduled job is already running.");
+            return manualClaim;
+          });
+        } else {
+          claim = await takeDueJob(storePath);
+        }
 
-      if (!claim) return { status: "idle" };
+        if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
-      await recordCompletion(storePath, claim, result);
-      return completionOutput(claim, result);
-    },
-    { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
-  );
+        const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
+        await recordCompletion(storePath, claim, result);
+        return completionOutput(claim, result);
+      },
+      { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
+    );
+  } catch (error) {
+    if (!entered && !manualJobId && error?.code === "LOCK_TIMEOUT") return { status: "busy" };
+    throw error;
+  }
 }
 
 if (isMainModule(import.meta.url)) {
