@@ -71,10 +71,12 @@ function buildBody(keywords, pageNo) {
 export function parseMeituanResponse(json, companyName) {
   const list = json?.data?.list;
   const total = Number(json?.data?.page?.totalCount) || 0;
-  // No rows is `list: []`, or `list: null` beside a `page.totalCount`. Any
-  // other shape is a changed or broken API, which must not read as empty.
+  // No rows is `list: []`, or `list: null` beside a zero `page.totalCount`
+  // (number or text). Any other shape is a changed or broken API, which must
+  // not read as empty. Number() alone would not do: null and '' are 0 too.
   if (!Array.isArray(list)) {
-    if (list === null && typeof json.data.page?.totalCount === 'number') return { jobs: [], total };
+    const count = json?.data?.page?.totalCount;
+    if (list === null && (count === 0 || count === '0')) return { jobs: [], total };
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
     throw new Error(`meituan: unexpected response — expected data.list[], got: [${got}]`);
   }

@@ -377,6 +377,19 @@ try {
   if (accepted.length === 0) pass('parseTencentResponse() throws on a response that is not a board');
   else fail(`parseTencentResponse() did not throw for ${JSON.stringify(accepted)}`);
 
+  // A null Posts is an empty board only beside a zero Count, number or
+  // string. Number(null) and Number('') are 0 too, so those must still throw.
+  let textZero;
+  try { textZero = parseTencentResponse({ Data: { Count: '0', Posts: null } }, '腾讯'); } catch (e) { textZero = e.message; }
+  if (textZero?.jobs?.length === 0 && textZero.total === 0) pass('parseTencentResponse() reads a text "0" count as an empty board');
+  else fail(`parseTencentResponse() on a text "0" count: ${JSON.stringify(textZero)}`);
+
+  const notZero = [1, '5', null, '', false, undefined].filter((count) => {
+    try { parseTencentResponse({ Data: { Count: count, Posts: null } }, '腾讯'); return true; } catch (e) { return !/^tencent: unexpected response/.test(e.message); }
+  });
+  if (notZero.length === 0) pass('parseTencentResponse() throws on a null Posts without a zero count');
+  else fail(`parseTencentResponse() read a null Posts as empty for counts ${notZero.map((c) => JSON.stringify(c) ?? 'undefined').join(', ')}`);
+
   let badFirst;
   try {
     await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);

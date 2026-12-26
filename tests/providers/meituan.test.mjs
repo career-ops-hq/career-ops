@@ -350,6 +350,19 @@ try {
   if (accepted.length === 0) pass('parseMeituanResponse() throws on a response that is not a board');
   else fail(`parseMeituanResponse() did not throw for ${JSON.stringify(accepted)}`);
 
+  // A null list is an empty board only beside a zero page.totalCount, number or
+  // string. Number(null) and Number('') are 0 too, so those must still throw.
+  let textZero;
+  try { textZero = parseMeituanResponse({ data: { page: { totalCount: '0' }, list: null } }, '美团'); } catch (e) { textZero = e.message; }
+  if (textZero?.jobs?.length === 0 && textZero.total === 0) pass('parseMeituanResponse() reads a text "0" count as an empty board');
+  else fail(`parseMeituanResponse() on a text "0" count: ${JSON.stringify(textZero)}`);
+
+  const notZero = [1, '5', null, '', false, undefined].filter((count) => {
+    try { parseMeituanResponse({ data: { page: { totalCount: count }, list: null } }, '美团'); return true; } catch (e) { return !/^meituan: unexpected response/.test(e.message); }
+  });
+  if (notZero.length === 0) pass('parseMeituanResponse() throws on a null list without a zero count');
+  else fail(`parseMeituanResponse() read a null list as empty for counts ${notZero.map((c) => JSON.stringify(c) ?? 'undefined').join(', ')}`);
+
   let badFirst;
   try {
     await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);

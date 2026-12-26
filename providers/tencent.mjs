@@ -55,10 +55,12 @@ function buildUrl(keyword, pageIndex) {
 export function parseTencentResponse(json, companyName) {
   const posts = json?.Data?.Posts;
   const total = Number(json?.Data?.Count) || 0;
-  // No matches is `Posts: []`, or `Posts: null` beside `Count: 0`. Any other
-  // shape is a changed or broken API, which must not read as an empty board.
+  // No matches is `Posts: []`, or `Posts: null` beside a zero `Count` (number
+  // or text). Any other shape is a changed or broken API, which must not read
+  // as an empty board.
   if (!Array.isArray(posts)) {
-    if (posts === null && json.Data.Count === 0) return { jobs: [], total };
+    const count = json?.Data?.Count;
+    if (posts === null && (count === 0 || count === '0')) return { jobs: [], total };
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
     throw new Error(`tencent: unexpected response — expected Data.Posts[], got: [${got}]`);
   }
