@@ -7,7 +7,7 @@ Elabora gli URL degli annunci accumulati in `data/pipeline.md`. Il candidato agg
 1. **Leggere** `data/pipeline.md` (cercare con `grep -n -m 20 '^- \[ \] ' data/pipeline.md` e ripetere la ricerca dopo ogni lotto finché mostra solo elementi lasciati in attesa in questo giro, non leggere tutto il file) -> trovare gli elementi contrassegnati come `- [ ]` nella sezione "In attesa" / "Pending" / "Pendientes" / "En attente"
 2. **Per ogni URL in attesa**:
    a. Riservare il prossimo `REPORT_NUM` sequenziale eseguendo `node reserve-report-num.mjs` (liberare la prenotazione con `node reserve-report-num.mjs --release <num>` una volta scritto il report)
-   b. **Estrarre l'annuncio** con Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Estrarre l'annuncio**: per gli URL LinkedIn applicare prima AGENTS.md → **LinkedIn JD loading guard (#4121)**; il suo budget di un solo tentativo prevale sulla catena di fallback generica e resta valido nel passaggio ad `auto-pipeline`. Altrimenti con Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Se l'URL non è accessibile -> contrassegnarlo come `- [!]` con una nota e passare al successivo
    d. **Auto-pipeline completo**: Valutazione A-F -> Report .md -> PDF (se punteggio >= 3.0) -> Tracker
    e. **Spostare da "In attesa" a "Elaborati"**: `- [x] #NNN | URL | Azienda | Ruolo | Punteggio/5 | PDF sì/no`
@@ -41,7 +41,7 @@ Elabora gli URL degli annunci accumulati in `data/pipeline.md`. Il candidato agg
 3. **WebSearch (ultima risorsa):** Per cercare su portali secondari che indicizzano l'annuncio.
 
 **Casi particolari:**
-- **LinkedIn:** può richiedere login -> contrassegnare come `[!]` e chiedere al candidato di incollare il testo dell'annuncio
+- **LinkedIn:** seguire AGENTS.md → **LinkedIn JD loading guard (#4121)**: un solo tentativo con il browser, condiviso tra le modalità. Se l'annuncio resta uno skeleton di caricamento o illeggibile, non navigare di nuovo; lasciare l'URL originale come `[!]` e chiedere al candidato di incollare il testo dell'annuncio o di indicare una fonte consentita del datore di lavoro/ATS. Un caricamento fallito non prova che l'annuncio sia chiuso
 - **PDF:** se l'URL punta a un PDF, leggerlo direttamente con il Read tool
 - **Prefisso `local:`:** legge un file locale. Esempio: `local:jds/linkedin-pm-ai.md` -> legge `jds/linkedin-pm-ai.md`
 - **Indeed IT / LinkedIn IT:** portali molto diffusi in Italia. Playwright gestisce bene i cookie banner.

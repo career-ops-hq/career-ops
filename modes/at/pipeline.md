@@ -34,7 +34,9 @@ move to Processed → summary table. The notes below are Austria-specific.
   which also collects postings from other sites. Treat it as an aggregator:
   confirm at the employer before evaluating (AGENTS.md → "Aggregator
   Listings — Confirm at the Employer").
-- **LinkedIn, Indeed:** aggregator-style listings; same rule.
+- **LinkedIn, Indeed:** aggregator-style listings; same rule. Extract a
+  LinkedIn JD under AGENTS.md → **LinkedIn JD loading guard (#4121)** before the
+  Playwright → WebFetch → WebSearch chain.
 - **Jobbörse des Bundes:** federal public-service vacancies. Public-service
   pay follows its own pay rules rather than a private-sector KV; read the
   posting's own pay statement.

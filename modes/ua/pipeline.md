@@ -7,7 +7,7 @@
 1. **Прочитати** `data/pipeline.md` (шукати через `grep -n -m 20 '^- \[ \] ' data/pipeline.md` і повторювати пошук після кожної партії, доки не залишаться лише пункти, залишені в Pending у цьому проході, не читати файл повністю) → знайти `- [ ]` в секції "Очікуючі" (або "Pendientes" / "Pending" — pipeline.md може містити заголовки будь-якою мовою)
 2. **Для кожного URL**:
    a. Зарезервувати наступний `REPORT_NUM` атомарно, запустивши `node reserve-report-num.mjs` (та звільнити маркер, запустивши `node reserve-report-num.mjs --release <num>` після запису звіту)
-   b. **🚦 Playwright verification gate (обов'язково):** `browser_navigate` → `browser_snapshot`. Визначити: title + description + Apply button = active; тільки footer/navbar без JD = closed/inactive. **Якщо inactive** → позначити `- [!] URL — Вакансія закрита/неактивна`, пропустити цей URL, перейти до наступного.
+   b. **🚦 Playwright verification gate (обов'язково):** для URL LinkedIn спочатку застосувати AGENTS.md → **LinkedIn JD loading guard (#4121)**; його бюджет в одну спробу важливіший за загальний fallback і зберігається при передачі в `auto-pipeline`. Далі `browser_navigate` → `browser_snapshot`. Визначити: title + description + Apply button = active; тільки footer/navbar без JD = closed/inactive. Для LinkedIn це правило не діє: без явних ознак закриття нечитабельний JD (скелет завантаження, login wall) лишається `- [!] URL — JD недоступний`, а не closed. **Якщо inactive** → позначити `- [!] URL — Вакансія закрита/неактивна`, пропустити цей URL, перейти до наступного.
    c. **Витягти JD** з того ж Playwright snapshot (або WebFetch/WebSearch як fallback, якщо Playwright вже підтвердив активність)
    d. Якщо URL недоступний (login wall, 404, timeout) → позначити `- [!]` з приміткою, продовжити
    e. **Виконати auto-pipeline**: Оцінка A-F → Звіт .md → PDF (якщо бал >= 3.0) → Трекер
@@ -45,7 +45,7 @@
 
 - **DOU.ua**: Парсити сторінку вакансії через Playwright
 - **Djinni.co**: Може вимагати логін → позначити `[!]`, попросити вставити текст
-- **LinkedIn**: Може вимагати логін → позначити `[!]`, попросити вставити текст
+- **LinkedIn**: Дотримуватися AGENTS.md → **LinkedIn JD loading guard (#4121)**: одна спроба браузера, спільна для всіх режимів. Якщо вакансія лишається скелетом завантаження або нечитабельна, не переходити повторно; залишити початковий URL з позначкою `[!]` і попросити кандидата вставити текст або вказати дозволене джерело в роботодавця/в ATS. Збій завантаження не доводить, що вакансію закрито
 - **PDF**: Якщо URL на PDF — прочитати через Read tool
 - **`local:` префікс**: Читати локальний файл. Приклад: `local:jds/company-role.md`
 

@@ -103,16 +103,38 @@ test('interview-prep URL entry loads the guard before its fetch ladder, in every
 });
 
 test('localized gates and repeat-retry hints defer to the same guard', () => {
-  for (const path of ['modes/es/oferta.md', 'modes/ja/kyujin.md', 'modes/ru/oferta.md']) {
+  for (const [path, navigation] of [
+    ['modes/es/oferta.md', '1. '],
+    ['modes/ja/kyujin.md', '1. '],
+    ['modes/ru/oferta.md', '1. '],
+    ['modes/tr/auto-pipeline.md', '1. **Playwright'],
+    ['modes/vi/tuyen-dung.md', '1. Lấy nội dung trang'],
+  ]) {
     const text = read(path);
     const guardAt = text.indexOf(guardName);
-    assert.ok(guardAt >= 0 && guardAt < text.indexOf('1. '), path);
+    assert.ok(guardAt >= 0 && guardAt < text.indexOf(navigation), path);
   }
-  for (const path of ['modes/zh/pipeline.md', 'modes/zh-TW/pipeline.md']) {
-    const rule = section(read(path), '- **LinkedIn**', '\n- **');
+  const translated = ['ar', 'da', 'de', 'es', 'fr', 'hi', 'id', 'it', 'ja', 'ko', 'nb', 'nl', 'pl', 'pt', 'ru', 'tr', 'ua', 'vi', 'zh', 'zh-TW'];
+  for (const lang of translated) {
+    const path = `modes/${lang}/pipeline.md`;
+    const text = read(path);
+    const rule = section(text, '- **LinkedIn', '\n- **');
     assert.ok(rule.includes(guardName), path);
-    assert.match(rule, /`\[!\]`/);
-    assert.doesNotMatch(rule, /多次失[败敗]/);
+    assert.match(rule, /`\[!\]`/, path);
+    assert.doesNotMatch(rule, /多次失[败敗]|hai lần thử/, path);
+    const ladder = text.match(/^ {3}[a-z]\. .*(?:browser_navigate|WebFetch)/m);
+    assert.ok(ladder, path);
+    const guardAt = ladder[0].indexOf(guardName);
+    assert.ok(guardAt >= 0 && guardAt < ladder[0].search(/browser_navigate|WebFetch/), path);
+  }
+  for (const lang of ['ja', 'ko', 'nb', 'vi', 'zh']) {
+    const text = read(`modes/${lang}/pipeline.md`);
+    const sweep = text.slice(0, text.indexOf('check-liveness.mjs --file'));
+    assert.ok(sweep.includes(guardName), `${lang}: liveness sweep must hold LinkedIn back for the guard`);
+  }
+  for (const market of ['at', 'in', 'sg']) {
+    const path = `modes/${market}/pipeline.md`;
+    assert.ok(section(read(path), '- **LinkedIn', '\n- **').includes(guardName), path);
   }
 });
 

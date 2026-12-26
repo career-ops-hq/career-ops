@@ -7,7 +7,7 @@ Behandler URL'er til opslag, der er samlet i `data/pipeline.md`. Kandidaten tilf
 1. **Læs** `data/pipeline.md` (søg med `grep -n -m 20 '^- \[ \] ' data/pipeline.md`, og søg igen efter hver omgang, indtil den kun viser elementer, du har ladet stå i Pending i denne kørsel, læs ikke hele filen) -> find `- [ ]`-elementer i sektionen "Afventer" / "Pending" / "Pendientes"
 2. **For hver afventende URL**:
    a. Reservér det næste fortløbende `REPORT_NUM` atomisk ved at køre `node reserve-report-num.mjs` (og frigiv sentinel'en ved at køre `node reserve-report-num.mjs --release <num>`, når rapporten er skrevet)
-   b. **Udtræk opslaget** med Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Udtræk opslaget**: for LinkedIn-URL'er gælder først AGENTS.md → **LinkedIn JD loading guard (#4121)**; dens budget på ét forsøg går forud for den generelle fallback-kæde og følger med ved overdragelsen til `auto-pipeline`. Ellers med Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Hvis URL'en ikke er tilgængelig -> markér som `- [!]` med en note og fortsæt
    d. **Kør den fulde auto-pipeline**: Evaluering A-F -> Report .md -> PDF (hvis score >= 3.0) -> Tracker
    e. **Flyt fra "Afventer" til "Behandlede"**: `- [x] #NNN | URL | Virksomhed | Rolle | Score/5 | PDF ja/nej`
@@ -41,7 +41,7 @@ Behandler URL'er til opslag, der er samlet i `data/pipeline.md`. Kandidaten tilf
 3. **WebSearch (sidste udvej):** Søg på sekundære portaler, der indekserer opslaget.
 
 **Særlige tilfælde:**
-- **LinkedIn**: Kan kræve login -> markér `[!]` og bed kandidaten om at indsætte teksten
+- **LinkedIn**: Følg AGENTS.md → **LinkedIn JD loading guard (#4121)**: ét browserforsøg, delt på tværs af modes. Forbliver opslaget et indlæsningsskelet eller ulæseligt, så naviger ikke igen; lad den oprindelige URL stå som `[!]`, og bed kandidaten om at indsætte teksten eller give en tilladt kilde hos arbejdsgiveren/ATS'en. En fejlet indlæsning beviser ikke, at stillingen er lukket
 - **PDF**: Hvis URL'en peger på en PDF, så læs den direkte med Read-værktøjet
 - **Præfikset `local:`**: Læs den lokale fil. Eksempel: `local:jds/linkedin-pm-ai.md` -> læs `jds/linkedin-pm-ai.md`
 - **Jobindex / The Hub / LinkedIn DK**: Almindelige danske portaler. Playwright håndterer cookie-bannere godt
