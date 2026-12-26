@@ -74,21 +74,26 @@ process.stdout.write = () => { throw new Error('stdout closed'); };`);
 test('the JD of a posting whose own page is gone is read from the address the liveness check confirmed', () => {
   const gone = 'https://careers.example.com/o/engineer-1';
   const board = 'https://acmegmbh.recruitee.com/o/engineer-1';
-  const ld = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Engineer', description: '<p>' + 'You will design and run production services. '.repeat(30) + '</p>' })}</script>`;
-  // Every address answers 404 except the ones in MOCK_PAGES (address -> HTML).
+  const jobPostingScript = `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Engineer', description: '<p>' + 'You will design and run production services. '.repeat(30) + '</p>' })}</script>`;
+  // Every address answers 404 except the ones in MOCK_PAGES (address -> HTML, or an HTTP status).
   const stub = `const pages = JSON.parse(process.env.MOCK_PAGES);
 globalThis.fetch = async (url) => {
-  const html = pages[String(url?.url ?? url)];
-  return new Response(html ?? '', { status: html ? 200 : 404, headers: { 'content-type': 'text/html' } });
+  const page = pages[String(url?.url ?? url)] ?? 404;
+  const html = typeof page === 'string';
+  return new Response(html ? page : '', { status: html ? 200 : page, headers: { 'content-type': 'text/html' } });
 };`;
-  const pages = { [board]: `<html><head>${ld}</head><body></body></html>` };
+  const jd = `<html><head>${jobPostingScript}</head><body></body></html>`;
+  const insecure = board.replace('https:', 'http:');
+  const pages = { [board]: jd, [insecure]: jd }; // the http address is readable, and must not be read
   const row = (result, address) => `url\tchecked_at\tresult\tposting_url\n${gone}\t2026-12-26\t${result}\t${address}\n`;
 
-  const found = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages });
-  assert.equal(found.status, 0, describeSpawn(found));
-  assert.match(found.stdout, /design and run production services/);
+  for (const status of [404, 410]) {
+    const found = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages: { ...pages, [gone]: status } });
+    assert.equal(found.status, 0, describeSpawn(found));
+    assert.match(found.stdout, /design and run production services/);
+  }
 
-  for (const livenessLog of ['', row('active', ''), row('expired', board), row('active', 'http://acmegmbh.recruitee.com/o/engineer-1')]) {
+  for (const livenessLog of ['', row('active', ''), row('expired', board), row('active', insecure)]) {
     const closed = runFetchJd(stub, [], gone, { livenessLog, pages });
     assert.equal(closed.status, 3, describeSpawn(closed));
   }

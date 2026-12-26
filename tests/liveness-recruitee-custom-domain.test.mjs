@@ -65,6 +65,9 @@ test('the expired verdict stands when the board does not list the offer', async 
   for (const respond of [
     () => json({ error: 'Not Found' }, 404),
     () => json(offer({ status: 'closed' })),
+    () => json({ offer: { status: 'closed' } }),
+    () => json(offer({ description: '<p>This position has been filled.</p>' })),
+    () => json(offer({ description: '<p>Build things.</p>', requirements: '<p>This position has been filled.</p>' })),
     () => json(offer({ careers_url: 'https://other.example/o/engineer-1' })),
     () => json(offer({ careers_url: 'https://acme.example/o/engineer-2' })),
   ]) {
@@ -78,6 +81,10 @@ test('a board that cannot answer gives uncertain, not expired', async () => {
     () => json({}, 503),
     () => json({}),
     () => json({ offer: null }),
+    () => json({ offer: [] }),
+    () => json({ offer: {} }),
+    () => json({ offer: { status: 'published' } }), // no address to match
+    () => json(offer({ status: null })),
     () => new Response('<html>', { status: 200 }),
     () => { throw new TypeError('fetch failed'); },
   ]) {

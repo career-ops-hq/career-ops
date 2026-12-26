@@ -21,6 +21,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { forEachScanHistoryLine, parseScanHistoryLine } from '../lib/scan-history-columns.mjs';
 import { loadYaml } from '../lib/yaml-document.mjs';
+import { classifyLiveness } from '../liveness-core.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { fetchJson } from './_http.mjs';
 import recruitee from './recruitee.mjs';
 
@@ -135,11 +137,27 @@ function boardPage(api, slug, scannedUrl, offer) {
 }
 
 /**
+ * Does the offer's own text say the role is closed ("This position has been
+ * filled")? Only that explicit statement counts, as for the other ATS APIs: a
+ * live description can match the weaker page heuristics.
+ *
+ * @param {any} offer
+ * @param {string} url
+ * @returns {boolean}
+ */
+function saysClosed(offer, url) {
+  const parts = [offer.description, offer.requirements].filter((part) => typeof part === 'string');
+  const bodyText = htmlToText(parts.join('\n'));
+  return classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText }).code === 'expired_body';
+}
+
+/**
  * Ask the tenant's own board about a posting its custom domain no longer serves.
  *
- * `active` only when the board publishes this offer under this very address.
+ * `active` only when the board publishes this offer under this very address and
+ * its text does not say the role is closed.
  * A board that does not list the offer (404) changes nothing. A board that
- * could not answer, or answered without an offer, gives `uncertain`, because an `expired` verdict is written
+ * could not answer, or whose answer lacks a status or an address, gives `uncertain`, because an `expired` verdict is written
  * to scan history and the next sweep can ask again. So does a scan history
  * that could not be read.
  *
@@ -169,13 +187,17 @@ export async function recheckRecruiteeOffer(url, apisFor) {
       unanswered = true;
       continue;
     }
-    if (!offer || typeof offer !== 'object') {
-      unanswered = true; // not the API's answer for a missing offer, which is a 404
+    // The API's answer for a missing offer is a 404, so a 200 that does not say
+    // whether the offer is published, or where, is no answer.
+    const status = typeof offer?.status === 'string' ? offer.status.trim() : '';
+    const hasAddress = [offer?.careers_url, offer?.url].some((value) => typeof value === 'string' && value.trim());
+    if (!status || (status === 'published' && !hasAddress)) {
+      unanswered = true;
       continue;
     }
     // The provider's own order: `careers_url`, then `url`.
     const listed = customDomainOffer(offer.careers_url) ?? customDomainOffer(offer.url);
-    if (offer.status === 'published' && listed?.host === page.host && listed.slug === page.slug) {
+    if (status === 'published' && listed?.host === page.host && listed.slug === page.slug && !saysClosed(offer, url)) {
       const postingUrl = boardPage(api, page.slug, url, offer);
       return {
         result: 'active',
