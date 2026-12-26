@@ -34,7 +34,7 @@ import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, c
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, sharedPostingId, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -2142,6 +2142,7 @@ export async function mergeTracker(options = {}) {
     let updated = 0;
     let skipped = 0;
     let missingReports = 0;
+    let sharedIdRows = 0;
     let unwrittenNotes = 0;
     // set-status.mjs refuses --note on a tracker with no Notes column, because a
     // note is all that command writes. A merge carries a whole evaluation, so it
@@ -3101,6 +3102,23 @@ export async function mergeTracker(options = {}) {
         usedNumbers.add(entryNum);
         if (entryNum > maxNum) maxNum = entryNum;
 
+        // Two employer URLs that differ keep two rows (urlDiffers above), even
+        // when both rows carry one job ID: an ATS board and the company's own
+        // careers site can publish the same opening. An ID is not proof enough
+        // to merge an application away, so the row is added and the pair named.
+        const incoming = { url: postingUrl(addition), notes: addition.notes };
+        for (const app of existingApps) {
+          if (!companiesMatch(app.company, addition.company) || !roleFuzzyMatch(addition.role, app.role)) continue;
+          const id = sharedPostingId(incoming, { url: postingUrl(app), notes: app.notes });
+          if (!id) continue;
+          console.warn(
+            `⚠️  ${file}: #${entryNum} may be the same opening as #${app.num} (${app.company}, ${app.role}): `
+            + `both carry job ID ${id}, but their URLs differ. Added as a new row; check the two before you apply.`,
+          );
+          sharedIdRows++;
+          break;
+        }
+
         const pdf = reportNum && pdfIndex.has(String(reportNum)) ? '✅' : addition.pdf;
         warnNoteUnwritten(file, addition, addition.notes);
         const newLine = buildRow({
@@ -3240,6 +3258,7 @@ export async function mergeTracker(options = {}) {
     }
 
     console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);
+    if (sharedIdRows > 0) console.log(`⚠️  ${sharedIdRows} new row(s) share a job ID with an existing row (see warnings above)`);
     if (missingReports > 0) console.log(`⚠️  ${missingReports} row(s) link to a report that is not on disk (see warnings above)`);
     if (unwrittenNotes > 0) console.log(`⚠️  ${unwrittenNotes} note(s) not written: this tracker has no Notes column (see warnings above)`);
     if (refusedAdditions.length > 0 && !DRY_RUN) {
