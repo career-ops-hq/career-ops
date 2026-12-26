@@ -516,7 +516,7 @@ function KitView({
         {kit.appliedAt ? (
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-emerald-500/10 px-3.5 py-1.5 text-sm font-medium text-emerald-400">
-              ✅ Applied {new Date(kit.appliedAt).toLocaleDateString()} · Tracker & Follow-up Linked
+              ✅ Applied {new Date(kit.appliedAt).toLocaleDateString()} · Tracker Linked
             </span>
             <a href="/followups" className="rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground">
               Follow-ups →

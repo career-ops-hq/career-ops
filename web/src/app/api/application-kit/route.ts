@@ -10,6 +10,7 @@ import { resolveCli } from "@/lib/clis";
 import { runCoreCli, runSetStatus } from "@/lib/core-cli";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
+import { canonicalizeStatus } from "@/lib/core/states";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
@@ -101,6 +102,32 @@ export function writeAtomicBatch(
   }
 }
 
+/** Write a file only if there is none. One that appears at the last moment is kept. */
+function writeIfMissing(filePath: string, content: string) {
+  if (fs.existsSync(filePath)) return;
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, "utf8");
+    try {
+      fs.linkSync(tmp, filePath);
+    } catch (err: any) {
+      if (err?.code === "EEXIST") throw err;
+      // A volume without hard links: which code it gives differs by platform.
+      fs.copyFileSync(tmp, filePath, fs.constants.COPYFILE_EXCL);
+    }
+  } catch (err: any) {
+    if (err?.code !== "EEXIST") throw err;
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // The report is what counts; .gitignore covers *.tmp.
+    }
+  }
+}
+
 function kitsDir() { return path.join(careerOpsRoot(), "data", "application-kits"); }
 
 export function readKits() {
@@ -134,30 +161,84 @@ export function kitMarker(id: string) {
 
 export function hasKitMarker(notes: string, id: string): boolean {
   const target = kitMarker(id);
-  const segments = String(notes || "").split(";").map((s) => s.trim());
-  return segments.includes(target);
+  // The marker is a "; " entry of its own, but merge-tracker and dedup-tracker can
+  // add a sentence, a report link or a re-evaluation right after it. Any other text
+  // there makes it a note about the kit.
+  return String(notes || "").split(";").some((entry) => {
+    const text = entry.trim();
+    return text.startsWith(target) && /^(?:$|\.|\s+(?:Report: \[|Re-eval ))/.test(text.slice(target.length));
+  });
 }
 
 type TrackerRow = {
   number: number;
   company: string;
   role: string;
+  status: string;
   report: string;
   notes: string;
+  /** What set-status --expect-row compares: every cell but the status. */
+  identity: string;
 };
 
-function readTrackerRows(root: string): TrackerRow[] {
+const loadTrackerParse = () => import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-parse")).href);
+
+async function readTrackerRows(root: string): Promise<TrackerRow[]> {
+  const { resolveColumns, parseTrackerRow, trackerRowIdentity } = await loadTrackerParse();
   const trackerPath = resolveTrackerPath(root);
   const content = fs.existsSync(trackerPath) ? fs.readFileSync(trackerPath, "utf8") : "";
+  // Hashed as set-status reads the rows, from the same content as the rows below.
+  // Where it finds no row, or two with one number, it refuses the write itself.
+  const lines = content.split("\n");
+  const options = { allowTabs: true, allowIndentation: true };
+  const columns = resolveColumns(lines, options);
+  const identities = new Map<number, string>();
+  for (const line of lines) {
+    const row = parseTrackerRow(line, columns, options);
+    if (row) identities.set(row.num, trackerRowIdentity(row));
+  }
   return parseApplications(content, root, codeRoot)
     .map((row) => ({
       number: Number.parseInt(row.n, 10),
       company: row.company || "",
       role: row.role || "",
+      status: row.status || "",
       report: row.report || "",
       notes: row.notes || "",
+      identity: identities.get(Number.parseInt(row.n, 10)) ?? "",
     }))
     .filter((row) => Number.isFinite(row.number));
+}
+
+// Stages past Applied, and closed ones.
+const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded"]);
+
+/**
+ * Add the kit's marker to its row, and mark the row Applied unless it is
+ * already past that stage or closed: saving a kit must not take it back.
+ * `finishing` is for a row an earlier save of this kit may have marked before it
+ * was cut off: set-status then adds the history line and follow-up it lacks.
+ */
+async function markKitRow(row: TrackerRow, marker: string, day: string, finishing = false) {
+  const { stripStatusDecoration } = await loadTrackerParse();
+  const kept = KEPT_STATUSES.has(canonicalizeStatus(stripStatusDecoration(row.status)) ?? "");
+  return runSetStatus([
+    "--row",
+    String(row.number),
+    ...(kept ? ["--keep-status"] : ["Applied", "--on", day, "--source", "web", "--detach-jd-archive"]),
+    ...(finishing && !kept ? ["--repair-status-log", "--repair-followup"] : []),
+    // The row was read without the tracker lock: refuse if another row has its
+    // number now, or if one of its cells or its status has changed.
+    "--expect-row",
+    row.identity,
+    // The space is for a cell such as "--": set-status takes no value that
+    // starts with "--", and ignores spaces around a status.
+    "--expect-status",
+    ` ${row.status}`,
+    "--note",
+    marker,
+    "--json",
+  ]);
 }
 
 export function loadProfileData() {
@@ -197,9 +278,49 @@ export function applicationDate(appliedAt: unknown) {
   return Number.isNaN(parsed.getTime()) ? localISODate() : localISODate(parsed);
 }
 
+/**
+ * The tracker additions of this kit in a folder. One left waiting is from a save
+ * that wrote its report and its addition, then stopped before the merge took them.
+ * A folder that cannot be listed or a file that cannot be read throws: it may
+ * be one of them, unless the caller can do without. A file gone since the listing
+ * was taken by another merge.
+ */
+function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false } = {}) {
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
+  } catch (err: any) {
+    if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
+  }
+  const additions: { date: string; link: string }[] = [];
+  for (const file of files) {
+    let content = "";
+    try {
+      content = fs.readFileSync(path.join(additionsDir, file), "utf8");
+    } catch (err: any) {
+      if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
+    }
+    const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
+    const [, date, , , , , , report = "", notes = ""] = row.split("\t");
+    const link = report.match(/^\[\d+\]\((reports\/[^/\\()]+\.md)\)$/)?.[1];
+    if (link && hasKitMarker(notes, id)) additions.push({ date, link });
+  }
+  return additions;
+}
+
+/**
+ * The day a kit that is not saved yet was first marked applied, as its additions
+ * tell it, or null. A save that finishes an earlier one is not a new application.
+ */
+function firstSaveDay(additions: { date: string }[], today: string) {
+  return additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= today).sort()[0] ?? null;
+}
+
 export async function syncKitToTracker(kit: any, kitFile?: string) {
   const root = careerOpsRoot();
-  const today = applicationDate(kit.appliedAt);
+  const now = new Date();
+  // A kit that is already saved keeps its own date.
+  let day = applicationDate(kit.appliedAt || now.toISOString());
   const company = trackerCell(kit.company || "Company");
   const role = trackerCell(kit.role || "Role");
   const companyKey = identityValue(company);
@@ -214,40 +335,102 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   // Same content as NEW_TRACKER_CONTENT in tracker-parse.mjs, URL column
   // included; tests/lib/application-kit-route.test.mjs fails if they drift.
   const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n";
-  const rows = readTrackerRows(root);
+  const findRow = async () => {
+    const rows = await readTrackerRows(root);
 
-  const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
-  if (identityMatches.length > 1) throw new Error(`Ambiguous application-kit identity: ${kit.id}`);
-  const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
-    identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
-  if (identityMatches.length === 1) {
-    const match = identityMatches[0];
-    if (identityValue(match.company) !== companyKey || identityValue(match.role) !== roleKey) {
-      throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
+    const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
+    if (identityMatches.length > 1) throw new Error(`Ambiguous application-kit identity: ${kit.id}`);
+    const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
+      identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
+    if (identityMatches.length === 1) {
+      // Not the role: merge-tracker keeps the title of a similar row it merges a
+      // kit into, so the row's title may never equal the kit's.
+      if (identityValue(identityMatches[0].company) !== companyKey) {
+        throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
+      }
+    } else if (roleMatches.length > 1) {
+      throw new Error(`Ambiguous company and role match for application kit: ${company} / ${role}`);
     }
-  } else if (roleMatches.length > 1) {
-    throw new Error(`Ambiguous company and role match for application kit: ${company} / ${role}`);
+
+    return identityMatches[0] || roleMatches[0];
+  };
+  const reportFor = (date: string) => {
+    const machineSummary = yaml.dump({ company, role, score: null }, { noRefs: true, lineWidth: 120 }).trim();
+    const fence = "`".repeat(3);
+    return `# Application: ${reportLabel(company)} — ${reportLabel(role)}\n\n**Date:** ${date}  \n**Status:** Applied  \n\n---\n\n## Machine Summary\n\n${fence}yaml\n${machineSummary}\n${fence}\n\n## Fit Summary\n\nThe model-generated fit summary is shown in the workspace for review and is not persisted as a verified conclusion.\n`;
+  };
+
+  const mergeAdditions = async () => {
+    // A tracker that exists but is blank gets its header here. A missing one is
+    // left to merge-tracker, which creates it where every CLI writer does
+    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
+    // read path falls back to the legacy root applications.md when no tracker
+    // exists, so creating it here put a first tracker, and the status-log.tsv
+    // set-status writes beside it, at the data root.
+    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
+      fs.writeFileSync(appsPath, defaultHeader, "utf8");
+    }
+
+    // Merge through canonical merge-tracker
+    const mergeRes = await runCoreCli("merge-tracker", []);
+    if (mergeRes.code !== 0) {
+      throw new Error(`merge-tracker failed: ${mergeRes.stderr || mergeRes.stdout}`);
+    }
+  };
+
+  // Read before the tracker, so an addition another merge takes in between is
+  // seen in one of the two. An addition that cannot be read stops only a kit with
+  // no row: saving it as new could repeat one that is waiting, and merge-tracker
+  // fails on a file it cannot read.
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  let waiting: ReturnType<typeof kitAdditions> = [];
+  let additionsError: unknown;
+  try {
+    waiting = kitAdditions(additionsDir, String(kit.id));
+  } catch (err) {
+    additionsError = err;
+  }
+  let selected = await findRow();
+  if (!selected && additionsError) throw additionsError;
+  // An unsaved kit whose marker is already on the row: an earlier save was cut
+  // off. Without the marker the user may have set Applied, and may have removed
+  // the follow-up, so nothing is added there.
+  const finishing = !kit.appliedAt && !!selected && hasKitMarker(selected.notes, kit.id);
+  if (!selected && waiting.length) {
+    // Finish the save that was cut short. A second report and addition would
+    // merge as a re-evaluation of the first. An addition the merge refuses
+    // leaves no row, and the kit is then saved as new below.
+    // With several waiting, the row keeps the report of the last one merged, so
+    // every missing report is put back. It stays when no row comes of it: an
+    // addition the merge refuses still links to it, and can be merged later.
+    for (const { date, link } of waiting) writeIfMissing(path.join(root, link), reportFor(date));
+    await mergeAdditions();
+    // As after a first save, the marker alone decides: the merge may have used a
+    // row whose title is similar, not equal.
+    const marked = (await readTrackerRows(root)).filter(({ notes }) => hasKitMarker(notes, kit.id));
+    selected = marked.length === 1 ? marked[0] : await findRow();
   }
 
-  const selected = identityMatches[0] || roleMatches[0];
+  if (!kit.appliedAt) {
+    // Also the merged ones: the earlier save may have stopped after the merge.
+    // What cannot be read is skipped, since only the date is at stake.
+    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: true });
+    const first = firstSaveDay([...waiting, ...read(additionsDir), ...read(path.join(additionsDir, "merged"))], day);
+    // Midday, so that the page shows the same day in this time zone.
+    kit.appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
+    day = first ?? day;
+  }
 
   if (selected) {
     const rowNum = selected.number;
-    const reportLink = selected.report;
+    // With no Report column the link is in the notes, the newest one last. Only a
+    // link to a report has a number.
+    const { isUnsetUrlCell, markedNotesReportLinks } = await loadTrackerParse();
+    const report: string = (isUnsetUrlCell(selected.report) ? "" : selected.report) || markedNotesReportLinks(selected.notes)
+      .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
+    const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
-    const statusRes = await runSetStatus([
-      "--row",
-      String(rowNum),
-      "Applied",
-      "--note",
-      marker,
-      "--on",
-      today,
-      "--source",
-      "web",
-      "--detach-jd-archive",
-      "--json",
-    ]);
+    const statusRes = await markKitRow(selected, marker, day, finishing);
     if (statusRes.code !== 0) {
       throw new Error(`Status update failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
@@ -275,18 +458,15 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   const reportsDir = path.join(root, "reports");
   fs.mkdirSync(reportsDir, { recursive: true });
-  const reportFileName = `${reportNum}-${slug}-${today}.md`;
+  const reportFileName = `${reportNum}-${slug}-${day}.md`;
   const reportLink = `reports/${reportFileName}`;
   const reportPath = path.join(reportsDir, reportFileName);
-  const machineSummary = yaml.dump({ company, role, score: null }, { noRefs: true, lineWidth: 120 }).trim();
-  const fence = "`".repeat(3);
-  const reportContent = `# Application: ${reportLabel(company)} — ${reportLabel(role)}\n\n**Date:** ${today}  \n**Status:** Applied  \n\n---\n\n## Machine Summary\n\n${fence}yaml\n${machineSummary}\n${fence}\n\n## Fit Summary\n\nThe model-generated fit summary is shown in the workspace for review and is not persisted as a verified conclusion.\n`;
+  const reportContent = reportFor(day);
 
-  const additionsDir = path.join(root, "batch", "tracker-additions");
   fs.mkdirSync(additionsDir, { recursive: true });
   const tsvFileName = `${reportNum}-${slug}.tsv`;
   const tsvPath = path.join(additionsDir, tsvFileName);
-  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${today}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
+  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${day}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
 
   let released = false;
   const releaseReservation = async () => {
@@ -297,57 +477,32 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // A tracker that exists but is blank gets its header here. A missing one is
-    // left to merge-tracker, which creates it where every CLI writer does
-    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
-    // read path falls back to the legacy root applications.md when no tracker
-    // exists, so creating it here put a first tracker, and the status-log.tsv
-    // set-status writes beside it, at the data root.
-    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
-      fs.writeFileSync(appsPath, defaultHeader, "utf8");
-    }
-
     writeAtomicBatch([
       { path: reportPath, content: reportContent },
       { path: tsvPath, content: tsvContent },
     ]);
 
-    // Merge through canonical merge-tracker
-    const mergeRes = await runCoreCli("merge-tracker", []);
-    if (mergeRes.code !== 0) {
-      throw new Error(`merge-tracker failed: ${mergeRes.stderr || mergeRes.stdout}`);
-    }
+    await mergeAdditions();
 
-    const mergedRows = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
+    const mergedRows = (await readTrackerRows(root)).filter(({ notes }) => hasKitMarker(notes, kit.id));
     if (mergedRows.length !== 1) {
       throw new Error(`merge-tracker did not produce a unique tracker row for application kit: ${kit.id}`);
     }
     const trackerRowNum = mergedRows[0].number;
 
+    await releaseReservation();
+
+    // Mark the row through canonical set-status
+    const statusRes = await markKitRow(mergedRows[0], marker, day);
+    if (statusRes.code !== 0) {
+      throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
+    }
+
+    // Saved last: the page offers no retry for a kit that is saved as applied.
     kit.trackerNum = trackerRowNum;
     kit.reportLink = reportLink;
     if (kitFile) {
       writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
-    }
-
-    await releaseReservation();
-
-    // Transition status to Applied through canonical set-status
-    const statusRes = await runSetStatus([
-      "--row",
-      String(trackerRowNum),
-      "Applied",
-      "--note",
-      marker,
-      "--on",
-      today,
-      "--source",
-      "web",
-      "--detach-jd-archive",
-      "--json",
-    ]);
-    if (statusRes.code !== 0) {
-      throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
 
     return { rowNum: trackerRowNum, reportLink };
@@ -591,7 +746,6 @@ export async function PATCH(req: Request) {
       if (err?.code === "ENOENT") return Response.json({ error: "Application kit not found." }, { status: 404 });
       return Response.json({ error: "Application kit is invalid or unreadable." }, { status: 500 });
     }
-    kit.appliedAt = kit.appliedAt || new Date().toISOString();
     if (updates.coverLetter !== undefined) {
       kit.coverLetter = updates.coverLetter;
       kit.coverLetterUsed = updates.coverLetter;
