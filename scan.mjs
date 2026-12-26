@@ -833,6 +833,33 @@ function matchesMetro(original, matchers) {
   });
 }
 
+// ── Bare-"Remote" admission by job description ──────────────────────
+// A location that says only "Remote" carries no country, so an `allow` list of
+// US markers rejects it, losing real US-hiring roles.
+// Providers that already ship the JD (Greenhouse content=true, Ashby, Lever)
+// hand it to the filter as the 4th argument; no JD -> no evidence -> rejected as
+// before. Zero extra HTTP requests: the description is never fetched here.
+export const BARE_REMOTE_RE = /^(?:fully[\s-]+)?(?:remote|anywhere)(?:\s*[-–—,(]\s*(?:anywhere|global|worldwide|remote))?\)?$/i;
+const US_STRONG_RE = /\b(?:united states|us[- ]based|usa)\b|\bU\.S\.(?:A\.)?/i;
+const US_PAY_RE = /\$\s?\d{2,3},\d{3}\b|\$\s?\d{2,3}(?:\.\d+)?\s?[kK]\b/;
+const US_STATE_NAME_RE = new RegExp(`\\b(?:${USPS_STATES.map(([n]) => n.replace(/\s+/g, '\\s+')).join('|')})\\b`);
+const NON_US_ONLY_RE = /\b(?:(?:emea|europe|european|latam|latin america|india|apac|canada|uk)[- ]only|only\s+(?:open\s+|available\s+)?(?:to\s+)?(?:candidates\s+|applicants\s+)?(?:based\s+)?(?:in|from)\s+(?:the\s+)?(?:emea|europe|latam|latin america|india|apac|canada|uk))\b/i;
+
+/** @param {unknown} location @returns {boolean} whether the location is just "Remote" with no region. */
+export function isBareRemoteLocation(location) {
+  if (typeof location !== 'string' || location.trim() === '') return false;
+  // Greenhouse appends offices: "Remote · Remote". Bare only if every part is.
+  return location.split(/\s*[·,;|]\s*/).every(part => BARE_REMOTE_RE.test(part.trim()));
+}
+
+/** @param {unknown} description @returns {boolean} whether the JD shows the role hires in the US. */
+export function descriptionSignalsUsHiring(description) {
+  if (typeof description !== 'string' || description.trim() === '') return false;
+  if (US_STRONG_RE.test(description)) return true;
+  if (NON_US_ONLY_RE.test(description)) return false;
+  return US_PAY_RE.test(description) || US_STATE_NAME_RE.test(description);
+}
+
 // `url` and `title` are optional. Callers that omit them get the original
 // location-only semantics, which is what the existing unit tests exercise.
 export function buildLocationFilter(locationFilter) {
@@ -937,6 +964,9 @@ export function buildLocationFilter(locationFilter) {
     if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
     if (usHome && isRemoteUsLabel(lower) && ['', 'remote'].includes(offerWorkMode(offer))) return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
+    // Bare "Remote" is unjudgeable on location alone; the JD decides. After
+    // `block`, so it only widens `allow`.
+    if (isBareRemoteLocation(location) && descriptionSignalsUsHiring(offer?.description)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
     // stays rejected. This widens `allow`, never `block`.
