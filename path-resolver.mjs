@@ -400,5 +400,19 @@ export function resolveBatchStatePaths(rootDir) {
 export function resolveUserPath(arg, root) {
   if (isAbsolute(arg)) return arg;
   if (!root || /^\.\.?(?:[\\/]|$)/.test(arg)) return join(process.cwd(), arg);
-  return join(root, arg);
+  const joined = join(root, arg);
+  // A directory under the data root can itself be a symlink/junction to a
+  // folder elsewhere — a split-root layout where user files live outside
+  // the data root by design. Returning the lexical join through the link
+  // makes every later realpath containment check against the data root
+  // disagree about where the file lives. Canonicalize through the nearest
+  // existing ancestor (the same nearest-ancestor rule canonicalizeTrackerPath
+  // uses), so a linked reports/ or output/ resolves to its real directory.
+  // Only the bare-relative branch changes: an explicit ./ ../ or absolute
+  // path names its location on purpose and is returned untouched above.
+  try {
+    const realDir = realSpelling(dirname(joined));
+    if (realDir && realDir !== dirname(joined)) return join(realDir, basename(joined));
+  } catch { /* keep the lexical join: a resolution failure must not break reads */ }
+  return joined;
 }
