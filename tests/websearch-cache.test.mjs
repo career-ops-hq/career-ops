@@ -100,13 +100,14 @@ test('a cache file whose entries is a list is replaced, not kept', async () => {
 
 test('an entry with a missing, unreadable, or future timestamp is not reused', async () => {
   await provider({ cache }).fetch(target());
-  for (const fetchedAt of [undefined, 'soon', new Date(Date.now() + 3600_000).toISOString()]) {
+  for (const fetchedAt of [undefined, 'soon', { toString: 0 }, new Date(Date.now() + 3600_000).toISOString()]) {
     const c = JSON.parse(readFileSync(cache.file, 'utf-8'));
     for (const k of Object.keys(c.entries)) c.entries[k].fetched_at = fetchedAt;
     writeFileSync(cache.file, JSON.stringify(c));
     const before = calls;
     await provider({ cache }).fetch(target());
-    assert.equal(calls, before + 1, String(fetchedAt));
+    assert.equal(calls, before + 1, JSON.stringify(fetchedAt));
+    assert.equal(typeof Object.values(JSON.parse(readFileSync(cache.file, 'utf-8')).entries)[0].fetched_at, 'string');
   }
 });
 
