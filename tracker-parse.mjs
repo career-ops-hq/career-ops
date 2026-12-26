@@ -556,7 +556,7 @@ function notesReqId(notes) {
 export function sharedPostingId(a, b) {
   const reqA = notesReqId(a.notes);
   const reqB = notesReqId(b.notes);
-  if (reqA && reqB && reqA === reqB) return reqA;
+  if (reqA && reqB) return reqA === reqB ? reqA : null;
 
   const idsA = urlPostingIds(a.url);
   const idsB = urlPostingIds(b.url);

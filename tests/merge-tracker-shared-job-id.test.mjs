@@ -87,6 +87,11 @@ test('sharedPostingId reads weak and shared numbers as no evidence', () => {
   // A date after a label, and a missing or unreadable URL.
   assert.equal(sharedPostingId({ notes: 'posting: 2026-10-01' }, { notes: 'posting: 2026-10-01' }), null);
   assert.equal(sharedPostingId({}, { url: '—' }), null);
+  // Two req IDs that differ are two postings, whatever their URLs share.
+  const posting = `https://jobs.example.test/job/${UUID}`;
+  assert.equal(sharedPostingId({ url: posting, notes: 'req JR-024565' }, { url: posting, notes: 'req JR-024566' }), null);
+  // A req ID on one side only leaves the decision to the URLs.
+  assert.equal(sharedPostingId({ url: posting, notes: 'req JR-024565' }, { url: posting }), UUID);
   // One ID written with and without its label.
   assert.equal(sharedPostingId({ notes: 'req JR-024565' }, { notes: 'req 024565' }), '024565');
 });
