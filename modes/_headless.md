@@ -8,7 +8,7 @@ Headless worker command per CLI:
 |-----|---------|
 | Antigravity CLI | `agy -p "prompt"` |
 | Claude Code | `claude -p "prompt"` |
-| Codex | `codex exec "prompt"` |
+| Codex | `codex exec -c sandbox_mode=read-only "prompt"` (explicit, so a `sandbox_mode` in your Codex `config.toml` cannot widen it; a worker that writes or fetches needs `--sandbox workspace-write` instead, and one that fetches also needs `-c sandbox_workspace_write.network_access=true`, which has no effect without it; no `pdf`, auto-pipeline, pipeline or batch worker, since each renders a CV PDF and the web runs `pdf` read-only; `docs/CODEX.md` has each mode) |
 | Copilot CLI | `copilot -p "prompt"` |
 | Gemini CLI | `gemini -p "prompt"` |
 | Grok Build CLI | `grok -p "prompt"` |

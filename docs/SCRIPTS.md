@@ -152,7 +152,7 @@ npm run normalize             # apply changes
 npm run normalize -- --dry-run  # preview without writing
 ```
 
-Creates a `.bak` backup of `applications.md` before writing.
+Saves `applications.md` as `applications.md.pre-normalize.bak` before writing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -169,7 +169,7 @@ npm run dedup -- --dry-run  # preview without writing
 
 A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, when its Status may be another cell, or when it may have a job link that is read as part of the note. The run names it: remove the extra `|` and run it again.
 
-Creates a `.bak` backup before writing.
+Saves `applications.md` as `applications.md.pre-dedup.bak` before writing.
 
 **Exit codes:** `0` always.
 
@@ -184,7 +184,7 @@ npm run fix-report-links             # apply changes
 npm run fix-report-links -- --dry-run  # list the rows (#, company, role, dead link), write nothing
 ```
 
-A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand", and so is a row with a cell too many when its Report cell may be another one. Cells that are `—`, `N/A` or empty are left alone. Creates a `.bak` backup before writing and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
+A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand", and so is a row with a cell too many when its Report cell may be another one. Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -1246,7 +1246,7 @@ If a parser writes full extraction artifacts for debugging or audit, store them 
 
 When the ATS provider's list API returns a description, each new offer is fingerprinted for cross-listing detection. See [Cross-listing detection](#cross-listing-detection) under `scan:full` for details.
 
-**Company blacklist (#1742):** if `data/blacklist.md` exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically.
+**Company blacklist (#1742):** if the candidate's do-not-apply list exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. The list is `data/blocklist.md` when that file is present and `data/blacklist.md` otherwise, `CAREER_OPS_BLOCKLIST` or `CAREER_OPS_BLACKLIST` names a file outside the data root, and when both files exist `data/blocklist.md` is the one read: an entry that sits only in `data/blacklist.md` does not filter. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` (or `--include-blocklisted`, the same flag) to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically.
 
 ```bash
 npm run scan
@@ -1560,17 +1560,17 @@ node tracker.mjs query --status Evaluated --min-score 4  # scored 4.0/5 or highe
 node tracker.mjs history --id 42          # status transitions from status-log.tsv (Applied → Interview → ...)
 node tracker.mjs history 42               # same read as --id 42
 node tracker.mjs export                   # inverse: index → markdown table on stdout
-node tracker.mjs export --out repaired.md # write to a file (existing file backed up to .bak first)
+node tracker.mjs export --out repaired.md # write to a file (existing file backed up to <file>.pre-export.bak first)
 node tracker.mjs export --out repaired.md --force  # write even when columns would be dropped
 node tracker.mjs delete --num 42 --dry-run # preview: which row would go, and the report it would orphan
-node tracker.mjs delete --num 42          # remove row 42 from applications.md (backed up to .bak first) + reindex
+node tracker.mjs delete --num 42          # remove row 42 from applications.md (backed up to .pre-delete.bak first) + reindex
 ```
 
 `query` and `history` auto-resync when the markdown or `status-log.tsv` changed since the last sync, so the index can never serve stale reads.
 
 `sync` detects and reports the corruption classes markdown accumulates — mojibake placeholder cells, scores stranded in the status column, non-canonical statuses (resolved via `templates/states.yml` aliases), missing/malformed/duplicate ids, stray pipes — and normalizes them **in the index only**; the markdown is never modified. Fix at the source with `normalize-statuses.mjs` / `dedup-tracker.mjs`, then re-sync. `history` reads a `status_events` table that each sync rebuilds from the transition ledger, `status-log.tsv` beside the tracker (written by `set-status.mjs`, folded with `funnel-velocity.mjs`'s `foldObservations()` so `correction` and retraction lines apply), so every transition keeps its own date and two changes between syncs stay two (#5555). A status the ledger does not explain — one changed by hand in `applications.md` — is recorded as an event dated with the sync that saw it and shown as `(no ledger row; observed at sync)`. That event is the only part of the index a rebuild cannot reproduce. It stays with its row when the row's index id changes, as a duplicate `#` row's assigned id does whenever a higher number joins the tracker, and an event whose row can no longer be identified is dropped rather than moved to another application (#9101).
 
-`delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
+`delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.pre-delete.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
 
 `query --csv` prints one row per application with a header row: `id,date,company,role,score,status,pdf,report,notes`. The score is a plain number (empty when the row has none), `pdf` is `yes` or `no`, and `report` is the report's path. A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet does not run it as a formula. Every other `query` flag filters the rows the same way.
 

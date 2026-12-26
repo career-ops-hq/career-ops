@@ -71,9 +71,9 @@ A standalone Go TUI under `dashboard/` for browsing the pipeline. Isolated from 
 
 ## Quality gates
 
-- `test-all.mjs` — the full suite (500+ checks across scoring, scan, tracker, PDF, security, updater).
+- `test-all.mjs` — the full suite: its inline sections plus every `tests/**/*.test.mjs` file except `tests/cv-visual/cv-visual.test.mjs`, which its own workflow runs. It covers scoring, scan, tracker, PDF, security and the updater.
 - `updater-migration-tests.mjs` — enforces the system/user boundary and safe cross-version upgrades.
-- CI: `test` + CodeQL are required; CodeRabbit reviews every PR; Dependabot keeps deps current.
+- CI: `main` merges through a merge queue that requires `test (ubuntu-latest)`, `test (macos-latest)` and `test (windows-latest)` from the Tests workflow, plus `direction-gate`. CodeQL runs on every PR but does not block the merge. CodeRabbit reviews every PR; Dependabot keeps deps current.
 
 ## Where to start reading
 

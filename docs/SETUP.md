@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
-- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git` (`npx` ships with Node — the installer refuses to run without them). 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4
+- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git`. 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4. The installer stops when `git` is missing, but it does not check your Node version, and on an older Node `npm install` only warns (`EBADENGINE`). Check with `node --version` before installing; `node doctor.mjs` fails on a Node below the floor
 - (Optional) Go 1.26+ (for the dashboard TUI)
 
 ## Quick Start
@@ -74,16 +74,13 @@ Run the career-ops email mode for the latest evaluated role. Draft only; never s
 Run the career-ops tracker mode.
 ```
 
-For one-shot workers or batch tasks in Codex, use `codex exec`. See [docs/CODEX.md](CODEX.md) for the full guide.
+For one-shot workers in Codex, use `codex exec`. Its default sandbox is read-only, so a mode that writes files needs `--sandbox workspace-write`, and one that reads job boards also needs `-c sandbox_workspace_write.network_access=true`:
 
 ```bash
-codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
-codex exec "Run career-ops scan mode in this repo."
-codex exec "Run career-ops pipeline mode for data/pipeline.md."
-codex exec "Run career-ops pdf mode for the latest evaluated role."
-codex exec "Run career-ops email mode for the latest evaluated role. Draft only; do not send, submit, or click anything."
-codex exec "Run career-ops tracker mode and summarize the current statuses."
+codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."
 ```
+
+[docs/CODEX.md](CODEX.md#one-shot-workers) has the command for each mode, and the modes that never run under `codex exec` because they render a CV PDF.
 
 ### Advanced — clone manually
 
@@ -153,7 +150,7 @@ The browser that the scanners, liveness checks and the dashboard's apply session
 | Process pending URLs | `/career-ops pipeline` or ask the agent to run `pipeline` |
 | Generate a PDF | `/career-ops pdf` or ask the agent to run `pdf` |
 | Draft application email | `/career-ops email` or ask the agent to run `email`; draft-only, never sends, submits, or clicks |
-| Batch evaluate | `/career-ops batch` or use `codex exec "Run career-ops batch mode ..."` |
+| Batch evaluate | `/career-ops batch` or ask the agent to run `batch` |
 | Check tracker status | `/career-ops tracker` or ask the agent to run `tracker` |
 | Fill application form | `/career-ops apply` or ask the agent to run `apply` |
 

@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { companySlug } from "../../src/lib/company-slug.mjs";
+import { matchesCompanyKeys, matchesTailoredCv } from "../../src/lib/apply/cv-match.mjs";
 
 // companySlug also returns `legacy` and `keys`; these assertions pin the two
 // fields the original contract promised.
@@ -70,6 +71,34 @@ test("companySlug: keeps a mixed-script name that still has ASCII to match on", 
 test("companySlug: tolerates a missing company", () => {
   assert.equal(companySlug(undefined), null);
   assert.equal(companySlug(null), null);
+});
+
+test("companySlug: a folded company name resolves its CV under either layout", () => {
+  // Given both layouts fold through asciiFold, so Ørsted is "orsted" in the
+  // standard file name and in the web-written one. The pre-fold spelling stays a
+  // key for the files written before that, which the resolvers apply to
+  // non-standard names only.
+  const keys = companySlug("Ørsted")?.keys;
+  assert.deepEqual(keys, ["orsted", "rsted"]);
+  const standard = "042-orsted-cv-hakarrr-2026-12-09.pdf";
+  const webPdf = "cv-hakarrr-042-orsted-2026-12-09.pdf";
+  assert.ok(matchesCompanyKeys(matchesTailoredCv, standard, keys), "the standard name must resolve");
+  assert.ok(matchesCompanyKeys(matchesTailoredCv, webPdf, keys), "the web-written name must resolve");
+  // The extra spelling is a spelling, not a wildcard: another company's CV stays
+  // out of reach of both keys.
+  assert.ok(!matchesCompanyKeys(matchesTailoredCv, "cv-hakarrr-042-vestas-2026-12-09.pdf", keys));
+  assert.ok(!matchesCompanyKeys(matchesTailoredCv, "042-vestas-cv-hakarrr-2026-12-09.pdf", keys));
+});
+
+test("companySlug: a legacy spelling that is a kind word is not a key", () => {
+  // Given the pre-fold spelling can be the artifact words themselves ("Cvé" ->
+  // "cv"), and such a key matches every cv-*.pdf in output/, whatever the
+  // company: that is the empty-key failure one spelling further in, so a legacy
+  // key is dropped when it is only a kind word. The folded spelling is the
+  // standard one, so it stays whatever it is.
+  assert.deepEqual(companySlug("Cvé")?.keys, ["cve"]);
+  assert.deepEqual(companySlug("Cøver")?.keys, ["cover", "c-ver"]);
+  assert.deepEqual(companySlug("Coveré")?.keys, ["covere"]);
 });
 
 test("both tailored-CV lookups derive their key through this module", () => {

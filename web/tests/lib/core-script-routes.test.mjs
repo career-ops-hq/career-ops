@@ -160,6 +160,7 @@ const DRIVEN_ROUTES = [
   "doctor",
   "followups",
   "followups/cadence",
+  "inbox",
   "keyword-match",
   "patterns",
   "portals/verify",
@@ -196,6 +197,22 @@ test("answers saves through the section writer with process.execPath and windows
   assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
   assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
   assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
+});
+
+test("inbox runs the queue CLI with process.execPath and windowsHide", async () => {
+  standIn("agent-inbox", "");
+  const { POST } = await route("inbox");
+  const req = new Request("http://localhost/api/inbox", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "add", request: "evaluate Acme" }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.ok(body.ok, `inbox: add answered ok (${JSON.stringify(body)})`);
+  assert.equal(made.length, 1, "inbox: one launch");
+  assert.equal(made[0].file, process.execPath, "inbox: launched with the very Node serving the page");
+  assert.match(String(made[0].script), /agent-inbox/, "inbox: ran the inbox script");
+  assert.equal(made[0].options?.windowsHide, true, "inbox: launched with windowsHide");
 });
 
 test("census: the routes driven above are every route that calls execFile", () => {

@@ -228,7 +228,7 @@ for (const [what, statesYml, names] of [
       assert.equal(r.status, 1, describeSpawn(r, `expected exit 1, got ${r.status}`));
       assert.match(r.stderr, names, `the error does not say what is wrong: ${r.stderr}`);
       assert.equal(readFileSync(tracker, 'utf-8'), trackerText(DUPLICATE_ROWS), 'the tracker was modified');
-      assert.ok(!existsSync(`${tracker}.bak`), 'a .bak was written although nothing ran');
+      assert.ok(!existsSync(`${tracker}.pre-dedup.bak`), 'a .bak was written although nothing ran');
     });
   });
 }

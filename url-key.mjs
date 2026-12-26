@@ -173,6 +173,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'himalayas.app',      // multi-employer remote board, board-controlled URLs; providers/himalayas.mjs
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
+  'jobspresso.co',      // multi-employer remote board, board-controlled URLs; providers/jobspresso.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
@@ -399,6 +400,10 @@ const AGGREGATOR_POSTING_ID = {
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobspresso.co/job/{slug}/: a WordPress post slug, unique on the site (a
+  // repeat title gets -2), so the slug names one listing. providers/jobspresso.mjs
+  // emits these permalinks from the board's job feed.
+  'jobspresso.co': (u) => /^\/job\/([^/]+)\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   // wellfound.com/jobs/{id}-{slug}: the leading number is the listing `id`,
   // and the id alone names the posting (one id is served under one slug at a
   // time; any other slug answers 404). /company/{slug}/jobs/{id}-{slug}
