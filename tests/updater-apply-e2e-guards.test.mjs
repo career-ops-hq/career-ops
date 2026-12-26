@@ -412,7 +412,7 @@ cp.execSync = function (command) {
       // Only once the update has checked the installer out. This tree's copy of
       // it runs, because the fixture has no node_modules for its own to import.
       const addScript = `import { cpSync, existsSync, mkdtempSync } from 'node:fs';
-        if (!existsSync(${JSON.stringify(join(inst, 'lib/templates-install.mjs'))})) { console.log('no installer yet'); process.exit(); }
+        if (!existsSync(${JSON.stringify(join(inst, 'lib/templates-install.mjs'))})) throw new Error('no installer yet');
         const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
         const clone = () => { const d = mkdtempSync(${JSON.stringify(join(base, 'clone-'))}); cpSync(${JSON.stringify(pack)}, d, { recursive: true }); return d; };
         try { installPack(${JSON.stringify(inst)}, { repoUrl: 'https://github.com/someone/career-ops-template-e2e-pack', sha: ${JSON.stringify('b'.repeat(40))}, clone }); console.log('added'); } catch (err) { console.log('refused: ' + err.message); }`;
