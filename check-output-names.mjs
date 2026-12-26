@@ -101,7 +101,7 @@ export function checkOutputNames(outputDir, reportsDir) {
         findings.push({
           file,
           code: 'unexpected-subdir',
-          message: `output/ holds deliverables plus the ${[...ALLOWED_SUBDIRS].map((d) => `"${d}/"`).join(' and ')} subdirectories; "${file}/" is neither`,
+          message: `output/ holds deliverables plus the ${[...ALLOWED_SUBDIRS].map((d) => `"${d}/"`).join(' and ')} subdirectories; "${file}/" is not one of them`,
         });
       }
       continue;
