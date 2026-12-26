@@ -456,12 +456,13 @@ export function parseConnections(text) {
  */
 export function parseTrackerTargets(content) {
   const lines = String(content || '').split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const targets = [];
   const skipped = [];
 
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row || !row.company) continue;
 
     const tokens = companyTokens(row.company);

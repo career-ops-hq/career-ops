@@ -2234,14 +2234,18 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
   // empty or unrelated file yields zero rows and zero findings, and the command
   // reports success for a root that holds no tracker at all. A header with no
   // rows stays acceptable: that is a fresh tracker, not a missing one.
-  result.tracker.hasHeader = lines.some((line) => isHeaderRow(line));
+  // The same layouts the readers below accept: an indented or tab-separated
+  // tracker is a tracker, and asking the plain form first stopped the check at
+  // "no recognisable header" before it reached them.
+  const options = { allowTabs: true, allowIndentation: true };
+  result.tracker.hasHeader = lines.some((line) => isHeaderRow(line, options));
   if (!result.tracker.hasHeader) {
     result.tracker.schemaError = 'no recognisable tracker table header';
     result.ok = false;
     return result;
   }
 
-  const cols = resolveColumns(lines);
+  const cols = resolveColumns(lines, options);
   result.tracker.hasReportColumn = cols.report != null;
   // All three checks this command composes need somewhere to put a report link.
   // A tracker header with no Report column cannot express one, so every row
@@ -2256,15 +2260,18 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (isHeaderRow(line) || isSeparatorRow(line)) continue;
-    if (parseTrackerRow(line, cols)) {
+    if (isHeaderRow(line, options) || isSeparatorRow(line)) continue;
+    if (parseTrackerRow(line, cols, options)) {
       result.tracker.rows += 1;
       continue;
     }
     // A numbered row the shared parser rejects (cut off before its Notes cell,
     // say) is invisible to both the row count and the link inspection, so the
     // command would report success while a real application went unchecked.
-    if (/^\|\s*\d+\s*\|/.test(line)) {
+    // The same layouts the row count reads: an indented or tab-separated
+    // numbered row is a row, so a leading pipe alone misses exactly the rows
+    // this check exists to catch.
+    if (/^\s*\|\s*\d+\s*\|/.test(line) || (options.allowTabs && /^\s*\d+\t/.test(line))) {
       result.tracker.malformedRows.push({ line: i + 1, text: line.trim().slice(0, 160) });
     }
   }
@@ -2273,7 +2280,7 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
   const linkDirs = ignoreTrackerOverride
     ? [...new Set([dirname(trackerPath), dirname(rawTracker)])]
     : trackerLinkDirsFor(dataRoot);
-  const inspected = fixReportLinks(lines, linkDirs, dataRoot);
+  const inspected = fixReportLinks(lines, linkDirs, dataRoot, options);
   result.reportLinks.dead = inspected.changed.map(({ num, company, role, link, line }) => ({ num, company, role, link, line }));
   // fixReportLinks reports an inspection failure as `{ link, errors: [{ path, error }] }`.
   // Serialize the nested causes; reading a flat `error` yields "undefined". This

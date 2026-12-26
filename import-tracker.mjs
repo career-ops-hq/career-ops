@@ -310,8 +310,9 @@ function readTracker(trackerPath) {
   }
   if (!st.isFile()) throw new Error(`Tracker path is not a regular file: ${trackerPath}`);
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
-  return { exists: true, colmap, rows: lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean) };
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
+  return { exists: true, colmap, rows: lines.map((l) => parseTrackerRow(l, colmap, options)).filter(Boolean) };
 }
 
 function printPreview(plan, { source, confirm, urlColumn, trackerExists, blocked = false }) {

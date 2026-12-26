@@ -197,11 +197,12 @@ function coveredBy(term, entry) {
  */
 export function classifyRows(trackerContent, statusLogContent = '') {
   const lines = String(trackerContent ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = new Map();
   const statusByNum = new Map();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row || rows.has(row.num)) continue;
     rows.set(row.num, row);
     statusByNum.set(row.num, normalizeStatus(String(row.status ?? '')));

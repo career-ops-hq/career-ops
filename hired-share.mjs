@@ -250,11 +250,12 @@ function reportNumberFromReportCell(cell) {
 /** All tracker rows whose canonical state is Hired, as {report, role, company, location, date}. */
 export function hiredRows(trackerText) {
   const lines = trackerText.split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const out = [];
   for (const line of lines) {
-    if (!line.startsWith('|') || isSeparatorRow(line) || isHeaderRow(line)) continue;
-    const row = parseTrackerRow(line, colmap);
+    if (!line.trimStart().startsWith('|') || isSeparatorRow(line) || isHeaderRow(line, options)) continue;
+    const row = parseTrackerRow(line, colmap, options);
     // Exact canonical state, never a substring: `/hired/i` used to count any
     // future state containing "hired" (NotHired, PreHired) as a landed job.
     // resolveCanonicalStateId returns the canonical ID ("hired"), case-folded.

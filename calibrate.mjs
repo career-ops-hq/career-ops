@@ -241,11 +241,12 @@ export function loadTrackerRows(appsFile) {
   // reads the score cell ("4.5/5"), no status matches, and every row silently
   // drops out of the population. The report renders 0 resolved / 0 in-flight
   // and a false "insufficient data" verdict on a tracker full of outcomes.
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    if (!line.trim().startsWith('|') || isHeaderRow(line) || isSeparatorRow(line)) continue;
-    const row = parseTrackerRow(line, colmap);
+    if (!line.trim().startsWith('|') || isHeaderRow(line, options) || isSeparatorRow(line)) continue;
+    const row = parseTrackerRow(line, colmap, options);
     if (!row || !Number.isFinite(row.num)) continue;
     // The shared reader: `4,4/5`, `４.４/5` and `**4.4/5**` are all 4.4 (#9272).
     // Its 0 means the cell holds no number; that becomes null, not 0 — a zero

@@ -1481,13 +1481,14 @@ const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
 export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot, states } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const targets = [];
   const noUrl = [];
   const superseded = [];
   const seen = new Set();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     // Bold and a date (`**Evaluated** 2026-12-01`) are no part of the state:
     // closing-soon and close-stale strip them, and a sweep that compared the
@@ -1565,10 +1566,11 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   const expired = new Set([...expiredUrls].filter(Boolean));
   if (expired.size === 0 || wanted.size === 0) return [];
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     const status = stripStatusDecoration(row.status);
     if (!wanted.has(status.trim().toLowerCase())) continue;

@@ -169,9 +169,10 @@ function knownPostings(ctx) {
     if (posting) rows.push({ url: posting.url, company: posting.company, source: 'pipeline' });
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
-  const colmap = resolveColumns(trackerLines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(trackerLines, options);
   for (const line of trackerLines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row?.url) rows.push({ url: row.url, company: row.company, source: 'tracker' });
   }
   return rows;

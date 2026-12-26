@@ -63,6 +63,10 @@ import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
+  splitTrackerCells,
+  separatorForColmap,
+  widthForColmap,
+  rowSeparatorFor,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
@@ -525,12 +529,19 @@ function detectLayout(lines) {
       separatorIndex,
     };
   };
-  for (let i = 0; i < lines.length; i++) if (isHeaderRow(lines[i])) return at(i);
+  for (let i = 0; i < lines.length; i++) if (isHeaderRow(lines[i], TRACKER_LAYOUT_OPTIONS)) return at(i);
   for (let i = 1; i < lines.length; i++) {
     if (isSeparatorRow(lines[i]) && lines[i - 1].startsWith('|')) return at(i - 1);
   }
   return null;
 }
+
+// The layouts the readers accept (indented rows, and tab-separated cells inside
+// the outer pipes) are the layouts this CLI has to read too. It split every row
+// on '|' alone, so a tab row came back as one cell: query showed it with an
+// empty Date, Company, Role and Score, sync wrote that version into
+// applications.db, export printed it, and delete --num could not find the row.
+const TRACKER_LAYOUT_OPTIONS = { allowTabs: true, allowIndentation: true };
 
 /**
  * Column labels of a table row, in `split('|')` order minus the padding cells.
@@ -539,8 +550,8 @@ function detectLayout(lines) {
  * @param {string} row - A trimmed markdown table row.
  * @returns {string[]}
  */
-function headerLabels(row) {
-  const parts = row.split('|').map(c => c.trim());
+function headerLabels(row, separator = null) {
+  const parts = splitTrackerCells(row, separator).map(c => c.trim());
   const cells = parts.slice(1);
   if (cells.length && cells[cells.length - 1] === '' && row.endsWith('|')) cells.pop();
   return cells;
@@ -568,7 +579,7 @@ function parseMarkdownRows(text, diag) {
   // Map columns by header name (tracker-parse.mjs, #954) so a customized layout
   // (e.g. an inserted Location column) can't shift Score into Status. Falls back
   // to the legacy fixed 9-column layout when no header row is found.
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_LAYOUT_OPTIONS);
   const layout = detectLayout(lines);
   // Expected `split('|')` width: leading empty cell + one per column + the
   // trailing empty cell. Taken from the HEADER when there is one, not from the
@@ -576,6 +587,9 @@ function parseMarkdownRows(text, diag) {
   // (a user's own `| … | Notes | Priority |`) makes every row look one cell too
   // wide, and the stray-pipe fold below then swallows that column into notes.
   const width = layout ? layout.labels.length + 2 : Math.max(...Object.values(colmap)) + 2;
+  // The file's own layout, from its header: a pipe typed into a free-text cell
+  // must not flip that one row to the other splitter.
+  const fileSeparator = separatorForColmap(colmap);
   // Column indices the nine schema fields occupy; everything else in a row is
   // carried through the round-trip positionally (see SCHEMA_FIELDS).
   const schemaIndices = new Set(Object.keys(SCHEMA_FIELDS).map(k => colmap[k]).filter(i => i != null));
@@ -599,20 +613,25 @@ function parseMarkdownRows(text, diag) {
   for (let index = 0; index < lines.length; index++) {
     const t = lines[index];
     if (!t.startsWith('|')) continue;
-    let parts = t.split('|').map(c => c.trim());
+    // Per row, exactly as the shared reader resolves it: a pipe header over
+    // tab-separated rows is a layout this tracker supports.
+    let parts = splitTrackerCells(t, rowSeparatorFor(t, fileSeparator, widthForColmap(colmap))).map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
     // A hand-edited row need not end with a pipe. The stray-pipe fold below and
     // the extras loop both count the trailing empty part a closed row carries,
     // so give an unclosed row the same shape instead of reading it one cell
     // short (CodeRabbit review on #9704).
     if (!t.endsWith('|')) parts.push('');
-    const isStructure = index === layout?.headerIndex || isHeaderRow(t) || isSeparatorRow(t);
+    const isStructure = index === layout?.headerIndex || isHeaderRow(t, TRACKER_LAYOUT_OPTIONS) || isSeparatorRow(t);
     if (isStructure && layout && index > (layout.separatorIndex ?? layout.headerIndex)
         && secondaryFrom === null) {
       secondaryFrom = rows.length;
     }
     if (index === layout?.headerIndex) continue;
-    if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
+    // isSeparatorRow() reads the raw line: the joined-cells test below only
+    // recognises a pipe separator row, and a tab file's separator row joins to
+    // '---|' which is not all dashes.
+    if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t, TRACKER_LAYOUT_OPTIONS) || isSeparatorRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
     // A pipe typed into a free-text cell splits it into extra cells, and every
     // column to its right moves one place. Notes is the column users type prose
     // into, so the extra cells are folded back there and the columns the header
@@ -725,13 +744,13 @@ export function removeRowByNum(content, num) {
   // starts with '|', so an indented table resolved to the legacy map here while
   // the filter below matched on the trimmed line — the read/write split fixed in
   // parseMarkdownRows (PR #3794 review). Lines are still emitted byte-for-byte.
-  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const colmap = resolveColumns(lines.map(l => l.trim()), TRACKER_LAYOUT_OPTIONS);
   let removedCount = 0;
   let report = null;
   const kept = lines.filter((line) => {
     const t = line.trim();
     if (!t.startsWith('|')) return true; // non-table line — keep verbatim
-    const parts = t.split('|').map((c) => c.trim());
+    const parts = splitTrackerCells(t, rowSeparatorFor(t, separatorForColmap(colmap), widthForColmap(colmap))).map((c) => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return true; // header / separator
     if (numCell === target) {
@@ -1585,7 +1604,7 @@ async function exportMd(args, ctx) {
 
 function trackerRowNums(content) {
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const colmap = resolveColumns(lines.map(l => l.trim()), TRACKER_LAYOUT_OPTIONS);
   const nums = new Set();
   for (const line of lines) {
     const t = line.trim();

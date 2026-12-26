@@ -483,11 +483,12 @@ export function classifyReportsByTrackerState(trackerPath, statesPath) {
     return null; // unreadable/malformed states.yml — same fallback
   }
 
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const byReport = new Map(); // reportNum -> matching tracker rows
 
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     for (const num of extractTrackerReportNumbers(row.report, row.notes)) {
       if (!byReport.has(num)) byReport.set(num, []);
@@ -545,10 +546,11 @@ export function mapTrackerCaptureLinks(trackerPath, jdsDir) {
   }
 
   const dataRoot = dirname(jdsDir);
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
 
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     const cell = `${row.report ?? ''} ${row.notes ?? ''}`;
     const match = cell.match(JDS_PATH_RE);
@@ -733,11 +735,12 @@ export function findUnarchivedApplications(trackerPath, reportsDir, jdsDir, stat
     if (meta) reportsByNum.set(meta.reportNum, f);
   }
 
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const out = [];
 
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     const label = resolveCanonicalState(stripStatusDecoration(row.status), states);
     if (!label || !SUBMITTED_LABELS.has(label)) continue;
