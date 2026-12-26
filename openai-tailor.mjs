@@ -57,6 +57,12 @@ const PATHS = {
   pdfMode:  join(ROOT, 'modes', 'pdf.md'),
   cv:       join(DATA_ROOT, 'cv.md'),
   profile:  getProfilePath(),
+  // The user's targeting and house rules, read from the data root as
+  // openai-eval.mjs reads them. modes/pdf.md tells the model to use both
+  // (Step 10's exit narrative, the house rules before generating), and they
+  // were never in the prompt.
+  profileMd: join(DATA_ROOT, 'modes', '_profile.md'),
+  custom:    join(DATA_ROOT, 'modes', '_custom.md'),
   template: join(ROOT, 'templates', 'cv-template.html'),
   output:   join(DATA_ROOT, 'output'),
 };
@@ -235,6 +241,11 @@ const profileYmlRaw  = readFile(PATHS.profile, 'config/profile.yml', true);
 const cvContent      = redactIfEnabled(readFile(PATHS.cv, 'cv.md', true), profileYmlRaw);
 const profileContent = redactIfEnabled(profileYmlRaw, profileYmlRaw);
 const safeReportText = redactIfEnabled(reportText, profileYmlRaw);
+const profileMdContent = redactIfEnabled(readFile(PATHS.profileMd, 'modes/_profile.md', false), profileYmlRaw);
+// _custom.md is optional: an absent file is a valid end state, so no warning.
+const customContent  = existsSync(PATHS.custom)
+  ? redactIfEnabled(readFileSync(PATHS.custom, 'utf-8').trim(), profileYmlRaw)
+  : '';
 const templateHtml   = readFile(PATHS.template, 'templates/cv-template.html', true);
 
 // ---------------------------------------------------------------------------
@@ -273,6 +284,15 @@ ${cvContent}
 [config/profile.yml]
 ${profileContent}
 
+[modes/_profile.md]
+${profileMdContent}
+${customContent ? `
+═══════════════════════════════════════════════════════
+USER HOUSE RULES (modes/_custom.md)
+═══════════════════════════════════════════════════════
+Procedural and style rules only: they never add facts about the candidate.
+${customContent}
+` : ''}
 ═══════════════════════════════════════════════════════
 IMPORTANT OPERATING RULES FOR THIS SESSION
 ═══════════════════════════════════════════════════════
