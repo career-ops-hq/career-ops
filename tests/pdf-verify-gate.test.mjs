@@ -322,6 +322,60 @@ test('a PDF the user made private stays private while it is verified and after i
   }
 });
 
+test('a umask that hides new files from their owner does not stop a PDF from being replaced', {
+  skip: process.platform === 'win32' && 'POSIX file permissions',
+}, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-verify-umask-')));
+  const out = join(dir, 'cv.pdf');
+  writeFileSync(out, PREVIOUS, { mode: 0o600 });
+  const umask = process.umask(0o400);
+  try {
+    let checked = null;
+    await writeVerifiedPdf(out, validPdf(), {
+      verifier: async (file) => {
+        checked = (statSync(file).mode & 0o777).toString(8);
+        return { status: 'verified', errors: [], missing: [], details: {} };
+      },
+    });
+    assert.equal(checked, '600');
+    assert.equal((statSync(out).mode & 0o777).toString(8), '600');
+    assert.deepEqual(readFileSync(out), validPdf());
+  } finally {
+    process.umask(umask);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a change to the previous PDF\'s permissions during the check decides the published ones', {
+  skip: process.platform === 'win32' && 'POSIX file permissions',
+}, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-verify-mode-change-')));
+  const out = join(dir, 'cv.pdf');
+  const mode = () => (statSync(out).mode & 0o777).toString(8);
+  const publish = (whileChecked) => writeVerifiedPdf(out, validPdf(), {
+    verifier: async () => {
+      whileChecked();
+      return { status: 'verified', errors: [], missing: [], details: {} };
+    },
+  });
+  try {
+    writeFileSync(out, PREVIOUS);
+    chmodSync(out, 0o644);
+    await publish(() => chmodSync(out, 0o600));
+    assert.equal(mode(), '600', 'made private while it was checked');
+
+    rmSync(out);
+    await publish(() => writeFileSync(out, PREVIOUS, { mode: 0o600 }));
+    assert.equal(mode(), '600', 'a private PDF that appeared while the first one was checked');
+
+    chmodSync(out, 0o664);
+    await publish(() => rmSync(out));
+    assert.equal(mode(), '664', 'removed while it was checked: the last permissions it had');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const WEB_PDF_RENDER = join(ROOT, 'web', 'src', 'lib', 'pdf-render.mjs');
 
 test('the dashboard reports the ATS PDF it removes after a refused ATS render', {

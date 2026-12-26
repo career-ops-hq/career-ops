@@ -2636,11 +2636,15 @@ export async function launchChromium(options = {}) {
  *   maxPages?: number,
  *   strictPages?: boolean,
  *   verifyPdf?: 'auto'|'require'|'off',
+ *   popplerPath?: string,
+ *   signal?: AbortSignal,
  *   pdfVerifier?: typeof import('./lib/pdf-verify.mjs').verifyPdfFile,
  *   launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>
  * }} [opts]
- *   `verifyPdf` defaults to CAREER_OPS_PDF_VERIFY, then `auto`; `pdfVerifier`
- *   replaces the Poppler check (tests only).
+ *   `verifyPdf` defaults to CAREER_OPS_PDF_VERIFY, then `auto`; `popplerPath`
+ *   is the PATH Poppler is looked up on, this process's by default; an aborted
+ *   `signal` stops a render before it publishes; `pdfVerifier` replaces the
+ *   Poppler check (tests only).
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, draftPath?: string, verification?: 'verified'|'unverified'|'skipped'}>}
  *   `draftPath` is set when the render ran over a warn-only page budget: the
  *   PDF is at that sibling draft and nothing was written to outputPath.
@@ -2652,8 +2656,13 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   assertValidMaxPages(opts.maxPages ?? 2);
   // Resolved here, before Chromium starts, so a mistyped CAREER_OPS_PDF_VERIFY
   // fails the render outright. The painter may also have started under another
-  // environment, so this process's mode travels with every request.
-  opts = { ...opts, verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }) };
+  // environment, such as a terminal opened before Poppler was installed, so
+  // this process's mode and PATH travel with every request.
+  opts = {
+    ...opts,
+    verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }),
+    popplerPath: opts.popplerPath ?? process.env.PATH,
+  };
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
@@ -2986,6 +2995,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // a longer CV the blank end of the last page says nothing.
     const pageFill = pageCount === 1 && artifactKind === 'cv' ? await measurePageFill(page, format) : null;
 
+    // Nothing below writes a file for a caller that has stopped waiting.
+    opts.signal?.throwIfAborted();
+
     // An overflow never reaches outputPath, strict or not. A caller that
     // restores its own inputs on failure (CV Studio restores the edited HTML)
     // would otherwise hold an HTML and a PDF from two revisions, and
@@ -3023,6 +3035,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       published = await writeVerifiedPdf(outputPath, pdfBuffer, {
         mode: verifyMode,
         expectedPages: pageCount,
+        popplerPath: opts.popplerPath,
+        signal: opts.signal,
         ...(opts.pdfVerifier ? { verifier: opts.pdfVerifier } : {}),
       });
     } catch (err) {
@@ -3145,7 +3159,7 @@ async function runPdfServer() {
       ...options,
       projectRoot: process.env.CAREER_OPS_PDF_BROWSER_ROOT || getCareerOpsRoot(),
     }),
-    render: (browser, html, outputPath, opts) => renderInPage(browser, html, outputPath, opts),
+    render: (browser, html, outputPath, opts, { signal }) => renderInPage(browser, html, outputPath, { ...opts, signal }),
   });
   if (server.alreadyRunning) return;
   let shuttingDown = false;
