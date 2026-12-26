@@ -1070,6 +1070,24 @@ for (const notice of ['Søknadsfristen er utløpt', 'Søknadsfristen har gått u
     : fail(`"${notice}" classified ${closed.result}/${closed.code}, expected expired`);
 }
 
+// The clause lookback is bounded, so the prefix has to come from that local
+// window: slicing clauseText with match.index, which counts from the page start,
+// left the prefix empty once the notice sat past 600 characters and a live
+// posting read as expired (santifer on #8956).
+const norwegianFiller = 'Vi ser etter en lagerleder med erfaring fra logistikk og vareflyt. '.repeat(12);
+for (const notice of ['Søknader behandles etter søknadsfristen er utløpt', 'Søkerlisten blir offentlig så snart søknadsfristen har gått ut']) {
+  const far = classifyLiveness({
+    status: 200,
+    requestedUrl: 'https://karriere.example.no/ledig-stilling/lagerleder',
+    finalUrl: 'https://karriere.example.no/ledig-stilling/lagerleder',
+    bodyText: `${norwegianFiller}\n${notice}\n${norwegianBody}`,
+    applyControls: ['Søk her'],
+  });
+  far.result === 'active' && far.code === 'apply_control_visible'
+    ? pass(`"${notice}" past the lookback leaves a Norwegian posting active`)
+    : fail(`"${notice}" past the lookback classified ${far.result}/${far.code}, expected active/apply_control_visible`);
+}
+
 for (const notice of ['Når søknadsfristen er utløpt, blir søkerlisten offentliggjort', 'Etter at søknadsfristen er utløpt vil vi kalle inn til intervju', 'Søknader behandles etter søknadsfristen er utløpt', 'Søkerlisten blir offentlig så snart søknadsfristen har gått ut', 'Søknadsfrist: 20.11.2026', 'Søknadsfristen utløper 20. november', 'Søknadsfristen er 20. november', 'Stillingen er ledig fra 1. januar', 'Stillingen vil bli besatt så snart som mulig']) {
   const open = classifyLiveness({
     status: 200,

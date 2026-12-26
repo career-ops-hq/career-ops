@@ -1054,11 +1054,18 @@ function opensTimeOrConditionClause(lines, match) {
     // The marker may be wrapped from its noun by the page's own line break
     // ("accepted until this\nposition has been filled"), so trailing
     // whitespace is not part of the test (CodeRabbit on #8956).
-    const prefix = clauseText.slice(Math.max(0, match.index - CLAUSE_LOOKBACK), match.index).replace(/\s+$/u, ' ');
+    // The local window, not clauseText sliced by match.index: that index counts
+    // from the page start while clauseText begins CLAUSE_LOOKBACK before the
+    // match, so past 600 characters the prefix was empty and a live posting's
+    // "accepted until this position has been filled" read as a banner
+    // (santifer on #8956).
+    const prefix = before.replace(/\s+$/u, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
   return DEADLINE_NOUN_START.test(match[0])
-    && ETTER_BEFORE_MATCH.test(clauseText.slice(Math.max(0, match.index - 40), match.index));
+    // Same window, same reason: the last 40 characters before the match, taken
+    // from `before` rather than from an index into the whole page.
+    && ETTER_BEFORE_MATCH.test(before.slice(-40));
 }
 
 // The date may start on the next line: extracted text keeps the line break
