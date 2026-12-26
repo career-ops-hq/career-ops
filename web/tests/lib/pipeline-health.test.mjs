@@ -414,6 +414,12 @@ test('the inbox is re-read while a row can still change on disk', () => {
   for (const state of ['scoring', 'paused', 'unconfirmed', 'unknown']) assert.equal(scoresMayChange({ u: { state } }), true, state);
   for (const state of ['held', 'failed', 'skipped', 'unscored']) assert.equal(scoresMayChange({ u: { state } }), false, state);
   assert.equal(scoresMayChange({}), false);
+  // The runner removes the posting in its last step, after the final row is finished.
+  const now = Date.parse('2026-11-20T12:00:00Z');
+  for (const state of ['unscored', 'skipped']) {
+    assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T11:30:00Z' } }, now), true, state);
+    assert.equal(scoresMayChange({ u: { state, startedAt: '2026-11-20T08:00:00Z' } }, now), false, state);
+  }
 });
 
 test('an unreadable batch state marks every pending row unknown, not unscored', () => {

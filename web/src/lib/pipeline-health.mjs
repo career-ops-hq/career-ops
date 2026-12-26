@@ -365,10 +365,13 @@ export function rowScoreState(browser, batch) {
 
 /**
  * True while a row can still change on disk, so the open page keeps reading it.
- * `unknown` counts: the state file may be readable again on the next read.
+ * `unknown` counts: the state file may be readable again on the next read. So does a
+ * posting finished in the last hour, because the runner takes it off the list only at
+ * the end of its run. An older one is not waiting for that step.
  */
-export function scoresMayChange(byUrl) {
-  return Object.values(byUrl ?? {}).some(({ state }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state));
+export function scoresMayChange(byUrl, now = Date.now()) {
+  return Object.values(byUrl ?? {}).some(({ state, startedAt }) => ["scoring", "paused", "unconfirmed", "unknown"].includes(state)
+    || (["unscored", "skipped"].includes(state) && now - Date.parse(startedAt) < 3_600_000));
 }
 
 /**
