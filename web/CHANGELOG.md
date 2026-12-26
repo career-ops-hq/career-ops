@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.21.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.20.0...web-v0.21.0) (2026-12-26)
+
+
+### Features
+
+* **providers:** add PeopleForce provider ([#8908](https://github.com/career-ops-hq/career-ops/issues/8908)) ([d18c969](https://github.com/career-ops-hq/career-ops/commit/d18c9692ad4d28b8960250fb2ffaf0e7ef94e158))
+* **web:** add a job URL from the Pipeline page ([#8778](https://github.com/career-ops-hq/career-ops/issues/8778)) ([7702808](https://github.com/career-ops-hq/career-ops/commit/7702808b692e1df2e36ee2aa93e6d9b37624469e))
+* **web:** add a Norwegian Bokmål (nb) UI locale and a language switcher ([#9518](https://github.com/career-ops-hq/career-ops/issues/9518)) ([805ed03](https://github.com/career-ops-hq/career-ops/commit/805ed03aaaca6a6c647b8e8750c1a02cb5e49e2e))
+* **web:** add agent inbox page and CLI delegation ([#8439](https://github.com/career-ops-hq/career-ops/issues/8439)) ([99b525a](https://github.com/career-ops-hq/career-ops/commit/99b525ae1f413937e9ce35bbe1347617dec42187))
+* **web:** show the effective config files read-only on the Config page ([#8543](https://github.com/career-ops-hq/career-ops/issues/8543)) ([f360b02](https://github.com/career-ops-hq/career-ops/commit/f360b022be43fdfd5d70ef035dc051a0620187d4))
+
+
+### Bug Fixes
+
+* **cv-studio:** keep a grouped company's heading with its roles when an earlier entry is hidden ([#9392](https://github.com/career-ops-hq/career-ops/issues/9392)) ([2b5e67d](https://github.com/career-ops-hq/career-ops/commit/2b5e67d83abd087d4cc04746ab93e7a8d3d7fbbd))
+* **cv-studio:** say a rewrite could touch files only when it could ([#10007](https://github.com/career-ops-hq/career-ops/issues/10007)) ([30fd656](https://github.com/career-ops-hq/career-ops/commit/30fd6560c080a8d8c75336dd0eb6a017811852fd))
+* **cv-studio:** warn when a rewrite borrows a tool from another cv.md entry ([#9923](https://github.com/career-ops-hq/career-ops/issues/9923)) ([3359446](https://github.com/career-ops-hq/career-ops/commit/3359446d5c8ac01d0dba30f2f5a6da105232a73f))
+* **node:** raise the Node floor to 22.19 for undici 8 and run shard 1 on it in CI ([#9134](https://github.com/career-ops-hq/career-ops/issues/9134)) ([bdf0e97](https://github.com/career-ops-hq/career-ops/commit/bdf0e97c32da1f0592a53b876e1e91f79eb803e7))
+* **slugs:** fold accents in web report and PDF slugs and the tailored CV name ([#8903](https://github.com/career-ops-hq/career-ops/issues/8903)) ([4e9cda4](https://github.com/career-ops-hq/career-ops/commit/4e9cda4ba8bbf06ddf55046935da4a2d1b5eb066))
+* **states:** add French status aliases so Entretien and Refusé normalize ([#9652](https://github.com/career-ops-hq/career-ops/issues/9652)) ([d80ec26](https://github.com/career-ops-hq/career-ops/commit/d80ec26b585371b0e8da0f559e335420d8ba59c0))
+* **url-key:** a channel param on an ATS posting is not a second tracker row ([#9715](https://github.com/career-ops-hq/career-ops/issues/9715)) ([5afc53d](https://github.com/career-ops-hq/career-ops/commit/5afc53dfac948bfb4bbbf33d7e983e8a3ed9e25f))
+* **url-key:** a stray gh_jid does not replace another board's own posting id ([#9885](https://github.com/career-ops-hq/career-ops/issues/9885)) ([e787b46](https://github.com/career-ops-hq/career-ops/commit/e787b46a0bfc8fad3ca77000db58c17529362460))
+* **url-key:** drop Lever's lever-source[] tracking param from the job key ([#9673](https://github.com/career-ops-hq/career-ops/issues/9673)) ([07c523a](https://github.com/career-ops-hq/career-ops/commit/07c523ab86615d6668fb11008313b00024fdb27e))
+* **url-key:** key a Personio posting on its tenant and id, on .de and .com ([#9571](https://github.com/career-ops-hq/career-ops/issues/9571)) ([c4334b4](https://github.com/career-ops-hq/career-ops/commit/c4334b4eb7eda8942e47872983610e1fb1919ea0))
+* **web/apply:** a page cannot submit the application while the drive acts on it ([#9910](https://github.com/career-ops-hq/career-ops/issues/9910)) ([0b842e8](https://github.com/career-ops-hq/career-ops/commit/0b842e8b7517be2efb30067a6211dedb16c9b86a))
+* **web/logo:** allowlist outbound domains for favicon proxy ([#9180](https://github.com/career-ops-hq/career-ops/issues/9180)) ([444ff71](https://github.com/career-ops-hq/career-ops/commit/444ff719722d00438386994690a3197dec771f56))
+* **web/tests:** pipeline-inline-status waits for the address to drop the old search ([#10093](https://github.com/career-ops-hq/career-ops/issues/10093)) ([fbae971](https://github.com/career-ops-hq/career-ops/commit/fbae971dcd288a1ff48bc57cc4cd6b87e5ab0c6c))
+* **web:** add the Dark Reader lock meta to the root layout ([#9543](https://github.com/career-ops-hq/career-ops/issues/9543)) ([#9668](https://github.com/career-ops-hq/career-ops/issues/9668)) ([5033fd8](https://github.com/career-ops-hq/career-ops/commit/5033fd8da4fc05143ed6781dfd11bfc0a1be81ed))
+* **web:** check a linked report is inside the project before reading it ([#9694](https://github.com/career-ops-hq/career-ops/issues/9694)) ([6a45bb6](https://github.com/career-ops-hq/career-ops/commit/6a45bb60e8911c4016c1dd09c970db76ad9e910c))
+* **web:** clear the application draft when a site refuses a fill ([#9636](https://github.com/career-ops-hq/career-ops/issues/9636)) ([ac29fab](https://github.com/career-ops-hq/career-ops/commit/ac29fab76c4b5a2e0283851f39f41a78fabcf366))
+* **web:** close only the Search palette on Escape ([#9782](https://github.com/career-ops-hq/career-ops/issues/9782)) ([1839ac9](https://github.com/career-ops-hq/career-ops/commit/1839ac9b5c7f2dc735392787f47a20379161c888))
+* **web:** create a first tracker from the Workspace at data/applications.md ([#9484](https://github.com/career-ops-hq/career-ops/issues/9484)) ([f29bfe0](https://github.com/career-ops-hq/career-ops/commit/f29bfe0c5ad720df2dea8d88fe76ea5e35ddebbd))
+* **web:** do not record the scan's first_seen day as a posting date on an evaluate run ([#9439](https://github.com/career-ops-hq/career-ops/issues/9439)) ([0d1faa2](https://github.com/career-ops-hq/career-ops/commit/0d1faa2720f8b69538d5b99eacc48837275870bc))
+* **web:** exit 0 when a scheduled sweep stops and the next run resumes it ([#9373](https://github.com/career-ops-hq/career-ops/issues/9373)) ([36508f9](https://github.com/career-ops-hq/career-ops/commit/36508f923281ae52b7174579e9b0dbc99d127c48))
+* **web:** fence OpenCode CLI workers with per-run permissions ([#9511](https://github.com/career-ops-hq/career-ops/issues/9511)) ([69f8e99](https://github.com/career-ops-hq/career-ops/commit/69f8e996dd417db9da629d4759a5197306297f99))
+* **web:** fold accents in Workspace report and TSV filenames ([#9600](https://github.com/career-ops-hq/career-ops/issues/9600)) ([9bdd0e0](https://github.com/career-ops-hq/career-ops/commit/9bdd0e0faf588bedacda7ee7d8395a8b7d8f8c5c))
+* **web:** fold status-log retractions in the pipeline Sankey ([#9466](https://github.com/career-ops-hq/career-ops/issues/9466)) ([c28f46f](https://github.com/career-ops-hq/career-ops/commit/c28f46fa10910fa0ae30e47dce2a45fc086277d2))
+* **web:** hide postings triaged on a processed pipeline row from What's New ([#9162](https://github.com/career-ops-hq/career-ops/issues/9162)) ([#9671](https://github.com/career-ops-hq/career-ops/issues/9671)) ([c886859](https://github.com/career-ops-hq/career-ops/commit/c886859aa68b2c83462712fcab9d8cc1a9f6e728))
+* **web:** join soft-wrapped bullets in CV Studio base CV ([#9111](https://github.com/career-ops-hq/career-ops/issues/9111)) ([#9405](https://github.com/career-ops-hq/career-ops/issues/9405)) ([2a7b330](https://github.com/career-ops-hq/career-ops/commit/2a7b33092186dcaac5aff02e1ad9ff6de3d1ef9d))
+* **web:** keep delayed field edits bound to the original application form ([#9626](https://github.com/career-ops-hq/career-ops/issues/9626)) ([13b33d9](https://github.com/career-ops-hq/career-ops/commit/13b33d91ba20974423e27c66f54b318b3b9534a4))
+* **web:** keep prep checklist changes made in two open tabs ([#9856](https://github.com/career-ops-hq/career-ops/issues/9856)) ([3600a8a](https://github.com/career-ops-hq/career-ops/commit/3600a8a8c0750cab7a8bef7200a0e45054db4e9c))
+* **web:** keep the Report a bug pill focusable while it collects ([#9762](https://github.com/career-ops-hq/career-ops/issues/9762)) ([cae14fa](https://github.com/career-ops-hq/career-ops/commit/cae14fa7bb63e7a1e7038a4e06aecbd88ee95c8b))
+* **web:** keep the sidebar footer clear of Ask when the usage meter shows ([#9597](https://github.com/career-ops-hq/career-ops/issues/9597)) ([d1fa4df](https://github.com/career-ops-hq/career-ops/commit/d1fa4df52ae21979c454b6fdabc80339b9557730))
+* **web:** label the first-seen day as Found, not as a posting age ([#9367](https://github.com/career-ops-hq/career-ops/issues/9367)) ([02a4ba7](https://github.com/career-ops-hq/career-ops/commit/02a4ba780e64c7c11399b1972d591398a14dd898))
+* **web:** leave room under the page for the version pill and Ask when the sidebar is hidden ([#9385](https://github.com/career-ops-hq/career-ops/issues/9385)) ([3d58829](https://github.com/career-ops-hq/career-ops/commit/3d58829111203515edc92b936393060d7a4ceb0b)), refs [#9377](https://github.com/career-ops-hq/career-ops/issues/9377)
+* **web:** leave the Inbox item open when merge-tracker keeps the addition ([#9909](https://github.com/career-ops-hq/career-ops/issues/9909)) ([880561e](https://github.com/career-ops-hq/career-ops/commit/880561e14aceb2c2ba60ebdfbee15e593ad1a40e))
+* **web:** let Ask open every visible sidebar page and CV Studio ([#9601](https://github.com/career-ops-hq/career-ops/issues/9601)) ([022114b](https://github.com/career-ops-hq/career-ops/commit/022114b276f94a604fc34f14ee6016afbdc054a8))
+* **web:** list job_boards on the Portals page before a health check ([#9780](https://github.com/career-ops-hq/career-ops/issues/9780)) ([b84a947](https://github.com/career-ops-hq/career-ops/commit/b84a94759822b112a9f453aea6d10da036ad0e78))
+* **web:** match report posting URLs when clearing the inbox ([#9267](https://github.com/career-ops-hq/career-ops/issues/9267)) ([341345a](https://github.com/career-ops-hq/career-ops/commit/341345a9b50a64e6bf195c0ed5096aeb13509c39))
+* **web:** name the CV save base by hash instead of repeating the old text ([#9240](https://github.com/career-ops-hq/career-ops/issues/9240)) ([c314bf2](https://github.com/career-ops-hq/career-ops/commit/c314bf2e9c8bc531a614baf67f310ed03f9281c3))
+* **web:** open the Report a bug dialog once while collect() runs ([#9729](https://github.com/career-ops-hq/career-ops/issues/9729)) ([494fdc6](https://github.com/career-ops-hq/career-ops/commit/494fdc6d057e3f2c0ddeacc5e5a88cafad3e1021))
+* **web:** refuse to remove a follow-up whose number now belongs to another entry ([#9902](https://github.com/career-ops-hq/career-ops/issues/9902)) ([bd5e505](https://github.com/career-ops-hq/career-ops/commit/bd5e505b6a9335ea13fa4e110710b6a1442a4ca2))
+* **web:** return 400 for non-string follow-up dates and Explore queries ([#9599](https://github.com/career-ops-hq/career-ops/issues/9599)) ([12dac04](https://github.com/career-ops-hq/career-ops/commit/12dac047e02b9e41faf5ffe066705123ec628282))
+* **web:** reuse core country and state rules for inbox location eligibility ([#9634](https://github.com/career-ops-hq/career-ops/issues/9634)) ([1be42a4](https://github.com/career-ops-hq/career-ops/commit/1be42a4b8f0e1d9d235ee4246bf20c72585e32e8))
+* **web:** save scan targets under the portals.yml lock ([#9873](https://github.com/career-ops-hq/career-ops/issues/9873)) ([0b52ef4](https://github.com/career-ops-hq/career-ops/commit/0b52ef4c4e763cfe65146b4543d414e00e9bf295))
+* **web:** say once when an inbox posting was found ([#9529](https://github.com/career-ops-hq/career-ops/issues/9529)) ([b5877cf](https://github.com/career-ops-hq/career-ops/commit/b5877cf6bcebc860580860fa7381ae2233b7a224))
+* **web:** say so when a finished run's log could not be saved ([#10090](https://github.com/career-ops-hq/career-ops/issues/10090)) ([db50872](https://github.com/career-ops-hq/career-ops/commit/db50872dfcfa13ad787a64aeffa9292319a5581e))
+* **web:** show CLI install links before the first CLI is installed ([#9355](https://github.com/career-ops-hq/career-ops/issues/9355)) ([282f96f](https://github.com/career-ops-hq/career-ops/commit/282f96f30fc9522b64bf02e790bad6734f49c3db)), refs [#9296](https://github.com/career-ops-hq/career-ops/issues/9296)
+* **web:** stop a second CV Studio tab from replacing the first one's edits ([#9890](https://github.com/career-ops-hq/career-ops/issues/9890)) ([53642a6](https://github.com/career-ops-hq/career-ops/commit/53642a6e6b301eef2b7a87c466145e30df8ced6a))
+* **web:** stop next dev from adding its upgrade block to web/AGENTS.md ([#9997](https://github.com/career-ops-hq/career-ops/issues/9997)) ([ed8407a](https://github.com/career-ops-hq/career-ops/commit/ed8407a7de75e9b8da1851dd820aee86d2e622c4))
+* **web:** sync web/package-lock.json with dependency ranges ([#9752](https://github.com/career-ops-hq/career-ops/issues/9752)) ([d800546](https://github.com/career-ops-hq/career-ops/commit/d8005460ef97189fca6b9e84e857c6fba82f568c))
+
 ## [0.20.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.19.0...web-v0.20.0) (2026-12-16)
 
 
