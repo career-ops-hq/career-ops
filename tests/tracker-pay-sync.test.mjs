@@ -286,6 +286,19 @@ test('a bonus the size of a salary does not replace the posted rate', () => {
   }
 });
 
+test('a component added after the salary does not disown it', () => {
+  for (const text of ['Equipment 30-35 USD; base salary 120,000 USD plus equity', '30-35 USD; salary 120,000 USD and annual bonus',
+    '30-35 USD; salary 120,000 USD with stock', '30-35 USD; 120,000 USD + RSUs']) {
+    const got = parseCompText(text);
+    assert.deepEqual([got?.min, got?.max], [120000, 120000], text);
+  }
+  for (const text of ['30-35 USD; 120,000 USD annual bonus', '30-35 USD; 120,000 USD in equity', '30-35 USD; bonus and commission 120,000 USD',
+    '30-35 USD; $25,000+ sign-on bonus', '30-35 USD; 120,000 USD performance and retention bonus', '30-35 USD; 120,000 USD and up in equity']) {
+    const got = parseCompText(text);
+    assert.deepEqual([got?.min, got?.max], [30, 35], text);
+  }
+});
+
 test('a code before a range that parses without it is still read', () => {
   const found = compFromReport('# Report\n\n## D) Comp and Demand\n\nJD salary: EUR 4000-5k per month.\n\n## E) Next\n');
   assert.equal(found.fields?.comp_currency, 'EUR');
