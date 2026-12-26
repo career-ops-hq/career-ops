@@ -494,6 +494,48 @@ test('a painter others could connect to never uses a PATH from the request', {
   }
 });
 
+test('a painter others could connect to never checks less than its own setting', {
+  skip: process.platform === 'win32' && 'named pipes, no socket directory',
+}, async (t) => {
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-own-mode-'));
+  const socketPath = testSocket(dir);
+  const seen = [];
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, _html, outputPath, opts) => {
+      seen.push(opts.verifyPdf);
+      return { outputPath, pageCount: 1, size: 1 };
+    },
+  });
+  const used = async (own, verifyPdf) => {
+    process.env.CAREER_OPS_PDF_VERIFY = own;
+    await serverMod.requestPdfRender(socketPath, { html: '<p>x</p>', outputPath: join(dir, 'x.pdf'), opts: { kind: 'cv', verifyPdf } });
+    return seen.pop();
+  };
+  const saved = process.env.CAREER_OPS_PDF_VERIFY;
+  t.after(() => {
+    if (saved === undefined) delete process.env.CAREER_OPS_PDF_VERIFY; else process.env.CAREER_OPS_PDF_VERIFY = saved;
+  });
+  try {
+    chmodSync(dir, 0o755);
+    for (const [own, asked, expected] of [
+      ['require', 'off', 'require'], ['require', 'auto', 'require'], ['auto', 'off', 'auto'],
+      ['off', 'require', 'require'], ['auto', 'require', 'require'], ['off', 'off', 'off'],
+    ]) assert.equal(await used(own, asked), expected, `painter ${own}, request ${asked}`);
+    // A mistyped setting must not count as no minimum.
+    await assert.rejects(used('requre', 'off'), /Invalid CAREER_OPS_PDF_VERIFY/);
+    assert.deepEqual(seen, [], 'nothing was rendered');
+
+    chmodSync(dir, 0o700);
+    assert.equal(await used('require', 'off'), 'off', 'a private directory: only this user asks');
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a painter without Poppler that ignored the PATH of its client says so', {
   skip: process.platform === 'win32' && 'named pipes, no socket directory',
 }, async (t) => {
