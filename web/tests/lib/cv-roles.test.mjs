@@ -17,9 +17,13 @@ import { fileURLToPath } from "node:url";
 const { resolveSessionCv } = await import("../../src/lib/apply/cv.ts");
 const { CV_ROLES_ISSUE } = await import("../../src/lib/apply/cv-roles.mjs");
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
+const REPO = join(SRC, "..", "..");
 
-/** Resolve against a throwaway root. `files` go oldest first. */
-async function resolve({ files, index = [], tracked = [], ...opts }) {
+/**
+ * Resolve against a throwaway root. `files` go oldest first. `tracked` lists
+ * Acme's reports, `others` lists [report, company] for the rest of the tracker.
+ */
+async function resolve({ files, index = [], indexAt = "data/pdf-index.tsv", tracked = [], others = [], ...opts }) {
   const root = mkdtempSync(join(tmpdir(), "cv-roles-"));
   mkdirSync(join(root, "output"));
   mkdirSync(join(root, "data"));
@@ -30,25 +34,29 @@ async function resolve({ files, index = [], tracked = [], ...opts }) {
     utimesSync(file, at, at);
   });
   if (index.length) {
-    writeFileSync(join(root, "data", "pdf-index.tsv"),
+    writeFileSync(join(root, indexAt),
       index.map(([report, name]) => [report, `output/${name}`, "", "letter", "2026-12-01", "cv"].join("\t")).join("\n") + "\n");
   }
-  if (tracked.length) {
+  if (indexAt === "unreadable") mkdirSync(join(root, "data", "pdf-index.tsv"));
+  const rows = [...tracked.map((report) => [report, "Acme"]), ...others];
+  if (rows.length) {
     writeFileSync(join(root, "data", "applications.md"), [
       "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
       "|---|---|---|---|---|---|---|---|---|",
-      ...tracked.map((report, i) => `| ${i + 1} | 2026-12-01 | Acme | Role ${i + 1} | 4.5/5 | Evaluated | | [${report}](../reports/${report}-acme-2026-12-01.md) | |`),
+      ...rows.map(([report, company], i) => `| ${i + 1} | 2026-12-01 | ${company} | Role ${i + 1} | 4.5/5 | Evaluated | | [${report}](../reports/${report}-acme-2026-12-01.md) | |`),
     ].join("\n") + "\n");
   }
-  const saved = { root: process.env.CAREER_OPS_ROOT, code: process.env.CAREER_OPS_CODE_ROOT };
+  const saved = { root: process.env.CAREER_OPS_ROOT, code: process.env.CAREER_OPS_CODE_ROOT, index: process.env.CAREER_OPS_PDF_INDEX };
   process.env.CAREER_OPS_ROOT = root;
-  process.env.CAREER_OPS_CODE_ROOT = root;
+  process.env.CAREER_OPS_CODE_ROOT = REPO;
+  if (indexAt === "custom.tsv") process.env.CAREER_OPS_PDF_INDEX = join(root, indexAt);
+  else delete process.env.CAREER_OPS_PDF_INDEX;
   let warnings = 0;
   try {
     const cv = await resolveSessionCv({ ...opts, onAmbiguous: () => { warnings += 1; } });
     return { cv: cv && cv.slice(join(root, "output").length + 1), warnings };
   } finally {
-    for (const [key, value] of [["CAREER_OPS_ROOT", saved.root], ["CAREER_OPS_CODE_ROOT", saved.code]]) {
+    for (const [key, value] of [["CAREER_OPS_ROOT", saved.root], ["CAREER_OPS_CODE_ROOT", saved.code], ["CAREER_OPS_PDF_INDEX", saved.index]]) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
@@ -118,6 +126,32 @@ test("a CV made for a report that is not the company's own is not attached", asy
   assert.deepEqual(await resolve({ files: [bank], index: [["44", bank]], tracked: ["018"], company: "Acme" }), { cv: null, warnings: 1 });
 });
 
+test("one CV with no report is refused once the company has a second tracked role", async () => {
+  const files = ["cv-dana-quinn-acme-2026-11-01.pdf"];
+  assert.deepEqual(await resolve({ files, tracked: ["018"], company: "Acme" }), { cv: files[0], warnings: 0 });
+  assert.deepEqual(await resolve({ files, tracked: ["018", "019"], company: "Acme" }), { cv: null, warnings: 1 });
+  assert.deepEqual(await resolve({ files: [ROLE_A], tracked: ["018", "019"], company: "Acme" }), { cv: ROLE_A, warnings: 0 });
+});
+
+test("another company's report is refused when this company has none, and an unowned one is not", async () => {
+  const bank = "cv-dana-quinn-acme-bank-2026-11-01.pdf";
+  const index = [["44", bank]];
+  assert.deepEqual(await resolve({ files: [bank], index, others: [["044", "Acme Bank"]], company: "Acme" }), { cv: null, warnings: 1 });
+  assert.deepEqual(await resolve({ files: [ROLE_A], others: [["044", "Acme Bank"]], company: "Acme" }), { cv: ROLE_A, warnings: 0 });
+});
+
+test("the role is read from the manifest the core uses, and an unreadable one attaches nothing", async () => {
+  const files = ["cv-dana-quinn-acme-2026-11-01.pdf", "cv-dana-quinn-acme-2026-11-09.pdf"];
+  const index = [["18", files[0]], ["19", files[1]]];
+  assert.deepEqual(await resolve({ files, index, indexAt: "custom.tsv", company: "Acme" }), { cv: null, warnings: 1 });
+  assert.deepEqual(await resolve({ files, indexAt: "unreadable", company: "Acme" }), { cv: null, warnings: 1 });
+});
+
+test("an older name that ends with the company again keeps its role", async () => {
+  const files = ["cv-dana-quinn-acme-engineer-acme-2026-11-01.pdf", "cv-dana-quinn-acme-designer-acme-2026-11-09.pdf"];
+  assert.deepEqual(await resolve({ files, company: "Acme" }), { cv: null, warnings: 1 });
+});
+
 test("a hidden employer matches no CV, whether it is named by the caller or the title", async () => {
   const files = ["cv-dana-quinn-confidential-2026-11-01.pdf"];
   for (const company of ["Confidential", "CONFIDENTIAL - Series B Healthcare", "Confidential \u2014 Series B Healthcare"]) {
@@ -132,6 +166,9 @@ test("an application number still never falls back to the company", async () => 
 
 test("every route that reports on the attachment passes the warning on", () => {
   assert.equal(CV_ROLES_ISSUE.level, "warn");
+  // The drive ends early when the form cannot be read back.
+  const drive = readFileSync(join(SRC, "app", "api", "apply", "drive", "route.ts"), "utf8");
+  assert.equal(drive.match(/\? \[CV_ROLES_ISSUE\] : \[\]/g).length, 2);
   for (const route of ["fill", "drive", "session"]) {
     const source = readFileSync(join(SRC, "app", "api", "apply", route, "route.ts"), "utf8");
     assert.match(source, /resolveSessionCv\(\{[^\n]*onAmbiguous:/, route);

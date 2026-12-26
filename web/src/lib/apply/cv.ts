@@ -7,9 +7,13 @@ import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
 import { keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCv, preferFoldedSlug, sortNewestFirst } from "./cv-match.mjs";
-import { cvsSpanRoles, isHiddenEmployer } from "./cv-roles.mjs";
+import { cvsSpanRoles, isHiddenEmployer, reportsByFile } from "./cv-roles.mjs";
 import { styledCvNames } from "./ats-pdf.mjs";
 import { cvUploadName } from "./upload-name.mjs";
+import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
+
+/** A company's slugs, its tracked reports, and the reports of other companies. */
+type CompanyReports = { keys: string[]; trackedReports: Set<number> | null; otherReports: Set<number> };
 
 /**
  * Locate the tailored CV PDF for an application. When the tracker application
@@ -26,7 +30,7 @@ import { cvUploadName } from "./upload-name.mjs";
 export async function resolveTailoredCv(
   company?: string,
   applicationNumber?: string,
-  accept: (names: string[], company: { keys: string[]; trackedReports: Set<number> | null }) => boolean = () => true,
+  accept: (names: string[], company: CompanyReports) => boolean | Promise<boolean> = () => true,
 ): Promise<string | null> {
   const root = careerOpsRoot();
   if (applicationNumber?.trim()) {
@@ -78,7 +82,12 @@ export async function resolveTailoredCv(
     // preference, so it cannot hide the usable file beside it.
     .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
   const usable = styledCvNames(companyEligible);
-  if (!accept(usable, { keys, trackedReports: reportNumbers })) return null;
+  const otherReports = new Set<number>();
+  for (const app of apps ?? []) {
+    const n = reportNumberFromCell(app.report);
+    if (n != null && !reportNumbers?.has(n)) otherReports.add(n);
+  }
+  if (!(await accept(usable, { keys, trackedReports: reportNumbers, otherReports }))) return null;
   const matches = preferFoldedSlug(matchesTailoredCv, usable, keys[0]);
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
@@ -155,8 +164,8 @@ export function reportNumbersForCompany(companyName: string, apps: { company?: s
  */
 export async function resolveSessionCv(opts: { company?: string; application?: string; title?: string; onAmbiguous?: () => void }): Promise<string | null> {
   let ambiguous = false;
-  const oneRole = (names: string[], company: { keys: string[]; trackedReports: Set<number> | null }) => {
-    ambiguous = cvsSpanRoles(careerOpsRoot(), names, company);
+  const oneRole = async (names: string[], company: CompanyReports) => {
+    ambiguous = cvsSpanRoles(reportsByFile(await resolvePdfIndexPath()), names, company);
     if (ambiguous) opts.onAmbiguous?.();
     return !ambiguous;
   };

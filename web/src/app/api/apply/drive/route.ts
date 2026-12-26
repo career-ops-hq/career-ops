@@ -110,9 +110,11 @@ export async function POST(req: Request) {
               filled: false,
               turns: result.turns,
               reason: result.reason,
-              gaps: cvResolveError
-                ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread]
-                : [unread],
+              gaps: [
+                ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+                ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+                unread,
+              ],
             });
             return;
           }

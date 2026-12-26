@@ -8,7 +8,6 @@
  * attaches nothing when the answer is yes (#10034).
  */
 import fs from "node:fs";
-import path from "node:path";
 import { isStandardName, standardReportNumber } from "./cv-match.mjs";
 import { parsePdfManifestRows } from "./cv-selection.mjs";
 
@@ -25,14 +24,21 @@ export const CV_ROLES_ISSUE = {
 
 const basename = (p) => String(p).split(/[/\\]/).pop().toLowerCase();
 
-/** Report number by PDF file name, from data/pdf-index.tsv. Empty when unreadable. */
-function reportsByFile(root) {
+/**
+ * Report number by PDF file name, from the manifest. Empty when there is no
+ * manifest, null when it exists and cannot be read.
+ *
+ * @param {string | null} indexPath - See resolvePdfIndexPath().
+ * @returns {Map<string, number> | null}
+ */
+export function reportsByFile(indexPath) {
   const reports = new Map();
+  if (!indexPath) return reports;
   let text;
   try {
-    text = fs.readFileSync(path.join(root, "data", "pdf-index.tsv"), "utf8");
-  } catch {
-    return reports;
+    text = fs.readFileSync(indexPath, "utf8");
+  } catch (err) {
+    return err?.code === "ENOENT" ? reports : null;
   }
   for (const row of parsePdfManifestRows(text)) {
     if (row.pdf && /^\d+$/.test(row.reportId)) reports.set(basename(row.pdf), Number(row.reportId));
@@ -54,21 +60,23 @@ export function isHiddenEmployer(company) {
  * True when the named CVs belong to different roles, or may do.
  *
  * A CV's role is its report: the one the manifest records for the file, else
- * the number a standard name starts with. A report that is not one of the
- * company's own is another company's CV with a similar name. Many older names
- * carry no report. Such a CV belongs to one of the company's roles, so it is
- * safe only while the tracker knows of a single one, and while the words after
- * the company name, which is where those names put a role, are the same.
+ * the number a standard name starts with. A report the tracker links to another
+ * company is that company's CV with a similar name. Many older names carry no
+ * report. Such a CV belongs to one of the company's roles, so it is safe only
+ * while the tracker knows of a single one, and while the words after the
+ * company name, which is where those names put a role, are the same. With an
+ * unreadable manifest nothing is known, so nothing is safe.
  *
- * @param {string} root - Career-ops root (see careerOpsRoot()).
+ * @param {Map<string, number> | null} reports - See reportsByFile().
  * @param {string[]} filenames - Names in output/ that match the company.
- * @param {{ keys?: string[], trackedReports?: Set<number> | null }} [company]
- *   Its slugs, and the reports the tracker links to it (null when it links
- *   none, or could not be read).
+ * @param {{ keys?: string[], trackedReports?: Set<number> | null, otherReports?: Set<number> }} [company]
+ *   Its slugs, the reports the tracker links to it (null when it links none, or
+ *   could not be read), and the reports it links to other companies.
  * @returns {boolean}
  */
-export function cvsSpanRoles(root, filenames, { keys = [], trackedReports = null } = {}) {
-  const reports = reportsByFile(root);
+export function cvsSpanRoles(reports, filenames, { keys = [], trackedReports = null, otherReports = new Set() } = {}) {
+  if (!filenames.length) return false;
+  if (!reports) return true;
   const known = new Set();
   const roleWords = new Set();
   let unknown = 0;
@@ -81,8 +89,9 @@ export function cvsSpanRoles(root, filenames, { keys = [], trackedReports = null
     if (!standard) roleWords.add(wordsAfterCompany(name, keys));
   }
   if (known.size > 1) return true;
-  if (trackedReports?.size && [...known].some((report) => !trackedReports.has(report))) return true;
-  if (!unknown || filenames.length < 2) return false;
+  const foreign = (report) => (trackedReports?.size ? !trackedReports.has(report) : otherReports.has(report));
+  if ([...known].some(foreign)) return true;
+  if (!unknown) return false;
   if (roleWords.size > 1) return true;
   if (trackedReports?.size) return trackedReports.size > 1;
   return known.size > 0;
@@ -92,7 +101,7 @@ export function cvsSpanRoles(root, filenames, { keys = [], trackedReports = null
 function wordsAfterCompany(name, keys) {
   const stem = name.replace(/\.[^.]*$/, "").replace(/([-.]v\d+|-\d{4}-\d{2}-\d{2})+$/, "");
   for (const key of keys) {
-    const at = `${stem}-`.lastIndexOf(`-${key}-`);
+    const at = `${stem}-`.indexOf(`-${key}-`);
     if (at >= 0) return stem.slice(at + key.length + 2);
   }
   return stem;
