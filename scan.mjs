@@ -28,7 +28,8 @@
  *   node scan.mjs --verify --headed-fallback  # retry anti-bot-blocked URLs in a headed browser (needs a display)
  *   node scan.mjs --verify --throttle          # jittered ~5-10s gap between browser checks
  *   node scan.mjs --verify --throttle=8000     # custom base gap in ms (waits base..2*base)
- *   node scan.mjs --include-blacklisted        # let data/blacklist.md matches through (annotated)
+ *   node scan.mjs --include-blacklisted        # let the do-not-apply list's matches through (annotated);
+                                             # --include-blocklisted is the same flag (#8638)
  *   node scan.mjs --since 7                    # postings from the last 7 days
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
@@ -83,12 +84,12 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
 import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
@@ -141,7 +142,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -1807,6 +1808,10 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
+  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
+    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+    return () => true;
+  }
   const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
@@ -4604,21 +4609,21 @@ export async function appendToPipeline(offers, {
     const rows = written.map(formatPipelineOffer);
     if (rows.length === 0) return 0;
 
-    const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-    const pending = headings.find(h => sectionKind(h[0]) === 'pending');
+    const lines = text.split('\n');
+    const lineStart = (line) => lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0);
+    const pending = pipelineSection(lines, 'pending');
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
     if (!pending) {
       // No Pending section found — insert one before Processed (or at end)
-      const processed = headings.find(h => sectionKind(h[0]) === 'processed');
-      const insertAt = processed ? processed.index : text.length;
+      const processed = pipelineSection(lines, 'processed');
+      const insertAt = processed ? lineStart(processed.heading) : text.length;
       const block = `${eol}## Pending${eol}${eol}` + rows.join(eol) + eol + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     } else {
-      // Find the end of existing Pending content (next ## or end)
-      const afterMarker = pending.index + pending[0].length;
-      const nextSection = text.indexOf('\n## ', afterMarker);
-      // Land before the \r of a CRLF line break so it stays one break.
+      // Land on the line break before the next section's heading (or at the
+      // end), before the \r of a CRLF break so it stays one break.
+      const nextSection = pending.end < lines.length ? lineStart(pending.end) - 1 : -1;
       const insertAt = nextSection === -1 ? text.length : (text[nextSection - 1] === '\r' ? nextSection - 1 : nextSection);
 
       const block = eol + rows.join(eol) + eol;
@@ -4720,7 +4725,11 @@ export async function appendUnrecordedToScanHistory(offers, date, status) {
 // which meant a user with a data root configured got whatever blacklist happened
 // to sit in the directory they ran from — usually none, so their do-not-apply
 // list was silently empty while the run reported no filtering at all.
-const BLACKLIST_PATH = path.join(DATA_ROOT, 'data/blacklist.md');
+//
+// The file name is resolved by lib/blocklist-path.mjs (#8638): data/blocklist.md
+// when the user has renamed it, data/blacklist.md otherwise, and
+// CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set.
+const BLACKLIST_PATH = resolveBlocklistPath(DATA_ROOT);
 
 function normalizeBlacklistDomain(domain) {
   return String(domain || '').trim().toLowerCase().replace(/\.$/, '');
@@ -5357,7 +5366,7 @@ function guardStatusFor(code) {
 // via lib/cli-flags.mjs's validateFlags() (#2775).
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
-  '--include-blacklisted', '--company', '--posted-after', '--posted-before',
+  '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
   '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
@@ -5415,7 +5424,8 @@ const USAGE = `Usage:
   node scan.mjs --verify --throttle=8000     # custom base gap in ms (waits base..2*base)
   node scan.mjs --verify --throttle 8000     # same gap, value as the next argument
   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
-  node scan.mjs --include-blacklisted        # let data/blacklist.md matches through (annotated)
+  node scan.mjs --include-blacklisted        # let the do-not-apply list's matches through (annotated);
+                                             # --include-blocklisted is the same flag (#8638)
   node scan.mjs --since 7                    # postings from the last 7 days
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
@@ -5494,9 +5504,10 @@ async function main() {
   // --rediscover-404: when a tracked company's URL 404/410s, search for the
   // moved role and re-verify before marking it expired. Opt-in; rides on --verify.
   const rediscover = args.includes('--rediscover-404');
-  // --include-blacklisted: bypass the data/blacklist.md filter for auditing.
+  // --include-blacklisted: bypass the do-not-apply filter for auditing.
   // Matching postings flow through annotated instead of being counted out.
-  const includeBlacklisted = args.includes('--include-blacklisted');
+  // --include-blocklisted is the same flag under the file's newer name (#8638).
+  const includeBlacklisted = includeBlocklisted(args);
   // flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
   // the second form entirely and silently falls back to the unfiltered default.
   //
