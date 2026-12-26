@@ -12,6 +12,12 @@ permissions:
   contents: read
   security-events: write
 
+# A new push to a pull request supersedes the run in progress, as in test.yml.
+# Any other run (a push to main, the weekly scan) is a group of its own, so it is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
     name: Analyze
