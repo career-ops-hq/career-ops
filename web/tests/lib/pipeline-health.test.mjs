@@ -437,3 +437,17 @@ test('the scoring summary counts what the rows show while a browser evaluation r
   assert.equal(scoringFact({ scoring: { counts: adjusted } }).text, '1 role not scored yet, 1 scoring now, 1 held for review');
   assert.equal(scoringFact({ scoring: { counts: adjusted }, batchError: true }).text, 'batch/batch-state.tsv could not be read, so scoring state is unknown');
 });
+
+test('a finished browser evaluation leaves the waiting counts, and a browser hold shows its own question', () => {
+  const urls = ['https://a.example/scored', 'https://a.example/report', 'https://a.example/held'];
+  const counts = { unscored: 2, scoring: 0, failed: 0, held: 1, skipped: 0, paused: 0, unconfirmed: 0 };
+  const byUrl = { [urls[2]]: { state: 'held', detail: 'batch question?', startedAt: '2026-01-01T00:00:00Z' } };
+  const browser = browserEvaluations([
+    { kind: 'evaluate', input: urls[0], status: 'done', startedAt: 5, result: { score: 4.2 } },
+    { kind: 'evaluate', input: urls[1], status: 'done', startedAt: 5, reportN: 7 },
+    { kind: 'evaluate', input: urls[2], status: 'gated', startedAt: Date.parse('2026-01-02T00:00:00Z'), gate: { reason: 'needs_confirmation', message: 'Is the Berlin office an option?', confirmationRequired: true } },
+  ]);
+  const adjusted = countsWithBrowser(counts, byUrl, urls, browser);
+  assert.deepEqual([adjusted.unscored, adjusted.held], [0, 1]);
+  assert.deepEqual(rowScoreState(browser.get(urls[2]), byUrl[urls[2]]), { state: 'held', detail: 'Is the Berlin office an option?' });
+});
