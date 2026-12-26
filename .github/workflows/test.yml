@@ -495,14 +495,26 @@ jobs:
     # the job.
     if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
-    # About 3 minutes, image build included. Limited for the test job's reason.
+    # About 3 minutes, image pull or build included. Limited for the test job's reason.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the canonical CV rendering environment
-        run: docker build --platform linux/amd64 --tag career-ops-cv-visual tests/cv-visual
+      # cv-visual-image.yml publishes this image from main, tagged with the
+      # Dockerfile's hash. There is no such tag for a pull request that edits the
+      # Dockerfile, so that one builds its own.
+      - &cv-visual-image
+        name: Get the canonical CV rendering environment
+        env:
+          IMAGE: ghcr.io/career-ops-hq/career-ops-cv-visual:${{ hashFiles('tests/cv-visual/Dockerfile') }}
+        run: |
+          if docker pull --platform linux/amd64 "$IMAGE"; then
+            docker tag "$IMAGE" career-ops-cv-visual
+          else
+            echo "::notice::Could not pull $IMAGE, so this job builds it from tests/cv-visual/Dockerfile."
+            docker build --platform linux/amd64 --tag career-ops-cv-visual - < tests/cv-visual/Dockerfile
+          fi
       - name: Check every CV template and PDF page
         run: |
           docker run --rm --init --ipc=host --platform linux/amd64 \
@@ -535,15 +547,14 @@ jobs:
     # Skipped on a docs-only PR for the reason given on cv-visual.
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
-    # Image build, the TeX bundle download and the suites. Limited for the
-    # test job's reason.
+    # Image pull or build, the TeX bundle download and the suites. Limited for
+    # the test job's reason.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the canonical CV rendering environment
-        run: docker build --platform linux/amd64 --tag career-ops-cv-visual tests/cv-visual
+      - *cv-visual-image
       # Tectonic downloads the TeX bundle a document needs on its first compile,
       # and that download is the only network-dependent part of this job (#8904).
       # Sharing a step with the template checks made a slow fetch look like a
