@@ -124,11 +124,16 @@ test("a lock timeout from the checkout's lock is reported as busy, and nothing i
 // ---------------------------------------------------------------------------
 
 async function withRoots(codeRoot, dataRoot, fn) {
-  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR"];
+  // CAREER_OPS_PIPELINE picks the pipeline file the route writes (a lane, see
+  // pipelineInboxPath); a value inherited from the shell would send the fixture
+  // tests to that real inbox instead. Set (empty) rather than deleted: an empty
+  // value is present, so a lane in the data root's .env cannot take over either.
+  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_PIPELINE"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   process.env.CAREER_OPS_CODE_ROOT = codeRoot;
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
+  process.env.CAREER_OPS_PIPELINE = "";
   try {
     return await fn();
   } finally {
@@ -170,4 +175,108 @@ test("/api/inbox/skip skips, undoes and refuses as before, with the checkout's l
     assert.deepEqual(await post({ url: BETA, done: "yes" }), { status: 400, body: { error: "done must be a boolean" } });
   });
   assert.equal(fs.readdirSync(path.join(data, "data")).join(","), "pipeline.md", "a temp file or lock was left behind");
+});
+
+test("an undo takes the long row text Skip returned for a long URL", async () => {
+  const data = tempDir("inbox-skip-long-row-");
+  fs.mkdirSync(path.join(data, "data"));
+  const file = path.join(data, "data", "pipeline.md");
+  const url = "https://boards.greenhouse.io/acme/jobs/" + "1".repeat(1990);
+  const open = `- [ ] ${url} | Acme | Platform Engineer`;
+  const closed = `- [x] ${url} | Acme | Platform Engineer`;
+  assert.ok(url.length <= 2048 && closed.length > 2000, "fixture: a valid URL whose row passes 2000 chars");
+  fs.writeFileSync(file, ["## Pending", "", open, ""].join("\n"));
+
+  await withRoots(ROOT, data, async () => {
+    assert.deepEqual(await post({ url }), { status: 200, body: { ok: true, done: true, matched: 1, changed: 1 } });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", closed, ""].join("\n"));
+    assert.deepEqual(await post({ url, done: false, row: closed }), {
+      status: 200, body: { ok: true, done: false, matched: 1, changed: 1 },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", open, ""].join("\n"));
+  });
+});
+
+test("an undo names which identical row it means with at, and at must be a whole number", async () => {
+  const data = tempDir("inbox-skip-at-");
+  fs.mkdirSync(path.join(data, "data"));
+  const file = path.join(data, "data", "pipeline.md");
+  const row = `- [x] ${BETA} | Beta | Platform Engineer | NYC`;
+  const open = row.replace("- [x]", "- [ ]");
+  fs.writeFileSync(file, ["## Pending", "", row, open, ""].join("\n"));
+
+  await withRoots(ROOT, data, async () => {
+    // Two lines carry the URL, so two match; Skip closes only the open one.
+    assert.deepEqual(await post({ url: BETA }), { status: 200, body: { ok: true, done: true, matched: 2, changed: 1 } });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, row, ""].join("\n"));
+    // at: 1 is the copy Skip just closed (the second identical line), of: 2 how
+    // many identical rows the file holds — the count Skip reported with it.
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 2 }), {
+      status: 200, body: { ok: true, done: false, matched: 1, changed: 1 },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, open, ""].join("\n"));
+    // A count the file no longer holds: the ordinal cannot be trusted, so the
+    // undo is refused instead of flipping the wrong copy.
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 3 }), {
+      status: 409, body: { error: "The pipeline changed since that Skip: reopen the row from the Inbox.", code: "stale" },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, open, ""].join("\n"));
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 0 }), {
+      status: 400, body: { error: "of must be the row's identical-row count" },
+    });
+    assert.deepEqual(await post({ url: BETA, done: false, at: -1 }), { status: 400, body: { error: "at must be the row's ordinal" } });
+    assert.deepEqual(await post({ url: BETA, done: false, at: 1.5 }), { status: 400, body: { error: "at must be the row's ordinal" } });
+    assert.deepEqual(await post({ url: BETA, done: false, at: "1" }), { status: 400, body: { error: "at must be the row's ordinal" } });
+  });
+});
+
+test("a directory that cannot be synced answers with the committed change and the warning on it", async (t) => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    t.skip("needs a directory that refuses to be opened for reading");
+    return;
+  }
+  const data = tempDir("inbox-skip-unsynced-");
+  const dir = path.join(data, "data");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "pipeline.md");
+  fs.writeFileSync(file, PENDING);
+  // The rename lands; opening the directory for its fsync does not (0o300 has
+  // no read bit). The row IS closed, so the answer carries the change and the
+  // warning — not an error that would hide an undo that already happened.
+  fs.chmodSync(dir, 0o300);
+  try {
+    await withRoots(ROOT, data, async () => {
+      const res = await post({ url: BETA });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.ok, true);
+      assert.equal(res.body.done, true);
+      assert.equal(res.body.changed, 1);
+      assert.equal(typeof res.body.durabilityError, "string");
+      assert.ok(res.body.durabilityError.length > 0);
+      assert.equal(fs.readFileSync(file, "utf8"), SKIPPED);
+    });
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+});
+
+test("an Inbox toggle with the URL the inbox reader returns flips the bracketed row it came from", async () => {
+  const { applyInboxSkip } = await import(pathToFileURL(WEB_RULE).href);
+  const { parseInbox } = await import(pathToFileURL(path.join(HERE, "..", "..", "src", "lib", "pipeline-table.mjs")).href);
+  // pipeline.md stores the URL markdown-escaped, and parseInbox hands that cell
+  // on unchanged: the Inbox toggle sends `.../jobs/\[7\]` where Explore sends
+  // `.../jobs/[7]`. Both name the posting, and the row matches either.
+  const stored = "https://example.com/jobs/\\[7\\]";
+  const md = `## Pending\n\n- [ ] ${stored} | Acme | Data Analyst\n`;
+  const [job] = parseInbox(md);
+  assert.equal(job.url, stored, "the reader returns the stored cell as written");
+  const skipped = applyInboxSkip(md, job.url, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.changed, 1);
+  assert.ok(skipped.text.includes(`- [x] ${stored} | Acme | Data Analyst`), skipped.text);
+  const undone = applyInboxSkip(skipped.text, job.url, false);
+  assert.equal(undone.changed, 1);
+  assert.equal(undone.text, md);
+  // The plain URL Explore sends names the same row.
+  assert.equal(applyInboxSkip(md, "https://example.com/jobs/[7]", true).changed, 1);
 });

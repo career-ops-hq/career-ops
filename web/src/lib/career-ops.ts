@@ -37,6 +37,20 @@ import { pdfIndexEntriesByReport, readyReportNumbers } from "@/lib/apply/cv-sele
 // reader) cannot drift apart, and so the read rule is testable from web/tests.
 import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
+import { resolvePipelinePath } from "@/lib/core/pipeline-path.mjs";
+
+/**
+ * The pipeline inbox the core writers use: CAREER_OPS_PIPELINE when set (a
+ * lane's own inbox — the core's resolvePipelinePath in path-resolver.mjs), else
+ * <root>/data/pipeline.md. scan.mjs and inbox-skip.mjs both follow that rule,
+ * so the readers and the routes that close or reopen a pipeline row resolve the
+ * same file the Skip wrote. The mirror in core/pipeline-path.mjs also reads a
+ * lane set only in <root>/.env and resolves a relative lane against the
+ * checkout, because the core children do.
+ */
+export function pipelineInboxPath(root = careerOpsRoot()): string {
+  return resolvePipelinePath(root);
+}
 
 /**
  * Resolve the career-ops DATA root — the directory holding the user's files
@@ -126,7 +140,9 @@ export type InboxJob = { url: string; company: string; role: string; location?: 
 export function readInbox(
   applications: (Pick<Application, "url"> & Partial<Pick<Application, "report">>)[] = readApplications(),
 ): InboxJob[] {
-  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  // The pipeline inbox the core writers use — CAREER_OPS_PIPELINE when set —
+  // so the rows shown are the rows the Skip toggle closes (#9687).
+  const file = pipelineInboxPath();
   // A missing pipeline.md is null here. Any other read error throws, so an
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
   const jobs = cachedFileValue(file, "inbox", (text) => parseInbox(text));
@@ -223,7 +239,7 @@ export function readScanHistoryLines(): string[] | null {
  *  null when the file is absent (nothing was triaged here yet). Other read
  *  errors throw, so a broken pipeline cannot read as "no processed rows". */
 export function readPipelineText(): string | null {
-  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  const file = pipelineInboxPath();
   return cachedFileValue(file, "pipeline-text", (text) => text);
 }
 

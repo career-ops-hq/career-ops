@@ -3967,6 +3967,15 @@ export function sanitizeMarkdownField(value) {
 // The inverse of the escapes above lives with the pipeline reader.
 export { unescapeMarkdownField };
 
+// The length of the URL cell a pipeline row stores for this URL. The cell is
+// the stored spelling below: a bracket gains a backslash and a backtick, `<`,
+// `>` or `|` becomes %60/%3C/%3E/%7C, so it can be longer than the URL. A Skip
+// refuses a posting whose cell would pass the writer's limit, because a row
+// over it can never be matched back to the offer that wrote it.
+export function pipelineUrlCellLength(value) {
+  return sanitizePipelineUrl(value).length;
+}
+
 function sanitizePipelineUrl(value) {
   // Percent-encode the characters that can break the row's markdown cell: a
   // backtick opens inline code, `<`/`>` can be read as HTML, and `|` ends the
@@ -4577,13 +4586,17 @@ export async function appendToPipeline(offers, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  alreadyLocked = false,
   onWritten = null,
 } = {}) {
   if (offers.length === 0) return 0;
 
   // The row count comes back through the lock so the caller can tell a saved
-  // offer from one this write boundary refused (#7740).
-  return await withPipelineLock(pipelinePath, async () => {
+  // offer from one this write boundary refused (#7740). The lock is not
+  // reentrant, so a caller that must append and then change the same file in
+  // one step — Explore's Skip appends a row and closes it — takes the lock
+  // itself and passes alreadyLocked, the way appendToScanHistory below does.
+  const write = async () => {
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -4632,7 +4645,9 @@ export async function appendToPipeline(offers, {
     atomicWriteFile(pipelinePath, text);
     onWritten?.(written);
     return rows.length;
-  });
+  };
+  if (alreadyLocked) return await write();
+  return await withPipelineLock(pipelinePath, write);
 }
 
 // data/scan-history.tsv has exactly the same set of concurrent writers as

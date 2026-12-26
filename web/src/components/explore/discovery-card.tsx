@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ExternalLink, Plus, Check, Loader2, ShieldQuestion, Sparkles, Coins, CirclePause } from "lucide-react";
+import { ExternalLink, Plus, Check, Loader2, ShieldQuestion, Sparkles, Coins, CirclePause, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 import { ATS_LABEL, type AtsSource, type DiscoveredOffer } from "@/lib/explore";
@@ -69,15 +69,19 @@ export function DiscoveryCard({
   inPipeline,
   evaluatedN,
   layout = "card",
+  allowSkip = false,
 }: {
   offer: DiscoveredOffer;
   inPipeline: boolean;
   evaluatedN?: string;
   /** "row" lays the same content out as one wide row, for the list view. */
   layout?: "card" | "row";
+  /** Skip is offered on the Explore scan results only (#9682); the same card on
+   *  Today and in the AI search results keeps its two actions. */
+  allowSkip?: boolean;
 }) {
   const row = layout === "row";
-  const { added, adding, addToPipeline } = useExplore();
+  const { added, adding, addToPipeline, skipping, skipOffer } = useExplore();
   const { jobs, startJob } = useJobs();
   const t = useT();
 
@@ -95,6 +99,7 @@ export function DiscoveryCard({
   // Worker state is not evidence that the separate Inbox write succeeded.
   const isAdded = added.has(offer.url) || inPipeline;
   const isAdding = adding.has(offer.url);
+  const isSkipping = skipping.has(offer.url);
   const unverified = offer.verification === "unconfirmed";
   const employer = CHINA_SOURCES.includes(offer.source);
   const fresh = postedAgo(offer.postedAt, Date.now()) || offer.postedHint || "";
@@ -211,6 +216,18 @@ export function DiscoveryCard({
             >
               {t("Evaluate")} <Coins className="size-3.5 opacity-80" />
             </button>
+            {allowSkip && (
+              <button
+                type="button"
+                disabled={isSkipping}
+                onClick={() => skipOffer(offer)}
+                title={t("Not this one: closes the role's row in your pipeline, so later searches leave it out. No tokens.")}
+                aria-label={t("Skip {title}", { title: offer.title })}
+                className="inline-flex items-center justify-center rounded-md border border-border px-2 py-2 text-muted transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
+              >
+                {isSkipping ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { pipelineInboxPath } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { setInboxSkip } from "@/lib/inbox-skip.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -18,6 +18,7 @@ const ERROR_HTTP: Record<string, number> = {
   "unmatched": 404,
   "not-found": 404,
   "busy": 409,
+  "stale": 409,
 };
 
 const ERROR_MSG: Record<string, string> = {
@@ -25,10 +26,11 @@ const ERROR_MSG: Record<string, string> = {
   "unmatched": "no pipeline row for that URL",
   "not-found": "pipeline.md not found",
   "busy": "The pipeline is being written right now (CLI or another tab). Try again.",
+  "stale": "The pipeline changed since that Skip: reopen the row from the Inbox.",
 };
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ url?: unknown; done?: unknown }>(req);
+  const body = await readJsonObject<{ url?: unknown; done?: unknown; row?: unknown; at?: unknown; of?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
 
   const url = typeof body.url === "string" ? body.url : "";
@@ -36,9 +38,34 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "done must be a boolean" }, { status: 400 });
   }
   const done = body.done !== false;
+  // The row an Explore Skip closed, by the line it wrote in pipeline.md: the
+  // undo flips that row only, so a same-URL row that was already checked stays
+  // so — and a row that moved (another row removed above it) is still found.
+  // Only a non-empty string is required: a valid posting URL runs to 2048
+  // characters and the line adds its checkbox and cells, so a tighter cap
+  // would reject the handle Skip itself just returned. The request body is
+  // already bounded by readJsonObject.
+  if (body.row !== undefined && (typeof body.row !== "string" || body.row === "")) {
+    return NextResponse.json({ error: "row must be the pipeline line text" }, { status: 400 });
+  }
+  const row = body.row as string | undefined;
+  // Which of identical rows the handle names (0-based): two copies of one URL
+  // row differ only by this ordinal.
+  if (body.at !== undefined && !(Number.isInteger(body.at) && (body.at as number) >= 0)) {
+    return NextResponse.json({ error: "at must be the row's ordinal" }, { status: 400 });
+  }
+  const at = body.at as number | undefined;
+  // How many identical rows carried that line when the Skip wrote the handle.
+  // The undo refuses a handle whose count has changed (`stale`) rather than
+  // flipping a row the ordinal no longer points at.
+  if (body.of !== undefined && !(Number.isInteger(body.of) && (body.of as number) >= 1)) {
+    return NextResponse.json({ error: "of must be the row's identical-row count" }, { status: 400 });
+  }
+  const of = body.of as number | undefined;
 
-  const root = careerOpsRoot();
-  const file = path.join(root, "data", "pipeline.md");
+  // The same file the core writers use (CAREER_OPS_PIPELINE when set), so an
+  // undo reaches the row a Skip closed.
+  const file = pipelineInboxPath();
   const lockModule = path.join(resolveCodeRoot(process.cwd(), process.env), "pipeline-lock.mjs");
   if (!fs.existsSync(lockModule)) {
     return NextResponse.json(
@@ -48,7 +75,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await setInboxSkip(file, url, done, { lockModule });
+    const result = await setInboxSkip(file, url, done, { lockModule, row, at, of });
     if (!result.ok) {
       const code = result.error;
       return NextResponse.json(
@@ -59,7 +86,17 @@ export async function POST(req: Request) {
         },
       );
     }
-    return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed });
+    // The rename landed but the directory could not be synced: the rows DID
+    // change in the file. Answered as the committed result with the warning
+    // on it — the client applies the change and keeps the warning; a plain
+    // error would hide an undo that already happened.
+    return NextResponse.json({
+      ok: true,
+      done,
+      matched: result.matched,
+      changed: result.changed,
+      ...(result.durabilityError ? { durabilityError: result.durabilityError } : {}),
+    });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });
   }

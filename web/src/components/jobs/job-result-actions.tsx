@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ExternalLink, FileText, X } from "lucide-react";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { jobResultTargets } from "@/lib/job-result-actions.mjs";
-import { queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
+import { durabilityNotice, queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
 import { saveStatus } from "@/lib/pipeline-status.mjs";
 import type { Job } from "./job-store";
 
@@ -37,8 +37,11 @@ export function JobResultActions({ job, query }: { job: Job; query: string }) {
         await saveStatus(discard, discard.status, "Discarded");
         setNotice("Application discarded.");
       } else if (skipUrl) {
-        await queueInboxSkip(skipChain.current, skipUrl, true);
-        setNotice("Posting skipped in the inbox.");
+        const unsynced = await queueInboxSkip(skipChain.current, skipUrl, true);
+        // Skipped in the file; a write that could not be synced to disk is a
+        // warning beside that success, not an error that hides it.
+        const warning = durabilityNotice(unsynced);
+        setNotice(warning ? `Posting skipped in the inbox. ${warning}` : "Posting skipped in the inbox.");
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save the change. Please try again.");
