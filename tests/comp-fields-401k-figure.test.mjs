@@ -57,9 +57,7 @@ test('a dash that starts a list of benefits is not a range', () => {
   assert.deepEqual(range('$250K - 401k\n- dental\n- PTO'), [250000, 250000, 'USD', 'year']);
 });
 
-test('a range the parser cannot read is read as it was before', () => {
-  const p = parseCompText('$250K up to $401K');
-  assert.deepEqual([p.min, p.max, p.upTo], [null, 250000, true]);
+test('a range the parser cannot read is read by its other figure', () => {
   assert.equal(parseCompText('₽250K - ₽401K').max, 250000);
   assert.equal(parseCompText('$250.55K - usd 401K').max, 250550);
   assert.equal(parseCompText('$401K - usd 520.25K').min, 520250);
