@@ -38,7 +38,9 @@
  *
  * A posting whose own address is gone can still be open on its ATS board. When
  * check-liveness.mjs confirmed that, it recorded the board's address in
- * data/liveness-checks.tsv, and the JD is read from there.
+ * data/liveness-checks.tsv, and the JD is read from there. The posting's own
+ * address is still asked first: only a missing page (HTTP 404 or 410) is
+ * replaced, so a page that says the role is closed keeps its answer.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -53,14 +55,14 @@ import { normalizeUrl } from './url-key.mjs';
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
 
-/** The address the last liveness check confirmed this posting at, or the URL itself. */
+/** The other address the last liveness check confirmed this posting at, or null. */
 function confirmedUrl(url) {
   try {
     const log = process.env.CAREER_OPS_LIVENESS_LOG || join(getCareerOpsRoot(), 'data', 'liveness-checks.tsv');
-    if (!existsSync(log)) return url;
-    return parseLivenessLog(readFileSync(log, 'utf-8')).get(normalizeUrl(url))?.postingUrl ?? url;
+    if (!existsSync(log)) return null;
+    return parseLivenessLog(readFileSync(log, 'utf-8')).get(normalizeUrl(url))?.postingUrl ?? null;
   } catch {
-    return url; // an unreadable log never blocks the fetch
+    return null; // an unreadable log never blocks the fetch
   }
 }
 
@@ -96,20 +98,22 @@ Options:
     console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
-  const given = positional[0];
+  const url = positional[0];
   const visible = args.includes('--visible');
 
-  if (!given) {
+  if (!url) {
     console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
-  const url = confirmedUrl(given);
 
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
-  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
-    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }));
+  const read = async (address) => (args.includes('--page-only') ? null : await fetchJdViaKnownApi(address, TEXT_CAP, TIMEOUT_MS))
+    ?? (await fetchJdFromPage(address, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }));
+  let result = await read(url);
+  const confirmed = result?.method === 'http-gone' ? confirmedUrl(url) : null;
+  if (confirmed) result = await read(confirmed);
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.

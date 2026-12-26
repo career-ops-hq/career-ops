@@ -88,4 +88,10 @@ test('the JD of a posting whose own page is gone is read from the address the li
     const closed = runFetchJd(stub, [], gone, log);
     assert.equal(closed.status, 3, describeSpawn(closed));
   }
+
+  // The page is back and says the role is filled: that outranks the stored address.
+  const filled = '<html><body><main><h1>Engineer</h1><p>This position has been filled.</p></main></body></html>';
+  const back = runFetchJd(stub.replace(`new Response('', { status: 404 })`,
+    `new Response(${JSON.stringify(filled)}, { status: 200, headers: { 'content-type': 'text/html' } })`), [], gone, row('active', board));
+  assert.equal(back.status, 3, describeSpawn(back));
 });
