@@ -149,3 +149,16 @@ test('a code that is not beside the range does not mark it', async () => {
     assert.notEqual(parseCompText(text)?.min, 10, text);
   }
 });
+
+test('a small marked range beside a salary range does not unstate the period', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Equipment 600-700 USD. Base salary 120,000-150,000 USD',
+    'Equipment 60-70 USD. Base salary $120k-150k', 'Equipment $600-700. Base salary $120,000']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.period, parsed?.periodUnstated], [120000, 'year', false], text);
+  }
+  // With no salary-sized range the small one is still pay with no stated period.
+  const alone = parseCompText('Office of 1000-1500 staff. 60-70 USD');
+  assert.deepEqual([alone?.min, alone?.max, alone?.periodUnstated], [60, 70, true]);
+  assert.notEqual(parseCompText('Equipment 600-700 USD')?.min, 600);
+});
