@@ -36,8 +36,10 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { isDeepStrictEqual } from 'util';
 
-import { verifyPortalsFile } from './verify-portals.mjs';
+import { portalsEntries, verifyPortalsFile } from './verify-portals.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -302,15 +304,32 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
 }
 
 /**
+ * The `careers_url` and `api` of every company, by name. Two entries can share a
+ * name, so a name holds the links of all of them.
+ *
+ * @param {Array<any>} entries - portalsEntries() of a portals.yml.
+ * @returns {Map<unknown, unknown[]>}
+ */
+function linksByName(entries) {
+  const links = new Map();
+  for (const entry of entries) {
+    links.set(entry?.name, [...(links.get(entry?.name) ?? []), entry?.careers_url, entry?.api]);
+  }
+  return links;
+}
+
+/**
  * Compute the set of fixes to apply from a verify-portals run, and (unless
  * dryRun) write them into the raw text.
  *
  * @param {string} rawText - Current portals.yml contents.
  * @param {Array<object>} results - verifyCompanies()/verifyPortalsFile() rows.
- * @param {{dryRun?: boolean, dateStr?: string}} [opts]
- * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>}}
+ * @param {{dryRun?: boolean, dateStr?: string, checkedEntries?: Array<object>}} [opts] - `checkedEntries`:
+ *   the entries the boards were checked from. A company whose links are no longer the ones in them is
+ *   left alone and named in `changed`: its suggestion was made for another link. Without it nothing is compared.
+ * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>, changed: string[]}}
  */
-export function computeFixes(rawText, results, { dateStr = localToday() } = {}) {
+export function computeFixes(rawText, results, { dateStr = localToday(), checkedEntries } = {}) {
   // A CRLF file keeps its "\r" on every line after split('\n'), so the field
   // regexes (`.*$`) never match and a fix left the old careers_url/api lines in
   // place beside the new ones. Edit on LF and restore the original line ending.
@@ -329,6 +348,9 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
   // pending above the current edit point never has its recorded position
   // invalidated by a fix applied further down.
   const pending = [];
+  const changed = [];
+  const checkedLinks = checkedEntries && linksByName(checkedEntries);
+  const currentLinks = checkedEntries && linksByName(portalsEntries(rawText));
   for (const r of results) {
     // `suggested` must carry a writable ats/slug. A result can now also carry
     // `suggested.rejectedAlternate` — a live board the identity gate refused — and
@@ -339,6 +361,10 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
     if (!r.suggested.ats || !r.suggested.slug) continue;
     const block = blocksByName.get(r.name);
     if (!block) continue; // name mismatch — leave untouched rather than guess
+    if (!isDeepStrictEqual(currentLinks?.get(r.name), checkedLinks?.get(r.name))) {
+      changed.push(r.name);
+      continue;
+    }
     pending.push({ r, block });
   }
   pending.sort((a, b) => b.block.startLine - a.block.startLine);
@@ -359,12 +385,15 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
   // should read like the verify-portals run, not our bottom-to-top processing order).
   const fixes = results.map((r) => fixesByName.get(r.name)).filter(Boolean);
 
-  return { text: lines.join(eol), fixes };
+  return { text: lines.join(eol), fixes, changed };
 }
 
-function printDiff(fixes, { dryRun }) {
+function printDiff({ fixes, changed }, { dryRun }) {
+  for (const name of changed) {
+    console.log(`Left alone: ${name}. Its link changed while the boards were being checked; run again to check the new one.`);
+  }
   if (fixes.length === 0) {
-    console.log('No resolvable slug fixes found — nothing to do.');
+    if (changed.length === 0) console.log('No resolvable slug fixes found — nothing to do.');
     return;
   }
   console.log(`${dryRun ? '[dry run] Would fix' : 'Fixed'} ${fixes.length} entr${fixes.length === 1 ? 'y' : 'ies'}:\n`);
@@ -399,14 +428,25 @@ async function main() {
     return;
   }
 
-  const { results } = await verifyPortalsFile(filePath);
-  const rawText = readFileSync(filePath, 'utf-8');
-  const { text, fixes } = computeFixes(rawText, results);
+  const { results, entries: checkedEntries } = await verifyPortalsFile(filePath);
+  const plan = () => computeFixes(readFileSync(filePath, 'utf-8'), results, { checkedEntries });
+  let planned = plan();
 
-  printDiff(fixes, { dryRun });
+  if (!dryRun && planned.fixes.length > 0) {
+    // The board checks above take a while and stay outside the lock. The read and
+    // the write go inside the one employers-pick, discover-ats and the web app's
+    // save hold on portals.yml, so a change one of them makes is not undone.
+    planned = await withPipelineLock(filePath, () => {
+      const current = plan();
+      if (current.fixes.length > 0) replaceUserFile(filePath, current.text);
+      return current;
+    });
+  }
+
+  printDiff(planned, { dryRun });
+  const { fixes } = planned;
 
   if (!dryRun && fixes.length > 0) {
-    replaceUserFile(filePath, text);
     console.log(`\nportals.yml updated (${fixes.length} fixed).`);
   } else if (dryRun && fixes.length > 0) {
     console.log('\nRun with --fix to write these changes to portals.yml.');
