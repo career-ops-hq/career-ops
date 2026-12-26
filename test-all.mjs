@@ -12,6 +12,7 @@
  *   node test-all.mjs --only <substring>      # Run ONLY discovered tests/**\/*.test.mjs
  *                                             # files whose path contains <substring>
  *                                             # (e.g. --only providers/themuse).
+ *                                             # Several, comma-separated: any may match.
  *   node test-all.mjs --needs <tool,...>      # Run ONLY discovered suites that declare one of
  *                                             # these tools (browser, latex), with the tool
  *                                             # required: a suite that would skip without it
@@ -31,9 +32,9 @@
  *                                             # suite is in exactly one shard. See
  *                                             # tests/shard.mjs.
  *
- *   A full run (anything but --only) waits for any other full run on this
- *   machine to finish first; CAREER_OPS_TEST_QUEUE=0 skips the wait. See
- *   lib/test-queue.mjs.
+ *   A full run waits for any other full run on this machine to finish first,
+ *   and a parallel --only run of several files for any other such run;
+ *   CAREER_OPS_TEST_QUEUE=0 skips the wait. See lib/test-queue.mjs.
  *
  *   `--inline-child <result.json>` is how a run with more than one job starts
  *   those inline sections in a process of their own. It is not a way to run
@@ -305,11 +306,28 @@ function reportNodeTestSuite(rel, ok, stdout, detail, how) {
   }
 }
 
+/** Wait for this run's turn on the machine (lib/test-queue.mjs), or stop with the reason. */
+async function takeTurn(options) {
+  try {
+    await holdTestQueue(options);
+  } catch (err) {
+    console.log(`  ❌ ${err.message}`);
+    process.exit(1);
+  }
+}
+
 async function runDiscovered(filter = null, tools = null) {
   let files = discoverTests(TESTS_DIR);
   if (filter) {
     const norm = (p) => p.slice(TESTS_DIR.length + 1).replace(/\\/g, '/');
-    files = files.filter((f) => norm(f).includes(filter));
+    const wanted = filter.split(',').map((part) => part.trim());
+    // Each part on its own: a typo in one must not hide behind the others.
+    const unmatched = wanted.filter((part) => part === '' || !files.some((f) => norm(f).includes(part)));
+    if (unmatched.length > 0) {
+      console.log(`  ❌ no test files matched "${unmatched.join('", "')}" of --only "${filter}" under tests/`);
+      process.exit(1);
+    }
+    files = files.filter((f) => wanted.some((part) => norm(f).includes(part)));
   }
   if (tools) {
     files = files.filter((f) => {
@@ -327,6 +345,8 @@ async function runDiscovered(filter = null, tools = null) {
   // in-process loop below: the fallback when a parallel run looks wrong, and
   // the reference a parallel run is compared against.
   if (JOBS > 1 && files.length > 1) {
+    // Not --needs: that is the CI job's, alone on its machine.
+    if (!tools) await takeTurn({ subset: true });
     await runDiscoveredParallel(files, Math.min(JOBS, files.length));
     return;
   }
@@ -672,7 +692,7 @@ const USAGE = [
   'Usage:',
   '  node test-all.mjs                       Run all tests',
   '  node test-all.mjs --quick               Skip the dashboard build',
-  '  node test-all.mjs --only <substring>    Run only the discovered tests/**/*.test.mjs whose path matches',
+  '  node test-all.mjs --only <a>[,<b>...]   Run only the discovered tests/**/*.test.mjs whose path contains one of these',
   '  node test-all.mjs --needs <tool,...>    Run only the suites that declare one of these tools',
   '  node test-all.mjs --jobs <N>            At most N discovered suites at a time',
   '  node test-all.mjs --shard <i>/<n>       The i-th of n slices of a full run (inline sections in shard 1)',
@@ -869,12 +889,7 @@ if (ONLY !== null) {
 // queue already.
 if (INLINE_CHILD === null) {
   requireNodeFloor();
-  try {
-    await holdTestQueue();
-  } catch (err) {
-    console.log(`  ❌ ${err.message}`);
-    process.exit(1);
-  }
+  await takeTurn();
 }
 
 // More than one job: the inline sections go to a child and the discovered

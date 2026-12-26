@@ -16,7 +16,8 @@
 // those.
 import { pass, fail } from './helpers.mjs';
 import { createRunnerSandbox, helpers, sleep } from './test-all-sandbox.mjs';
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 
@@ -96,6 +97,41 @@ try {
   {
     const r = runner(['--only', 'order/b-fast', '--jobs', '4']);
     check('one matching suite runs in-process whatever N is', r.status === 0 && r.timing === '' && r.verdicts.length === 1, r.stdout);
+  }
+
+  // ── several --only parts, and the lane such runs take turns in ────────────
+  {
+    const r = runner(['--only', 'order/b-fast, order/e-', '--jobs', '2']);
+    check('--only a,b runs the files matching either part',
+      r.status === 0 && r.verdicts.join() === '✅ b: only,✅ e: only', r.all);
+    const typo = runner(['--only', 'order/b-fast,order/nope', '--jobs', '2']);
+    check('a part that matches nothing fails the run and is named',
+      typo.status === 1 && typo.stdout.includes('no test files matched "order/nope"') && typo.verdicts.length === 1, typo.all);
+    const blank = runner(['--only', ' ', '--jobs', '2']);
+    check('a blank --only fails instead of matching every file',
+      blank.status === 1 && !blank.stdout.includes('b: only'), blank.all);
+  }
+  {
+    // A stamped lock whose owner is this live process: whoever needs the lane waits.
+    const lock = join(sandbox, 'queue.lock');
+    mkdirSync(`${lock}.subset`);
+    writeFileSync(join(`${lock}.subset`, 'owner.json'), JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
+    const env = { CAREER_OPS_TEST_QUEUE: '', CAREER_OPS_TEST_QUEUE_LOCK: lock };
+    const one = runner(['--only', 'order/b-fast', '--jobs', '2'], env);
+    check('a single matching file does not queue', one.status === 0 && !one.stdout.includes('⏳'), one.all);
+    const child = spawn(process.execPath, [join(sandbox, 'test-all.mjs'), '--only', 'order/', '--jobs', '2'], {
+      cwd: sandbox, env: { ...process.env, GITHUB_ACTIONS: '', GITHUB_STEP_SUMMARY: '', CAREER_OPS_TEST_JOBS: '', ...env },
+    });
+    let out = '';
+    const closed = new Promise((resolve) => child.on('close', resolve));
+    await new Promise((resolve) => {
+      child.stdout.on('data', (d) => { out += d; if (out.includes('⏳')) resolve(); });
+      closed.then(resolve);
+    });
+    check('several matching files wait for the --only run that holds the lane',
+      out.includes('another parallel --only test-all.mjs run holds the queue') && !out.includes('b: only'), out);
+    rmSync(`${lock}.subset`, { recursive: true, force: true });
+    check('and run once it is free', (await closed) === 0 && out.includes('b: only'), out);
   }
 
   // ── what a suite sees from inside a child ─────────────────────────────────
