@@ -21,11 +21,10 @@
 // (`bareNumeric` mode) and then reduced to text by htmlToText, which strips
 // markup before and after each further decode.
 //
-// Posting URL: `applyUrl`, the employer's own application link on its upstream
-// ATS (iCIMS, Workday, ...), when it is an https URL (Source Indexing Policy
-// rule 2: the shortest verifiable path to the employer). It is stored and never
-// fetched by this provider. Otherwise the row's `publicUrl` on
-// `app.careerpuck.com` (https host only) is the fallback.
+// Posting URL: prefers the row's public posting URL on `app.careerpuck.com`
+// (https host only), keeping a distinct https `applyUrl` on `applicationUrl`
+// (stored and never fetched by this provider). When `publicUrl` is absent or
+// unusable, falls back to an https `applyUrl` as `url`.
 //
 // Language: the row's `language` (e.g. "english") is passed through as the
 // source names it.
@@ -96,24 +95,41 @@ function str(v) {
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
 }
 
+/** @param {unknown} raw */
+function publicBoardUrl(raw) {
+  const page = httpsUrl(raw);
+  return page && new URL(page).hostname.toLowerCase() === CAREERPUCK_APP_HOST ? page : null;
+}
+
 /**
- * The posting URL: the employer's https `applyUrl`, else the row's `publicUrl`
- * (accepted only on an https `app.careerpuck.com` host), else null.
+ * The posting URL: the row's `publicUrl` (accepted only on an https
+ * `app.careerpuck.com` host), else the employer's https `applyUrl`, else null.
  * @param {any} row
  * @returns {string | null}
  */
 export function postingUrl(row) {
+  return publicBoardUrl(row?.publicUrl) || httpsUrl(row?.applyUrl);
+}
+
+/**
+ * The optional application URL when `applyUrl` is a valid https link distinct
+ * from the canonical `url`.
+ * @param {any} row
+ * @param {string | null} [canonicalUrl]
+ * @returns {string | null}
+ */
+export function applicationUrl(row, canonicalUrl = postingUrl(row)) {
   const apply = httpsUrl(row?.applyUrl);
-  if (apply) return apply;
-  const page = httpsUrl(row?.publicUrl);
-  return page && new URL(page).hostname.toLowerCase() === CAREERPUCK_APP_HOST ? page : null;
+  return apply && apply !== canonicalUrl ? apply : null;
 }
 
 /** @param {unknown} raw */
 function httpsUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(trimmed)) return null;
   try {
-    const u = new URL(raw.trim());
+    const u = new URL(trimmed);
     return u.protocol === 'https:' && u.hostname ? u.href : null;
   } catch {
     return null;
@@ -145,6 +161,8 @@ export function parseCareerPuckJob(row, companyName, permalink) {
   if (!title || !url) return null;
   /** @type {import('./_types.js').Job} */
   const job = { title, url, company: companyName, location: str(row.location) };
+  const apply = applicationUrl(row, url);
+  if (apply) job.applicationUrl = apply;
   const postedAt = toEpochMs(row.postedAt);
   if (postedAt !== undefined) job.postedAt = postedAt;
   const description = descriptionText(row.content);

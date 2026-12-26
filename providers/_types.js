@@ -18,6 +18,15 @@
  * @typedef {object} Job
  * @property {string} title    Required, non-empty after trim.
  * @property {string} url      Required, absolute URL — used as the dedup key.
+ * @property {string} [applicationUrl] Optional direct application URL when the
+ *                               source separates its canonical posting/detail
+ *                               page from the downstream ATS application form
+ *                               (Phenom `applyUrl`, CareerPuck `applyUrl`
+ *                               alongside `publicUrl`). Absolute `http:` or
+ *                               `https:` URL, omitted when absent or identical
+ *                               to `url`. Matched as an alias of `url` during
+ *                               deduplication and carried through pipeline and
+ *                               JSON outputs.
  * @property {string} company  May be empty when the source can't expose it
  *                             at the list-page level; populated downstream.
  * @property {string} location May be empty.
