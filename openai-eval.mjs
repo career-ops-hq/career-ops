@@ -144,6 +144,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     AtmoRouter:  --url https://atmorouter.dev/v1       --model zai/glm-5.3
     BullModel:   --url https://api.bullmodel.com/v1         --model deepseek-v4.1-flash
     Fluence Inference: --url https://api.fluence.cloud/v1  --model deepseek/deepseek-v4.1-flash
+    WorldRouter: --url https://inference-api.worldrouter.ai/v1  --model deepseek-v4-flash
     Together:    --url https://api.together.xyz/v1     --model meta-llama/Llama-3.3-70B-Instruct-Turbo
     Groq:        --url https://api.groq.com/openai/v1  --model llama-3.3-70b-versatile
     DeepSeek:    --url https://api.deepseek.com/v1     --model deepseek-chat
