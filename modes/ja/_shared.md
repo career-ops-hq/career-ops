@@ -52,7 +52,7 @@
 |-----------|-------------|
 | Match con CV | スキル、経験、proof point の整合 |
 | North Star alignment | 求人がユーザーの target archetypes（`_profile.md` より）にどれだけ合うか |
-| Comp | 給与 vs 市場（5=上位四分位、1=大幅に下回る） |
+| Comp | 求人に記載された給与のみを `config/profile.yml` と比較：`modes/_shared.md` の **Comp score** に従う。記載がなければ `unknown` |
 | Cultural signals | 企業文化、成長性、安定性、remote policy |
 | Red flags | ブロッカー、警告（negative adjustments） |
 | **Global** | 上記 5 つの dimension を統合した総合判断（計算式なし） |

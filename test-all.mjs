@@ -3705,7 +3705,7 @@ if (shared.includes('_profile.md')) {
   // isn't mistaken for the section itself.
   const writing = readFile('modes/_writing.md');
   const hasHeader = (src, h) => new RegExp('^' + h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm').test(src);
-  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Compensation', '## Archetype Detection', '## Global Rules'];
+  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Posted Pay', '## Archetype Detection', '## Global Rules'];
   const writingHeaders = ['## Voice DNA', '## Writing Style Calibration', '## Writing Style', '## Professional Writing'];
   const coreOk = coreHeaders.every(h => hasHeader(shared, h) && !hasHeader(writing, h));
   const writingOk = writingHeaders.every(h => hasHeader(writing, h) && !hasHeader(shared, h));
@@ -4911,39 +4911,31 @@ if (
   ofertaMode.includes('Early-stage startup / pre-revenue startup') &&
   ofertaMode.includes('Open-source community / education community') &&
   ofertaMode.includes('actual contract / hiring entity') &&
-  ofertaMode.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  ofertaMode.includes('Compensation reliability (required)') &&
-  ofertaMode.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  ofertaMode.includes('skip component split, detailed market rows, and HR verification questions') &&
-  ofertaMode.includes('Advertised range') &&
-  ofertaMode.includes('Likely guaranteed base') &&
-  ofertaMode.includes('Variable / conditional cash components') &&
-  ofertaMode.includes('Expected stable cash') &&
-  ofertaMode.includes('Non-cash benefits') &&
-  ofertaMode.includes('Required HR verification questions when a salary figure exists') &&
-  ofertaMode.includes('Do not present advertised compensation as real take-home pay')
+  ofertaMode.includes('Posted pay (required)') &&
+  ofertaMode.includes('write "Pay: not posted" and stop') &&
+  ofertaMode.includes('Components the posting names') &&
+  ofertaMode.includes('HR verification questions') &&
+  ofertaMode.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('oferta requires company-type-driven compensation reliability checks');
+  pass('oferta classifies the company type and reports posted pay only');
 } else {
-  fail('oferta missing durable company-type compensation reliability instructions');
+  fail('oferta missing the company-type and posted-pay instructions');
 }
 
 if (
-  shared.includes('## Company Type and Compensation Reliability') &&
+  shared.includes('## Company Type and Posted Pay') &&
   shared.includes('Company type taxonomy') &&
   shared.includes('Growth-stage startup / VC-backed startup') &&
   shared.includes('Early-stage startup / pre-revenue startup') &&
   shared.includes('Open-source community / education community') &&
   shared.includes('actual contract / hiring entity') &&
-  shared.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  shared.includes('Compensation reliability tiers') &&
-  shared.includes('collapse compensation analysis to two concise lines: company type and reliability tier') &&
-  shared.includes('advertised range, likely guaranteed base, variable / conditional cash components, expected stable cash, and non-cash benefits') &&
-  shared.includes('Never present advertised compensation as real take-home pay')
+  shared.includes('Posted pay (required)') &&
+  shared.includes('**Comp score (posted pay only).**') &&
+  shared.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('_shared.md defines the canonical company-type compensation reliability framework');
+  pass('_shared.md defines the company-type taxonomy and the posted-pay comp score');
 } else {
-  fail('_shared.md missing canonical company-type compensation reliability framework');
+  fail('_shared.md missing the company-type taxonomy or the posted-pay comp score');
 }
 
 const zhShared = readFile('modes/zh/_shared.md');
@@ -5026,21 +5018,15 @@ const batchPromptDoc = readFile('batch/batch-prompt.md');
 if (
   batchPromptDoc.includes('Company type classification (required)') &&
   batchPromptDoc.includes('actual contract / hiring entity') &&
-  batchPromptDoc.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  batchPromptDoc.includes('Compensation reliability (required)') &&
-  batchPromptDoc.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  batchPromptDoc.includes('skip component split, detailed market rows, and HR verification questions') &&
-  batchPromptDoc.includes('Advertised range') &&
-  batchPromptDoc.includes('Likely guaranteed base') &&
-  batchPromptDoc.includes('Variable / conditional cash components') &&
-  batchPromptDoc.includes('Expected stable cash') &&
-  batchPromptDoc.includes('Non-cash benefits') &&
-  batchPromptDoc.includes('When a salary figure exists, include 3-6 HR verification questions') &&
-  batchPromptDoc.includes('Do not present advertised compensation as real take-home pay')
+  batchPromptDoc.includes('Posted pay (required)') &&
+  batchPromptDoc.includes('write "Pay: not posted" and stop') &&
+  batchPromptDoc.includes('Components the posting names') &&
+  batchPromptDoc.includes('**Comp score (posted pay only).**') &&
+  batchPromptDoc.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('batch workers inherit company-type compensation reliability checks');
+  pass('batch workers inherit the company-type and posted-pay instructions');
 } else {
-  fail('batch prompt missing company-type compensation reliability checks');
+  fail('batch prompt missing the company-type and posted-pay instructions');
 }
 
 const pipelineMode = readFile('modes/pipeline.md');
