@@ -73,8 +73,13 @@ process.stdin.on("end", async () => {
   try {
     const offer = JSON.parse(input);
     const added = await appendToPipeline([offer]);
-    if (added > 0) await appendToScanHistory([offer], localToday(), "added");
-    process.stdout.write(JSON.stringify({ added }));
+    let historyError;
+    if (added > 0) {
+      // The row is saved now: a failed history write is reported beside the count.
+      try { await appendToScanHistory([offer], localToday(), "added"); }
+      catch (e) { historyError = String((e && e.message) || e); }
+    }
+    process.stdout.write(JSON.stringify({ added, historyError }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ added: 0, error: String((e && e.message) || e) }));
   }
@@ -99,5 +104,6 @@ process.stdin.on("end", async () => {
   });
   if (written.error) return { ok: false, error: written.error };
   const added = written.added > 0;
-  return { ok: true, added, url: entry.url, linkedIn: entry.linkedIn, message: addUrlMessage({ added, linkedIn: entry.linkedIn }) };
+  const message = addUrlMessage({ added, linkedIn: entry.linkedIn, historyFailed: Boolean(written.historyError) });
+  return { ok: true, added, url: entry.url, linkedIn: entry.linkedIn, message };
 }
