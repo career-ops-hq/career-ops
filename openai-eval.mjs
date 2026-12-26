@@ -45,6 +45,7 @@ import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { splitReasoning } from './lib/tracker-addition.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -457,6 +458,8 @@ if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 Object.assign(headers, endpointHeaders(endpointHost, SESSION_ID, careerOpsVersion));
 
 let evaluationText;
+// Shown on screen, and kept out of everything that is parsed or saved.
+let evaluationReasoning = '';
 let evaluationUsage = null;
 try {
   // Privacy gate: inspect the complete serialized request before it leaves the
@@ -513,17 +516,16 @@ try {
   }
 
   // Keep transport EOF distinct from a successfully completed generation.
-  const parts = [];
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   // Bound each decoded line and joined event to 1 Mi UTF-16 code units, not the
   // transport chunk or total reply: a chunk may contain many small events.
   const recordLimit = 1024 * 1024;
   let sseBuf = '';
-  let thinkOpen = false;
   let streamDone = false;
   let finishReason = null;
   let answer = '';
+  let reasoning = '';
   let eventData = [];
   let eventSize = 0;
   const consumeEvent = () => {
@@ -568,15 +570,8 @@ try {
     if (d.tool_calls?.length || d.function_call) {
       throw new Error('The endpoint returned an unsupported tool call instead of an evaluation.');
     }
-    if (d.reasoning_content) {
-      if (!thinkOpen) { parts.push('\n<think>\n'); thinkOpen = true; }
-      parts.push(d.reasoning_content);
-    }
-    if (d.content) {
-      if (thinkOpen) { parts.push('\n</think>\n\n'); thinkOpen = false; }
-      parts.push(d.content);
-      answer += d.content;
-    }
+    if (d.reasoning_content) reasoning += d.reasoning_content;
+    if (d.content) answer += d.content;
   };
   const consumeLine = line => {
     if (line.length > recordLimit) throw new Error('Stream line exceeds the 1 Mi code-unit limit');
@@ -610,9 +605,12 @@ try {
     reader.releaseLock();
   }
   if (!streamDone && finishReason !== 'stop') throw new Error('Incomplete evaluation: stream ended before completion');
-  if (!answer.trim()) throw new Error('The endpoint returned an empty response.');
-  if (thinkOpen) parts.push('\n</think>\n');
-  evaluationText = parts.join('').trim();
+  const reply = splitReasoning(answer, { promptOpened: !reasoning.trim() });
+  evaluationReasoning = [reasoning.trim(), reply.reasoning].filter(Boolean).join('\n\n');
+  evaluationText = reply.answer.trim();
+  if (!evaluationText) {
+    throw new Error(evaluationReasoning ? 'The model returned its reasoning and no answer.' : 'The endpoint returned an empty response.');
+  }
   if (evaluationUsage) tracker.record('evaluation', normalizeOpenAIUsage(evaluationUsage));
 } catch (err) {
   if (err.name === 'TimeoutError') {
@@ -634,6 +632,7 @@ evaluationText = withIntegrityLine(evaluationText, posting.findings);
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by ' + modelName + ' (' + endpointHost + ')');
 console.log('═'.repeat(66) + '\n');
+if (evaluationReasoning) console.log(`<think>\n${evaluationReasoning}\n</think>\n`);
 console.log(evaluationText);
 
 // ---------------------------------------------------------------------------

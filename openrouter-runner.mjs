@@ -58,6 +58,7 @@ import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { fetchResponse } from './providers/_http.mjs';
 import { cutText } from './lib/cut-text.mjs';
+import { splitReasoning } from './lib/tracker-addition.mjs';
 
 // Ambient privacy guard over global fetch. Installed explicitly here (rather
 // than relying on NODE_OPTIONS) so the OpenRouter path is guarded in a plain
@@ -507,7 +508,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
       const data = await resp.json();
       if (data.error) throw new Error(redactKey(data.error.message));
       assertReplyFinished(data, maxTokens);
-      const content = data.choices?.[0]?.message?.content ?? '';
+      const content = splitReasoning(data.choices?.[0]?.message?.content).answer;
       if (!content) throw new Error('Empty response');
       console.log('OK');
       const usage = normalizeOpenAIUsage(data.usage);
@@ -583,7 +584,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
       if (data.error) throw new Error(redactKey(data.error.message));
 
       assertReplyFinished(data, maxTokens);
-      const content = data.choices?.[0]?.message?.content ?? '';
+      const content = splitReasoning(data.choices?.[0]?.message?.content).answer;
       if (!content) throw new Error('Empty response');
 
       const usage = normalizeOpenAIUsage(data.usage);

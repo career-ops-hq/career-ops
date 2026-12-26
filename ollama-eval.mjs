@@ -29,6 +29,7 @@ import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { splitReasoning } from './lib/tracker-addition.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
@@ -375,6 +376,8 @@ const endpoint = `${baseUrl}/api/chat`;
 console.log(`🤖  Calling Ollama (${modelName})... this may take a minute.\n`);
 
 let evaluationText;
+// Shown on screen, and kept out of everything that is parsed or saved.
+let evaluationReasoning = '';
 let evaluationUsage = null;
 try {
   // Privacy gate: inspect the complete serialized request before the network
@@ -416,7 +419,7 @@ try {
 
   // Streamed /api/chat is newline-delimited JSON: one object per token, the last carrying
   // done:true and the token counts.
-  let acc = '', buf = '';
+  let acc = '', reasoning = '', buf = '';
   let completed = false;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   // Cap each decoded NDJSON record at 1 Mi UTF-16 code units, not the whole
@@ -429,6 +432,8 @@ try {
     if (obj.error) throw new Error(String(obj.error).slice(0, 300));
     if (completed) throw new Error('Unexpected data after completed evaluation');
     if (obj.message?.tool_calls?.length) throw new Error('Ollama returned an unsupported tool call instead of an evaluation.');
+    // A thinking model's reasoning comes in a field of its own.
+    if (obj.message?.thinking) reasoning += obj.message.thinking;
     if (obj.message?.content) acc += obj.message.content;
     if (obj.done === true) {
       if (obj.done_reason && obj.done_reason !== 'stop') {
@@ -457,8 +462,12 @@ try {
   }
   consumeLine(buf + decoder.decode());
   if (!completed) throw new Error('Incomplete evaluation: stream ended before done:true');
-  evaluationText = acc.trim();
-  if (!evaluationText) throw new Error('Ollama returned an empty response.');
+  const reply = splitReasoning(acc, { promptOpened: !reasoning.trim() });
+  evaluationReasoning = [reasoning.trim(), reply.reasoning].filter(Boolean).join('\n\n');
+  evaluationText = reply.answer.trim();
+  if (!evaluationText) {
+    throw new Error(evaluationReasoning ? 'The model returned its reasoning and no answer.' : 'Ollama returned an empty response.');
+  }
   if (evaluationUsage) tracker.record('evaluation', evaluationUsage);
 } catch (err) {
   if (err.name === 'TimeoutError') {
@@ -480,6 +489,7 @@ evaluationText = withIntegrityLine(evaluationText, posting.findings);
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');
 console.log('═'.repeat(66) + '\n');
+if (evaluationReasoning) console.log(`<think>\n${evaluationReasoning}\n</think>\n`);
 console.log(evaluationText);
 
 // ---------------------------------------------------------------------------
