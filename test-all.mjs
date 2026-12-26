@@ -710,8 +710,8 @@ if (WANTS_HELP) {
   process.exit(0);
 }
 
-// Below the project's Node floor (lib/node-floor.mjs, #4801) the tracker's
-// node:sqlite cannot load, so every suite that runs tracker.mjs or doctor.mjs
+// Below the project's Node floor (lib/node-floor.mjs, #4801) undici or the
+// tracker's node:sqlite cannot load, so every suite that runs them
 // fails, each with the cause buried in its own output, and only after a full
 // run. Say so once, up front, the way doctor.mjs does, and run nothing. Called
 // where each kind of run starts, after its own flag checks, so a usage error
@@ -1022,6 +1022,7 @@ const scripts = [
   { name: 'verify-all.mjs --self-test', expectExit: 0 },
   { name: 'calibrate.mjs --self-test', expectExit: 0 },
   { name: 'check-table-freshness.mjs --self-test', expectExit: 0 },
+  { name: 'all-in-comp.mjs --self-test', expectExit: 0 },
   { name: 'check-jd-archive.mjs --self-test', expectExit: 0 },
   { name: 'check-output-names.mjs --self-test', expectExit: 0 },
   { name: 'upskill.mjs --self-test', expectExit: 0 },
@@ -1766,10 +1767,10 @@ try {
   const asUnlisted = classifyAshbyBoard({ jobs: [{ id: AS_UUID, isListed: false }] }, AS_UUID);
   const asBadShape = classifyAshbyBoard({ notJobs: [] }, AS_UUID);
   if (asListed?.result === 'active'
-      && asAbsent?.result === 'expired'
-      && asUnlisted?.result === 'expired'
+      && asAbsent?.result === 'uncertain' && asAbsent?.code === 'ashby_api_unlisted'
+      && asUnlisted?.result === 'uncertain' && asUnlisted?.code === 'ashby_api_unlisted'
       && asBadShape === null) {
-    pass('classifyAshbyBoard: listed→active, absent/unlisted→expired, bad shape→null');
+    pass('classifyAshbyBoard: listed→active, absent/unlisted→uncertain (an unlisted posting can be live), bad shape→null');
   } else {
     fail(`classifyAshbyBoard wrong: listed=${JSON.stringify(asListed)} absent=${JSON.stringify(asAbsent)} unlisted=${JSON.stringify(asUnlisted)} badShape=${JSON.stringify(asBadShape)}`);
   }
@@ -1816,7 +1817,7 @@ try {
     globalThis.fetch = async () => ({ status: 410 });
     const cvLvGone410 = await checkLivenessViaApi(lvUrl);
     if (cvAshbyLive?.result === 'active' && cvAshbyLive?.code === 'ashby_api_ok'
-        && cvAshbyGone?.result === 'expired' && cvAshbyGone?.code === 'ashby_api_unlisted'
+        && cvAshbyGone?.result === 'uncertain' && cvAshbyGone?.code === 'ashby_api_unlisted'
         && cvAshbyMalformed === null
         && cvGhLive?.result === 'active'
         && cvGone?.result === 'expired'
@@ -4035,8 +4036,8 @@ try {
 }
 
 if (
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] })
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] })
 ) {
   pass('application-answers CLI rejects missing option values');
 } else {
@@ -5549,7 +5550,7 @@ try {
 // still dedup against the bare form, while an identity-bearing param (e.g.
 // Greenhouse's gh_jid) must NOT be stripped.
 try {
-  const { normalizeUrlForDedup } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { normalizeUrlForDedup, seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const bare = 'https://acme.jobs.personio.com/job/2670127';
   const withLang = `${bare}?language=en`;
@@ -5608,10 +5609,10 @@ try {
       pipelinePath: join(fixtureRoot, 'data', 'pipeline.md'),
       applicationsPath: join(fixtureRoot, 'data', 'applications.md'),
     });
-    if (seen.has(normalizeUrlForDedup(bare)) && seen.has(normalizeUrlForDedup(withLang))) {
+    if (seen.has(seenJobKey(bare)) && seen.has(seenJobKey(withLang))) {
       pass('scan.mjs loadSeenUrls dedups a history row against a cosmetic query-suffix variant (#2065)');
     } else {
-      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(normalizeUrlForDedup(bare))} has(withLang)=${seen.has(normalizeUrlForDedup(withLang))}`);
+      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(seenJobKey(bare))} has(withLang)=${seen.has(seenJobKey(withLang))}`);
     }
 
     // Same dedupUrl-once pattern the main-loop and runSeedScan/scan-ats-full
@@ -5620,7 +5621,7 @@ try {
     let dupeCount = 0;
     let newCount = 0;
     for (const jobUrl of [bare, withLang, withTrailingSlash]) {
-      const dedupUrl = normalizeUrlForDedup(jobUrl);
+      const dedupUrl = seenJobKey(jobUrl);
       if (seen.has(dedupUrl)) {
         dupeCount++;
       } else {
@@ -11062,21 +11063,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11088,14 +11079,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11107,26 +11095,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
@@ -11278,44 +11262,7 @@ try {
   }
   rmSync(highRangeTmp, { recursive: true, force: true });
 
-  // Range-vs-range: two concurrent --count 4 reservations must not overlap.
-  // Terminates by construction: each restart strictly advances the base.
-  let reserveRetries = 1;
-  while (reserveRetries >= 0) {
-    const concTmp = mkdtempSync(join(tmpdir(), 'career-ops-reserve-conc-'));
-    try {
-      const spawnReserve = () => new Promise(resolve => {
-        const child = spawn(NODE, [RESERVE, '--count', '4'], {
-          env: { ...process.env, CAREER_OPS_REPORTS_DIR: concTmp, CAREER_OPS_BATCH_STATE: join(concTmp, 'batch-state.tsv') },
-        });
-        let stdout = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.on('close', () => resolve(stdout.trim()));
-      });
-      const [rangeX, rangeY] = await Promise.all([spawnReserve(), spawnReserve()]);
-      const toNums = r => {
-        const [s, e] = r.split('-').map(Number);
-        return Array.from({ length: e - s + 1 }, (_, i) => s + i);
-      };
-      const overlap = toNums(rangeX).filter(n => toNums(rangeY).includes(n));
-      if (rangeX && rangeY && overlap.length === 0) {
-        pass(`concurrent --count 4 reservations are disjoint (${rangeX} vs ${rangeY})`);
-      } else {
-        throw new Error(`concurrent ranges overlap: ${rangeX} vs ${rangeY} share [${overlap}]`);
-      }
-      break;
-    } catch (e) {
-      if (reserveRetries > 0) {
-        warn(`concurrent reservation test flaked (${e.message}). Retrying once...`);
-        reserveRetries -= 1;
-      } else {
-        fail(`concurrent reservation test failed: ${e.message}`);
-        break;
-      }
-    } finally {
-      rmSync(concTmp, { recursive: true, force: true });
-    }
-  }
+  // Range-vs-range contention: tests/reserve-report-num-concurrency.test.mjs.
 
   // --release with a range deletes every sentinel in it.
   const reserveRunFail = (args, dir) => {
@@ -12890,32 +12837,23 @@ try {
   fail(`merge-tracker sibling-req clobber guard tests crashed: ${e.message}`);
 }
 
-// Tier-2 (entry num + company): pins the TITLE FIELD ONLY (#2166 review).
+// Tier-2 (entry num + company): an uncorroborated num collision must NOT
+// update the row in place (#8091).
 //
-// The title-preservation guard keys on reportNumMatched, which only tier-1
-// (report number + company) sets — so tier-2 preserves the existing title too.
-// That is intentional: tier-2 fires only AFTER tier-1 failed, i.e. the addition
-// carries a report link that did NOT match the row's while the bare num did.
-// Report-file numbering and tracker-row numbering drift independently, so a
-// tier-2 hit is "these two numbers coincide at this company" — a coincidence,
-// not an expressed intent to retitle. Since date/score/report/notes are all
-// overwritten unconditionally on the update path, the title is the only field
-// left carrying the evidence that two reqs were distinct. This test exists so a
-// future refactor cannot flip that behavior silently.
-//
-// SCOPE — read before extending this test. The fixture below is a deliberately
-// pathological isolation case, and the row it produces is internally
-// inconsistent: the preserved title describes one req while the overwritten
-// report link points at another req's evaluation. That inconsistency is
-// PRE-EXISTING tier-2 behavior, not something this change introduces — before
-// the guard, the same collision overwrote the title as well, which loses
-// strictly more information (the tracker no longer records that the original
-// req was ever applied to). This test therefore asserts ONLY that the title
-// survives; it does NOT endorse the rest of the merged row as correct. The
-// underlying question — whether an uncorroborated num+company collision should
-// update in place at all, versus adding the row or surfacing a conflict — is a
-// tier-2 redesign, deliberately out of scope for this #2165 bugfix.
-console.log('\n🧪 Testing merge-tracker tier-2 (entry num) title preservation...');
+// Tier-2 fires only AFTER tier-1 failed, i.e. the addition carries a report
+// link that did NOT match the row's while the bare num did. Report-file
+// numbering and tracker-row numbering drift independently, so a tier-2 hit is
+// "these two numbers coincide at this company" — a coincidence, not an
+// expressed intent to update. The collision can also be manufactured: a
+// hand-computed "max + 1", a legacy headerless TSV value, or a number
+// re-reserved after its stale sentinel was collected. Before #8091 the tier
+// then overwrote the row's score, date, report and notes while keeping its
+// title, so the result looked like a re-evaluation of a req the user never
+// re-evaluated. The tier now runs the fuzzy tier's own test (a fuzzy title
+// match, the cross-board seniority check when the URLs sit on different
+// boards, and that tier's Via and req-number guards) and otherwise appends
+// the row: a visible duplicate the user can merge beats a silent overwrite.
+console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
   const tier2Tmp = mkdtempSync(join(tmpdir(), 'career-ops-tier2-'));
@@ -12941,44 +12879,37 @@ try {
       '7\t2026-02-02\tInitech\tTechnical Program Manager, Compliance\tEvaluated\t4.4/5\t❌\t[22](reports/022-initech-2026-02-02.md)\tnum collision, distinct role\n');
 
     // The isolation above is load-bearing: if these two titles ever DID fuzzy
-    // match, tier-3 could satisfy the assertions below and this would silently
-    // stop testing tier-2. Assert the premise rather than assuming it.
+    // match, tier-2 could satisfy the assertions below and this would silently
+    // stop testing the uncorroborated collision. Assert the premise instead.
     if (!roleFuzzyMatch('Staff Data Engineer, Batch Pipelines', 'Technical Program Manager, Compliance')) {
-      pass('tier-2 fixture roles do not fuzzy-match, so tier-2 is the only tier that can fire');
+      pass('tier-2 fixture roles do not fuzzy-match, so the tier-2 guard is what decides');
     } else {
       fail('tier-2 fixture roles now fuzzy-match — this test no longer isolates tier-2');
     }
 
     const tier2Result = run(NODE, ['merge-tracker.mjs', '--allow-headerless'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ADDITIONS: additionsDir } });
     if (tier2Result === null) {
-      fail('merge-tracker.mjs crashed during tier-2 title preservation test');
+      fail('merge-tracker.mjs crashed during tier-2 collision test');
     } else {
       const merged = readFileSync(tracker, 'utf-8');
       const initechRows = merged.split('\n').filter(l => l.includes('Initech'));
 
-      // Characterization only — this pins that the update path RAN (one row,
-      // not two, and the score moved), which is what makes the title assertion
-      // below non-vacuous. It is not a claim that in-place update is the right
-      // outcome for an uncorroborated tier-2 collision; see SCOPE above.
-      if (initechRows.length === 1 && initechRows[0].includes('4.4/5')) {
-        pass('tier-2 collision takes the in-place update path (pre-existing behavior)');
+      // The uncorroborated num+company collision must NOT update the row in
+      // place: the addition is appended as a second row, and the original row
+      // keeps its score, title and report link untouched.
+      if (initechRows.length === 2
+          && initechRows.some(l => l.includes('Staff Data Engineer, Batch Pipelines') && l.includes('3.6/5'))
+          && initechRows.some(l => l.includes('Technical Program Manager, Compliance') && l.includes('4.4/5'))) {
+        pass('tier-2 collision appends a second row instead of overwriting');
       } else {
-        fail(`tier-2 match/update broken: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
-      }
-
-      if (initechRows.length === 1
-          && initechRows[0].includes('Staff Data Engineer, Batch Pipelines')
-          && !initechRows[0].includes('Technical Program Manager')) {
-        pass('tier-2 update preserves the existing role title (only tier-1 may retitle)');
-      } else {
-        fail(`tier-2 title preservation broken: ${initechRows.join(' // ')}`);
+        fail(`tier-2 collision still updates in place: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
       }
     }
   } finally {
     rmSync(tier2Tmp, { recursive: true, force: true });
   }
 } catch (e) {
-  fail(`merge-tracker tier-2 title preservation tests crashed: ${e.message}`);
+  fail(`merge-tracker tier-2 collision tests crashed: ${e.message}`);
 }
 
 // ── MERGE-TRACKER CROSS-CHANNEL VIA GUARD: NON-LATIN AGENCIES (#1603) ─────
@@ -15936,11 +15867,14 @@ try {
   // inline template, or a named turn (#5571 hands the same turn to the PII guard
   // first in the same block). The named form is built either from the literal or
   // from untrustedInput(), the shared data-not-instructions envelope every
-  // evaluator now spreads in.
-  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\))';
+  // evaluator now spreads in, or exactly `${posting.blockG}${untrustedInput(...)}`
+  // with the posting guard's Block G input ahead of it (#46). Any other template
+  // prefix fails, and the declaration must end right after it, so a turn that
+  // repeats the system prompt, ahead or behind, cannot pass.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\)|`\\$\\{posting\\.blockG\\}\\$\\{untrustedInput\\([^)]*\\)\\}`)';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
-    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
+    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}\\s*;[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
   if (usesSystemInstruction && noInlinePrefix && carriesJdTurn) {
     pass('gemini-eval moves the static prefix to systemInstruction and sends only the JD turn (#1709)');
   } else {
@@ -17696,7 +17630,7 @@ try {
   //
   // In the REQUIRED suite on purpose: web-ci.yml is informative-only, so asserting
   // this only there would gate nothing. Importing is safe — these are
-  // dependency-free ESM modules and the root suite runs on Node >= 22.13.
+  // dependency-free ESM modules and the root suite runs on Node >= 22.19.
   const webLib = join(ROOT, 'web', 'src', 'lib');
   const runRoutePath = join(ROOT, 'web', 'src', 'app', 'api', 'run', 'route.ts');
   if (!existsSync(webLib)) {
@@ -17764,7 +17698,11 @@ try {
       // unreadable case already called fail() above, an empty directory is its own
       // fault, and only a non-empty list is actually run.
       // One budget for the run() timeout and the message that reports it.
-      const WEB_UNIT_BUDGET_MS = 180000;
+      // The batch grows with every new web suite, so a fixed limit needs a hand
+      // edit each time the tree outgrows it. One second per discovered file,
+      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
+      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
+      const WEB_UNIT_BUDGET_MS = Math.max(180_000, webUnits.length * 1_000);
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');

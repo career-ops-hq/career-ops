@@ -42,6 +42,9 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
 };
 
+/** Every flag this script accepts. Anything else starting with a dash is an error. */
+const KNOWN_FLAGS = ['--force', '--help', '-h', '--self-test'];
+
 /**
  * @param {string} imagePath
  * @returns {string|null} MIME type, or null if the extension is unsupported.
@@ -55,27 +58,64 @@ export function detectMimeType(imagePath) {
  * Parse CLI args into { inputPath, outputPath, force, help, error }.
  * Pure and side-effect free so it's testable without touching the filesystem.
  *
+ * Every flag this script accepts is listed in KNOWN_FLAGS. Anything else that
+ * starts with a dash is an unrecognized flag and an error, never a path: a
+ * mistyped `--forse` used to fall through to the positional slots, so the run
+ * carried on without the overwrite the caller asked for, and `--dry-run` in
+ * front of the real paths became the input image ("Image not found:
+ * /cwd/--dry-run"). Same rule, and same reasoning, as lib/cli-flags.mjs
+ * documents for the rest of the scripts (#3565).
+ *
+ * A third path is an error too. One image in, one PDF out is the whole scope
+ * (see the header), and the extra operand used to be dropped in silence: the
+ * caller passed two screenshots, got one PDF, and had nothing to notice.
+ *
+ * --self-test is accepted here as well as in main() so a direct call to this
+ * function does not report the script's own flag as unrecognized; main() acts
+ * on it before parsing.
+ *
  * @param {string[]} args
  */
 export function parseArgs(args) {
-  let inputPath = '';
-  let outputPath = '';
   let force = false;
   let help = false;
+  const paths = [];
+  const unknownFlags = [];
 
   for (const arg of args) {
     if (arg === '--force') {
       force = true;
     } else if (arg === '--help' || arg === '-h') {
       help = true;
-    } else if (!inputPath) {
-      inputPath = arg;
-    } else if (!outputPath) {
-      outputPath = arg;
+    } else if (arg === '--self-test') {
+      continue;
+    } else if (typeof arg === 'string' && arg.startsWith('-') && arg !== '-') {
+      unknownFlags.push(arg);
+    } else {
+      paths.push(arg);
     }
   }
 
+  const inputPath = paths[0] ?? '';
+  const outputPath = paths[1] ?? '';
+
+  // An unrecognized flag is reported before --help and before the missing-path
+  // error: `--help --bogus` must still say what was wrong with `--bogus`.
+  if (unknownFlags.length > 0) {
+    return {
+      inputPath, outputPath, force, help,
+      error: `Unrecognized flag${unknownFlags.length > 1 ? 's' : ''}: ${unknownFlags.join(', ')}. `
+        + `Valid flags: ${[...KNOWN_FLAGS].join(', ')}.`,
+    };
+  }
   if (help) return { inputPath, outputPath, force, help, error: null };
+  if (paths.length > 2) {
+    return {
+      inputPath, outputPath, force, help,
+      error: `Expected one <image-path> and one <output-path>, got ${paths.length} paths: ${paths.join(', ')}. `
+        + 'One image per PDF; run the script once per image.',
+    };
+  }
   if (!inputPath || !outputPath) {
     return { inputPath, outputPath, force, help, error: 'Missing <image-path> and/or <output-path>.' };
   }
@@ -207,6 +247,21 @@ function selfTest() {
   const a6 = parseArgs(['--help']);
   assert(a6.help === true && a6.error === null, '--help short-circuits missing-arg validation');
 
+  // An unrecognized flag is an error, never a path, and never silently ignored.
+  const a7 = parseArgs(['--forse', 'in.png', 'out.pdf']);
+  assert(a7.error !== null && /Unrecognized flag/.test(a7.error), 'unknown flag before the paths -> error');
+  const a8 = parseArgs(['in.png', 'out.pdf', '--dry-run']);
+  assert(a8.error !== null && /Unrecognized flag/.test(a8.error), 'unknown flag after the paths -> error');
+  const a9 = parseArgs(['--help', '--bogus']);
+  assert(a9.error !== null && /Unrecognized flag/.test(a9.error), 'unknown flag is reported even with --help');
+
+  // A third path used to be dropped in silence: two images in, one PDF out.
+  const a10 = parseArgs(['in.png', 'out.pdf', 'second.png']);
+  assert(a10.error !== null && /One image per PDF/.test(a10.error), 'a third path -> error');
+
+  const a11 = parseArgs(['--self-test']);
+  assert(a11.error !== null && /Missing/.test(a11.error), '--self-test is a known flag, so only the paths are missing');
+
   console.log('img-to-pdf self-test OK (mime detection + arg parsing)');
 }
 
@@ -238,15 +293,19 @@ async function main() {
 
   const parsed = parseArgs(args);
 
-  if (parsed.help) {
-    usage();
-    return;
-  }
-
+  // The parser's error first: an unrecognized flag must be reported even when
+  // --help is also present, or `--help --bogus` answers a question nobody asked
+  // and never mentions the flag that was wrong (the ordering lib/cli-flags.mjs
+  // documents for the rest of the scripts).
   if (parsed.error) {
     console.error(`❌ ${parsed.error}`);
     usage();
     process.exit(1);
+  }
+
+  if (parsed.help) {
+    usage();
+    return;
   }
 
   const inputPath = resolve(parsed.inputPath);

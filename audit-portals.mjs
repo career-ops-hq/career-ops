@@ -228,7 +228,7 @@ export async function auditCompanies(companies, {
   const worker = async () => {
     while (queue.length > 0) {
       const entry = queue.shift();
-      const name = typeof entry.name === 'string' ? entry.name : '(unnamed)';
+      const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : '(unnamed)';
       let resolved = null;
       if (providers && providers.size > 0) {
         resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
@@ -505,6 +505,13 @@ async function main() {
     }
     if (!Array.isArray(baseline)) {
       console.error(`Error: baseline ${baselinePath} has no rows: pass a file written by audit-portals.mjs --json`);
+      process.exitCode = 1;
+      return;
+    }
+    const invalidRow = baseline.findIndex((row) => !row || typeof row.name !== 'string'
+      || !row.name.trim() || (row.count !== null && (!Number.isInteger(row.count) || row.count < 0)));
+    if (invalidRow !== -1) {
+      console.error(`Error: baseline ${baselinePath} has invalid row ${invalidRow + 1}: expected a name and a non-negative count or null`);
       process.exitCode = 1;
       return;
     }

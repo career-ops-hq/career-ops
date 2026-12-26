@@ -73,7 +73,7 @@ import {
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
-  companiesMatchIgnoringCorporateForm,
+  companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, statusTextAfterDate, prependNote,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
@@ -228,7 +228,10 @@ export function classifyRows(trackerMd, ctx) {
 
   const out = { appliedRows: 0, candidates: [], skipped: [], recent: 0, undated: 0, colmap, lines };
   for (const row of rows) {
-    if (resolveCanonicalState(row.status, states) !== 'Applied') continue;
+    // A legacy cell carries bold or a date (`Applied 2026-08-03`,
+    // `**Applied**`): strip it the way the other tracker readers do, or the
+    // row never reads as Applied and is never closed.
+    if (resolveCanonicalState(stripStatusDecoration(row.status), states) !== 'Applied') continue;
     out.appliedRows++;
 
     const timeline = timelines.get(row.num) ?? [];
@@ -236,7 +239,10 @@ export function classifyRows(trackerMd, ctx) {
     const loggedApplied = lastAppliedIdx === -1 ? null
       : (timeline[lastAppliedIdx].dayMath && isRealCalendarDate(timeline[lastAppliedIdx].date) ? timeline[lastAppliedIdx].date : null);
     const notesApplied = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
-    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied].filter(Boolean).sort().pop() ?? null;
+    // The date in a dated Status cell is when the row became Applied, so it
+    // counts toward the latest date like the Notes one does.
+    const statusApplied = cellDate(statusDateInCell(row.status));
+    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied, statusApplied].filter(Boolean).sort().pop() ?? null;
     if (!referenceDate) { out.undated++; continue; }
 
     const ageDays = daysBetween(referenceDate, today);
@@ -290,7 +296,12 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
     const separator = trackerRowSeparator(rawLine);
     const parts = splitTrackerCells(rawLine);
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
+    // Text after a dated status (`Applied 2026-08-03 via referral`) is no part
+    // of the state: move it to Notes, as set-status.mjs does, before the cell
+    // is replaced.
+    const moved = statusTextAfterDate(parts[colmap.status]);
     replaceCellValue(parts, colmap.status, targetStatus);
+    if (moved) replaceCellValue(parts, colmap.notes, prependNote(parts[colmap.notes], moved));
     const existing = (parts[colmap.notes] ?? '').trim();
     if (!existing.includes(tag)) {
       replaceCellValue(parts, colmap.notes, existing && existing !== '—' && existing !== '-' ? `${existing}; ${tag}` : tag);
@@ -415,7 +426,7 @@ if (isMainModule(import.meta.url)) {
 
   const todayArg = valueOf('--today');
   if (todayArg !== null && !parseDate(todayArg)) fail(`--today expects YYYY-MM-DD, received "${todayArg}".`);
-  const today = todayArg ?? localToday();
+  const today = todayArg?.trim() ?? localToday();
 
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');
