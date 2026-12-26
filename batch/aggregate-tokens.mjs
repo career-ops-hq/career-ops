@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimateCost, formatK } from '../utils/token-tracker.mjs';
+import { isReservedReportName } from '../lib/output-names.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -153,7 +154,7 @@ function main() {
     }
 
     // Print per-worker breakdown
-    const reportFile = reportFiles.find(f => f.startsWith(`${w.report_num}-`));
+    const reportFile = reportFiles.find(f => f.startsWith(`${w.report_num}-`) && !isReservedReportName(f));
     let label = `Worker #${w.id} (report ${w.report_num})`;
     if (reportFile) {
       const parts = reportFile.replace(/\.md$/, '').split('-');
