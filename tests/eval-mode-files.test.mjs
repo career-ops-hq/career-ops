@@ -5,18 +5,16 @@
 // the web read it, the other engines never did, so a `modes_dir: modes/it`
 // profile was scored under Italian rules by one engine and global rules by the
 // next. lib/eval-mode-files.mjs now owns the resolution. This suite pins its
-// rules, checks the web's byte copy, then runs every engine against the same
-// profiles and compares what each one loaded and sent.
+// rules, checks the web's byte copy, then runs all five engines against the
+// same profiles and compares what each one loaded and sent (the harness is
+// tests/helpers/eval-engines.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
-import { ROOT, NODE, rmSync } from './helpers.mjs';
+import { ROOT, rmSync } from './helpers.mjs';
+import { dataRoot, modeFilesLine, runEngines } from './helpers/eval-engines.mjs';
 import { describeEvalModeFiles, resolveEvalModeFiles } from '../lib/eval-mode-files.mjs';
 
 const resolve = (modesDir) => resolveEvalModeFiles(ROOT, modesDir);
@@ -142,98 +140,13 @@ const PROFILES = {
 const LAYER_FILES = ['modes/it/_shared.md', 'modes/it/annuncio.md', 'modes/sg/_shared.md', 'modes/sg/offer.md',
   'modes/de/_shared.md', 'modes/de/angebot.md', 'modes/zh/_shared.md', 'modes/zh/oferta.md'];
 
-function dataRoot(yaml) {
-  const root = mkdtempSync(join(tmpdir(), 'eval-mode-parity-'));
-  mkdirSync(join(root, 'config'));
-  mkdirSync(join(root, 'modes'));
-  writeFileSync(join(root, 'config', 'profile.yml'), yaml);
-  writeFileSync(join(root, 'cv.md'), '# Test Candidate\n');
-  writeFileSync(join(root, 'modes', '_profile.md'), '# Profile\n');
-  writeFileSync(join(root, 'jd.txt'), 'Senior Platform Engineer at Acme.\n');
-  return root;
-}
-
-function childEnv(root, extra = {}) {
-  const env = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => !/^(CAREER_OPS_|OPENAI_|OLLAMA_|GEMINI_|OPENROUTER_)/.test(key)));
-  return { ...env, CAREER_OPS_ROOT: root, ...extra };
-}
-
-function run(args, root, extra) {
-  return new Promise((done) => {
-    execFile(NODE, args, { cwd: root, env: childEnv(root, extra), timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
-      (err, stdout, stderr) => done({ code: err ? err.code : 0, out: `${stdout ?? ''}${stderr ?? ''}` }));
-  });
-}
-
-/** Start a local endpoint that records each request body and answers with `reply`. */
-async function mockEndpoint(reply) {
-  const bodies = [];
-  const server = createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => (raw += chunk));
-    req.on('end', () => {
-      bodies.push(raw);
-      reply(req, res);
-    });
-  });
-  await listenOnSafePort(server);
-  return { url: `http://127.0.0.1:${server.address().port}`, bodies, close: () => server.close() };
-}
-
-const modeFilesLine = (out) => out.match(/🧭 +Mode files: ([^\r\n]+)/)?.[1] ?? null;
-
-/** Each engine, run against one data root: what it logged, and the prompt it built, when observable. */
-const ENGINES = {
-  'gemini-eval': async (root) => {
-    const r = await run([join(ROOT, 'gemini-eval.mjs'), '--file', join(root, 'jd.txt'), '--no-save', '--context-only'], root,
-      { GEMINI_API_KEY: 'mock-api-key-12345' });
-    return { ...r, prompt: null };
-  },
-  'ollama-eval': async (root) => {
-    const mock = await mockEndpoint((req, res) => {
-      if (req.url === '/api/tags') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"models":[]}'); return; }
-      res.writeHead(500); res.end('mock');
-    });
-    try {
-      const r = await run([join(ROOT, 'ollama-eval.mjs'), `--url=${mock.url}`, '--no-save', '--file', join(root, 'jd.txt')], root,
-        { OLLAMA_NUM_CTX: '1000000' });
-      return { ...r, prompt: mock.bodies.find((body) => body.includes('"messages"')) ?? null };
-    } finally { mock.close(); }
-  },
-  'openai-eval': async (root) => {
-    const mock = await mockEndpoint((req, res) => { res.writeHead(500); res.end('mock'); });
-    try {
-      const r = await run([join(ROOT, 'openai-eval.mjs'), `--url=${mock.url}/v1`, '--model=test/model', '--key=sk-test',
-        '--no-save', '--no-compress', '--file', join(root, 'jd.txt')], root);
-      return { ...r, prompt: mock.bodies.find((body) => body.includes('"messages"')) ?? null };
-    } finally { mock.close(); }
-  },
-  'batch-evaluate-gemini': async (root) => {
-    const url = pathToFileURL(join(ROOT, 'batch-evaluate-gemini.mjs')).href;
-    const r = await run(['--input-type=module', '-e',
-      `const { loadContext } = await import(${JSON.stringify(url)}); process.stdout.write('<<<' + loadContext('full') + '>>>');`], root);
-    return { ...r, prompt: r.out.match(/<<<([\s\S]*)>>>/)?.[1] ?? null };
-  },
-  'openrouter-runner': async (root) => {
-    const url = pathToFileURL(join(ROOT, 'openrouter-runner.mjs')).href;
-    const r = await run(['--input-type=module', '-e',
-      `const { loadContext, buildSystemPrompt } = await import(${JSON.stringify(url)});
-       const ctx = loadContext();
-       process.stdout.write('<<<' + buildSystemPrompt(ctx.evaluation, ctx, { evaluate: true }) + '>>>');`], root);
-    return { ...r, prompt: r.out.match(/<<<([\s\S]*)>>>/)?.[1] ?? null };
-  },
-};
-
 for (const [name, profile] of Object.entries(PROFILES)) {
   test(`every engine loads the same mode files for ${name}`, async () => {
     const expected = resolve(profile.modesDir);
     const root = dataRoot(profile.yaml);
     try {
-      const results = await Promise.all(Object.entries(ENGINES).map(async ([engine, runEngine]) => [engine, await runEngine(root)]));
-      for (const [engine, result] of results) {
+      for (const [engine, result] of await runEngines(root)) {
         assert.equal(modeFilesLine(result.out), describeEvalModeFiles(expected), `${engine}\n${result.out.slice(-1500)}`);
-        if (engine === 'gemini-eval') continue;
         assert.ok(result.prompt, `${engine} built no prompt\n${result.out.slice(-1500)}`);
         const layers = [...expected.sharedFiles, ...expected.evaluationFiles].filter((file) => LAYER_FILES.includes(file));
         for (const file of LAYER_FILES) {
