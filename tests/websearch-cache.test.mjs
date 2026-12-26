@@ -29,10 +29,10 @@ beforeEach(() => {
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 test('two users on one cache file cause one provider call and both get the results', async () => {
-  const aj = provider({ cache });
-  const jason = provider({ cache });
-  const a = await aj.fetch(target());
-  const b = await jason.fetch(target());
+  const first = provider({ cache });
+  const second = provider({ cache });
+  const a = await first.fetch(target());
+  const b = await second.fetch(target());
   assert.equal(calls, 1);
   assert.equal(a.length, 2);
   assert.deepEqual(b, a);
@@ -199,4 +199,6 @@ test('the cache mode is set on the open file, never by path', () => {
   const src = readFileSync(new URL('../lib/websearch-queries.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /\bchmodSync\(/);
   assert.match(src, /fchmodSync\(fd, /);
+  // Until then no other account may read the staged file.
+  assert.match(src, /openSync\(tmp, 'wx', 0o600\)/);
 });
