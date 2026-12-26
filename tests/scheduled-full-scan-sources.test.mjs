@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const skip = existsSync(join(ROOT, 'web', 'src')) ? false : 'web/ is not installed';
+// Only a checkout with no web/ skips; a web/ with no sources must fail.
+const skip = existsSync(join(ROOT, 'web')) ? false : 'web/ is not installed';
 const { cleanFullScan, SWEEP_VENDORS } = skip ? {} : await import('../web/src/lib/scheduled-full-scan.mjs');
 
 test('a vendor selection that leaves no source is rejected', { skip }, () => {

@@ -60,7 +60,7 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync, linkSync } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
@@ -2095,6 +2095,24 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
 // then on, the --json SIGTERM handler in main() leaves the result as it is.
 let mainSettled = false;
 
+// Creates `file` only when there is none, and only once its content is whole.
+// Returns false when one is already there.
+function createWholeFile(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, data);
+    try {
+      linkSync(tmp, file);
+    } catch (err) {
+      if (err.code === 'EEXIST') return false;
+      throw err;
+    }
+    return true;
+  } finally {
+    try { unlinkSync(tmp); } catch { /* never created */ }
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
   if (!existsSync(PORTALS_PATH)) {
@@ -3151,6 +3169,7 @@ async function main() {
   }
 
   // ── VC portfolio seed sources (--seeds flag) ───────────────────────
+  let seedUnavailable = false;
   if (!stoppedByOutage) {
     for (const seedId of opts.seeds) {
       const seedSource = SEED_SOURCES[seedId];
@@ -3166,6 +3185,8 @@ async function main() {
         liveSeedCounters.rateLimitedBoards = 0;
         const found = result.offers.length - before;
         log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+      } else {
+        seedUnavailable = true;
       }
     }
   }
@@ -3247,9 +3268,10 @@ async function main() {
   }
 
   // A completed sweep with no matches still gets its report. A stopped one does
-  // not, and neither does one whose company list could not be loaded, since
+  // not, and neither does one whose company list or seed portfolio could not be
+  // loaded, since
   // "0 jobs" would read as a finished search.
-  const searched = !stoppedByOutage && !Object.values(datasetStatus).includes('empty');
+  const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
   if (opts.mdOut && !opts.dryRun && (offers.length || searched)) {
     try {
       mkdirSync(opts.mdOut, { recursive: true });
@@ -3266,16 +3288,14 @@ async function main() {
         }),
         '',
       ].join('\n');
-      // An empty run must not replace the matches an earlier run listed today,
-      // so it creates the file only when there is none.
+      // An empty run must not replace the matches an earlier run listed today.
+      let written = true;
       if (offers.length) writeFileAtomic(mdFile, digest);
-      else writeFileSync(mdFile, digest, { flag: 'wx' });
-      log(`Markdown digest saved to ${mdFile}`);
+      else written = createWholeFile(mdFile, digest);
+      if (written) log(`Markdown digest saved to ${mdFile}`);
     } catch (err) {
-      if (err.code !== 'EEXIST' || offers.length) {
-        reportError = err.message;
-        console.error(`⚠️  Could not write markdown digest: ${err.message}`);
-      }
+      reportError = err.message;
+      console.error(`⚠️  Could not write markdown digest: ${err.message}`);
     }
   }
 

@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -22,6 +22,8 @@ function withSweep(run, { boards = 1, fail = false, cached = true } = {}) {
       JSON.stringify(Array.from({ length: boards }, (_, i) => `fictional-employer-${i}`)));
     const preload = join(dir, 'preload.mjs');
     writeFileSync(preload, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
 provider.fetch = async () => {
@@ -31,6 +33,15 @@ provider.fetch = async () => {
   throw err;
 };
 globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+if (${diskFull}) {
+  const real = fs.writeFileSync;
+  fs.writeFileSync = (file, data, options) => {
+    if (!String(file).includes('digests')) return real(file, data, options);
+    real(file, '', options);
+    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  };
+  syncBuiltinESMExports();
+}
 `);
     const out = join(dir, 'digests');
     const sweep = (extra = []) => {
@@ -84,4 +95,25 @@ test('a sweep whose company list could not be loaded writes no digest', () => {
     assert.equal(sweep().datasetStatus.greenhouse, 'empty');
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   }, { cached: false });
+});
+
+test('a digest that could not be written whole is not left behind', () => {
+  withSweep(({ sweep, out }) => {
+    assert.match(sweep().reportError, /no space left/);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { diskFull: true });
+});
+
+test('an output path that is a file is reported, not read as a digest already written', () => {
+  withSweep(({ sweep, out }) => {
+    writeFileSync(out, 'not a directory\n');
+    assert.match(sweep().reportError ?? '', /EEXIST|ENOTDIR/);
+  });
+});
+
+test('a seed portfolio that could not be fetched writes no empty digest', () => {
+  withSweep(({ sweep, out }) => {
+    sweep(['--seeds', 'yc']);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  });
 });
