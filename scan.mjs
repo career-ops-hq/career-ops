@@ -642,7 +642,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         // `display` is passed only when `lower` is the URL hint.
         return (lower, _original, display) => state(withoutDcCity(hintWithoutDcCity(lower, display)));
       }
-      if (!/^[A-Z]{2}$/.test(trimmed)) {
+      // "UK" is no ISO code and no English word, so it reads as the country's name.
+      if (!/^[A-Z]{2}$/.test(trimmed) || trimmed === 'UK') {
         // "Germany" also names "Deutschland", "remote" also names "Homeoffice":
         // one matcher per spelling, any of them counts (providers/_location-names.mjs).
         const names = locationNameVariants(trimmed.toLowerCase());
