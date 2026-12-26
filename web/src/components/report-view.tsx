@@ -38,6 +38,8 @@ import { PageFrame } from "@/components/page-frame";
 import { RoleChangeRadar } from "@/components/role-change-radar";
 import { ApplicationQuestions } from "@/components/answers/application-questions";
 import { getT } from "@/lib/i18n/server";
+import { reportShift } from "@/lib/report-shift.mjs";
+import { shiftLabel } from "@/lib/shift.mjs";
 import type { T } from "@/lib/i18n";
 
 function applyLineDisplay(t: T, line: string): string {
@@ -101,6 +103,8 @@ export async function ReportView({
   const date = app?.date || field("Date");
   const archetype = archetypeCaption(field("Archetype"));
   const url = field("URL");
+  const shift = report ? reportShift(report) : null;
+  const shiftText = shiftLabel(t, shift);
   const decision = field("Decision");
   const line = applyLineLabel(score ?? "", meta?.legitimacy);
   const recommended = line === "Recommended";
@@ -157,6 +161,12 @@ export async function ReportView({
               </a>
             )}
           </div>
+        )}
+        {shiftText && (
+          <p className="mt-2 text-xs text-muted">
+            <span className="text-faint">{t("Shift")}</span> {shiftText}
+            {shift?.raw && <q className="ml-2 text-faint">{shift.raw}</q>}
+          </p>
         )}
       </header>
       {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}

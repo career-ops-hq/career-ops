@@ -1110,6 +1110,32 @@ copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
 ' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
 }
 
+# What the JD states about the shift, set against the profile's shift rule: the
+# `Parsed shift:` line of batch-prompt.md Step 1.6. Prints nothing without a
+# prefetched JD or a shift rule, and never fails the offer.
+parsed_shift_note() {
+  local jd_file="$1" script="$PROJECT_DIR/lib/shift-fields.mjs"
+  [[ -s "$jd_file" && -f "$script" ]] || return 0
+  node "$script" --gate --jd "$jd_file" 2>/dev/null || true
+}
+
+# Write the shift the evaluated JD states into the offer's report. Reads the
+# same text archive_guarded_jd saves. Best effort: never fails the offer.
+fill_report_shift() {
+  local report_num="$1" jd_file="$2" script="$PROJECT_DIR/backfill-shifts.mjs" source report
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  [[ -f "$script" ]] || return 0
+  for report in "$REPORTS_DIR/${report_num}-"*.md; do
+    [[ -f "$report" && "$report" != *-RESERVED.md ]] || continue
+    node "$script" --apply --file "$report" --jd "$source" >/dev/null 2>&1 \
+      || echo "    ⚠️  could not add the shift fields to $(basename "$report")"
+  done
+  return 0
+}
+
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
 # creates 0600, and the state file keeps the mode it has always had.
 STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
@@ -2129,7 +2155,7 @@ process_offer() {
   fi
 
   # Build the prompt with placeholders replaced
-  local prompt
+  local prompt shift_note
   if [[ "${MODE:-full}" == "match" ]]; then
     prompt="Process this job offer in single-pass CV match mode. Extract CV facts, score the match against the JD requirements in a single pass, output the report and tracker addition, and output final JSON. Do not generate PDF; write ❌ in the tracker PDF column and set \"pdf\": null in the final JSON."
   elif [[ "$SKIP_PDF" == "true" ]]; then
@@ -2144,6 +2170,11 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # Match mode has no dealbreaker gate and reads no profile (#5297).
+  if [[ "${MODE:-full}" != "match" ]]; then
+    shift_note=$(parsed_shift_note "$jd_file")
+    [[ -n "$shift_note" ]] && prompt="$prompt $shift_note"
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 
@@ -2430,6 +2461,8 @@ process_offer() {
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
+  # First the shift fields: they read the JD text deleted here.
+  fill_report_shift "$report_num" "$jd_file"
   if archive_guarded_jd "$report_num" "$jd_file"; then
     rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
