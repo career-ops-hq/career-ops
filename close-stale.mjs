@@ -236,8 +236,8 @@ export function classifyRows(trackerMd, ctx) {
 
     const timeline = timelines.get(row.num) ?? [];
     const lastAppliedIdx = timeline.map((o) => o.to).lastIndexOf('Applied');
-    const loggedApplied = lastAppliedIdx === -1 ? null
-      : (timeline[lastAppliedIdx].dayMath && isRealCalendarDate(timeline[lastAppliedIdx].date) ? timeline[lastAppliedIdx].date : null);
+    // A dedup promotion anchors later transitions but cannot date the application.
+    const loggedApplied = timeline.findLast(o => o.to === 'Applied' && o.dayMath && isRealCalendarDate(o.date))?.date;
     const notesApplied = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
     // The date in a dated Status cell is when the row became Applied, so it
     // counts toward the latest date like the Notes one does.
