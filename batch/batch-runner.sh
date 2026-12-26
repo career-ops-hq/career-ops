@@ -1389,9 +1389,29 @@ is_rate_limit_log() {
 # "credit limit reached". Those fail again on every --resume-paused, and a
 # pause keeps the retry count, so the offer paused the batch each time and
 # never failed.
+# Current Claude Code starts the line with "You've hit your" or "You've
+# reached your", then the limit's name: "You've hit your weekly limit ·
+# resets Dec 29, 9am" or "You've reached your Fable limit". The name changes
+# with the plan and the model, so the check matches the start of the line,
+# not a list of names, and stops at a "." or "!" so it cannot run into the
+# next sentence. A model's version may hold a "." of its own ("Opus 5.5
+# requires usage credits"). The apostrophe may be straight or curly. The other lines
+# are Claude Code's messages for running out of usage credits, including the
+# one a headless run gets when switching models needs a confirmation nobody
+# can give. A spend cap, a team budget or used-up credits clears only when
+# credits are added or an admin raises it, not on a timer, but it stops every
+# offer the same way, so the batch pauses for those too. A posting quoted
+# mid-sentence matches none of these lines.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq \
+    -e '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' \
+    -e '^You.{0,3}ve (hit|reached) your [^.!]{0,40}(limit|budget)' \
+    -e '^You.{0,3}re out of (usage credits|extra usage)' \
+    -e '^Your org is out of usage' \
+    -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
+    -e 'uses usage credits, and the prompt to confirm' \
+    "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
