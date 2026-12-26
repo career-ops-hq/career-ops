@@ -111,9 +111,40 @@ test("opening a running worker from its pill keeps the evaluation streaming to c
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(saves.length, 1);
   assert.equal(saves[0].status, "done");
+  assert.equal((await stored())[0].steps.at(-1).label, "Done", "a saved log needs no notice");
   assert.equal(workers.get(input).dropped, false);
   assert.deepEqual(errors, []);
 });
+
+for (const [what, answer] of [
+  ["the server refuses the log", (route) => route.fulfill({ status: 500, json: { error: "write failed" } })],
+  ["the save request gets no answer", (route) => route.abort()],
+]) {
+  test(`a finished run says its log was not saved when ${what}`, { skip, timeout: 120_000 }, async (t) => {
+    const { page, errors, until, send, stored, startFromPipeline } = await setup(t);
+    let attempts = 0;
+    await page.route("**/api/runs/save", (route) => { attempts++; return answer(route); });
+    const input = "https://example.com/fixture-alpha";
+    const pill = await startFromPipeline("Fixture Alpha", input);
+    await pill.click();
+    await page.waitForURL((u) => u.pathname.startsWith("/jobs/job-"));
+    send(input, { type: "text", text: "VERDICT: 4/5 — Fictional match\n" });
+    send(input, { type: "done", tokens: 100, reportN: 41 }, true);
+
+    await page.getByRole("main").getByText(/^This run's log could not be saved/).waitFor({ timeout: 10_000 });
+    // The run itself still counts as finished, with its score and report.
+    await page.getByText("done", { exact: true }).waitFor();
+    await page.getByText("4/5", { exact: true }).waitFor();
+    // Kept with the job, so it is still there after a reload.
+    await until(async () => /log could not be saved/.test((await stored())[0]?.steps.at(-1).label), "the notice was never stored");
+    const [job] = await stored();
+    assert.equal(job.status, "done");
+    assert.equal(job.reportN, 41);
+    assert.equal(job.steps.at(-2).label, "Done");
+    assert.equal(attempts, 1);
+    assert.deepEqual(errors, []);
+  });
+}
 
 test("a real reload still ends the run and the restored job reads as interrupted", {
   skip, timeout: 120_000,

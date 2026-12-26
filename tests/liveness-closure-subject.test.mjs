@@ -121,6 +121,37 @@ test('a filled role described by what fills it is live copy', () => {
   assert.equal(classify('This role is filled with a great… Candidates should apply.'), 'active');
 });
 
+test('"is filled by" describes who does the job, not a closure', () => {
+  // A live Twilio posting (Greenhouse, 2026-12-23) says "This position is filled
+  // by a passionate engineer with customer facing experience ...", and
+  // fetch-jd.mjs answered CLOSED_POSTING for it.
+  for (const body of [
+    'This position is filled by a passionate engineer with customer facing experience.',
+    'The role is filled by someone who enjoys working with partners.',
+    'The role is filled by an engineer who interviews candidates.',
+    'This role is filled by a senior engineer\nCandidates should know Go.',
+    'This opening is filled by a passionate engineer with customer facing experience.',
+    'This vacancy is filled by a nurse who works nights.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
+  }
+  // A completed hire still closes the posting.
+  for (const body of [
+    'This position is filled by an internal candidate.',
+    'The position is filled by another applicant.',
+    'This position is filled by the candidate who accepted our offer.',
+    'This vacancy is filled by the applicant we interviewed first.',
+    'This opening is filled by an internal candidate.',
+    'The role is filled by an internal transfer.',
+    'This position is now filled by a colleague.',
+    'This position was filled by a colleague.',
+    'This position has been filled by the hiring team.',
+    'The position is filled.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+});
+
 test('the opener scan stays linear on a long body', () => {
   // CodeRabbit on #9675: each line break tested the whole prefix before it.
   const time = (lines) => {

@@ -10,6 +10,7 @@
 // location-normalize.mjs imports this module too. Its table is read only
 // inside functions (usStateName below), so either module can load first.
 import { USPS_STATES } from '../lib/location-normalize.mjs';
+import { locationNameVariants } from './_location-names.mjs';
 
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
@@ -473,10 +474,14 @@ const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], [
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
   .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
+// A country's well-known cities in every spelling boards print, as a pattern:
+// "Muenchen" and "Munchen" are Munich too.
+const citySpellings = (code) => [...new Set(PLACE_ALIASES.filter(([c]) => c === code)
+  .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name))))].join('|');
 // Per country code, its known cities followed right there by that code: "Pune, IN",
 // "pune in". In "Pune or Indianapolis, IN" the IN belongs to Indianapolis.
 const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
-  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  const cities = citySpellings(code);
   const own = `(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`;
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(${cities})(?:${own})+`, 'gu')];
 }));
@@ -501,6 +506,112 @@ export function withoutCityCountryCode(location, code) {
   const text = fold(location);
   const rest = text.replace(pairs, '$1');
   return rest === text ? location : rest;
+}
+
+/**
+ * Two-letter codes of the countries the places in a location end in: a
+ * three-letter code ("Ottawa, ON, CAN"), a country slot ("Bengaluru, KA, IN",
+ * see countrySlot), a city's country code ("Paris, FR", see cityCountryCode) or
+ * a well-known city's own code ("Pune, IN"). A location
+ * names a country this way without writing its name, so a location_filter
+ * entry that names the country ("India") is read against these. A US state
+ * code is no country here: "Dublin, OH", "Indianapolis, IN" and "Austin TX,
+ * US" give nothing but the US.
+ *
+ * A slot that is also a US state code (IN, CA, DE, IL) counts only with more
+ * evidence in the same place, because US boards list places with commas too:
+ * "Seattle, WA, San Francisco, CA" and "Chicago, Cook County, IL" are no
+ * country. The evidence is a region code right before the slot that is no US
+ * state's and is one of that country's regions ("Toronto, ON, CA", "München,
+ * BY, DE"; SLOT_REGIONS), or a well-known city of that country ("Chennai, TN, IN").
+ * @param {unknown} location
+ * @returns {string[]}
+ */
+// Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
+const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+  const cities = citySpellings(code);
+  return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
+}));
+// Region codes that boards print before a slot that is also a US state code, and
+// that are no US code themselves ("Toronto, ON, CA", "München, BY, DE",
+// "Bengaluru, KA, IN"). DC, US and SF are not here: "Remote - NY, DC, CA" is US.
+const SLOT_REGIONS = new Map(Object.entries({
+  CA: 'ab bc mb nb nl ns nt nu on pe qc sk yt',
+  DE: 'bw by be bb hb hh he mv ni nw rp sl sn st sh th',
+  IN: 'an ap br cg ch dl dn gj hp hr jh jk ka kl ld mh ml mz od pb py rj sk tg ts tr up uk wb',
+}).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+// A part that is only a postcode: digits ("600001", "560 001"), or the Canadian
+// ("M5V 2T6") or British ("SW1A 1AA") shape.
+const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
+function foreignSlotEvidence(slot, code) {
+  // Work-mode words come off each part before the postcode test, so "600001
+  // (Hybrid)" is a postcode too; the city test reads the part as written.
+  const head = slot.head.split(',').filter((part) => {
+    const bare = withoutWorkModeWords(part);
+    return bare && !POSTCODE_PART.test(bare);
+  });
+  const region = withoutWorkModeWords(head.at(-1) ?? '');
+  if (SLOT_REGIONS.get(code)?.has(region)) return true;
+  // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA" or "Vancouver, Washington, CA",
+  // unless the slot's country has that region too: "Chennai, TN, IN" is Tamil Nadu.
+  if (USPS_STATE_CODES.has(region) && !REGIONS_LIKE_US_STATES.get(code)?.has(region)) return false;
+  if (usStateName(region)) return false;
+  // Only the address the slot ends: the city and its region, the two parts
+  // before the code once a postcode is set aside. "Vancouver, WA, San
+  // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
+  return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
+}
+// The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
+// "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
+// that is also a region is read only when it is clearly the country. "St. John's, NL"
+// and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
+// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
+// known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
+// A work mode can stand for the city ("Remote, FR"), except after a dash, where the
+// code belongs to the country before it: "Australia - Remote, VC" is Victoria.
+// "Remote, US" is left to scan.mjs, which reads it with the posting's work mode.
+function cityCountryCode(segment, afterDash) {
+  const written = segment.split(',');
+  const parts = written.filter((part) => withoutWorkModeWords(part));
+  const workModeOnly = parts.length === 1 && withoutWorkModeWords(written[0]) === '' && written[0].trim() !== '';
+  if (parts.length !== 2 && (!workModeOnly || afterDash)) return '';
+  const token = withoutWorkModeWords(parts.at(-1));
+  if (!/^[a-z]{2}$/.test(token) || USPS_STATE_CODES.has(token)) return '';
+  const code = token === 'uk' ? 'GB' : token.toUpperCase();
+  if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
+  if (workModeOnly) return code === 'US' ? '' : code;
+  const city = fold(parts[0]);
+  for (const [country, regions] of SLOT_REGIONS) {
+    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country).test(city)
+      || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
+  }
+  return code;
+}
+export function placeCountryCodes(location) {
+  if (typeof location !== 'string') return [];
+  const codes = new Set(trailingCountryCodes(location));
+  // A spaced dash between two addresses ends a place, as in REGION_BEFORE_COUNTRY:
+  // "Toronto, ON, CA - Austin, TX" is two places, and "Toronto, ON, CA - Hybrid"
+  // keeps its slot in the first.
+  const pieces = location.split(/([;·|/]|\s(?:or|and|&)\s|\s[–—-]\s)/);
+  for (let i = 0; i < pieces.length; i += 2) {
+    const segment = pieces[i];
+    const slot = countrySlot(segment);
+    if (!slot) {
+      const code = cityCountryCode(segment, /[–—-]/.test(pieces[i - 1] ?? ''));
+      if (code) codes.add(code);
+      continue;
+    }
+    const code = slot.code === 'uk' ? 'GB' : slot.code.toUpperCase();
+    if (!isAssignedCountryCode(code)) continue;
+    if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
+    codes.add(code);
+  }
+  const text = fold(location);
+  for (const [code, cities] of CITY_BEFORE_OWN_CODE) {
+    if (text.search(cities) !== -1) codes.add(code);
+  }
+  return [...codes];
 }
 // "MI, Italy" or "WA 6000, Australia" at the end of a place: a two-letter region, its
 // postcode if there is one, and the country after it, up to the next separator. A "/"
