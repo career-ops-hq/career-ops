@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Check, Clock, FileText, Loader2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CompanyLogo } from "@/components/company-logo";
@@ -27,6 +27,7 @@ export type FollowUp = {
 // "Snooze" pins a date through the same persisted schedule as /followups.
 export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLogged?: () => void }) {
   const t = useT();
+  const reasonId = useId();
   const [state, setState] = useState<"idle" | "logging" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNextDate, setShowNextDate] = useState(false);
@@ -47,10 +48,10 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
           notes: "Followed up",
         }),
       });
-      // A 4xx/5xx means nothing was written — showing "done" would silently
-      // drop the log and the nag would just come back next visit. Surface the
-      // server's error detail so a validation reject reads differently from a
-      // transient failure (same j.error contract as next-date-dialog).
+      // Showing "done" on a 4xx/5xx would silently drop the log, and the nag
+      // would just come back next visit. Show the server's reason in full, so
+      // the user can judge whether to retry: a save that failed partway may
+      // have left part of the row (same j.error contract as next-date-dialog).
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };
         setErrorMsg(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
@@ -83,14 +84,14 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
           type="button"
           disabled={state === "logging"}
           onClick={log}
-          title={state === "error" && errorMsg ? errorMsg : undefined}
+          aria-describedby={state === "error" ? reasonId : undefined}
           className={cn(
             "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-surface-hover px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-brand-soft hover:text-brand-text max-sm:min-h-[44px]",
             state === "error" && "text-red-500 hover:text-red-400",
           )}
         >
           {state === "logging" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}{" "}
-          <span className="hidden max-w-48 truncate sm:inline">{state === "error" ? t("{error} — retry", { error: errorMsg ?? t("Failed") }) : t("Mark followed up")}</span>
+          <span className="hidden sm:inline">{state === "error" ? t("Retry") : t("Mark followed up")}</span>
           <span className="sm:hidden">{state === "error" ? t("Retry") : t("Followed up")}</span>
         </button>
         {followup.num != null && (
@@ -109,6 +110,9 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
           {t("Snooze")}
         </button>
       </div>
+      {state === "error" && (
+        <p id={reasonId} role="alert" className="min-w-0 basis-full break-words text-xs text-red-700 dark:text-red-400">{errorMsg || t("Could not log the follow-up.")}</p>
+      )}
       {showNextDate && followup.num != null && (
         <NextDateDialog
           entry={{ ...followup, num: followup.num }}
