@@ -199,3 +199,7 @@ test('a second limit on the fallback still leaves a line the batch pauses on', {
 test('a reset time is read across a daylight-saving change', () => {
   assert.equal(parseResetMs('resets 3am (America/New_York)', Date.UTC(2027, 2, 14, 5)), Date.UTC(2027, 2, 14, 7));
 });
+
+test('tomorrow is the next calendar day in the named zone, not 24 hours on', () => {
+  assert.equal(parseResetMs('resets 9am (America/New_York)', Date.UTC(2027, 2, 13, 15)), Date.UTC(2027, 2, 14, 13));
+});
