@@ -205,6 +205,13 @@ check('a `;` after a one-letter `&` name is still a separator',
     jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'u').text.split('\n')[0],
   'Location: R&D, Floor 2, Praha');
 
+// The text has runs of spaces collapsed; the header handed over keeps them.
+const spaced = normalizeGreenhouseJob({ title: 'E', content: stub76, location: { name: 'Berlin  | Madrid\u00a0| New\tYork  City' } }, 'u');
+check('odd spacing in a location does not let its header lines count', await thinAt80(spaced), true);
+const spacedModel = await viaApi(hibob('Hybrid  (3\u00a0days)'));
+check('odd spacing in a work model writes it once',
+  [spacedModel.workModel, spacedModel.found.unwritten ?? false].join('|'), 'Hybrid (3 days)|false');
+
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });

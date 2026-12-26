@@ -103,8 +103,11 @@ function apiHeaderFacts(header, text) {
   if (!Array.isArray(header)) return {};
   const facts = {};
   let headerWords = 0;
+  // The normalizers collapse runs of spaces in the text, not in the header they hand over.
+  const flat = (v) => v.replace(/\s+/g, ' ').trim();
+  const flatText = flat(text);
   for (const line of header) {
-    const written = text.includes(line);
+    const written = flatText.includes(flat(line));
     if (written) headerWords += wordCount(line);
     if (line.startsWith('Work model: ')) {
       facts.workModel = line.slice('Work model: '.length).replace(/\s+/g, ' ').trim();
