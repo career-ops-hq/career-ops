@@ -122,3 +122,11 @@ test('a range beside an ISO code with no period stays unknown', async () => {
   const salary = parseCompText('Team of 10-15. USD 150,000 - 180,000');
   assert.deepEqual([salary.min, salary.max, salary.period], [150000, 180000, 'year']);
 });
+
+test('a euro word marks only the range beside it', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Team of 10-45. €30-35; 40-45 euros', 'Team of 10-45. €30-35; euros 40-45']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 45, true], text);
+  }
+});
