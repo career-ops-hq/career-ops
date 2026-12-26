@@ -15,6 +15,7 @@ check('an escaped pipe stays in its cell, unescaped', splitTableRow(String.raw`|
 check('a pipe after an escaped backslash still separates', splitTableRow(String.raw`| C:\\| b |`), [String.raw`C:\\`, 'b']);
 check('a last cell ending in an escaped pipe keeps it', splitTableRow(String.raw`| a | b \||`), ['a', 'b |']);
 check('a doubled backslash inside a cell stays doubled', splitTableRow(String.raw`| \\server\x | b |`), [String.raw`\\server\x`, 'b']);
+check('a row with no closing pipe can end in an escaped one', splitTableRow(String.raw`| a | b \|`), ['a', 'b |']);
 check('other backslashes are left alone', splitTableRow(String.raw`| a\b | c\_d |`), [String.raw`a\b`, String.raw`c\_d`]);
 const started = Date.now();
 splitTableRow(`| ${'\\'.repeat(100_000)} |`);
