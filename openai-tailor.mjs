@@ -432,8 +432,115 @@ try {
   await exitWhenDrained(1);
 }
 
-// Clean up markdown block wrapping if the LLM adds it despite instructions
-tailoredHtml = tailoredHtml.replace(/^\s*```(html)?\s*/i, '').replace(/\s*```\s*$/, '');
+// ---------------------------------------------------------------------------
+// Keep the page, not the reply around it
+// ---------------------------------------------------------------------------
+// The prompt asks for raw HTML only, but a model may still add a sentence, a code
+// fence or notes, or refuse. A browser prints text outside the tags as well, so
+// that text would end up in the CV.
+//
+// A page can name these tags as well, so inside one a browser's rules hold: a comment, a quoted
+// attribute and an element that holds plain text are stepped over whole, and such an element ends at
+// its own end tag. One that is left open takes the rest of the reply with it, so there is no whole page.
+// Outside a page only a page's first tag and its end count. Nor does a tag right behind a single
+// backtick, or a first tag with text behind it: both are named, not opened.
+const NAME_END = String.raw`(?=[\s\/>])`;
+const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
+const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*(?:<|$))`;
+const LAST_TAG = String.raw`(?<close><\/html\s*>)`;
+const tagPattern = (...tags) => new RegExp(String.raw`(?<!(?<!\x60)\x60)(?:${tags.join('|')})`, 'gi');
+const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|--!?>)[\s\S])*--!?>`);
+const INSIDE_PAGE = tagPattern(
+  FIRST_TAG,
+  LAST_TAG,
+  String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`,
+  String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
+  String.raw`<[a-z]${ATTRIBUTES}>`,
+);
+// A page's doctype right in front of a tag. A comment or a script that only names it has no tag there.
+const PAGE_START = /<!doctype\s+html[^<>]*>(?=\s*<)/i;
+const DOCTYPE_AT_END = /<!doctype\s+html[^<>]*>\s*$/i;
+// A page's doctype with the blanks and comments behind it.
+const DOCTYPE_RUN = /<!doctype\s+html[^<>]*>(?:\s|<!--(?:-?>|[\s\S]*?--!?>))*/gi;
+
+/**
+ * @param {string} text - What stands in front of a page's <html>.
+ * @returns {number} Where the page's doctype starts, with only blanks and
+ *   comments behind it, or -1.
+ */
+function doctypeBefore(text) {
+  const last = DOCTYPE_AT_END.exec(text);
+  if (last) return last.index;
+  // Where the text ends with a comment, every comment has an end, so each is read once.
+  const runs = /--!?>\s*$/.test(text) ? text.matchAll(DOCTYPE_RUN) : [];
+  for (const run of runs) if (run.index + run[0].length === text.length) return run.index;
+  return -1;
+}
+
+/**
+ * A broken start can leave a comment or a style open. It then ends at the first
+ * comment or style of the page behind it, so that page's start is inside. One
+ * that only quotes a page ends at its own tag.
+ * @param {{whole?: string, name?: string}} groups
+ * @returns {boolean}
+ */
+function hidesPage({ whole = '', name }) {
+  const start = PAGE_START.exec(whole);
+  if (!start) return false;
+  const opener = name ? new RegExp(`<${name}${NAME_END}`, 'i') : /<!--/;
+  return opener.test(whole.slice(start.index + start[0].length));
+}
+
+/**
+ * @param {string} reply
+ * @returns {string|null} The one whole page in the reply, or null when there is
+ *   none, or when it is not clear where it starts or ends.
+ */
+function onlyPage(reply) {
+  let page = null;
+  let start = -1;
+  let hasHtml = false;
+  let hasBody = false;
+  for (let at = 0; ;) {
+    const pattern = start < 0 ? OUTSIDE_PAGE : INSIDE_PAGE;
+    pattern.lastIndex = at;
+    const match = pattern.exec(reply);
+    if (!match) break;
+    at = pattern.lastIndex;
+    const { index, groups } = match;
+    if (groups.doctype || groups.html) {
+      if (page !== null || hasBody) return null; // a second page, or one that never ended
+      // A page that starts over leaves a broken start behind.
+      if (start < 0 || groups.doctype || hasHtml) start = index;
+      hasHtml = Boolean(groups.html);
+    } else if (groups.body) {
+      hasBody = true;
+    } else if (groups.close) {
+      if (page !== null) return null; // the first "</html>" was only text in the page
+      if (hasBody) {
+        // A backtick in front of the whole page hid its doctype, and without one a browser lays the page out differently.
+        const doctype = reply[start + 1] === '!' ? -1 : doctypeBefore(reply.slice(0, start));
+        page = reply.slice(doctype < 0 ? start : doctype, at);
+      }
+      start = -1;
+      hasBody = false;
+    } else if (hidesPage(groups)) {
+      return null;
+    }
+  }
+  return hasBody ? null : page;
+}
+
+const page = onlyPage(tailoredHtml);
+if (page === null) {
+  console.error('❌  The reply is not one complete HTML page (from <html> to </html>, with a <body>). Nothing was saved.');
+  console.error(`    It starts with: ${JSON.stringify(redactKey(tailoredHtml).slice(0, 200))}`);
+  await exitWhenDrained(1);
+}
+if (tailoredHtml.replace(page, () => '').replace(/```(?:html)?/gi, '').trim()) {
+  console.log('✂️   Left out the text around the HTML page.');
+}
+tailoredHtml = page;
 
 // The model only saw placeholders when redaction is on; put the real name and
 // contact details back so the tailored CV never ships with "Candidate Name".
