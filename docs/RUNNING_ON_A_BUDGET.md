@@ -486,6 +486,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. The example as written does not ask for a zero-data-retention route, so the serving provider may retain them. `GET https://api.fluence.cloud/v1/models?zdr=true` lists the models that offer zero-data-retention routes (`zdr_available`); confirm the retention terms with Fluence if that matters to you.
 >
+> Ainestra Cloud (`https://api.ainestracloud.com/v1`) is another OpenAI-compatible multi-model gateway that works the same way (`deepseek-v4-pro`, `gpt-5.6-sol`, `claude-fable-5`, `glm-5.2`, `kimi-k3`). Public reference pricing is available without a key at `GET https://api.ainestracloud.com/api/v1/pricing/public`, your key's enabled models are listed via `GET https://api.ainestracloud.com/v1/models` (with your API key), and see [Ainestra Cloud docs](https://docs.ainestracloud.com/):
+> ```bash
+> OPENAI_BASE_URL=https://api.ainestracloud.com/v1 \
+> OPENAI_MODEL=deepseek-v4-pro \
+> OPENAI_API_KEY=your_ainestra_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint, which routes the request to the selected model's upstream provider. Review your privacy requirements before sending personal career documents to any hosted gateway, or use a local server (`LM Studio`, `llama.cpp`, `vLLM`, or `ollama-eval.mjs`) for fully local evaluation.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
