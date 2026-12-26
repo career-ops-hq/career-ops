@@ -253,6 +253,11 @@ test("drive tells the user what became of a CV from an earlier try", async (t) =
       assert.equal(done.t, "done");
       assert.ok(done.gaps.some((gap) => gap.code === code), JSON.stringify(done.gaps));
     });
+    await t.test(`${code} when the form cannot be read back`, async () => {
+      resetFixture({ cvPath: null, finalizeResult: null, earlierCv: [{ level: "warn", code, message: code }] });
+      const done = (await postDrive({ answers: [] })).at(-1);
+      assert.deepEqual(done.gaps.map((gap) => gap.code), [code, "fill-unverified"]);
+    });
   }
 });
 

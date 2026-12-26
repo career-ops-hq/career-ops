@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Locator, type Response } from "playwright-core";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
@@ -183,7 +183,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvNames?: Set<string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: Set<string>; handoffHosts?: string[] };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -577,29 +577,43 @@ function isResumeField(f: ApplyField): boolean {
   return f.type === "file" && isResumeLabel(f.label);
 }
 
+/** The files a file input holds: name, size and time, so a file the user picked
+ *  under the same name still reads as another one. */
+async function filesOn(input: Locator): Promise<string[]> {
+  return input.evaluate(
+    (el) => Array.from((el as HTMLInputElement).files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`),
+    undefined,
+    { timeout: 3000 },
+  );
+}
+
 /** Take a CV this session attached on an earlier try off the form, for a try
  *  that attaches none. Otherwise the app says no CV is attached while the form
- *  still holds one. The file is matched by name, because finalizing a drive
- *  reassigns field ids, and so that a file the user chose stays. An employer's
- *  form can also take the upload and swap the input, so when nothing shows the
- *  CV is gone, the user is told to look. */
+ *  still holds one. The file itself is matched, not the field, because
+ *  finalizing a drive reassigns field ids, and a file the user chose stays. An
+ *  employer's form can also take the upload and swap the input, so when nothing
+ *  shows the CV is gone, the user is told to look. */
 export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
   const s = SESSIONS.get(id);
-  if (!s?.cvNames?.size) return [];
-  const ours = s.cvNames;
+  if (!s?.cvFiles?.size) return [];
+  const ours = s.cvFiles;
   let removed = false;
   // No résumé field to look at says nothing about the file either.
   let unsure = !fieldsMeta.some(isResumeField);
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
     const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
-    const names = () => input.evaluate((el) => Array.from((el as HTMLInputElement).files ?? [], (file) => file.name), undefined, { timeout: 3000 });
     try {
-      const before = await names();
+      const before = await filesOn(input);
       if (!before.length) unsure = true;
-      if (!before.some((name) => ours.has(name))) continue;
+      if (!before.some((file) => ours.has(file))) continue;
+      // Clearing takes every file off, so a field with the user's file stays.
+      if (!before.every((file) => ours.has(file))) {
+        unsure = true;
+        continue;
+      }
       await input.setInputFiles([], { timeout: 3000 });
-      if ((await names()).length) unsure = true;
+      if ((await filesOn(input)).length) unsure = true;
       else removed = true;
     } catch {
       unsure = true;
@@ -608,7 +622,7 @@ export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Pro
   if (unsure) {
     return [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }];
   }
-  s.cvNames = undefined;
+  s.cvFiles = undefined;
   return removed
     ? [{ level: "warn", code: "cv-removed", message: "career-ops took off the CV it added to this form on an earlier try. Attach the right one yourself before you submit." }]
     : [];
@@ -665,9 +679,12 @@ export async function fillSession(
       if (!isResumeField(meta)) continue;
       let ok = false;
       try {
-        await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
-        (s.cvNames ??= new Set()).add(typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name);
+        const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+        await input.setInputFiles(cvFile);
         ok = true;
+        // "" records an upload the input no longer shows.
+        const onForm = await filesOn(input).catch(() => []);
+        for (const file of onForm.length ? onForm : [""]) (s.cvFiles ??= new Set()).add(file);
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for

@@ -113,6 +113,7 @@ export async function POST(req: Request) {
               gaps: [
                 ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
                 ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
+                ...(await removeEarlierCv(s.id, s.fields)),
                 unread,
               ],
             });
