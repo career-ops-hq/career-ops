@@ -286,7 +286,7 @@ export async function POST(req: Request) {
       reportFile: pdfPaths?.reportFile ?? (coverRequest?.ok ? coverRequest.reportFile : undefined),
       coverBrief: coverRequest?.ok ? coverRequest.brief : undefined,
       // Resolved as the ATS scan resolves it, so both describe one file.
-      cvFile: newestCv ? `output/${path.basename(newestCv)}` : undefined,
+      cvFile: newestCv ? path.relative(careerOpsRoot(), newestCv).split(path.sep).join("/") : undefined,
       profile: profileRef(careerOpsRoot()),
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,

@@ -27,3 +27,37 @@ test("newestGeneratedCv returns null for a missing folder and throws other error
   fs.writeFileSync(path.join(dir, "file"), "x");
   assert.throws(() => newestGeneratedCv(path.join(dir, "file")), { code: "ENOTDIR" });
 });
+
+test("newestGeneratedCv finds a report-numbered CV and one in an application bundle", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cv-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, at) => {
+    const file = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "x");
+    fs.utimesSync(file, at, at);
+    return file;
+  };
+  write("cv-old.html", 1000);
+  write("024-acme-cover-jane-doe-2026-01-31.html", 9000);
+  const numbered = write("024-acme-cv-jane-doe-2026-01-31.html", 2000);
+  assert.equal(newestGeneratedCv(dir), numbered);
+  const bundled = write("024-acme-engineer/cv/tailored/v002/cv.html", 3000);
+  write("024-acme-engineer/cv/source/original.html", 9000);
+  assert.equal(newestGeneratedCv(dir), bundled);
+});
+
+test("newestGeneratedCv skips a link that leaves the folder", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cv-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "output");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(root, "private.html"), "x");
+  try {
+    fs.symlinkSync(path.join(root, "private.html"), path.join(dir, "cv-link.html"));
+  } catch (err) {
+    if (err.code === "EPERM") return t.skip("no symlink permission");
+    throw err;
+  }
+  assert.equal(newestGeneratedCv(dir), null);
+});

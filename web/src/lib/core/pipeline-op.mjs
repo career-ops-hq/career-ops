@@ -8,24 +8,34 @@ export function resolvePipelineOp(body) {
 }
 
 /**
- * Newest regular cv-*.html file in `dir`, or null when there is none. A folder
- * or a dead link with that name is skipped; any other read error is thrown.
+ * Newest generated CV under `dir`, or null when there is none: a flat
+ * cv-*.html, a report-numbered {NNN}-{company}-cv-{candidate}-{date}.html, or
+ * an application bundle's {key}/cv/tailored/vNNN/cv.html. A folder or a dead
+ * link with such a name is skipped, and so is a link that leaves `dir`; any
+ * other read error is thrown.
  */
 export function newestGeneratedCv(dir) {
-  const orNull = (read) => {
+  const orNull = (read, ...codes) => {
     try {
       return read();
     } catch (err) {
-      if (err?.code === "ENOENT") return null;
+      if (codes.includes(err?.code)) return null;
       throw err;
     }
   };
-  const files = (orNull(() => fs.readdirSync(dir)) ?? [])
-    .filter((f) => /^cv-.*\.html$/i.test(f))
-    .flatMap((f) => {
-      const full = path.join(dir, f);
-      const stat = orNull(() => fs.statSync(full));
-      return stat?.isFile() ? [{ full, mtime: stat.mtimeMs }] : [];
+  const realDir = orNull(() => fs.realpathSync(dir), "ENOENT");
+  if (realDir === null) return null;
+  const files = fs.readdirSync(dir)
+    .flatMap((name) => {
+      if (/^(?:cv-|\d+-.+-cv-).*\.html$/i.test(name)) return [path.join(dir, name)];
+      const tailored = path.join(dir, name, "cv", "tailored");
+      return (orNull(() => fs.readdirSync(tailored), "ENOENT", "ENOTDIR") ?? []).map((version) => path.join(tailored, version, "cv.html"));
+    })
+    .flatMap((full) => {
+      const real = orNull(() => fs.realpathSync(full), "ENOENT", "ENOTDIR");
+      if (!real?.startsWith(realDir + path.sep)) return [];
+      const stat = fs.statSync(real);
+      return stat.isFile() ? [{ full, mtime: stat.mtimeMs }] : [];
     })
     .sort((a, b) => b.mtime - a.mtime);
   return files[0]?.full ?? null;
