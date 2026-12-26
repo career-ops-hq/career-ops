@@ -170,7 +170,9 @@ const SCHEMA_FIELDS = {
 // row records its own # cell in `num_cell`, which tells a duplicate row from
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
-// can hold it as Evaluated.
+// can hold it as Evaluated. 8: a pay period or currency the report does not
+// state is stored as unknown, so an index stamped 7 can hold an annual value or
+// a currency that was assumed.
 const SCHEMA_VERSION = '8';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
