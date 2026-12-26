@@ -252,6 +252,15 @@ function stripCommentLines(src) {
 //                   into the counters. Importing them is what loses the
 //                   result, so this cannot be fixed in finish(); it has to
 //                   happen where the suite is invoked.
+//                   Only an import at the start of a line, before the first
+//                   backtick, is taken as the suite's own.
+//   'unclear-runner'  Any other `from 'node:test'` in the file may be the
+//                   suite's own import, text for a child process or a comment.
+//                   Guessing hides failures either way: fail() does not change
+//                   the exit code under `node --test`, and an imported
+//                   node:test suite loses its result as above. So it is
+//                   refused, read off the raw source: what stripCommentLines()
+//                   drops could be the import.
 //   'calls-finish'  finish() prints the global summary and exits — inside a
 //                   discovered suite it forges the verdict line and
 //                   decapitates every suite sorting after it, sailing past the
@@ -264,13 +273,16 @@ function stripCommentLines(src) {
 // be flagged. The order is the order the checks have always run in.
 function discoveredSuiteKind(src) {
   if (/\bprocess\.exit\s*\(/.test(stripCommentLines(src))) return 'calls-exit';
-  if (/from ['"]node:test['"]/.test(src)) return 'node-test';
+  const beforeBacktick = stripCommentLines(src).split('`')[0];
+  if (/^import\b[^'"]*\bfrom ['"]node:test['"]/m.test(beforeBacktick)) return 'node-test';
+  if (/from ['"]node:test['"]/.test(src)) return 'unclear-runner';
   if (/\bfinish\s*\(\s*\)/.test(stripCommentLines(src))) return 'calls-finish';
   return 'pass-fail';
 }
 
 const SUITE_REFUSALS = {
   'calls-exit': (rel) => `${rel} calls process.exit() — discovered suites must use pass/fail from tests/helpers.mjs and never exit`,
+  'unclear-runner': (rel) => `${rel} names node:test where the runner cannot tell whose import it is — start a line with the suite's own import, above any backtick; in a comment or in text for a child process, write import('node:test')`,
   'calls-finish': (rel) => `${rel} calls finish() — only test-all.mjs may print the global summary; discovered suites use pass/fail and return`,
 };
 
