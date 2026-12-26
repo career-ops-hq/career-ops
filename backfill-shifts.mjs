@@ -13,8 +13,8 @@
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { join } from 'node:path';
+import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 import { parseReportFilename } from './check-jd-archive.mjs';
 import { findCaptureForUrl } from './jd-capture.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -113,8 +113,8 @@ async function main(args) {
 
   if (file !== undefined) {
     if (expect !== undefined || hasFlag(args, '--json')) return usageError('--file takes only --jd and --apply');
-    const path = resolve(file);
-    const { state, fields } = await fillReport(path, { jdsDir: join(root, 'jds'), jdPath: jd && resolve(jd), apply });
+    const path = resolveUserPath(file, root);
+    const { state, fields } = await fillReport(path, { jdsDir: join(root, 'jds'), jdPath: jd && resolveUserPath(jd, root), apply });
     const said = {
       no_jd: 'no saved JD text for its URL', no_machine_summary: 'no Machine Summary to write to',
       unchanged: 'unchanged', would_write: 'would write', written: 'written',

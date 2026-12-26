@@ -116,3 +116,12 @@ withWorkspace('--file fills one report from its saved JD, or from the JD file it
   assert.equal(missing.status, 1, describeSpawn(missing));
   assert.match(missing.stderr, /099-none/);
 });
+
+withWorkspace('--file and --jd resolve against the data root, not the working folder', ({ root }) => {
+  writeFileSync(join(root, 'given.txt'), 'Day shift, 7:00 AM - 3:30 PM.\n');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('CAREER_OPS_')));
+  const run = spawnSync(process.execPath, [SCRIPT, '--file', 'reports/002-b-2026-01-01.md', '--jd', 'given.txt', '--apply'],
+    { encoding: 'utf8', cwd: tmpdir(), env: { ...env, CAREER_OPS_ROOT: root } });
+  assert.equal(run.status, 0, describeSpawn(run));
+  assert.match(run.stdout, /written/);
+});
