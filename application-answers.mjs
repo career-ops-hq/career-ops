@@ -4,9 +4,11 @@ import { createHash } from 'crypto';
 import { readFileSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
 
@@ -855,31 +857,22 @@ function upsertAsLf(reportText, snapshot) {
   return updated.endsWith('\n') ? updated : `${updated}\n`;
 }
 
-const ANSWER_FLAGS = new Set([
-  '--help', '-h', '--read', '--read-draft', '--strict',
-  '--report', '--input', '--state', '--date',
-]);
+const VALUE_FLAGS = ['--report', '--input', '--state', '--date'];
+const KNOWN_FLAGS = ['--help', '-h', '--read', '--read-draft', '--strict', ...VALUE_FLAGS];
 
+// The shared validator rejects an unknown flag before --help, refuses a value
+// flag with no value, and lets flagValue read `--report=x` as well as
+// `--report x` (#5181). It prints and exits on its own, so main() only sees
+// a valid command line.
 function parseArgs(argv) {
+  validateFlags(argv, KNOWN_FLAGS, usage(), { valueFlags: VALUE_FLAGS, requireOperand: true });
   const args = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg.startsWith('-')) {
-      const name = arg.split('=')[0];
-      if (!ANSWER_FLAGS.has(name)) throw new Error(`Unrecognized flag: ${name}`);
-    }
-    if (arg === '--help' || arg === '-h') args.help = true;
-    else if (arg === '--read') args.read = true;
-    else if (arg === '--read-draft') args.readDraft = true;
-    else if (arg === '--strict') args.strict = true;
-    else if (arg.startsWith('--')) {
-      const value = argv[i + 1];
-      if (!value || value.startsWith('--')) {
-        throw new Error(`Missing value for ${arg}`);
-      }
-      args[arg.slice(2)] = value;
-      i += 1;
-    }
+  if (hasFlag(argv, '--read')) args.read = true;
+  if (hasFlag(argv, '--read-draft')) args.readDraft = true;
+  if (hasFlag(argv, '--strict')) args.strict = true;
+  for (const flag of VALUE_FLAGS) {
+    const value = flagValue(argv, flag);
+    if (value !== undefined) args[flag.slice(2)] = value;
   }
   return args;
 }
@@ -902,18 +895,7 @@ function usage() {
 }
 
 async function main() {
-  let args;
-  try {
-    args = parseArgs(process.argv.slice(2));
-  } catch (err) {
-    console.error(`${err.message}\n\n${usage()}`);
-    process.exitCode = 1;
-    return;
-  }
-  if (args.help) {
-    console.log(usage());
-    return;
-  }
+  const args = parseArgs(process.argv.slice(2));
   if (args.strict && !args.read) {
     console.error(`--strict only applies to --read.\n\n${usage()}`);
     process.exitCode = 1;
@@ -975,8 +957,7 @@ async function main() {
     state: args.state || input.state,
   };
   const reportPath = resolve(args.report);
-  const lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000 });
-  if (!lock) throw new Error(`report is busy: ${reportPath}; retry saving the answers`);
+  const lock = await acquireReportLock(reportPath);
   try {
     const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
     writeFileSync(reportPath, updated, 'utf-8');

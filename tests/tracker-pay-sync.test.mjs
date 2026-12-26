@@ -141,6 +141,15 @@ test('a report with only advertised_comp is read by the report parser', () => {
   assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
 });
 
+test('a Block D line keeps the period of the range it was read from', () => {
+  const ws = workspace('period', { reports: {
+    '001-month.md': summary('null').replace('Nothing posted beyond the summary.', 'JD salary: Annual bonus plus base $4,000-$5,000 per month'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-month.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.period_original], [48000, 60000, 'month']);
+});
+
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });

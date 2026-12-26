@@ -28,6 +28,12 @@ import { inboxLineProblems } from '../seeds/employers-validate.mjs';
 import applicantpro from '../providers/applicantpro.mjs';
 import homerun from '../providers/homerun.mjs';
 
+// The committed registry carries one known warning now: the cross-ATS
+// slug-collision aggregate (seeds/employers-validate.mjs). The inbox warning
+// count in this suite is about inbox files, so the aggregate is filtered out;
+// any other extra warning still fails the count.
+const SLUG_COLLISION = /board slug\(s\) appear on more than one ATS under different employer names/;
+
 const IMPORTER = join(ROOT, 'seeds', 'employers-import.mjs');
 const VALIDATOR = join(ROOT, 'seeds', 'employers-validate.mjs');
 const { GITHUB_ACTIONS: _ga, GITHUB_STEP_SUMMARY: _gss, ...PLAIN_ENV } = process.env;
@@ -490,7 +496,7 @@ test('CLI: the committed boards and new ones become an inbox the validator accep
     assert.ok(v.stdout.includes(`inbox: ${rows.length + 2} board(s) in ${fileCount} file(s), ${rows.length} already in the registry`), v.stdout);
     // Each file with known boards warns at its first line.
     const warningFiles = [...files.slice(0, Math.ceil(known.length / INBOX_MAX_LINES)), ...ownFiles].sort();
-    const warned = v.stderr.trim().split('\n');
+    const warned = v.stderr.trim().split('\n').filter((l) => !SLUG_COLLISION.test(l));
     assert.equal(warned.length, warningFiles.length, 'one warning for each file with known boards');
     let already = 0;
     warned.forEach((line, i) => {

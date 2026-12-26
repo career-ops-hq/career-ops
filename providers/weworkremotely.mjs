@@ -174,6 +174,10 @@ export function parseWwrFeed(xml, defaultCompany = 'We Work Remotely') {
       company,
       location,
       url,
+      // Every posting on this board is remote, and its location field is an
+      // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
+      // Without isRemote, workplace_policy reads it as an office location.
+      isRemote: true,
       postedAt: toEpochMs(tagText(item, 'pubDate')),
     };
     // The posting's HTML is in this same feed, so it costs no request.
