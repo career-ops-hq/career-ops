@@ -1,4 +1,5 @@
 // tests/aggregator-domains.test.mjs — tests for aggregator domain parsing and detection (#3577).
+import { fileURLToPath } from 'node:url';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -79,7 +80,8 @@ try {
   }
 
   // 5. Test loading actual data-static/aggregator-domains.txt file
-  const realDomainsMap = loadAggregatorDomains();
+  // The shipped file, whatever CAREER_OPS_AGGREGATOR_DOMAINS points at.
+  const realDomainsMap = loadAggregatorDomains(fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url)));
   if (realDomainsMap.size >= 15 && realDomainsMap.has('recruit.net') && realDomainsMap.has('zippia.com')) {
     pass('loadAggregatorDomains successfully loads data-static/aggregator-domains.txt');
   } else {
