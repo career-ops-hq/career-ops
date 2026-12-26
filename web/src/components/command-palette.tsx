@@ -168,7 +168,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
           ))}
         </ul>
         {results.length === 0 && (
-          <p className="px-4 pb-4 pt-1 text-sm text-muted">{t("No page or application matches \"{query}\"", { query: query.trim() })}</p>
+          <p className="break-words px-4 pb-4 pt-1 text-sm text-muted">{t("No page or application matches \"{query}\"", { query: query.trim() })}</p>
         )}
         {loading && applications.length === 0 && <p className="px-4 pb-3 text-xs text-faint">{t("Loading applications")}</p>}
       </dialog>,
