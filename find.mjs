@@ -28,7 +28,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { resolveColumns, parseTrackerRow, parseMarkdownLinks } from './tracker-parse.mjs';
-import { resolvePdfIndexPath, resolveWorkspaceRootFor, pathIsInside, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { resolvePdfIndexPathFor, resolveWorkspaceRootFor, pathIsInside, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -127,7 +127,24 @@ export function parsePdfIndex(text) {
  * @returns {Map<string,string>} The rows whose file exists.
  */
 export function livePdfIndex(pdfIndex, dataRoot, warn = () => {}) {
-  const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
+  return livePdfIndexForRoot(pdfIndex, resolveWorkspaceRootFor(dataRoot), warn);
+}
+
+/**
+ * livePdfIndex() against a workspace root the caller already resolved.
+ *
+ * A caller that was handed an explicit root must not have it re-resolved through
+ * CAREER_OPS_TRACKER: sync-pdf-flags documents `dataRoot` as the workspace the
+ * manifest's paths resolve against, and an inherited tracker from another
+ * workspace then left every live row looking absent while --prune measured the
+ * same rows from the root it was given (CodeRabbit on #8898).
+ *
+ * @param {Map<string,string>} pdfIndex - parsePdfIndex() output.
+ * @param {string} workspaceRoot - The workspace the manifest's paths resolve against.
+ * @param {(message: string) => void} [warn]
+ * @returns {Map<string,string>} The rows whose file exists.
+ */
+export function livePdfIndexForRoot(pdfIndex, workspaceRoot, warn = () => {}) {
   const live = new Map();
   for (const [report, pdf] of pdfIndex) {
     const relPath = pdf.trim();
@@ -224,9 +241,13 @@ function main() {
   }
   const rows = parseTrackerRows(readFileSync(trackerPath, 'utf-8'));
 
-  // Derived from the tracker resolved just above, not from ROOT: a redirected
+  // Derived from the tracker's workspace, not from this install: a redirected
   // CAREER_OPS_TRACKER must not be searched against this install's manifest (#2471).
-  const manifestPath = resolvePdfIndexPath(trackerPath);
+  // Root-based, so a symlinked tracker file still finds the manifest beside the
+  // link instead of one beside its target (#5374).
+  const manifestPath = resolvePdfIndexPathFor(DATA_ROOT);
+  // An older manifest beside the link's target would otherwise be a silent gap.
+  warnStaleLinkedPdfIndex(DATA_ROOT);
   const pdfIndex = existsSync(manifestPath)
     ? parsePdfIndex(readFileSync(manifestPath, 'utf-8'))
     : new Map();

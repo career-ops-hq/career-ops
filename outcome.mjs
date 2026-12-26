@@ -34,7 +34,7 @@ import {
   companiesMatchIgnoringCorporateForm,
   normalizeCompany,
   pathIsInsideCanonical,
-  resolvePdfIndexPath,
+  resolvePdfIndexPathFor,
   resolveTrackerPath,
   resolveWorkspaceRoot,
   resolveWorkspaceRootFor,
@@ -319,7 +319,7 @@ if (flags.cv !== null) {
 
   // Case C: Lookup data/pdf-index.tsv to find PDF mapping for the linked report number.
   if (!cvResolvedPath) {
-    const manifestPath = resolvePdfIndexPath(appsFile);
+    const manifestPath = resolvePdfIndexPathFor(DATA_ROOT);
     if (existsSync(manifestPath)) {
       try {
         const manifestText = readFileSync(manifestPath, 'utf-8');
@@ -363,7 +363,7 @@ const outputDir = resolve(pdfWorkspaceRoot, 'output');
 const resolvedCvAbs = cvResolvedPath ? resolve(cvResolvedPath) : null;
 if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
   cvFromOutputDir = true;
-  const manifestPath = resolvePdfIndexPath(appsFile);
+  const manifestPath = resolvePdfIndexPathFor(DATA_ROOT);
   if (existsSync(manifestPath)) {
     try {
       const manifestText = readFileSync(manifestPath, 'utf-8');

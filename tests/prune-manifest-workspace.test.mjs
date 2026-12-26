@@ -199,3 +199,46 @@ try {
   rmSync(writerWs, { recursive: true, force: true });
   rmSync(indexWs, { recursive: true, force: true });
 }
+
+// ── normal sync uses the same base as prune ─────────────────────────────────
+// A live row in the caller's workspace must be flagged even when CAREER_OPS_TRACKER
+// names another workspace; resolving the root through the environment left it unset
+// while --prune measured it correctly (CodeRabbit on #8898).
+const syncWs = realpathSync(mkdtempSync(join(tmpdir(), 'cops-sync-ws-')));
+const syncIndexWs = realpathSync(mkdtempSync(join(tmpdir(), 'cops-sync-index-')));
+const savedSync = { tracker: process.env.CAREER_OPS_TRACKER, index: process.env.CAREER_OPS_PDF_INDEX };
+try {
+  for (const dir of [syncWs, syncIndexWs]) {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'output'), { recursive: true });
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+  }
+  writeFileSync(join(syncWs, 'data', 'applications.md'), TRACKER);
+  writeFileSync(join(syncIndexWs, 'data', 'applications.md'), TRACKER);
+  writeFileSync(join(syncWs, 'output', '9-globex-cv.pdf'), '%PDF-1.4\n');
+  writeFileSync(join(syncIndexWs, 'data', 'pdf-index.tsv'), MANIFEST);
+  process.env.CAREER_OPS_TRACKER = join(syncIndexWs, 'data', 'applications.md');
+  delete process.env.CAREER_OPS_PDF_INDEX;
+
+  let out = '';
+  const logger = { log: (line) => { out += `${line}\n`; }, error: (line) => { out += `${line}\n`; } };
+  const code = await syncTrackerPdfFlags({
+    appsFile: join(syncWs, 'data', 'applications.md'),
+    pdfManifest: join(syncIndexWs, 'data', 'pdf-index.tsv'),
+    dataRoot: syncWs,
+    flags: { dryRun: true },
+    logger,
+  });
+  const flaggedLive = /#1 .*would update PDF flag/.test(out);
+  const flaggedDead = /#2 .*would update PDF flag/.test(out);
+  if (code === 0 && flaggedLive && !flaggedDead) {
+    pass('a normal sync reads the manifest from the caller workspace, not the environment');
+  } else {
+    fail(`sync did not flag the live row from the caller workspace: exit ${code}, ${out.trim().slice(0, 160)}`);
+  }
+} finally {
+  if (savedSync.tracker === undefined) delete process.env.CAREER_OPS_TRACKER; else process.env.CAREER_OPS_TRACKER = savedSync.tracker;
+  if (savedSync.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = savedSync.index;
+  rmSync(syncWs, { recursive: true, force: true });
+  rmSync(syncIndexWs, { recursive: true, force: true });
+}

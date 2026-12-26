@@ -25,20 +25,20 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync, writeFileSync } from 'fs';
-import { join, basename, dirname } from 'path';
+import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync } from 'fs';
+import { join, resolve, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
-import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
+import { parsePdfIndex, livePdfIndexForRoot, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, resolvePdfIndexPathFor, warnStaleLinkedPdfIndex, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -464,7 +464,10 @@ function formatUrlCell(raw, previousCell = '') {
  * @param {string} [options.additionsDir] - Pending TSVs; defaults to `<dataRoot>/batch/tracker-additions`.
  * @param {string} [options.batchStateFile] - The one batch-state.tsv to read; defaults to every file
  *   resolveBatchStatePaths(dataRoot) names: the checkout's, where batch-runner.sh writes it, and the data root's.
- * @param {string} [options.pdfIndexFile] - PDF manifest; defaults to `<workspace>/data/pdf-index.tsv`.
+ * @param {string} [options.pdfIndexFile] - PDF manifest; defaults to `<dataRoot>/data/pdf-index.tsv`.
+ * @param {string} [options.pdfWorkspace] - The workspace that manifest's rows are measured against;
+ *   defaults to `dataRoot`. The CLI passes its own tracker-resolved workspace, because only it knows
+ *   about a redirected or symlinked tracker.
  * @param {string} [options.lockDir] - Tracker lock directory; defaults to trackerLockDirFor(appsFile).
  * @param {{timeoutMs?: number, retryMs?: number, staleMs?: number}} [options.lock] - Lock timing.
  * @param {{dryRun?: boolean, verify?: boolean, migrate?: boolean, migrateVia?: boolean, migrateUrls?: boolean, backfillUrls?: boolean}} [options.flags]
@@ -515,7 +518,18 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
-  const PDF_INDEX_FILE = options.pdfIndexFile ?? join(REPORTS_ROOT, 'data', 'pdf-index.tsv');
+  // The caller's own workspace, not the ambient one: DATA_ROOT is the tracker's
+  // workspace this merge was handed, so a CAREER_OPS_TRACKER naming another workspace
+  // cannot move the manifest out from under it (CodeRabbit on #8898). A linked data/ is
+  // still honoured, because the CLI passes its own pdfIndexFile.
+  const PDF_INDEX_FILE = options.pdfIndexFile ?? join(resolve(DATA_ROOT), 'data', 'pdf-index.tsv');
+  // The workspace those rows are measured against, captured once so the manifest, the two
+  // liveness checks and the post-merge sync cannot disagree (CodeRabbit on #8898). Both the
+  // manifest and its workspace belong to the caller: an explicit pdfIndexFile used to pull
+  // the workspace back through the environment, so a caller passing its own manifest still
+  // had its PDFs judged in the workspace CAREER_OPS_TRACKER named. The CLI, which alone
+  // knows about a redirected or symlinked tracker, passes pdfWorkspace itself.
+  const PDF_WORKSPACE = options.pdfWorkspace ?? resolve(DATA_ROOT);
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
 
@@ -1040,9 +1054,9 @@ export async function mergeTracker(options = {}) {
    */
   function loadPdfIndex() {
     if (!existsSync(PDF_INDEX_FILE)) return new Map();
-    return livePdfIndex(
+    return livePdfIndexForRoot(
       parsePdfIndex(readFileSync(PDF_INDEX_FILE, 'utf-8')),
-      DATA_ROOT,
+      PDF_WORKSPACE,
       (message) => console.warn(`⚠️  ${message}`),
     );
   }
@@ -1064,7 +1078,7 @@ export async function mergeTracker(options = {}) {
         const contents = readFileSync(PDF_INDEX_FILE, 'utf-8');
         const currentPdf = parsePdfIndex(contents).get(newKey);
         // A render can publish the new report's CV after the initial index read.
-        if (currentPdf && livePdfIndex(new Map([[newKey, currentPdf]]), DATA_ROOT).has(newKey)) {
+        if (currentPdf && livePdfIndexForRoot(new Map([[newKey, currentPdf]]), PDF_WORKSPACE).has(newKey)) {
           pdfIndex.set(newKey, currentPdf);
           return false;
         }
@@ -3256,11 +3270,19 @@ export async function mergeTracker(options = {}) {
     // child, one more node cold start per merge, resolving its tracker from the
     // env rather than being handed the one just merged.
     if (!DRY_RUN) {
+      // This merge reads the manifest beside the tracker link, not the legacy one beside
+      // its target, so rows left only in the old file look unmarked here: say so before
+      // the sync, the way the CLI does (CodeRabbit on #8898). The warning names the
+      // default manifest as live, so it only holds when that is the one this run reads -
+      // an explicit options.pdfIndexFile can name another file entirely (CodeRabbit).
+      if (PDF_INDEX_FILE === resolvePdfIndexPathFor(DATA_ROOT)) warnStaleLinkedPdfIndex(DATA_ROOT);
       try {
         const code = await syncTrackerPdfFlags({
           appsFile: APPS_FILE,
           pdfManifest: PDF_INDEX_FILE,
-          dataRoot: DATA_ROOT,
+          // The same workspace the liveness checks used, so the sync and the merge cannot
+          // disagree about where the manifest's rows live (CodeRabbit on #8898).
+          dataRoot: PDF_WORKSPACE,
           lockDir: TRACKER_LOCK_DIR,
           lock: options.lock,
           logger: console,
@@ -3340,7 +3362,10 @@ if (isMainModule(import.meta.url)) {
     // file that never exists and merged rows the runner had refused.
     batchStateFile: process.env.CAREER_OPS_BATCH_STATE || undefined,
     csvImport: process.env.CAREER_OPS_MERGE_CSV_IMPORT === '1',
-    pdfIndexFile: resolvePdfIndexPath(appsFile),
+    pdfIndexFile: resolvePdfIndexPathFor(DATA_ROOT),
+    // The manifest may follow a redirected or symlinked tracker; its rows are measured
+    // in that tracker's workspace, which this process resolves and an embedder cannot.
+    pdfWorkspace: resolveWorkspaceRootFor(DATA_ROOT),
     lockDir: trackerLockDirFor(appsFile),
     lock: {
       timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,

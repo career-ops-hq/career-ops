@@ -90,7 +90,7 @@ import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-res
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateCvExperienceOrder } from './cv-experience-order.mjs';
-import { resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { resolvePdfIndexPathFor, resolveTrackerPath, resolveWorkspaceRootFor, warnStaleLinkedPdfIndex, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { linkedReportNumbers, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1806,11 +1806,35 @@ export function applyManifestRow(existingLines, row) {
  * gitignored: it references gitignored output/ artifacts and is meaningless on
  * another machine.
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
-  const manifestPath = resolvePdfIndexPath(trackerPath);
-  const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
+/**
+ * Where a render's manifest row goes, and the workspace its relative PDF path is
+ * measured against.
+ *
+ * Both come from one snapshot, taken when the render starts. The manifest used to
+ * be resolved at write time while the relative path beside it was computed
+ * against workspaceRoot, which is fixed when the module loads; the render awaits
+ * Chromium in between, and getCareerOpsRoot() re-reads the environment and the
+ * .career-ops-data marker on every call, so a data root that changed during that
+ * wait filed the row in one workspace's manifest with a path relative to
+ * another. Same workspace-based resolver the readers use (#5374).
+ *
+ * @returns {{manifestPath: string, workspaceRoot: string}}
+ */
+function manifestTarget() {
+  const dataRoot = getCareerOpsRoot();
+  return {
+    manifestPath: resolvePdfIndexPathFor(dataRoot),
+    workspaceRoot: resolveWorkspaceRootFor(dataRoot),
+  };
+}
+
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, target) {
+  // The location and the root its paths are measured against are the render's
+  // own snapshot (manifestTarget), never a second read here.
+  const { manifestPath, workspaceRoot: manifestRoot } = target;
+  const toRel = (p) => relative(manifestRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
-  const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);
+  const relHTML = workspaceRelativeManifestPath(htmlPath, manifestRoot);
   const date = localToday();
 
   mkdirSync(dirname(manifestPath), { recursive: true });
@@ -2645,6 +2669,12 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   // reaches the painter as JSON, which turns NaN into null, and the painter
   // would read that as no budget, paint with the default 2 and replace the PDF.
   assertValidMaxPages(opts.maxPages ?? 2);
+  // The manifest target is snapshotted here, before anything can await:
+  // getCareerOpsRoot() re-reads the environment and the .career-ops-data marker
+  // on every call, so a workspace switch while a browser launches (the local
+  // one, the shared painter's, or a batch's) would file this render's row in one
+  // workspace's manifest with a path relative to another (CodeRabbit on #8898).
+  const manifestLocation = manifestTarget();
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
@@ -2656,7 +2686,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       const result = await renderViaSharedPdfServer(
         html,
         outputPath,
-        { ...opts, workspaceRoot: opts.workspaceRoot || workspaceRoot },
+        { ...opts, workspaceRoot: opts.workspaceRoot || workspaceRoot, manifestLocation },
         fileURLToPath(import.meta.url),
         getCareerOpsRoot(),
       );
@@ -2690,7 +2720,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   let browser = null;
   try {
     browser = await launchBrowser({ headless: true });
-    return await renderInPage(browser, html, outputPath, opts);
+    return await renderInPage(browser, html, outputPath, { ...opts, manifestLocation });
   } finally {
     if (browser) {
       await browser.close().catch((err) => {
@@ -2816,12 +2846,19 @@ function configuredPhotoPath(profilePath) {
  *   inputPath?: string,
  *   maxPages?: number,
  *   strictPages?: boolean,
- *   styleTokens?: object
- * }} [opts]
+ *   styleTokens?: object,
+ *   manifestLocation?: {manifestPath: string, workspaceRoot: string}
+ * }} [opts] `manifestLocation` is the caller's pre-launch snapshot of the
+ *   manifest target; without one the target is read here, before the render
+ *   awaits Chromium but after any browser launch.
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, pageFill?: number|null}>}
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const outputRoot = opts.workspaceRoot || workspaceRoot;
+  // Taken before the render awaits Chromium: see manifestTarget(). The single
+  // path and the batch snapshot it even earlier, before their browser launch,
+  // and pass it in.
+  const manifestLocation = opts.manifestLocation || manifestTarget();
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or
@@ -2987,7 +3024,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
 
     try {
-      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind);
+      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, manifestLocation);
       console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
     } catch (err) {
       // The PDF itself succeeded — never fail the run over manifest bookkeeping.
@@ -3046,6 +3083,10 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
  */
 export async function renderBatch(entries, opts = {}) {
   const launchBrowser = opts.launchBrowser || launchChromium;
+  // One snapshot for the whole batch, taken before the launch: every row this
+  // batch files belongs to the workspace it started in, even if the data root
+  // moves while Chromium starts (CodeRabbit on #8898).
+  const manifestLocation = opts.manifestLocation || manifestTarget();
   const results = [];
   let browser = null;
   try {
@@ -3064,7 +3105,7 @@ export async function renderBatch(entries, opts = {}) {
     }
     for (const entry of entries) {
       try {
-        const r = await renderInPage(browser, entry.html, entry.outputPath, entry);
+        const r = await renderInPage(browser, entry.html, entry.outputPath, { ...entry, manifestLocation });
         // A warn-only overflow is not a failure, but its PDF is the draft, not
         // outputPath, and the results manifest says so (#6377).
         results.push({ outputPath: entry.outputPath, ok: true, pageCount: r.pageCount, size: r.size, ...(r.draftPath ? { draftPath: r.draftPath } : {}) });
@@ -3112,6 +3153,9 @@ if (isMain && process.argv[2] === '--pdf-server') {
     process.exit(1);
   });
 } else if (isMain) {
+  // An older manifest beside the tracker link's target holds marks this run
+  // would not see. Say so once, before any render.
+  warnStaleLinkedPdfIndex(getCareerOpsRoot());
   generatePDF().catch((err) => {
     console.error('❌ PDF generation failed:', err.message);
     process.exit(1);

@@ -26,7 +26,29 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 type TrackerUtils = {
   resolveTrackerPath: (rootDir: string) => string;
   resolvePdfIndexPath: (trackerPath: string) => string;
+  /** The manifest for a workspace root, resolved from the root's own spelling. */
+  resolvePdfIndexPathFor?: (rootDir: string) => string;
 };
+
+/**
+ * The manifest path for `root`, from the core's own resolver.
+ *
+ * `resolvePdfIndexPathFor(root)` is the one the scripts write through: it takes
+ * the workspace root as given, so a tracker that is a symlinked FILE
+ * (`data/applications.md` linked into a private repo while `reports/` and
+ * `output/` stay in the checkout) keeps `data/pdf-index.tsv` beside the link,
+ * where the writers put it (#5374). Passing the canonical tracker to
+ * `resolvePdfIndexPath` looked beside the link's target instead, so a CV the
+ * scripts had just recorded did not appear here (santifer on #8898).
+ *
+ * An older checkout has only the tracker-taking form; it is still used, so the
+ * viewer keeps working there rather than going dark.
+ */
+function manifestFor(utils: TrackerUtils, root: string): string {
+  return utils.resolvePdfIndexPathFor
+    ? utils.resolvePdfIndexPathFor(root)
+    : utils.resolvePdfIndexPath(utils.resolveTrackerPath(root));
+}
 
 const modCache = new Map<string, TrackerUtils>();
 
@@ -41,13 +63,13 @@ export async function resolvePdfIndexPath(): Promise<string | null> {
   if (!fs.existsSync(root)) return null;
   const file = path.join(resolveCodeRoot(process.cwd(), process.env), "tracker-utils.mjs");
   const hit = modCache.get(file);
-  if (hit) return hit.resolvePdfIndexPath(hit.resolveTrackerPath(root));
+  if (hit) return manifestFor(hit, root);
   try {
     const mod = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as Partial<TrackerUtils>;
     if (typeof mod.resolveTrackerPath === "function" && typeof mod.resolvePdfIndexPath === "function") {
       const utils = mod as TrackerUtils;
       modCache.set(file, utils); // only successes are cached (#2590)
-      return utils.resolvePdfIndexPath(utils.resolveTrackerPath(root));
+      return manifestFor(utils, root);
     }
     if (!warned) {
       warned = true;

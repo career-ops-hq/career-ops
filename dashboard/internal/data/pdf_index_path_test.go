@@ -63,15 +63,20 @@ func TestPDFIndexReadersKeepArtifactsWithSymlinkedTracker(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	// generate-pdf.mjs stores the index beside the canonical tracker, but
-	// records artifacts relative to the lexical workspace for file links too.
+	// The writers keep the index beside the tracker they were pointed at, which
+	// for a linked data/applications.md is the checkout: the link's own data
+	// directory, not the target's. Artifacts stay relative to the lexical
+	// workspace for file links either way (santifer on #8898).
 	pdf, html := "output/cv.pdf", "output/cv.html"
 	writeFixture(t, root, pdf, "local PDF")
 	writeFixture(t, external, pdf, "external decoy")
-	writeFixture(t, external, "data/pdf-index.tsv", "7\t"+pdf+"\t"+html+"\tletter\t2026-10-11\tcv\n")
+	// Another workspace's index, beside the link's target: reading it would put
+	// the wrong CV on the row.
+	writeFixture(t, external, "data/pdf-index.tsv", "7\toutput/cv-decoy.pdf\t\tletter\t2026-10-11\tcv\n")
+	writeFixture(t, root, "data/pdf-index.tsv", "7\t"+pdf+"\t"+html+"\tletter\t2026-10-11\tcv\n")
 	entry := LoadPDFManifest(root)["7"]
 	if entry.PDFPath != pdf || entry.HTMLPath != html {
-		t.Fatalf("did not read canonical tracker index: %+v", entry)
+		t.Fatalf("did not read the index beside the tracker link: %+v", entry)
 	}
 	if got := LoadPDFEntriesByPath(root)[pdf]; got != entry {
 		t.Fatalf("path reader disagrees with report reader: %+v", got)
