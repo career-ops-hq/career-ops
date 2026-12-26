@@ -50,8 +50,11 @@ export function cleanFullScan(raw, base) {
   };
 }
 
-/** Where a job's markdown digests go; the engine writes `<job id>/<date>.md` there. */
-export const FULL_SCAN_REPORT_DIR = "reverse-ats-digests";
+/**
+ * Where a job's markdown digests go; the engine writes `<job id>/<date>.md` there.
+ * Under data/, which git ignores and the updater never touches.
+ */
+export const FULL_SCAN_REPORT_DIR = path.join("data", "reverse-ats-digests");
 
 /**
  * scan-ats-full.mjs flags for a job's `fullScan` options. Empty when the job

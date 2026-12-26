@@ -220,7 +220,7 @@ A full-engine job may carry a `fullScan` object to run the reverse-ATS sweep
 | `vendors` | `--vendors`: scan only these sources. |
 | `skipVendors` | `--skip-vendors`: scan every source except these. |
 | `liveness` | `--liveness`: Playwright-check matches before they are written. |
-| `report` | `--md-out <data root>/reverse-ats-digests/<job id>`: write a dated markdown digest. A completed sweep with no matches writes an empty one, unless that day already has a digest. |
+| `report` | `--md-out <data root>/data/reverse-ats-digests/<job id>`: write a dated markdown digest. A completed sweep with no matches writes an empty one, unless that day already has a digest. |
 
 A job with `fullScan` scans every source the engine knows with no per-source
 cap, unless `vendors` narrows it; the job's `ats` and scan-depth filters do not

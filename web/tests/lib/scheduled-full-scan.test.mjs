@@ -31,7 +31,7 @@ test("a job with full scan options runs the reverse-ATS sweep command", () => {
   const fullScan = { skipVendors: ["paylocity"], liveness: true, report: true };
   assert.deepEqual(buildScanCommand({ engine: "full", filters: { sinceDays: 30 }, fullScan }, root), {
     script: "scan-ats-full.mjs",
-    args: ["--since", "30", "--skip-vendors", "paylocity", "--liveness", "--md-out", path.join(root, "reverse-ats-digests"), "--json"],
+    args: ["--since", "30", "--skip-vendors", "paylocity", "--liveness", "--md-out", path.join(root, "data", "reverse-ats-digests"), "--json"],
   });
   assert.deepEqual(buildScanCommand({ engine: "full", filters: { sinceDays: 7 }, fullScan: { vendors: ["paylocity"], liveness: false, report: false } }, root).args, [
     "--since", "7", "--vendors", "paylocity", "--json",
@@ -62,7 +62,7 @@ test("executeJob hands the engine the sweep flags with the digest under the data
     assert.equal(result.state, "success");
     assert.equal(result.rolesFound, 2);
     assert.equal(args[0], "scan-ats-full.mjs");
-    assert.equal(args[args.indexOf("--md-out") + 1], path.join(temp, "reverse-ats-digests", JOB_ID));
+    assert.equal(args[args.indexOf("--md-out") + 1], path.join(temp, "data", "reverse-ats-digests", JOB_ID));
     assert.equal(args.includes("--ats"), false);
     assert.equal(args.includes("--limit"), false);
   } finally {
@@ -93,7 +93,7 @@ test("mirrored vendor names match the sweep's own sets", () => {
 test("each job writes its digest to its own directory", () => {
   const root = path.join(os.tmpdir(), "career-ops-fullscan-root");
   const args = buildScanCommand({ id: JOB_ID, engine: "full", filters: {}, fullScan: { report: true } }, root).args;
-  assert.equal(args[args.indexOf("--md-out") + 1], path.join(root, "reverse-ats-digests", JOB_ID));
+  assert.equal(args[args.indexOf("--md-out") + 1], path.join(root, "data", "reverse-ats-digests", JOB_ID));
 });
 
 test("a digest the sweep could not write is named in the scheduled result", () => {
