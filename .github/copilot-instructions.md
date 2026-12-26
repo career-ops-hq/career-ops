@@ -17,7 +17,7 @@ This repository is two things at once, and which one you are working on depends 
 
 ## Files you must not touch
 
-- The **user layer** defined in `DATA_CONTRACT.md`: `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_custom.md`, `article-digest.md`, `portals.yml`, `data/`, `documents/`, `reports/`, `output/`, `interview-prep/`. These are the user's private files even when the repo ships an example.
+- The **user layer** defined in `DATA_CONTRACT.md`: `cv.md`, `config/profile.yml`, `config/cv-facts.json`, `modes/_profile.md`, `modes/_custom.md`, `modes/_brief.md`, `voice-dna.md`, `writing-samples/`, `article-digest.md`, `portals.yml`, `data/`, `documents/`, `jds/`, `reports/`, `output/`, `interview-prep/`, `batch/tracker-additions/`. These are the user's private files even when the repo ships an example.
 - The **control files**: `CLAUDE.md`, `AGENTS.md`, `modes/_shared.md`, `DATA_CONTRACT.md`, `update-system.mjs`, `updater-migration-tests.mjs`, anything under `.github/`, `package.json`, `package-lock.json`, everything under `plugins-registry/`, `plugins/_*.mjs`.
 - Anything under `web/` (owned by a separate track).
 
