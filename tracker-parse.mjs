@@ -170,7 +170,7 @@ function headerSchemaMap(cells) {
  */
 export function isHeaderRow(line) {
   if (typeof line !== 'string' || !line.startsWith('|')) return false;
-  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase())) !== null;
+  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase().normalize('NFC'))) !== null;
 }
 
 /**
@@ -249,7 +249,7 @@ export function looksLikeTsvHeaderRow(cells) {
   if (/^\d+$/.test(String(cells[0] ?? '').trim())) return false;
   const recognized = new Set();
   for (const c of cells) {
-    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase()];
+    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase().normalize('NFC')];
     if (key != null) recognized.add(key);
   }
   return recognized.size >= TSV_HEADER_MIN_LABELS;
@@ -273,7 +273,7 @@ export function resolveTsvColumns(cells) {
   (cells || []).forEach((c, i) => {
     const label = String(c ?? '').trim();
     if (!label) return;
-    const key = HEADER_ALIASES[label.toLowerCase()];
+    const key = HEADER_ALIASES[label.toLowerCase().normalize('NFC')];
     if (key == null) { unknown.push(label); return; }
     // First occurrence wins for the map, but a repeat is still reported: two
     // columns claiming the same field is an emitter bug, and picking one of
@@ -317,7 +317,7 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
-    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
+    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
     if (map) {
       // Real cell count, not the map's highest index: an unmapped trailing
       // column is still a column of the file.

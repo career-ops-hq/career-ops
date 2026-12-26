@@ -17,6 +17,7 @@ const markets = [
   ['pl/oferta', 'Data', 'Firma', 'Rola'],
   ['pt/oferta', 'Data', 'Empresa', 'Vaga'],
   ['da/oferta', 'Dato', 'Virksomhed', 'Rolle'],
+  ['sv/annons', 'Datum', 'Företag', 'Roll'],
   ['id/lowongan', 'Tanggal', 'Perusahaan', 'Role'],
 ];
 const baseFields = ['num', 'date', 'company', 'role', 'score', 'status', 'pdf', 'report'];
@@ -104,6 +105,18 @@ check('German Ort from the issue reproduction is the Location column', () => {
   const lines = ['| # | Datum | Firma | Ort | Rolle | Score | Status | PDF | Report |',
     '| 41 | 2026-01-02 | Acme | Berlin | Engineer | 4.2/5 | Applied | ✅ | [41](reports/041-acme.md) |'];
   assertRow(parseTrackerRow(lines[1], resolveColumns(lines)), [...baseFields, 'location']);
+});
+
+check('Swedish headers match whether the diaeresis is precomposed or a combining mark', () => {
+  for (const company of ['Företag', 'FÖRETAG', 'Fo\u0308retag', 'FO\u0308RETAG']) {
+    const lines = [`| # | Datum | ${company} | Roll | Score | Status | PDF | Report |`,
+      '| 41 | 2026-01-02 | Acme | Engineer | 4.2/5 | Applied | ✅ | [41](reports/041-acme.md) |'];
+    assert.equal(isHeaderRow(lines[0]), true, JSON.stringify(company));
+    assertRow(parseTrackerRow(lines[1], resolveColumns(lines)), baseFields);
+    const tsv = resolveTsvColumns(['num', 'date', company, 'role', 'score', 'status', 'pdf', 'report']);
+    assert.equal(tsv.map.company, 2, JSON.stringify(company));
+    assert.deepEqual(tsv.unknown, [], JSON.stringify(company));
+  }
 });
 
 for (const [locale, date, company, role] of [['EN', 'Date', 'Company', 'Role'], ['ES', 'Fecha', 'Empresa', 'Puesto']]) {

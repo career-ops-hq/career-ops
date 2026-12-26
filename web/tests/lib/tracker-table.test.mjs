@@ -196,3 +196,14 @@ test('reloads same-size aliases whose mtime was restored', (t) => {
   assert.equal(row.company, 'Frontend Engineer');
   assert.equal(row.role, 'Example');
 });
+
+test('Swedish headers match with a precomposed or a combining diaeresis', () => {
+  for (const company of ['Företag', 'FÖRETAG', 'Fo\u0308retag']) {
+    const md = [`| ${company} | Status | # | Datum | Roll | Score | PDF | Report |`, '|---|---|---|---|---|---|---|---|',
+      '| Acme | Applied | 41 | 2026-01-02 | Engineer | 4.2/5 | ✅ | [41](reports/041-acme.md) |'].join('\n');
+    const rows = parseApplications(md, root);
+    assert.equal(rows.length, 1, JSON.stringify(company));
+    assert.equal(rows[0].company, 'Acme', JSON.stringify(company));
+    assert.equal(rows[0].role, 'Engineer', JSON.stringify(company));
+  }
+});

@@ -36,6 +36,7 @@ const LOCALIZED = [
   ['modes/zh/oferta.md', '开放性问题拟答草稿'],
   ['modes/zh-TW/oferta.md', '開放式問題擬答草稿'],
   ['modes/da/oferta.md', 'Udkast til svar til ansøgningen'],
+  ['modes/sv/annons.md', 'Utkast till svar i ansökningsformuläret'],
   ['modes/de/angebot.md', 'Draft-Antworten für die Bewerbung'],
   ['modes/fr/offre.md', 'Brouillons de reponses pour la candidature'],
   ['modes/hi/naukri.md', 'Application के लिए Draft Responses'],
