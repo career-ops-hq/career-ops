@@ -31,6 +31,11 @@ test('a bound written out in full keeps its own value', () => {
     ['950 - 1.1k', 950, 1100],
     ['6000-1万', 6000, 10000],
     ['8000-1.2万', 8000, 12000],
+    // 万 takes a plain decimal only, so it cannot apply to a grouped figure.
+    ['6,000-1万', 6000, 10000],
+    ['8,000-1.2万', 8000, 12000],
+    // The unit makes the bounds no closer here, so the bare bound keeps its value.
+    ['0k-120000', 0, 120000],
   ]) {
     assert.deepEqual(bounds(text), [min, max], text);
   }

@@ -22,6 +22,7 @@ import {
   languageFormsFromUrl,
   normalizeUrlForDedup,
   recordUrlVariant,
+  seenJobKey,
   variantTitleKey,
 } from '../scan.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
@@ -136,7 +137,8 @@ check('unknown-language row and no versions to resolve it against stays a duplic
   const applicationsText = '| 1 | 2026-09-01 | Acme | Role | 4.0/5 | Applied | ❌ | — | https://acme.jobs.personio.de/job/10?language=fr |';
   const { seen, variants } = collectSeenUrls({ scanHistoryText, pipelineText, applicationsText },
     { recheckAfterDays: 365, today: '2026-10-05' });
-  const at = (url) => variants.get(normalizeUrlForDedup(url));
+  // Keyed the way collectSeenUrls and the scan loop key them.
+  const at = (url) => variants.get(seenJobKey(url));
 
   check('scan-history row without a language cell: unknown language, its title',
     at(URL_BARE)?.[0], { languages: [], title: variantTitleKey(TITLE_DE) });
@@ -149,7 +151,7 @@ check('unknown-language row and no versions to resolve it against stays a duplic
   check('applications.md URL: language from the param, no title',
     at('https://acme.jobs.personio.de/job/10'), [{ languages: ['fr'], title: '' }]);
   check('row released by the age policy records no version',
-    [seen.has(normalizeUrlForDedup('https://acme.jobs.personio.de/job/9')), at('https://acme.jobs.personio.de/job/9')],
+    [seen.has(seenJobKey('https://acme.jobs.personio.de/job/9')), at('https://acme.jobs.personio.de/job/9')],
     [false, undefined]);
 
   // End to end over the seeded rows: the scan's German and English versions.

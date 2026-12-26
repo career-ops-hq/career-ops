@@ -337,6 +337,20 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   if (held) return held;
   const warnings = [];
   if (merged.stderr) warnings.push(merged.stderr);
+  // merge-tracker.mjs exits 0 when it skips an addition it will not merge
+  // (a report number batch-state.tsv marks failed, a row it cannot parse),
+  // and it leaves that file in batch/tracker-additions/ for a re-run. Its
+  // warning is in merged.stderr above. The addition is the tracker's record
+  // of this evaluation, so while it is still waiting, the discovery is not
+  // done: leave its inbox checkbox open.
+  if (fs.existsSync(tsvPath)) {
+    warnings.push(
+      `Report ${num} was saved, but merge-tracker.mjs did not add it to the tracker: `
+      + `batch/tracker-additions/${path.basename(tsvPath)} is still waiting${merged.stderr ? " (see the warning above)" : ""}. `
+      + "The inbox item was left open.",
+    );
+    return { ok: true, num, reportFile, warnings };
+  }
   // Complete the discovery only after the report and tracker row were saved.
   // A direct URL evaluation may have no inbox entry. Failure here must not
   // turn a saved evaluation into a failed one; readInbox also reconciles
