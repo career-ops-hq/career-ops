@@ -200,7 +200,7 @@ node merge-tracker.mjs --backfill-urls            # explicitly add/backfill the 
 node merge-tracker.mjs --backfill-urls --dry-run  # preview the schema migration and fills
 ```
 
-Processed TSVs are moved to `batch/tracker-additions/merged/`.
+Processed TSVs are moved to `batch/tracker-additions/merged/`. When that directory already holds the same file name for another report, the new one is archived as `<name>.2.tsv` (then `.3`, and so on), so neither is lost.
 
 `--backfill-urls` is an explicit, idempotent migration for legacy trackers. If
 the tracker has no `URL` header, it appends the column and empty cells first,
