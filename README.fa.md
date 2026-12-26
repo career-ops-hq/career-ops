@@ -585,7 +585,7 @@ career-ops/
 - **تعیین مسیر جدول پیگیری.** با `CAREER_OPS_TRACKER` می‌توانید مسیر فایل پیگیری درخواست‌ها را مستقیماً تعیین کنید.
 - **ثبت تغییرات.** در حالت عادی همهٔ تغییرات جدول پیگیری، از جمله نتیجهٔ ادغام‌ها، در <span dir="ltr">`{DATA_ROOT}/data/applications.md`</span> ذخیره می‌شوند.
 - **تنظیمات جست‌وجو.** فایل `portals.yml` از مسیر <span dir="ltr">`{DATA_ROOT}/portals.yml`</span> خوانده و اعتبارسنجی می‌شود. بنابراین `node validate-portals.mjs` همان فایلی را بررسی می‌کند که `scan.mjs` می‌خواند.
-- **فایل‌های خروجی.** برنامه رزومه و معرفی‌نامه هر موقعیت را در <span dir="ltr">`{DATA_ROOT}/output/`</span> ذخیره می‌کند. در فایل <span dir="ltr">`{DATA_ROOT}/data/pdf-index.tsv`</span> مشخص می‌شود هر PDF مربوط به کدام گزارش است. اگر `CAREER_OPS_TRACKER` را تنظیم نکرده باشید، برنامه فقط در پوشهٔ داده‌ها و زیرپوشه‌های آن اجازهٔ نوشتن این فایل‌ها را دارد. محل کد پروژه نقشی در تعیین این محدوده ندارد.
+- **فایل‌های خروجی.** برنامه رزومه و معرفی‌نامهٔ هر موقعیت را در <span dir="ltr">`{DATA_ROOT}/output/`</span> ذخیره می‌کند. در فایل <span dir="ltr">`{DATA_ROOT}/data/pdf-index.tsv`</span> مشخص می‌شود هر PDF مربوط به کدام گزارش است. اگر `CAREER_OPS_TRACKER` را تنظیم نکرده باشید، برنامه فقط در پوشهٔ داده‌ها و زیرپوشه‌های آن اجازهٔ نوشتن این فایل‌ها را دارد. محل کد پروژه نقشی در تعیین این محدوده ندارد.
 - **اگر مسیر جدول پیگیری را تغییر دهید،** اسکریپت `generate-pdf.mjs` ابتدا مقدار `CAREER_OPS_TRACKER` را می‌خواند. در این حالت، پوشه‌ای که جدول پیگیری در آن قرار دارد مبنای کار است. اگر نام آن پوشه <span dir="ltr">`data/`</span> باشد، پوشهٔ بالاتر مبنا قرار می‌گیرد. فایل HTML رزومه و همهٔ PDFها باید در پوشهٔ مبنا یا زیرپوشه‌های آن باشند. فهرست PDFها هم به مسیر `data/pdf-index.tsv` در همان پوشه منتقل می‌شود. معرفی‌نامه‌ها همچنان در <span dir="ltr">`{DATA_ROOT}/output/`</span> ذخیره می‌شوند. اگر این مسیر بیرون از محدودهٔ مجاز باشد، برنامه از ساخت نامه خودداری می‌کند.
 - **کلیدها و اطلاعات محرمانه.** فایل <span dir="ltr">`.env`</span> را در پوشهٔ اصلی داده‌ها، در مسیر <span dir="ltr">`{DATA_ROOT}/.env`</span> بگذارید. همهٔ اسکریپت‌هایی که از <span dir="ltr">`.env`</span> استفاده می‌کنند همین فایل را می‌خوانند. اگر متغیری را در شِل با دستور export تنظیم کرده باشید، مقدار آن بر مقدار داخل فایل اولویت دارد.<br><br>
   در پوشهٔ مخزن فایل <span dir="ltr">`.env`</span> دیگری نگه ندارید. اسکریپت‌های `batch-evaluate-gemini.mjs`، `gemini-eval.mjs`، `ollama-eval.mjs`، `openai-eval.mjs`، `openai-tailor.mjs`، `privacy-status.mjs`، `scan-hn.mjs` و `scan-seek.mjs` اگر کلیدی را در فایل اصلی پیدا نکنند، برای خواندن مقدار آن به فایل محیطی پوشهٔ جاری هم مراجعه می‌کنند.
@@ -636,6 +636,17 @@ career-ops/
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="سیاست علامت تجاری"></a>
+</p>
+
+## شرکت‌هایی که به ساخت career-ops کمک می‌کنند
+
+استفاده از career-ops رایگان است. این شرکت‌ها با در اختیار گذاشتن محصولاتشان به ما کمک می‌کنند. این کمک باعث نمی‌شود در تعیین اولویت‌های توسعه نقشی داشته باشند.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## یک پروژهٔ متن‌باز دیگر
