@@ -145,19 +145,21 @@ function boardPage(api, slug, language) {
 
 /**
  * Does the offer's own text say the role is closed ("This position has been
- * filled")? Read as the other ATS APIs' text is, in the scanned language.
+ * filled")? Read as the other ATS APIs' text is, in the scanned language. The
+ * check also reads the URL it is given, so it gets the board's page: a scanned
+ * `?error=true` says nothing about the offer.
  *
  * @param {any} offer
  * @param {string | undefined} language
- * @param {string} url
+ * @param {string} postingUrl the board's own page
  * @returns {Promise<boolean>}
  */
-async function saysClosed(offer, language, url) {
+async function saysClosed(offer, language, postingUrl) {
   // Loaded here because only a published match needs it.
   const { jdHtmlToText, withApiTextClosure } = await import('../browser-extract.mjs');
   const version = (language && offer.translations[language]) || offer;
   const text = [version.description, version.requirements].map(jdHtmlToText).join('\n');
-  return withApiTextClosure({ text }, url, 'recruitee')?.closed === true;
+  return withApiTextClosure({ text }, postingUrl, 'recruitee')?.closed === true;
 }
 
 /** @param {unknown} value */
@@ -217,8 +219,8 @@ export async function recheckRecruiteeOffer(url, apisFor) {
     const listed = customDomainOffer(offer.careers_url) ?? customDomainOffer(offer.url);
     if (status !== 'published' || listed?.host !== page.host || listed.slug !== page.slug) continue;
     const language = pickedLanguage(offer, url);
-    if (!(await saysClosed(offer, language, url))) {
-      const postingUrl = boardPage(api, page.slug, language);
+    const postingUrl = boardPage(api, page.slug, language);
+    if (!(await saysClosed(offer, language, postingUrl))) {
       return {
         result: 'active',
         code: 'recruitee_board_open',

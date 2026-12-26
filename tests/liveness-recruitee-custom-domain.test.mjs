@@ -46,6 +46,8 @@ test('closure text is read in the scanned language, and not from a related-jobs 
   const open = '<p>Build things.</p>';
   const related = await recheck(PAGE, () => json(offer({ description: `${open}<h2>Related jobs</h2>${filled}` })));
   assert.equal(related.verdict?.result, 'active');
+  const errorLink = await recheck('https://acme.example/o/engineer-1?error=true', () => json(offer({ description: open })));
+  assert.equal(errorLink.verdict?.result, 'active', 'the scanned URL is not closure text');
 
   const bilingual = (en) => json(offer({ description: open, translations: { de: { description: open }, en: { description: en } } }));
   assert.equal((await recheck(PAGE, () => bilingual(filled))).verdict, null, 'the English version is closed');
