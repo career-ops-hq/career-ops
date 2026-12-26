@@ -63,7 +63,7 @@ function fixture(t) {
     assert.equal(r.error, undefined, r.error?.message);
     return r;
   };
-  return { root, pipeline, run };
+  return { root, pipeline, env, run };
 }
 
 test('--refilter --dry-run lists the rejected rows and writes nothing', (t) => {
@@ -292,7 +292,57 @@ test('a live --refilter that cannot write data/discard.log changes nothing', (t)
   mkdirSync(join(f.root, 'data', 'discard.log'));
   const r = f.run('--refilter');
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, /could not write .*discard\.log.*Nothing was changed/);
+  assert.match(r.stderr, /could not write .*discard\.log.*pipeline\.md was not changed/);
   assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
   assert.equal(existsSync(`${f.pipeline}.pre-reconcile.bak`), false);
+});
+
+test('a live --refilter that cannot make its backup logs no row, and the next run logs each once', (t) => {
+  const f = fixture(t);
+  const log = join(f.root, 'data', 'discard.log');
+  const backup = `${f.pipeline}.pre-reconcile.bak`;
+  mkdirSync(backup);
+  for (let i = 0; i < 2; i++) {
+    const r = f.run('--refilter');
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /pre-reconcile\.bak/);
+    assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
+    assert.equal(existsSync(log) ? readFileSync(log, 'utf-8') : '', '', 'rows still pending are not logged as removed');
+  }
+
+  rmSync(backup, { recursive: true });
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const urls = readFileSync(log, 'utf-8').trimEnd().split('\n').map(line => line.split('\t')[1]);
+  assert.deepEqual(urls, [2, 3, 4, 6].map(n => `https://jobs.example.test/${n}`));
+});
+
+test('a live --refilter that cannot write data/discard.log keeps the last backup', (t) => {
+  const f = fixture(t);
+  const backup = `${f.pipeline}.pre-reconcile.bak`;
+  writeFileSync(backup, 'the last backup\n');
+  mkdirSync(join(f.root, 'data', 'discard.log'));
+  const r = f.run('--refilter');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(readFileSync(backup, 'utf-8'), 'the last backup\n');
+  assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
+});
+
+test('a live --refilter whose log lines cannot be written after the backup removes no row', (t) => {
+  const f = fixture(t);
+  // Only the append that carries the rows fails, as on a disk that fills up.
+  const preload = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const append = fs.appendFileSync;
+fs.appendFileSync = (path, text, ...rest) => {
+  if (text && String(path).endsWith('discard.log')) throw new Error('ENOSPC: simulated');
+  return append(path, text, ...rest);
+};
+syncBuiltinESMExports();`;
+  f.env.NODE_OPTIONS = `--import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`;
+  const r = f.run('--refilter');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /could not write .*discard\.log \(ENOSPC: simulated\)\. pipeline\.md was not changed/);
+  assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
+  assert.equal(readFileSync(`${f.pipeline}.pre-reconcile.bak`, 'utf-8'), PIPELINE, 'the backup was made first');
 });
