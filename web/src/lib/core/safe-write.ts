@@ -36,7 +36,7 @@ function realWriteDirectory(directory: string): string {
   }
 }
 
-/** Resolve a user-selected CV or profile before replacing it. The core's
+/** Resolve a user file that may be a link before replacing it. The core's
  *  userFileWriteTarget comes from the separately installed CLI and can
  *  normalize paths lexically. Web writes resolve each parent on disk here. */
 export function resolveUserFileWriteTarget(file: string): string {
