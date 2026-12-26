@@ -228,9 +228,7 @@ Options:
     // The first source whose place the kept text does not already show, preferring the one
     // that spells out the others (a street address over its city).
     const place = (line) => line.slice('Location: '.length);
-    const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
-    // A line naming several places is shown only when the page names every one of them.
-    const shown = (line) => place(line).split('; ').every(has);
+    const shown = (line) => new RegExp(`(?<![\\p{L}\\p{N}])${place(line).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
     if (kept.trim() && locationLine) {

@@ -26,6 +26,10 @@ check('the first place is written as before, semicolons included',
 check('a `;` inside a later place does not split it',
   line([place('Berlin', 'DE'), place('Praha; 1', 'CZ')]), '**Location:** Berlin, DE; Praha, 1, CZ');
 
+check('an entity in a later place survives',
+  line([place('Paris', 'FR'), place('Saint-&Eacute;tienne', 'FR'), place('L&#39;Aquila', 'IT')]),
+  "**Location:** Paris, FR; Saint-Étienne, FR; L'Aquila, IT");
+
 const one = fromLdJson(page({ jobLocation: place('Berlin', 'DE') }));
 check('a single place adds no floor figure', [one.floorWords, one.bareText].join(), ',');
 const many = [place('Berlin', 'DE'), place('New York', 'US'), place('San Francisco', 'US')];
