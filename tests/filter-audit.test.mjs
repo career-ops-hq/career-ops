@@ -130,3 +130,45 @@ test('a three-column history still counts', () => {
   assert.deepEqual(rows.map((r) => r.company), ['', '', 'Acme']);
   assert.equal(audit({ positive: ['Platform'] }, rows, new Map()).rows[0].hits, 2);
 });
+
+test('with no scan data, no keyword is called dead', () => {
+  // Before the first scan, or after scan-history.tsv is truncated, every
+  // keyword has zero hits for lack of data. The audit used to list them all
+  // under NEVER MATCHED. A history of only skipped_title rows is different:
+  // the scanner checked those titles and the filter rejected every one.
+  const r = audit(TF, [], new Map());
+  assert.equal(r.offers, 0);
+  assert.deepEqual(r.dead, []);
+  assert.deepEqual(audit(TF, [], new Map(), new Map(), { titleRejected: 2 }).dead, TF.positive);
+
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-empty-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - Inference\n    - Quantization\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    for (const k of Object.keys(env)) if (k.startsWith('CAREER_OPS_') && k !== 'CAREER_OPS_ROOT') delete env[k];
+    const run = (history, ...args) => {
+      writeFileSync(join(dir, 'data', 'scan-history.tsv'), history);
+      return execFileSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf-8', timeout: 20000 });
+    };
+    for (const history of ['', `${HEADER}\n`]) {
+      const json = JSON.parse(run(history));
+      assert.equal(json.offers, 0, JSON.stringify(history));
+      assert.deepEqual(json.dead, [], JSON.stringify(history));
+      const text = run(history, '--summary');
+      assert.doesNotMatch(text, /NEVER MATCHED/, JSON.stringify(history));
+      assert.match(text, /no keyword can be judged/, JSON.stringify(history));
+    }
+    // Only skipped_title rows: a scan ran and rejected every title, so every
+    // keyword is still reported as never matched.
+    const rejected = `${HEADER}\nhttps://x.example/1\t2026-10-01\tgh\tSales Lead\tA\tskipped_title\n`;
+    const json = JSON.parse(run(rejected));
+    assert.equal(json.offers, 0);
+    assert.deepEqual(json.dead, ['Inference', 'Quantization']);
+    const text = run(rejected, '--summary');
+    assert.match(text, /NEVER MATCHED \(2\)/);
+    assert.doesNotMatch(text, /Run a scan first/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
