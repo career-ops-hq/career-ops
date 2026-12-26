@@ -10,6 +10,7 @@ import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
 import { CAPS } from "../worker-capabilities.mjs";
 import { scopeFrom } from "../claude-invocation.mjs";
+import { headlessCommand } from "../core/headless-launch.mjs";
 
 export type { DriveStep };
 
@@ -104,8 +105,8 @@ const PLANNER_DENIED = [scopeFrom("").disallowed, "Read", "Glob", "Grep"].join("
 
 /** One planner turn (Claude-first: --resume keeps the loop's context cheaply). */
 function plannerTurn(binPath: string, prompt: string, resumeId: string | null): Promise<{ out: string; sessionId: string | null }> {
-  const base = resumeId ? ["-p", "--resume", resumeId, prompt] : ["-p", prompt];
-  const args = [...base, "--output-format", "json", "--strict-mcp-config", "--disallowedTools", PLANNER_DENIED];
+  const { args: base } = headlessCommand({ worker: "drive", cli: "claude", prompt, resumeId });
+  const args = [...base, "--strict-mcp-config", "--disallowedTools", PLANNER_DENIED];
   return new Promise((resolve) => {
     // Claude-only by construction — driveSession returns before the loop unless
     // cliId is "claude", and this argv is Claude's own (--resume, --output-format

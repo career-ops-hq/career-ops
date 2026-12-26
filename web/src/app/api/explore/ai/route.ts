@@ -8,7 +8,8 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { assembleDedupContext } from "@/lib/core/discover";
 import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { EXPLORE_CODEX_EXEC_FLAGS, headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
@@ -19,12 +20,6 @@ import { readJsonObject } from "@/lib/json-body";
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
 // then auto-approves (#2185, #2507).
 const ADVISOR_SCOPE = scopeFrom("Read,WebFetch,WebSearch,Glob,Grep");
-
-// Isolation and output flags this route adds to the exec argv itself — not
-// permission, so not fencing's (#2507), but a Codex build missing one breaks the
-// run just as thoroughly, so the capability gate below checks them too.
-const CODEX_ISOLATION_FLAGS = ["--strict-config", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check"];
-const CODEX_OUTPUT_FLAG = "--output-last-message";
 
 // AI search orchestrates modes/discover.md by running the USER'S configured CLI
 // headless (CLI-agnostic, like the assistant). Web hunting is slow → generous
@@ -81,7 +76,10 @@ export async function POST(req: Request) {
   const isClaude = cliId === "claude";
   const isCodex = cliId === "codex";
 
-  if (isCodex && !(await codexFencingSupported(binPath, { alsoRequiresInExec: [...CODEX_ISOLATION_FLAGS, CODEX_OUTPUT_FLAG] }))) {
+  // The explore worker's isolation and output flags are not permission, so not
+  // fencing's (#2507), but a Codex build missing one breaks the run just as
+  // thoroughly, so the capability gate checks them too.
+  if (isCodex && !(await codexFencingSupported(binPath, { alsoRequiresInExec: [...EXPLORE_CODEX_EXEC_FLAGS] }))) {
     return Response.json(
       {
         code: "CODEX_UNSUPPORTED",
@@ -120,39 +118,15 @@ export async function POST(req: Request) {
     ? path.join(childCwd, "final-response.txt")
     : undefined;
 
-  const buildArgs = (p: string) => isClaude
-    ? [
-        "-p",
-        p,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-mode",
-        "acceptEdits",
-        // --strict-mcp-config with no --mcp-config loads ZERO MCP servers, so the
-        // tool lists here describe everything this agent can reach. Required for a
-        // non-writing worker: without it a user MCP server could supply a write tool
-        // the capability record forbids, and cli-fencing refuses to certify that (#2507).
-        "--strict-mcp-config",
-        "--allowedTools",
-        ADVISOR_SCOPE.allowed,
-        "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
-      ]
-    : isCodex
-      ? [
-          // Isolation and output only. Approval policy, the sandbox and web
-          // access were spelled here by #2361 and now come from fencing, which
-          // applies them to every Codex spawn instead of the one route that
-          // remembered — and refuses this argv outright if it spells them again.
-          "exec",
-          ...CODEX_ISOLATION_FLAGS,
-          CODEX_OUTPUT_FLAG,
-          codexResultFile!,
-          p,
-        ]
-      : spec.args(p);
+  // core/headless-launch.mjs's `explore` worker: Codex runs isolated and writes
+  // its final answer to codexResultFile. Approval policy, the sandbox and web
+  // access come from fencing, which applies them to every Codex spawn and
+  // refuses this argv outright if it spells them. Claude's tool scope is
+  // appended here.
+  const buildArgs = (p: string) => [
+    ...headlessCommand({ worker: "explore", cli: cliId, prompt: p, outputFile: codexResultFile }).args,
+    ...(isClaude ? claudeScopeFlags(ADVISOR_SCOPE) : []),
+  ];
 
   // POSIX detached children become process-group leaders. Keeping stdio
   // piped means Node still tracks the Codex process normally.

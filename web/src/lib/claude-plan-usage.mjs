@@ -11,6 +11,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { prepareCliLaunch } from "./cli-launch.mjs";
+import { headlessCommand } from "./core/headless-launch.mjs";
 
 // The CLI takes ~5s to start on a loaded machine; leave room for a slow one.
 const TIMEOUT_MS = 30_000;
@@ -80,12 +81,10 @@ async function run(bin, { exec = execFile } = {}) {
   const cwd = await fsPromises.mkdtemp(path.join(os.tmpdir(), "career-ops-usage-"));
   try {
     return await new Promise((resolve, reject) => {
-      const launch = prepareCliLaunch(bin, [
-        "-p", "/usage", "--output-format", "json",
-        // user settings only, and no user hooks: a SessionStart hook would
-        // otherwise fire on every cache refresh for a command that makes no model turn.
-        "--setting-sources", "user", "--settings", '{"disableAllHooks":true}',
-      ]);
+      // The `usage` worker reads user settings only, with no user hooks: a
+      // SessionStart hook would otherwise fire on every cache refresh for a
+      // command that makes no model turn.
+      const launch = prepareCliLaunch(bin, headlessCommand({ worker: "usage", cli: "claude", prompt: "/usage" }).args);
       const child = exec(
         launch.command,
         launch.args,

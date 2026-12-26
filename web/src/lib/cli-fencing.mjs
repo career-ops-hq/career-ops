@@ -35,6 +35,12 @@
  */
 
 import { verifyClaudeArgs } from "./claude-invocation.mjs";
+import { cliSubcommand } from "./core/headless-launch.mjs";
+import { PARTIAL_MARKER, UNFENCED_MARKER } from "./fencing-notice.mjs";
+
+/** The subcommands the Codex and OpenCode fences anchor on (core/headless-launch.mjs). */
+const CODEX_EXEC = cliSubcommand("codex");
+const OPENCODE_RUN = cliSubcommand("opencode");
 
 /** Codex sandbox policies, in the spelling `sandbox_mode` accepts. */
 const CODEX_READ_ONLY = "read-only";
@@ -285,17 +291,17 @@ function assertCodexArgvUnfenced(args) {
  */
 function fenceCodexArgs(args, capabilities) {
   assertCodexArgvUnfenced(args);
-  const exec = args.indexOf("exec");
+  const exec = args.indexOf(CODEX_EXEC);
   if (exec === -1 || exec === args.length - 1) {
     throw new Error(
-      `cli-fencing: codex argv must contain an "exec" subcommand followed by a prompt, got ${JSON.stringify(args)}. ` +
+      `cli-fencing: codex argv must contain an "${CODEX_EXEC}" subcommand followed by a prompt, got ${JSON.stringify(args)}. ` +
         "Sandbox flags have no known-safe insertion point in this argv shape.",
     );
   }
   return [
     ...args.slice(0, exec),
     ...codexGlobalFencingFlags(capabilities),
-    "exec",
+    CODEX_EXEC,
     ...codexExecFencingFlags(capabilities),
     ...args.slice(exec + 1),
   ];
@@ -982,14 +988,14 @@ function assertOpencodeArgvUnfenced(args) {
  * refuses to start while any plugin or custom tool is configured. `--` ends
  * the options, so a prompt that starts with a dash stays a prompt.
  *
- * @param {string[]} args - `["run", ..., prompt]`, as clis.ts spells it.
+ * @param {string[]} args - `["run", ..., prompt]`, as core/headless-launch.mjs spells it.
  * @param {import("./worker-capabilities.mjs").Capabilities} _capabilities - Applied through the agent's config.
  * @param {{opencodeAgent?: string}} [context]
  * @returns {string[]}
  */
 function fenceOpencodeArgs(args, _capabilities, { opencodeAgent } = {}) {
-  if (args.length < 2 || args[0] !== "run") {
-    throw new Error('cli-fencing: opencode is fenced only as `opencode run <prompt>`, and this argv does not start with "run".');
+  if (args.length < 2 || args[0] !== OPENCODE_RUN) {
+    throw new Error(`cli-fencing: opencode is fenced only as \`opencode ${OPENCODE_RUN} <prompt>\`, and this argv does not start with "${OPENCODE_RUN}".`);
   }
   assertOpencodeArgvUnfenced(args);
   if (!opencodeAgent || !OPENCODE_AGENT_NAME.test(opencodeAgent)) {
@@ -998,7 +1004,7 @@ function fenceOpencodeArgs(args, _capabilities, { opencodeAgent } = {}) {
         "Spawn it through spawnHeadlessCli, which defines that agent before the run.",
     );
   }
-  return ["run", "--pure", "--agent", opencodeAgent, ...args.slice(1, -1), "--", args[args.length - 1]];
+  return [OPENCODE_RUN, "--pure", "--agent", opencodeAgent, ...args.slice(1, -1), "--", args[args.length - 1]];
 }
 
 /**
@@ -1079,25 +1085,6 @@ export function fencingReport({ cliId, cliName, capabilities }) {
     };
   }
   return { level: "full", notice: null };
-}
-
-/** Stable fragments of the two notices, so the UI can spot either without re-deriving a sentence. */
-const UNFENCED_MARKER = "cannot be permission-restricted";
-const PARTIAL_MARKER = "is only partly restricted";
-
-/**
- * Does this run-step label carry a fencing notice?
- *
- * Exported for the worker card, which renders a sticky warning rather than letting
- * the notice scroll out of its single latest-step slot. A predicate rather than a
- * marker constant because there are now two notice shapes, and a detector that
- * knows only one goes quietly stale the day the second is added.
- *
- * @param {string|undefined} label
- * @returns {boolean}
- */
-export function isFencingNotice(label) {
-  return typeof label === "string" && (label.includes(UNFENCED_MARKER) || label.includes(PARTIAL_MARKER));
 }
 
 /**

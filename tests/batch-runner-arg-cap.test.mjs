@@ -9,11 +9,11 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFile
 import { tmpdir } from 'node:os';
 import { delimiter, join, normalize } from 'node:path';
 import { getBash, rmSync, ROOT } from './helpers.mjs';
+import { dispatchBlock, dispatchPrelude } from './helpers/batch-dispatch.mjs';
 
 const bash = getBash();
 const WIN_SAFE_ARG = 30000;
 const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
-const dispatchBlock = SRC.match(/  local full_prompt=""\n  local -a model_args=\(\)\n[\s\S]*?\n    esac\n/)?.[0];
 const runWorker = SRC.match(/^run_worker\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
 
 for (const cli of ['gemini', 'qwen', 'opencode']) {
@@ -36,17 +36,10 @@ for (const cli of ['gemini', 'qwen', 'opencode']) {
       const script = join(dir, 'run.sh');
       writeFileSync(script, [
         'set -euo pipefail',
-        `CLI=${cli}`,
-        'MODEL=""',
+        ...dispatchPrelude({ cli, batchDir, resolvedPrompt: systemPrompt, logFile }),
         'WORKER_TIMEOUT=0',
-        'id=7',
-        `BATCH_DIR=${JSON.stringify(batchDir)}`,
-        'prompt="JOB PROMPT"',
-        `resolved_prompt=${JSON.stringify(systemPrompt)}`,
-        `log_file=${JSON.stringify(logFile)}`,
         runWorker,
         'wrapper() {',
-        '  local -a claude_args=(-p)',
         dispatchBlock,
         '    break',
         '  done',

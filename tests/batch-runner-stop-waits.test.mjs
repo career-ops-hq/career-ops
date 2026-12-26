@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, ownRootEnv, rmSync, ROOT } from './helpers.mjs';
+import { getBash, installHeadlessLaunch, ownRootEnv, rmSync, ROOT } from './helpers.mjs';
 
 const skip = process.platform === 'win32' && 'signals are not reliable on win32';
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -35,6 +35,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
   try {
     for (const dir of ['batch', 'bin', 'reports', 'data', 'marks']) mkdirSync(join(root, dir));
     copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(root, 'batch/batch-runner.sh'));
+    installHeadlessLaunch(root);
     writeFileSync(join(root, 'batch/batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');
     writeFileSync(join(root, 'batch/batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/1\ttest\t-\n2\thttp://localhost/2\ttest\t-\n');
     writeFileSync(join(root, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log(String(process.pid % 900 + 100));\n");

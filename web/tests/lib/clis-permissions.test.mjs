@@ -11,34 +11,16 @@
 // auto-approved, so the user's runtime choice silently changes what a worker
 // may do to their files — with both paths identical in the UI.
 //
-// clis.ts is TypeScript and this test is .mjs, so KNOWN is read as text. Same
-// deliberate choice as clis-coverage.test.mjs: a regex over the shipped source
-// is enough to catch a forgotten flag and needs no build step.
+// KNOWN takes its argv from core/headless-launch.mjs (#9220), so this guard
+// checks the argv each entry produces, not the text of clis.ts.
 //
-// Run:  node --test tests/lib/clis-permissions.test.mjs
+// Run:  node --experimental-strip-types --test tests/lib/clis-permissions.test.mjs
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import "../helpers/web-ts-alias-loader.mjs";
 
-const CLIS_TS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "lib", "clis.ts");
-const src = readFileSync(CLIS_TS, "utf8");
-
-/** The KNOWN array body — the shipped argv, not the surrounding prose. A flag
- *  named in the header comment as forbidden must not make this test fail.
- *
- *  Anchored past the `=` on purpose: `indexOf("[")` finds the bracket in the
- *  TYPE (`CliSpec[]`), not the array literal. That still produced the right
- *  answer, since the extra four characters carry no flags and the closing
- *  `\n];` is the real one — but a parser that is accidentally correct is the
- *  thing this whole file exists to distrust. `[^=]*` skips the annotation, so
- *  `CliSpec[]`, `Array<CliSpec>` and `readonly CliSpec[]` all land on the
- *  literal itself. (Caught by career-ops-maintainer in review.) */
-function knownBody(text) {
-  return text.match(/export const KNOWN[^=]*=\s*\[([\s\S]*?)\n\];/)?.[1] ?? "";
-}
+const { KNOWN } = await import("../../src/lib/clis.ts");
 
 /** Flags that hand a CLI blanket approval for write-capable tools. */
 const AUTO_APPROVE = [
@@ -51,32 +33,40 @@ const AUTO_APPROVE = [
   "--no-confirm",
 ];
 
-const body = knownBody(src);
+/** Every argv a KNOWN entry hands a spawner, labelled by CLI and form. */
+function launches(specs) {
+  return specs.flatMap((spec) => [
+    [`${spec.id} args`, spec.args("PROMPT")],
+    ...(spec.streamArgs ? [[`${spec.id} streamArgs`, spec.streamArgs("PROMPT")]] : []),
+  ]);
+}
 
-test("the fixture this guard reads still looks like itself", () => {
-  // Without this, a refactor that moves or renames KNOWN would leave every
-  // check below scanning an empty string and passing vacuously — green by
-  // measuring nothing, which is the failure mode this whole file exists for.
-  assert.notEqual(body, "", "KNOWN not found in clis.ts — has the file changed shape?");
-  const entries = [...body.matchAll(/id:\s*"([^"]+)"/g)].length;
-  assert.ok(entries >= 7, `KNOWN parsed as ${entries} entries — the regex has stopped seeing the array`);
+/** The launches that carry an auto-approve flag. */
+function grants(specs) {
+  return launches(specs)
+    .map(([label, argv]) => [label, argv.filter((arg) => AUTO_APPROVE.includes(arg))])
+    .filter(([, found]) => found.length);
+}
+
+test("the guard sees every KNOWN entry", () => {
+  // Without this, a KNOWN that stopped loading would pass every check below by
+  // measuring nothing.
+  assert.ok(KNOWN.length >= 7, `KNOWN has ${KNOWN.length} entries`);
+  for (const [label, argv] of launches(KNOWN)) {
+    assert.ok(argv.includes("PROMPT"), `${label} does not carry the prompt: ${JSON.stringify(argv)}`);
+  }
 });
 
 test("no runtime grants itself blanket write permission", () => {
-  const found = AUTO_APPROVE.filter((flag) => body.includes(flag));
   assert.deepEqual(
-    found,
+    grants(KNOWN),
     [],
-    `KNOWN contains auto-approve flag(s): ${found.join(", ")}. A CLI with no per-tool deny list must be given fewer workers, not blanket approval — see the comment above KNOWN and claude-invocation.mjs.`,
+    "A CLI with no per-tool deny list must be given fewer workers, not blanket approval — see the comment above KNOWN and claude-invocation.mjs.",
   );
 });
 
 test("the guard actually fires (mutation check)", () => {
   // A guard nobody has seen fail is a hypothesis. Prove this one discriminates.
-  const mutated = body.replace(/args:\s*\(p\)\s*=>\s*\[/, 'args: (p) => ["--always-approve", ');
-  assert.notEqual(mutated, body, "mutation did not apply — the args shape changed, revisit this test");
-  assert.ok(
-    AUTO_APPROVE.some((flag) => mutated.includes(flag)),
-    "the mutated source should trip the check above",
-  );
+  const mutated = KNOWN.map((spec) => (spec.id === "grok" ? { ...spec, args: (p) => ["--always-approve", ...spec.args(p)] } : spec));
+  assert.deepEqual(grants(mutated), [["grok args", ["--always-approve"]]]);
 });
