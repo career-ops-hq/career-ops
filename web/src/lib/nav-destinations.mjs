@@ -13,6 +13,7 @@ const destinations = /** @type {const} */ ([
   { href: "/documents", label: "Documents", icon: "Files" },
   { href: "/output", label: "Preparation", icon: "FolderOpen" },
   { href: "/config", label: "Config", icon: "Settings" },
+  { href: "/cli", label: "CLI", icon: "TerminalSquare" },
 ]);
 
 export function visibleDestinations(followupsEnabled = true) {

@@ -2,7 +2,7 @@ import { LayoutDashboard, Compass, ListChecks, Send, Radar, BarChart3, FileText,
 import type { ComponentType, SVGProps } from "react";
 import { visibleDestinations } from "./nav-destinations.mjs";
 
-const icons = { LayoutDashboard, Compass, ListChecks, Send, Radar, BarChart3, FileText, Files, Settings, CalendarClock, FolderOpen };
+const icons = { LayoutDashboard, Compass, ListChecks, Send, Radar, BarChart3, FileText, Files, Settings, CalendarClock, FolderOpen, TerminalSquare };
 
 export type NavItem = {
   href: string;
