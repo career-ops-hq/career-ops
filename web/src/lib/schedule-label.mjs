@@ -26,6 +26,32 @@ export function scanEngineDetail(engine) {
 }
 
 /**
+ * @param {string | undefined} scope "company-only" checks the saved list alone; anything else is broad.
+ */
+export function scanScopeLabel(scope) {
+  return scope === "company-only" ? "Saved companies only" : "Broad search";
+}
+
+/**
+ * The full-board engine stores no scope and is always broad. A saved-company job
+ * stored before scopes existed stays company-only.
+ *
+ * @param {{ engine?: string, scope?: string }} job
+ */
+export function jobScopeLabel(job) {
+  return scanScopeLabel(job.engine === "portals" ? job.scope ?? "company-only" : "broad");
+}
+
+/**
+ * @param {string | undefined} scope
+ */
+export function scanScopeDetail(scope) {
+  return scope === "company-only"
+    ? "Checks only the companies you saved. Your search queries do not run."
+    : "Checks your saved companies and runs the search_queries in portals.yml, so new employers can show up.";
+}
+
+/**
  * @param {number | string} every
  * @param {string} unit minutes, hours, or days
  * @returns {string}

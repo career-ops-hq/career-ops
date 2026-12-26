@@ -6,17 +6,19 @@ import { getScheduledJob } from "@/lib/scheduled-jobs";
 import { isSafeScheduledId } from "@/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { careerOpsRoot } from "@/lib/career-ops";
+import { runNowTimeoutMs } from "@/lib/scheduled-pipeline.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const TIMEOUT_MS = 76 * 60 * 1_000;
+const SCAN_BUDGET_MS = 76 * 60 * 1_000;
 const KILL_GRACE_MS = 5_000;
 const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string) {
+function runJob(runner: string, id: string, timeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -58,7 +60,7 @@ function runJob(runner: string, id: string) {
         if (settled) return;
         try { child.kill("SIGKILL"); } catch { /* close/error settles the promise */ }
       }, KILL_GRACE_MS);
-    }, TIMEOUT_MS);
+    }, timeoutMs);
 
     child.once("error", (error) => {
       finish({ code: 1, stdout, stderr: error.message, timedOut });
@@ -85,7 +87,8 @@ export async function POST(_req: Request, { params }: RouteContext) {
     return NextResponse.json({ error: "Scheduled job runner is not installed." }, { status: 404 });
   }
 
-  const result = await runJob(runner, id);
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+  const result = await runJob(runner, id, runNowTimeoutMs(SCAN_BUDGET_MS, job, codeRoot, careerOpsRoot()));
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }

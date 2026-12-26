@@ -61,8 +61,9 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 const DRY_RUN = args.includes('--dry-run');
 const REFILTER = args.includes('--refilter');
 
-// Pipeline writes stay inside the data root. Batch state can also live in the
-// code checkout, where batch-runner.sh keeps it under batch/.
+// Pipeline writes stay inside the data root, apart from the user's own lane
+// inbox below. Batch state can also live in the code checkout, where
+// batch-runner.sh keeps it under batch/.
 // Symlinks are resolved first (realpathSync) so an in-repo symlink cannot
 // smuggle the real target outside the tree past a purely lexical check.
 function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
@@ -90,13 +91,22 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
     console.error(`Invalid ${flag}: expected a file, not a directory (${abs})`);
     process.exit(1);
   }
-  return abs;
+  // Write through a symlink: renaming over it would replace the link and leave
+  // its target stale, with the new file's default permissions.
+  return existsSync(abs) ? targetReal : abs;
 }
 
 const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
   ? join(CAREER_OPS, 'data/pipeline.md')
   : join(CAREER_OPS, 'pipeline.md');
-const PIPELINE_FILE = resolveInsideRepo(flagValue(args, '--pipeline'), defaultPipeline, '--pipeline');
+// --pipeline stays inside the data root. Without it, the lane inbox that the
+// scanner writes is read (CAREER_OPS_PIPELINE); a relative lane is relative to
+// the working directory, so it can sit in the code checkout.
+const explicitPipeline = flagValue(args, '--pipeline');
+const lanePipeline = explicitPipeline ? '' : (process.env.CAREER_OPS_PIPELINE || '').trim();
+const PIPELINE_FILE = lanePipeline
+  ? resolveInsideRepo(lanePipeline, defaultPipeline, 'CAREER_OPS_PIPELINE', [CAREER_OPS, CODEBASE_ROOT])
+  : resolveInsideRepo(explicitPipeline, defaultPipeline, '--pipeline');
 const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 

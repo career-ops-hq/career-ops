@@ -6,6 +6,9 @@ import {
   SCHEDULED_SCANS_INTRO,
   scanEngineDetail,
   scanEngineLabel,
+  scanScopeDetail,
+  jobScopeLabel,
+  scanScopeLabel,
   scheduleCadenceLabel,
   scheduleWeekdaysLabel,
 } from "../../src/lib/schedule-label.mjs";
@@ -64,4 +67,19 @@ test("the filter note says an empty list uses the portals.yml list", () => {
   assert.match(FILTER_FALLBACK_NOTE, /scheduled full scan.*title_filter/i);
   assert.match(FILTER_FALLBACK_NOTE, /always_allow/);
   assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
+});
+
+test("search scope reads as broad or saved companies only", () => {
+  assert.equal(scanScopeLabel("broad"), "Broad search");
+  assert.equal(scanScopeLabel("company-only"), "Saved companies only");
+  assert.equal(scanScopeLabel(undefined), "Broad search");
+  assert.match(scanScopeDetail("broad"), /search_queries/);
+  assert.doesNotMatch(scanScopeDetail("broad"), /rank/);
+  assert.doesNotMatch(scanScopeDetail("company-only"), /search_queries run/);
+});
+
+test("a full-board job reads as broad, and an unscoped saved-company job as saved companies only", () => {
+  assert.equal(jobScopeLabel({ engine: "full" }), "Broad search");
+  assert.equal(jobScopeLabel({ engine: "portals" }), "Saved companies only");
+  assert.equal(jobScopeLabel({ engine: "portals", scope: "broad" }), "Broad search");
 });
