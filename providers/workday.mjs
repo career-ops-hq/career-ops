@@ -470,9 +470,13 @@ function normalizedHintValues(values) {
     .map((value) => value.trim().toLowerCase());
 }
 
+// `remoteType` is a workplace flag (On-site, Hybrid, Remote), not a place, so
+// "remote" is not a location word here. When it was, a filter allowing "Remote"
+// split a clamped board on that facet's remote value alone, and the rest of the
+// board went unread but was reported recovered.
 function facetLooksLikeLocation(facet) {
   const identity = `${facet?.facetParameter || ''} ${facet?.descriptor || ''}`.toLowerCase();
-  return /location|country|region|state|province|city|remote|geography|geo/.test(identity);
+  return /location|country|region|state|province|city|geography|geo/.test(identity);
 }
 
 function locationValueScore(value, hints) {
