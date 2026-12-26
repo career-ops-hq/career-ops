@@ -504,6 +504,67 @@ export function extractReqNumber(notes) {
   return m ? m[1].toUpperCase() : null;
 }
 
+const POSTING_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Six digits or more, with an optional short label (`JR-024565`, `R100688`).
+// Shorter runs are usually ZIP codes, years or site numbers.
+const LONG_NUMBER_RE = /(?<![a-z0-9])(?:jr|req|r)?[-_]?(\d{6,})(?![a-z0-9])/gi;
+// Query params that name a posting. Any other value (a feed, a client, a
+// location) can repeat on every posting of one employer.
+const POSTING_PARAM_RE = /^(?:(?:gh|ashby)_jid|jid|id|(?:job|req|requisition|posting|opportunity)_?id)$/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The posting IDs a URL carries in its path and its posting params. */
+function urlPostingIds(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return new Set();
+  }
+  const texts = [parsed.pathname];
+  for (const [key, value] of parsed.searchParams) if (POSTING_PARAM_RE.test(key)) texts.push(value);
+  const ids = new Set();
+  for (const text of texts) {
+    for (const [uuid] of text.matchAll(POSTING_UUID_RE)) ids.add(uuid.toLowerCase());
+    for (const [, number] of text.replace(POSTING_UUID_RE, ' ').matchAll(LONG_NUMBER_RE)) ids.add(number);
+  }
+  return ids;
+}
+
+/** The req ID in Notes without its label, or null when it is too weak to compare. */
+function notesReqId(notes) {
+  const id = extractReqNumber(notes)?.replace(/^(?:JR|REQ|R)[-_]?(?=\d)/, '');
+  return id && !ISO_DATE_RE.test(id) && (id.match(/\d/g) ?? []).length >= 4 ? id : null;
+}
+
+/**
+ * The job ID both postings carry, or null.
+ *
+ * One employer opening is often published at two employer-controlled URLs, for
+ * example an ATS board and the company's own careers site. merge-tracker.mjs
+ * reads two different employer URLs as two postings, so such a pair stays on
+ * two rows. The shared ID is a hint for a warning, never proof enough to merge.
+ *
+ * Req IDs in Notes decide when both sides have one. Otherwise the URLs do. Two
+ * URLs that each also carry an ID the other lacks are two postings: what they
+ * share is then a board or tenant ID.
+ *
+ * @param {{url?: string, notes?: string}} a
+ * @param {{url?: string, notes?: string}} b
+ * @returns {string|null}
+ */
+export function sharedPostingId(a, b) {
+  const reqA = notesReqId(a.notes);
+  const reqB = notesReqId(b.notes);
+  if (reqA && reqB) return reqA === reqB ? reqA : null;
+
+  const idsA = urlPostingIds(a.url);
+  const idsB = urlPostingIds(b.url);
+  const shared = [...idsA].filter((id) => idsB.has(id));
+  if (shared.length === 0) return null;
+  return shared.length === idsA.size || shared.length === idsB.size ? shared[0] : null;
+}
+
 /**
  * The destination of one markdown link, given everything between `](` and the
  * matching `)`.
