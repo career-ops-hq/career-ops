@@ -231,22 +231,14 @@ test('duplicate on a different day and labels produces no new archive', async ()
   assert.deepEqual(readdirSync(path.join(root, 'jds')), before);
 });
 
-test('URL-only then text duplicate creates no jds directory', async () => {
-  const root = scratch();
-  const url = 'https://acme.test/jobs/url-only';
-  await captureJd({ url, dataRoot: root });
-  const before = readPipeline(root);
-  const second = await captureJd({ url, text: 'later text', dataRoot: root });
-  assert.equal(second.duplicate, true);
-  assert.equal(existsSync(path.join(root, 'jds')), false);
-  assert.equal(readPipeline(root), before);
-});
-
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [ ] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired',
+  '- [ ] #7 | ~~https://acme.test/jobs/processed~~ | Acme | Engineer | note: url only',
+  '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
-  test(`documented Processed row is a genuine no-op: ${row}`, async () => {
+  test(`closed or failed row is a genuine no-op: ${row}`, async () => {
     const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
     const before = readPipeline(root);
     const result = await captureJd({ url: 'https://acme.test/jobs/processed/', text: 'must not archive', dataRoot: root });

@@ -81,6 +81,20 @@ test("the same URL twice writes nothing the second time", async () => {
   assert.equal(pipeline(), before);
 });
 
+test("JD text for a URL already queued without any is archived, and the reply says so", async () => {
+  const url = "https://jobs.ashbyhq.com/acme/3333";
+  await post({ url });
+  const before = jds().length;
+  const data = await (await post({ url, text: "Staff Engineer\nRun things." })).json();
+  assert.equal(data.duplicate, true);
+  assert.equal(data.archived, true);
+  assert.equal(jds().length, before + 1);
+  assert.doesNotMatch(pipeline().split("\n").find((line) => line.split(" ")[3] === url), /url only/);
+  const again = await (await post({ url, text: "Something else." })).json();
+  assert.equal(again.archived, false, "a stored description is never replaced");
+  assert.equal(jds().length, before + 1);
+});
+
 test("a URL the core refuses is a 400 and writes nothing", async () => {
   const before = pipeline();
   for (const url of ["https://user:pw@example.com/job", "ftp://example.com/job", "https://example.com/a b"]) {
