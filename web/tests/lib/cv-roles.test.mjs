@@ -126,11 +126,13 @@ test("a CV made for a report that is not the company's own is not attached", asy
   assert.deepEqual(await resolve({ files: [bank], index: [["44", bank]], tracked: ["018"], company: "Acme" }), { cv: null, warnings: 1 });
 });
 
-test("one CV with no report is refused once the company has a second tracked role", async () => {
+test("one CV is refused once the company has a second tracked role, whoever's it is", async () => {
   const files = ["cv-dana-quinn-acme-2026-11-01.pdf"];
   assert.deepEqual(await resolve({ files, tracked: ["018"], company: "Acme" }), { cv: files[0], warnings: 0 });
   assert.deepEqual(await resolve({ files, tracked: ["018", "019"], company: "Acme" }), { cv: null, warnings: 1 });
-  assert.deepEqual(await resolve({ files: [ROLE_A], tracked: ["018", "019"], company: "Acme" }), { cv: ROLE_A, warnings: 0 });
+  // The CV is report 018's, and the link may be for 019.
+  assert.deepEqual(await resolve({ files: [ROLE_A], tracked: ["018", "019"], company: "Acme" }), { cv: null, warnings: 1 });
+  assert.deepEqual(await resolve({ files: [ROLE_A], tracked: ["018"], company: "Acme" }), { cv: ROLE_A, warnings: 0 });
 });
 
 test("another company's report is refused when this company has none, and an unowned one is not", async () => {

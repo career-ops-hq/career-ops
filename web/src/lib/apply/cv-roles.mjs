@@ -62,10 +62,10 @@ export function isHiddenEmployer(company) {
  * A CV's role is its report: the one the manifest records for the file, else
  * the number a standard name starts with. A report the tracker links to another
  * company is that company's CV with a similar name. Many older names carry no
- * report. Such a CV belongs to one of the company's roles, so it is safe only
- * while the tracker knows of a single one, and while the words after the
- * company name, which is where those names put a role, are the same. With an
- * unreadable manifest nothing is known, so nothing is safe.
+ * report, so the words after the company name, which is where those names put a
+ * role, have to be the same. With several tracked roles nothing says which one
+ * the application is for, so even a single known CV may be another role's. With
+ * an unreadable manifest nothing is known, so nothing is safe.
  *
  * @param {Map<string, number> | null} reports - See reportsByFile().
  * @param {string[]} filenames - Names in output/ that match the company.
@@ -76,7 +76,7 @@ export function isHiddenEmployer(company) {
  */
 export function cvsSpanRoles(reports, filenames, { keys = [], trackedReports = null, otherReports = new Set() } = {}) {
   if (!filenames.length) return false;
-  if (!reports) return true;
+  if (!reports || trackedReports?.size > 1) return true;
   const known = new Set();
   const roleWords = new Set();
   let unknown = 0;
@@ -93,8 +93,7 @@ export function cvsSpanRoles(reports, filenames, { keys = [], trackedReports = n
   if ([...known].some(foreign)) return true;
   if (!unknown) return false;
   if (roleWords.size > 1) return true;
-  if (trackedReports?.size) return trackedReports.size > 1;
-  return known.size > 0;
+  return !trackedReports?.size && known.size > 0;
 }
 
 /** What follows the company in an older name, without its date and version. */
