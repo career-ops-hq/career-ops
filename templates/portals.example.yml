@@ -1478,6 +1478,10 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   brassring       <employer-host>/TGnewUI/...          (BrassRing / Infinite Talent Talent Gateway; detected on the
+#                   /TGnewUI/ path segment, since every tenant is on its own branded domain. Point careers_url at the
+#                   search page the employer links to, e.g. https://jobs.exampleco.com/TGnewUI/Search/home/HomeWithPreLoad
+#                   ?partnerid=<n>&siteid=<n>. Optional brassring: { docsPerPage: N } (default 200, max 200).)
 #   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
