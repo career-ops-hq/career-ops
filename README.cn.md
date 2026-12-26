@@ -355,6 +355,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 扫描招聘平台并发现新职位 |
 | [`discover`](modes/discover.md) | 把公司名称列表解析为可扫描的 ATS 招聘页。默认只预览，仅在加 `--write` 时才写入 `portals.yml`（零 token） |
 | [`pipeline`](modes/pipeline.md) | 处理收件箱（`data/pipeline.md`）里待处理的链接 |
+| [`capture`](modes/capture.md) | 把职位记录到收件箱（如有职位描述文本也一并保存），不做评估。适合“先存着以后再看” |
 | [`triage`](modes/triage.md) | 在完整评估之前，依据 `modes/_brief.md` 快速做一轮是否值得投的初筛（不写入任何文件） |
 | [`batch`](modes/batch.md) | 用无头 worker 评估大量职位（Claude 下并行，其他 CLI 下逐个处理） |
 | [`titles`](modes/titles.md) | 根据你的简历推荐相近的职位名称，以拓宽搜索范围 |
@@ -380,7 +381,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 就地定制你自己的 `resume.tex`（需主动开启；默认仍是 `cv.md`） |
 | [`cover`](modes/cover.md) | 求职信，基于粘贴的职位描述或已评估的报告（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式的求职邮件草稿。仅限草稿：绝不发送、提交或点击 |
+| [`proposal`](modes/proposal.md) | markdown 格式的职位或 Upwork 提案。仅限草稿：绝不提交 |
 | [`contacto`](modes/contacto.md) | 找到招聘经理、招聘人员或同行，并起草一条 LinkedIn 消息 |
+| [`gambit`](modes/gambit.md) | 向公司自荐一个尚未发布的职位：先调研有依据的需求，再起草职位、简历、求职信和自荐信息。仅限草稿：绝不发送 |
 | [`apply`](modes/apply.md) | 实时申请助手（使用此仓库中的 Playwright）。不会提交 |
 
 **面试**
@@ -423,6 +426,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 基于你已评估的全部报告做技能差距分析 |
 | [`training`](modes/training.md) | 对照你的 North Star 评估课程或证书 |
 | [`project`](modes/project.md) | 评估作品集项目的想法 |
+| [`ideas`](modes/ideas.md) | 用于弥补职位描述中技能差距的项目和证书建议（免费和付费） |
 
 **系统**
 

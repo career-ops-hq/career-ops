@@ -353,6 +353,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`scan`](modes/scan.md) | Skanuje portale i odkrywa nowe oferty |
 | [`discover`](modes/discover.md) | Zamienia listę nazw firm na skanowalne tablice ATS. Domyślnie tylko pokazuje podgląd; do `portals.yml` dopisuje dopiero z `--write` (bez tokenów) |
 | [`pipeline`](modes/pipeline.md) | Przetwarza oczekujące URL-e ze skrzynki (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Zapisuje ofertę w skrzynce (wraz z treścią opisu, jeśli ją masz) bez oceniania. Na „zachowaj to na później” |
 | [`triage`](modes/triage.md) | Szybka wstępna ocena „warto / nie warto” na podstawie `modes/_brief.md`, przed pełną oceną (nie zapisuje plików) |
 | [`batch`](modes/batch.md) | Ocenia wiele ofert workerami headless (równolegle z Claude, pojedynczo z innymi CLI) |
 | [`titles`](modes/titles.md) | Podpowiada pokrewne tytuły stanowisk na podstawie Twojego CV, by poszerzyć poszukiwania |
@@ -378,7 +379,9 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`latex-tex`](modes/latex-tex.md) | Dopasowuje Twój własny `resume.tex` na miejscu (opcjonalnie; `cv.md` pozostaje domyślne) |
 | [`cover`](modes/cover.md) | List motywacyjny, z wklejonego opisu oferty lub ocenionego raportu (`cover {slug}`) |
 | [`email`](modes/email.md) | Szkic formalnego e-maila aplikacyjnego. Tylko szkic: nigdy nie wysyła, nie przesyła i niczego nie klika |
+| [`proposal`](modes/proposal.md) | Propozycja do oferty pracy lub zlecenia na Upwork jako markdown. Tylko szkic: nigdy jej nie przesyła |
 | [`contacto`](modes/contacto.md) | Znajduje osobę rekrutującą, rekrutera lub kogoś z zespołu i pisze szkic wiadomości na LinkedIn |
+| [`gambit`](modes/gambit.md) | Proponuje firmie stanowisko, którego nie ogłosiła: bada potrzebę popartą dowodami, a potem pisze szkic roli, CV, listu motywacyjnego i pitchu. Tylko szkic: nigdy nie wysyła |
 | [`apply`](modes/apply.md) | Asystent aplikowania na żywo (Playwright z tego checkoutu). Nie wysyła aplikacji |
 
 **Rozmowa**
@@ -421,6 +424,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 | [`upskill`](modes/upskill.md) | Analiza luk w umiejętnościach na podstawie Twoich ocenionych raportów |
 | [`training`](modes/training.md) | Ocenia kurs lub certyfikat względem Twojego North Star |
 | [`project`](modes/project.md) | Ocenia pomysł na projekt do portfolio |
+| [`ideas`](modes/ideas.md) | Pomysły na projekty i certyfikaty (darmowe i płatne), które uzupełnią luki w umiejętnościach względem opisu oferty |
 
 **System**
 

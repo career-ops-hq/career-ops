@@ -356,6 +356,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`scan`](modes/scan.md) | Skann portaler og finn nye annonser |
 | [`discover`](modes/discover.md) | Gjør en liste med selskapsnavn om til ATS-tavler som kan skannes. Viser bare en forhåndsvisning som standard; legger dem til i `portals.yml` bare med `--write` (uten tokens) |
 | [`pipeline`](modes/pipeline.md) | Behandle ventende URL-er fra innboksen (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Lagre en annonse i innboksen (med annonseteksten hvis du har den) uten å vurdere den. For «ta vare på denne til senere» |
 | [`triage`](modes/triage.md) | Rask første vurdering (søk/ikke søk) ut fra `modes/_brief.md`, før en full vurdering (skriver ingen filer) |
 | [`batch`](modes/batch.md) | Vurder mange annonser med headless-workers (parallelt med Claude, én om gangen med andre CLI-er) |
 | [`titles`](modes/titles.md) | Foreslå beslektede stillingstitler ut fra CV-en din for å utvide søket |
@@ -381,7 +382,9 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`latex-tex`](modes/latex-tex.md) | Tilpass din egen `resume.tex` direkte (valgfritt; `cv.md` forblir standard) |
 | [`cover`](modes/cover.md) | Søknadsbrev, fra en innlimt annonse eller en vurdert rapport (`cover {slug}`) |
 | [`email`](modes/email.md) | Utkast til formell søknads-e-post. Bare utkast: sender, sender inn eller klikker aldri |
+| [`proposal`](modes/proposal.md) | Jobb- eller Upwork-tilbud som markdown. Bare utkast: sender aldri inn |
 | [`contacto`](modes/contacto.md) | Finn den ansettende lederen, en rekrutterer eller en kollega, og skriv utkast til en LinkedIn-melding |
+| [`gambit`](modes/gambit.md) | Foreslå en rolle selskapet ikke har lyst ut: undersøk et dokumentert behov, og skriv deretter utkast til rollen, CV, søknadsbrev og pitch. Bare utkast: sender aldri |
 | [`apply`](modes/apply.md) | Søknadsassistent i sanntid (Playwright fra denne checkouten). Sender ikke inn |
 
 **Intervju**
@@ -424,6 +427,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 | [`upskill`](modes/upskill.md) | Analyse av kompetansegap på tvers av de vurderte rapportene dine |
 | [`training`](modes/training.md) | Vurder et kurs eller en sertifisering opp mot North Star-en din |
 | [`project`](modes/project.md) | Vurder en idé til et porteføljeprosjekt |
+| [`ideas`](modes/ideas.md) | Ideer til prosjekter og sertifiseringer (gratis og betalte) som tetter kompetansegapene i en annonse |
 
 **System**
 

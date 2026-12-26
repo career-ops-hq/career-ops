@@ -355,6 +355,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`scan`](modes/scan.md) | Scanner les portails et découvrir de nouvelles offres |
 | [`discover`](modes/discover.md) | Convertir une liste de noms d'entreprises en tableaux ATS scannables. Par défaut, simple aperçu : l'ajout à `portals.yml` n'a lieu qu'avec `--write` (sans token) |
 | [`pipeline`](modes/pipeline.md) | Traiter les URL en attente de la boîte d'entrée (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Enregistrer une offre dans la boîte d'entrée (avec le texte de la description si tu l'as) sans l'évaluer. Pour « garde ça pour plus tard » |
 | [`triage`](modes/triage.md) | Premier tri rapide go/no-go d'après `modes/_brief.md`, avant une évaluation complète (n'écrit aucun fichier) |
 | [`batch`](modes/batch.md) | Évaluer de nombreuses offres avec des workers headless (en parallèle avec Claude, une par une avec les autres CLI) |
 | [`titles`](modes/titles.md) | Suggérer des intitulés de poste proches à partir de ton CV pour élargir la recherche |
@@ -380,7 +381,9 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`latex-tex`](modes/latex-tex.md) | Adapter ton propre `resume.tex` sur place (optionnel ; `cv.md` reste la valeur par défaut) |
 | [`cover`](modes/cover.md) | Lettre de motivation, à partir d'une description collée ou d'un rapport évalué (`cover {slug}`) |
 | [`email`](modes/email.md) | Brouillon d'e-mail de candidature formel. Brouillon uniquement : n'envoie, ne soumet et ne clique jamais |
+| [`proposal`](modes/proposal.md) | Proposition pour un emploi ou pour Upwork en markdown. Brouillon uniquement : ne soumet jamais |
 | [`contacto`](modes/contacto.md) | Trouver le responsable du recrutement, un recruteur ou un pair, et rédiger un message LinkedIn |
+| [`gambit`](modes/gambit.md) | Proposer un poste que l'entreprise n'a pas publié : rechercher un besoin étayé par des preuves, puis rédiger le poste, le CV, la lettre de motivation et le pitch. Brouillon uniquement : n'envoie jamais |
 | [`apply`](modes/apply.md) | Assistant de candidature en direct (Playwright depuis ce dépôt). Ne soumet pas |
 
 **Entretien**
@@ -423,6 +426,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`upskill`](modes/upskill.md) | Analyse des lacunes de compétences sur l'ensemble de tes rapports évalués |
 | [`training`](modes/training.md) | Évaluer un cours ou une certification par rapport à ton North Star |
 | [`project`](modes/project.md) | Évaluer une idée de projet de portfolio |
+| [`ideas`](modes/ideas.md) | Idées de projets et de certifications (gratuits et payants) pour combler les lacunes de compétences d'une description de poste |
 
 **Système**
 

@@ -356,6 +356,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`scan`](modes/scan.md) | Memindai portal dan menemukan lowongan baru |
 | [`discover`](modes/discover.md) | Mengubah daftar nama perusahaan menjadi board ATS yang dapat dipindai dan menambahkannya ke `portals.yml` (nol token) |
 | [`pipeline`](modes/pipeline.md) | Memproses URL yang tertunda di kotak masuk (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Mencatat lowongan di kotak masuk (beserta teks deskripsi pekerjaannya jika ada) tanpa mengevaluasinya. Untuk "simpan dulu buat nanti" |
 | [`triage`](modes/triage.md) | Penilaian cepat tahap pertama (lolos atau tidak) dari `modes/_brief.md`, sebelum evaluasi penuh (tidak menulis berkas apa pun) |
 | [`batch`](modes/batch.md) | Mengevaluasi banyak lowongan dengan worker headless paralel |
 | [`titles`](modes/titles.md) | Menyarankan jabatan yang berdekatan dari CV Anda untuk memperluas pencarian |
@@ -381,7 +382,9 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`latex-tex`](modes/latex-tex.md) | Menyesuaikan `resume.tex` Anda sendiri di tempat (opsional; `cv.md` tetap menjadi bawaan) |
 | [`cover`](modes/cover.md) | Surat lamaran, dari deskripsi pekerjaan yang ditempel atau laporan yang sudah dievaluasi (`cover {slug}`) |
 | [`email`](modes/email.md) | Draf email lamaran formal. Hanya draf: tidak pernah mengirim, menyerahkan formulir, atau mengeklik apa pun |
+| [`proposal`](modes/proposal.md) | Proposal pekerjaan atau Upwork dalam markdown. Hanya draf: tidak pernah mengirimkannya |
 | [`contacto`](modes/contacto.md) | Mencari hiring manager, rekruter, atau rekan sejawat, lalu membuat draf pesan LinkedIn |
+| [`gambit`](modes/gambit.md) | Menawarkan peran yang belum dibuka perusahaan: meneliti kebutuhan yang didukung bukti, lalu membuat draf peran, CV, surat lamaran, dan pitch. Hanya draf: tidak pernah mengirim |
 | [`apply`](modes/apply.md) | Asisten lamaran langsung (Playwright dari checkout ini). Tidak mengirim lamaran |
 
 **Wawancara**
@@ -424,6 +427,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 | [`upskill`](modes/upskill.md) | Analisis kesenjangan keterampilan dari seluruh laporan Anda yang sudah dievaluasi |
 | [`training`](modes/training.md) | Mengevaluasi kursus atau sertifikasi terhadap North Star Anda |
 | [`project`](modes/project.md) | Mengevaluasi ide proyek portofolio |
+| [`ideas`](modes/ideas.md) | Ide proyek dan sertifikasi (gratis dan berbayar) untuk menutup kesenjangan keterampilan dari sebuah deskripsi pekerjaan |
 
 **Sistem**
 
