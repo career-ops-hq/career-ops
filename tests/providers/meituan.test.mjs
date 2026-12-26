@@ -370,6 +370,14 @@ try {
   if (/^meituan: unexpected response/.test(badFirst || '')) pass('meituan.fetch() fails the board when the first response is not a board');
   else fail(`meituan.fetch() on {}: ${badFirst ?? 'returned a list'}`);
 
+  const oddThenGood = mkCtx((_call, n) => (n === 1 ? { error: 'busy' } : { data: { page: { totalCount: 1 }, list: [mkJob(78, '重试岗位')] } }));
+  const retriedJobs = await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, oddThenGood.ctx);
+  if (retriedJobs.length === 1 && oddThenGood.calls.length === 2 && oddThenGood.sleeps[0] > 0) {
+    pass('meituan.fetch() backs off and retries a response that is not a board before failing');
+  } else {
+    fail(`meituan.fetch() retry on a bad response: ${retriedJobs.length} jobs, ${oddThenGood.calls.length} requests`);
+  }
+
   const badLater = mkCtx(({ keywords }) => (keywords === 'AI' ? { data: { page: { totalCount: 1 }, list: [mkJob(77, '保留岗位')] } } : {}));
   const { result: keptJobs } = await captureConsoleErrors(() =>
     meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, badLater.ctx));

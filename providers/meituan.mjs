@@ -166,7 +166,14 @@ export default {
               body: buildBody(keyword, pageNo),
               redirect: 'error',
             });
-            parsed = parseMeituanResponse(json, entry.name || '美团');
+            try {
+              parsed = parseMeituanResponse(json, entry.name || '美团');
+            } catch (err) {
+              // A 200 that is not a board may be the rate limit answering, so
+              // it gets the same retries as an empty page before it fails.
+              if (attempt < EMPTY_RETRIES) continue;
+              throw err;
+            }
           } catch (err) {
             // A dead board should still read as a failure, but a mid-run blip
             // must not discard what's already collected (same idiom as
