@@ -109,11 +109,25 @@ function assertJobviteHost(url) {
   return url;
 }
 
-// NaN-safe Date.parse → epoch ms.
+// Jobvite sends M/D/YYYY, which Date.parse() reads as LOCAL midnight — east of
+// UTC that lands on the previous UTC day (2026-12-01 became 2026-11-30 under
+// Asia/Kolkata). Read it as a UTC calendar date; other formats fall back to
+// Date.parse. NaN-safe → epoch ms.
 /** @param {string} value */
 function toEpochMs(value) {
   if (!value) return undefined;
-  const parsed = Date.parse(value);
+  const text = String(value).trim();
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (mdy) {
+    const month = Number(mdy[1]);
+    const day = Number(mdy[2]);
+    const year = Number(mdy[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const d = new Date(ms);
+    const valid = d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+    return valid ? ms : undefined;
+  }
+  const parsed = Date.parse(text);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
