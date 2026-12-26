@@ -65,3 +65,8 @@ test('Sr. Mgr is a Senior Manager', async () => {
   const { deriveTitleLevel } = await import('../lib/title-level.mjs');
   for (const [title, level] of [['Senior Mgr, Fraud', 'Senior Manager'], ['Sr. Mgr', 'Senior Manager']]) assert.equal(deriveTitleLevel(title), level, title);
 });
+
+test('level one is read at the same boundaries as II and III', async () => {
+  const { deriveTitleLevel } = await import('../lib/title-level.mjs');
+  for (const [title, level] of [['Level 1 Support', 'I'], ['Software Engineer (I)', 'I'], ['Software Engineer (i)', '']]) assert.equal(deriveTitleLevel(title), level, title);
+});
