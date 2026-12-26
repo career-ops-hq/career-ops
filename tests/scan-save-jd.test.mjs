@@ -147,3 +147,10 @@ test('a WebSearch hit rejected by cooldown still claims its URL', () => {
   const branch = src.slice(src.indexOf('if (cooldownResult.skip) {'), src.indexOf('cooldownOffers.push({'));
   assert.match(branch, /if \(company\._isWebsearch\) searchClaims\.add\(seenJobKey\(job\.url\)\);/);
 });
+
+test('a posting found again at a new URL is not saved with its old text', (t) => {
+  const jdsDir = tempJds(t);
+  const moved = offer({ previousUrl: 'https://boards.example/acme/jobs/99' });
+  assert.deepEqual(saveScanJds([moved], DATE, jdsDir), { saved: 0, kept: 0, failed: 0 });
+  assert.equal(findCaptureForUrl(jdsDir, moved.url), null);
+});
