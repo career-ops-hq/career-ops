@@ -4,11 +4,12 @@
  * commands the modes document (#5853).
  *
  * `modes/oferta.md` defines two fixed commands, `modes/apply.md` Step 4b a
- * third and `modes/pdf.md` step 2 a fourth: the agent writes the posting URL,
- * company, title, role, slug or report path to a JSON file, and the command
+ * third and `modes/pdf.md` a fourth (step 2) and a fifth (step 21, for a PDF
+ * the user copied or renamed): the agent writes the posting URL, company,
+ * title, role, slug, report path or file name to a JSON file, and the command
  * checks each value and starts `archive-posting.mjs` / `keyword-match.mjs` /
- * `application-artifacts.mjs` / `precheck-duplicate.mjs` with every value as
- * its own argv entry, without a shell. This suite pins:
+ * `application-artifacts.mjs` / `precheck-duplicate.mjs` / `verify-pdf.mjs`
+ * with every value as its own argv entry, without a shell. This suite pins:
  *
  *   1. Parity — every mode that runs either script carries the canonical
  *      command byte for byte (after list indentation), so a localized copy
@@ -56,6 +57,7 @@ const MUST_CARRY = {
     'modes/apply.md', 'modes/latex.md', 'modes/pdf.md', 'modes/text.md',
     ...LOCALIZED_PRECHECK.map(f => `modes/${f}`),
   ],
+  'verify-pdf.mjs': ['modes/pdf.md'],
 };
 // The mode that defines each command; every other carrier copies it byte for byte.
 const CANONICAL_SOURCE = {
@@ -63,6 +65,7 @@ const CANONICAL_SOURCE = {
   'archive-posting.mjs': 'modes/oferta.md',
   'keyword-match.mjs': 'modes/oferta.md',
   'precheck-duplicate.mjs': 'modes/pdf.md',
+  'verify-pdf.mjs': 'modes/pdf.md',
 };
 
 const read = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -108,11 +111,11 @@ if (/`\{company-slug\}` = [^\n]*`\^\[a-z0-9-\]\+\$`/.test(canonicalText)) {
 
 // A script name followed by whitespace and anything but a flag is an argument
 // typed into the command line: `archive-posting.mjs <url>`, `keyword-match.mjs "reports/..."`.
-const SPLICE = /(?:application-artifacts|archive-posting|keyword-match|precheck-duplicate)\.mjs[ \t]+(?!--)\S/;
+const SPLICE = /(?:application-artifacts|archive-posting|keyword-match|precheck-duplicate|verify-pdf)\.mjs[ \t]+(?!--)\S/;
 // `node archive-posting.mjs --company="$(...)"` passes SPLICE (its first argument is a
 // flag), so any direct `node` run of these scripts is refused too. The canonical
 // command starts `node --input-type=module` and names the scripts only inside the -e code.
-const DIRECT = /\bnode\s+(?:\S*\/)?(?:application-artifacts|archive-posting|keyword-match|precheck-duplicate)\.mjs\b/;
+const DIRECT = /\bnode\s+(?:\S*\/)?(?:application-artifacts|archive-posting|keyword-match|precheck-duplicate|verify-pdf)\.mjs\b/;
 
 /** Why `line` runs either script with posting values in shell text, or null. */
 function unsafeCommand(line) {
@@ -134,6 +137,8 @@ const FIXTURES = [
   ['run `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]`', true],
   ['| `precheck-duplicate.mjs` | Read-only pre-apply duplicate check — `--company/--title [--req] [--url]` |', false],
   ['const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];', false],
+  ['If the user copies or renames the PDF, `node verify-pdf.mjs {that file}` checks it.', true],
+  ['spawnSync(process.execPath, ["verify-pdf.mjs", p.pdf], { stdio: "inherit" })', false],
 ];
 for (const [line, unsafe] of FIXTURES) {
   if (Boolean(unsafeCommand(line)) === unsafe) pass(`${unsafe ? 'flags' : 'allows'}: ${line}`);
@@ -355,6 +360,35 @@ if (!['posix', 'git-bash', 'path'].includes(bashSource())) {
       r = runCommand('precheck-duplicate.mjs', values);
       if (r.status === 1 && r.argv === null && !pwned() && r.stderr.startsWith('precheck-duplicate: ')) pass(`duplicate-check command refuses ${label} before the script starts`);
       else fail(`duplicate-check command did not refuse ${label}: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
+
+    // A copied PDF's name is the user's own, and a file name can hold anything a path can.
+    const hostilePdf = "output/My CV $(touch pwned20) `touch pwned21`; it's \"final\" & done.pdf";
+    r = runCommand('verify-pdf.mjs', { pdf: hostilePdf });
+    if (r.status === 0 && JSON.stringify(r.argv) === JSON.stringify([hostilePdf]) && !pwned()) {
+      pass('verify-pdf command passes a file name with spaces, quotes, $(), backticks, ; and & as one argument, unevaluated');
+    } else {
+      fail(`verify-pdf command mangled or evaluated the file name: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
+
+    r = runCommand('verify-pdf.mjs', { pdf: 'exit-7' }, { stdin: true });
+    if (r.status === 7 && JSON.stringify(r.argv) === JSON.stringify(['exit-7'])) {
+      pass('verify-pdf command reads the JSON on stdin and passes the exit code through');
+    } else {
+      fail(`verify-pdf command with the JSON on stdin: status ${r.status}, argv ${JSON.stringify(r.argv)}, stderr ${r.stderr}`);
+    }
+
+    const badVerify = [
+      [{ pdf: '--json' }, 'a name that reads as a flag'],
+      [{ pdf: '' }, 'an empty name'],
+      [{ pdf: 7 }, 'a non-string name'],
+      [{}, 'a missing name'],
+      [null, 'a JSON null'],
+    ];
+    for (const [values, label] of badVerify) {
+      r = runCommand('verify-pdf.mjs', values);
+      if (r.status === 1 && r.argv === null && !pwned() && r.stderr.startsWith('verify-pdf: ')) pass(`verify-pdf command refuses ${label} before the script starts`);
+      else fail(`verify-pdf command did not refuse ${label}: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

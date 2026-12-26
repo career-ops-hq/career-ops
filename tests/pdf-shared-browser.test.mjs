@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getBash } from './helpers.mjs';
+import { validPdf } from './helpers/pdf-fixtures.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const NODE = process.execPath;
@@ -193,6 +194,253 @@ test('a painter that drops the request reads as unavailable, and a render error 
   } finally {
     await server.close();
     await new Promise((resolve) => dropper.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A painter started from a build before verification (#1926): the same frame
+// format and payload check, and it paints and replies without verifying.
+async function startOldPainter(socketPath) {
+  const painted = [];
+  const server = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length < 4 || buf.length < 4 + buf.readUInt32BE(0)) return;
+      const payload = JSON.parse(buf.subarray(4, 4 + buf.readUInt32BE(0)).toString('utf8'));
+      let reply;
+      if (typeof payload.html !== 'string' || typeof payload.outputPath !== 'string' || !payload.outputPath.trim()) {
+        reply = { ok: false, error: 'invalid PDF render request payload' };
+      } else {
+        writeFileSync(payload.outputPath, 'unverified-pdf');
+        painted.push(payload.outputPath);
+        reply = { ok: true, outputPath: payload.outputPath, pageCount: 1, size: 14 };
+      }
+      const body = Buffer.from(JSON.stringify(reply));
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(body.length);
+      socket.end(Buffer.concat([head, body]));
+    });
+  });
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  return { painted, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test('a painter from before verification on CAREER_OPS_PDF_SOCKET paints nothing, so the caller paints locally', async () => {
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-old-painter-'));
+  const socketPath = testSocket(dir);
+  const old = await startOldPainter(socketPath);
+  const saved = process.env.CAREER_OPS_PDF_SOCKET;
+  process.env.CAREER_OPS_PDF_SOCKET = socketPath;
+  try {
+    const out = join(dir, 'cv.pdf');
+    await assert.rejects(
+      serverMod.renderViaSharedPdfServer('<p>Casey Example</p>', out, { verifyPdf: 'require', workspaceRoot: dir }, join(ROOT, 'generate-pdf.mjs'), dir),
+      (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && /older version/.test(err.message),
+    );
+    assert.deepEqual(old.painted, [], 'the old painter must not write the PDF');
+    assert.throws(() => statSync(out), { code: 'ENOENT' });
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_PDF_SOCKET; else process.env.CAREER_OPS_PDF_SOCKET = saved;
+    await old.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The real renderer behind a painter, with a test double for Chromium.
+const launchFixtureBrowser = async () => ({
+  async newPage() { return { async goto() {}, async evaluate() {}, async pdf() { return validPdf(); } }; },
+  async close() {},
+});
+
+test('a painter whose client stopped waiting publishes nothing over the local render', { timeout: 20_000 }, async (t) => {
+  muteLog(t);
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-abandoned-'));
+  const socketPath = testSocket(dir);
+  const out = join(dir, 'cv.pdf');
+  const savedIndex = process.env.CAREER_OPS_PDF_INDEX;
+  process.env.CAREER_OPS_PDF_INDEX = join(dir, 'pdf-index.tsv');
+  let checking;
+  const verifying = new Promise((resolve) => { checking = resolve; });
+  let finishCheck;
+  const checked = new Promise((resolve) => { finishCheck = resolve; });
+  let settle;
+  const settled = new Promise((resolve) => { settle = resolve; });
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: launchFixtureBrowser,
+    render: (browser, html, outputPath, opts, { signal } = {}) => {
+      const run = renderHtmlToPdf(html, outputPath, {
+        ...opts, signal, workspaceRoot: dir, styleTokens: {}, launchBrowser: async () => browser,
+        pdfVerifier: async () => {
+          checking();
+          await checked;
+          return { status: 'verified', errors: [], missing: [], details: { pages: 1, fonts: [], textChars: 99 } };
+        },
+      });
+      run.then((value) => settle({ value }), (err) => settle({ err }));
+      return run;
+    },
+  });
+  try {
+    const request = serverMod.requestPdfRender(socketPath, { html: '<p>Casey Example</p>', outputPath: out, opts: { kind: 'cv', verifyPdf: 'auto' }, timeoutMs: 1_000 });
+    request.catch(() => {});
+    await Promise.race([verifying, settled]);
+    await assert.rejects(request, (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && /timed out/.test(err.message));
+    // What the caller does next: it paints the PDF itself.
+    writeFileSync(out, 'local render');
+    finishCheck();
+    const { err } = await settled;
+    assert.match(err?.message ?? 'the painter published', /stopped waiting/);
+    assert.equal(readFileSync(out, 'utf8'), 'local render');
+    assert.equal(existsSync(process.env.CAREER_OPS_PDF_INDEX), false, 'and indexes nothing');
+    assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.tmp')), []);
+  } finally {
+    finishCheck();
+    if (savedIndex === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = savedIndex;
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a caller that aborts a shared render gets its own error and no PDF, not a local render', { timeout: 20_000 }, async (t) => {
+  muteLog(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-signal-'));
+  const socketPath = testSocket(dir);
+  let requests = 0;
+  let started;
+  const painting = new Promise((resolve) => { started = resolve; });
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, _html, outputPath, _opts, { signal }) => {
+      requests += 1;
+      started();
+      // Ends when the client hangs up; the timer only keeps a regression from hanging.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3_000);
+        signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+      signal.throwIfAborted();
+      writeFileSync(outputPath, 'published');
+      return { outputPath, pageCount: 1, size: 9 };
+    },
+  });
+  const saved = Object.fromEntries(['CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: join(dir, 'pdf-index.tsv') });
+  const out = join(dir, 'cv.pdf');
+  const render = (signal) => renderHtmlToPdf('<p>Casey Example</p>', out, { workspaceRoot: dir, kind: 'cv', signal });
+  try {
+    const during = new AbortController();
+    const running = render(during.signal);
+    running.catch(() => {});
+    await painting;
+    during.abort(new Error('caller gave up'));
+    await assert.rejects(running, /caller gave up/);
+    assert.equal(requests, 1);
+
+    await assert.rejects(render(AbortSignal.abort(new Error('caller gave up earlier'))), /caller gave up earlier/);
+    assert.equal(requests, 1, 'an aborted render is never sent to the painter');
+
+    assert.equal(existsSync(out), false);
+    assert.deepEqual(warn.mock.calls.filter((call) => /painting locally/.test(call.arguments[0])), []);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a queued request whose client stopped waiting is never painted', { timeout: 20_000 }, async () => {
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-queued-'));
+  const socketPath = testSocket(dir);
+  const painted = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let filled;
+  const slotsFull = new Promise((resolve) => { filled = resolve; });
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, html, outputPath) => {
+      painted.push(html);
+      if (painted.length === 4) filled();
+      await gate;
+      return { outputPath, pageCount: 1, size: 1 };
+    },
+  });
+  const request = (html, timeoutMs) => serverMod.requestPdfRender(socketPath, { html, outputPath: join(dir, `${html}.pdf`), opts: {}, timeoutMs });
+  try {
+    const running = ['a', 'b', 'c', 'd'].map((html) => request(html, 10_000));
+    await slotsFull;
+    await assert.rejects(request('gone', 200), (err) => err.code === 'PDF_SERVER_UNAVAILABLE');
+    // The painter shares this process here: let it read the disconnect.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await Promise.all(running);
+    await request('after', 10_000);
+    assert.deepEqual(painted.slice(4), ['after']);
+  } finally {
+    release();
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the painter looks for Poppler on the PATH of the client that asked', {
+  skip: process.platform === 'win32' && 'the stand-in tools are shell scripts',
+}, async (t) => {
+  muteLog(t);
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-path-'));
+  const socketPath = testSocket(dir);
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const tools = {
+    pdfinfo: 'Pages: 1\nEncrypted: no',
+    pdffonts: 'name type encoding emb sub uni object ID\n---- ---- ---- --- --- --- ----\nF TrueType WinAnsi yes yes yes 5 0',
+    pdftotext: 'x'.repeat(80),
+  };
+  for (const [tool, output] of Object.entries(tools)) {
+    writeFileSync(join(bin, tool), `#!/bin/sh\n/bin/cat <<'OUT'\n${output}\nOUT\n`, { mode: 0o755 });
+  }
+  const saved = Object.fromEntries(['PATH', 'CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX'].map((key) => [key, process.env[key]]));
+  const painterPath = join(dir, 'no-poppler-here');
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: launchFixtureBrowser,
+    // Runs as the painter does, under the PATH the painter was started with.
+    render: async (browser, html, outputPath, opts) => {
+      process.env.PATH = painterPath;
+      assert.equal(opts.popplerPath, bin);
+      return renderHtmlToPdf(html, outputPath, { ...opts, workspaceRoot: dir, styleTokens: {}, launchBrowser: async () => browser });
+    },
+  });
+  process.env.CAREER_OPS_PDF_SHARED = '1';
+  process.env.CAREER_OPS_PDF_SOCKET = socketPath;
+  process.env.CAREER_OPS_PDF_INDEX = join(dir, 'pdf-index.tsv');
+  // Relative to this process: the painter must not read it against its own directory.
+  process.env.PATH = relative(process.cwd(), bin);
+  try {
+    const result = await renderHtmlToPdf('<p>Casey Example</p>', join(dir, 'cv.pdf'), { workspaceRoot: dir, kind: 'cv', verifyPdf: 'require' });
+    assert.equal(process.env.PATH, painterPath, 'the painter rendered it');
+    assert.equal(result.verification, 'verified');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
