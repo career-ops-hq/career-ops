@@ -931,15 +931,23 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards-api.greenhouse.io',
 ]);
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === 'jobs.smartrecruiters.com' || host === 'api.smartrecruiters.com';
+}
+
 /**
  * Greenhouse's numeric posting id, or null when this URL does not carry one
  * unambiguous id.
  *
  * Board hosts (`boards`, `job-boards`, the EU twins, `boards-api`) contribute
  * the id at the end of `/jobs/{id}`, or as `token` on the `/embed/job_app`
- * form. Any http(s) URL contributes `?gh_jid=`,
- * which is how a company careers page embeds the same posting. The id is
- * global on Greenhouse, so the company slug is not part of the key.
+ * form. Any other http(s) URL contributes `?gh_jid=`, which is how a company
+ * careers page embeds the same posting, unless namesItsOwnPosting() knows the
+ * host. The id is global on Greenhouse, so the company slug is not part of the
+ * key.
  *
  * A path id and a `gh_jid` that disagree are not one posting. Null sends the
  * caller back to the full URL, so the two signals stay distinct.
@@ -955,7 +963,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get('gh_jid');
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get('gh_jid');
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
@@ -1021,6 +1029,22 @@ function personioJobId(url) {
   return match ? `${host[1]}/${match[1]}` : null;
 }
 
+/**
+ * A PeopleForce vacancy as `<tenant>/<id>`, or null when this URL is not a
+ * PeopleForce vacancy page. The id is the vacancy: the title slug, the `/a/new`
+ * application form and the query (`?source=dou`) are spellings of one page.
+ * The tenant stays in the key because ids are per tenant.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === 'app') return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -1055,6 +1079,11 @@ export function canonicalJobKey(raw) {
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
+
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;

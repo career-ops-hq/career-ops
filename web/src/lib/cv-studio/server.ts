@@ -36,7 +36,7 @@ export function missingDataFolderMessage(): string | null {
 export type PdfExportFailure = { ok: false; error: string };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -150,15 +150,37 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const sourceHash = crypto.createHash("sha256").update(html).digest("hex").slice(0, 16);
   const doc = buildStudioDoc({ tree, base, keywords, sourceHash, keywordsIn, itemText, fixedText });
 
+  const stored = readEdits(id.reportNum, sourceHash);
+  const { raw, edits, stale } = stored;
+  const pdfExport = stale ? null : readPdfExport(raw);
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+}
+
+function readEdits(reportNum: string, sourceHash: string) {
   let raw: unknown = null;
   try {
-    raw = JSON.parse(fs.readFileSync(editsPath(id.reportNum), "utf8"));
+    raw = JSON.parse(fs.readFileSync(editsPath(reportNum), "utf8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const { edits, stale } = parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false };
-  const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { raw, ...(parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false }) };
+}
+
+/** Short id of a set of edits. A save sends back the one it started from, so a second tab cannot replace edits it never saw. */
+export function editsRevision(edits: StudioEdits): string {
+  return crypto.createHash("sha256").update(JSON.stringify(edits)).digest("hex").slice(0, 16);
+}
+
+// Edits made for another version of the CV keep their own revision. Read as
+// empty edits, they would match a tab that loaded before any edit was saved.
+function revisionOf({ raw, edits, stale }: ReturnType<typeof readEdits>): string {
+  const own = stale ? parseEdits(raw, (raw as StudioEdits).sourceHash) : null;
+  return editsRevision(own?.edits ?? edits);
+}
+
+/** The revision on disk right now. Synchronous, so the caller can compare it and write with no await in between. */
+export function storedEditsRevision(reportNum: string, sourceHash: string): string {
+  return revisionOf(readEdits(reportNum, sourceHash));
 }
 
 function readPdfExport(raw: unknown): PdfExportFailure | null {
@@ -198,13 +220,19 @@ export function recordPdfExport(reportNum: string, pdfExport: PdfExportFailure |
 type IndexLock = {
   withPipelineLock?: (
     target: string,
-    fn: () => { restored: boolean; reason?: "missing" },
+    fn: () => FullPdfRestore,
     options?: { timeoutMs?: number; retryMs?: number },
-  ) => Promise<{ restored: boolean; reason?: "missing" }>;
+  ) => Promise<FullPdfRestore>;
 };
 
-/** Point Apply back at the full PDF after Reset, when that file is still on disk. */
-export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restored: boolean; reason?: "missing" }> {
+type FullPdfRestore = { restored: boolean; reason?: "missing" | "changed" };
+
+/**
+ * Point Apply back at the full PDF after Reset, when that file is still on disk.
+ * `claim` runs under the index lock right before the index is written, with no
+ * await in between. When it returns false nothing is written.
+ */
+export async function restoreIndexedFullPdf(reportNum: string, claim: () => boolean = () => true): Promise<FullPdfRestore> {
   const indexPath = await resolvePdfIndexPath();
   if (!indexPath || !fs.existsSync(indexPath)) return { restored: false };
   // generate-pdf.mjs holds this same lock while it rewrites the index.
@@ -221,6 +249,7 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
       return abs.startsWith(`${outputDir}${path.sep}`) && isRegularContainedFile(abs, outputDir);
     });
     if (!result.restored) return { restored: false, reason: result.reason };
+    if (!claim()) return { restored: false, reason: "changed" };
     atomicWrite(indexPath, result.text.endsWith("\n") ? result.text : `${result.text}\n`);
     return { restored: true };
   }, { timeoutMs, retryMs: 50 });
@@ -309,6 +338,7 @@ export async function keywordsInText(n: string, text: string): Promise<string[] 
 type VerifyCvFacts = {
   verifyFacts: (text: string, opts: { sourcePaths: string[]; configPath: string }) => Parameters<typeof unsupportedClaims>[0];
   auditClaims: (text: string, sourceText: string) => Parameters<typeof unsupportedClaims>[1];
+  crossEntryToolClaims: (text: string, originalText: string, cvMarkdown: string) => string[];
 };
 
 type CvVoice = {
@@ -320,7 +350,7 @@ type CvVoice = {
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
 export async function unsupportedRewriteClaims(text: string, bulletText: string): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
-  const { verifyFacts, auditClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
+  const { verifyFacts, auditClaims, crossEntryToolClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
   const cvPath = path.join(root, "cv.md");
   // Checked as the list item it will render as: the PDF gate anchors each
@@ -339,7 +369,10 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   const issues = voice.voiceIssues(text, `${cvText}\n${voice.candidateOwnWords(root)}`);
   const tells = issues.filter((issue) => issue.kind === "banned-phrase").map((issue) => issue.value);
   const claims = [...new Set([...unsupportedClaims(cv, auditClaims(text, bulletText)), ...tells])];
-  return { claims, warning: voice.voiceDashWarning(issues) };
+  // A tool cv.md names only under another entry is accepted with a warning (#9916).
+  const borrowed = crossEntryToolClaims(text, bulletText, cvText);
+  const borrowedWarning = borrowed.length ? `cv.md names ${borrowed.join(", ")}, but not under the entry this bullet comes from. Check you used it in this role before keeping the rewrite.` : null;
+  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning].filter(Boolean).join(" ") || null };
 }
 
 export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[] } | { ok: false; error: string };

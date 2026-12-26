@@ -279,8 +279,11 @@ async function add() {
   // run, which otherwise leaves one pending copy per run. Inside the same lock,
   // before the append, every PENDING item whose request starts with the prefix
   // is ticked with a result saying it was superseded. That is a rewrite, so it
-  // goes through the same atomic replace resolve() uses; when nothing matches
-  // the queue is not rewritten and the plain append below is all that runs.
+  // goes through the same atomic replace resolve() uses, and the new item is
+  // part of that one write. Ticked first and appended after, a failed append
+  // (a full disk, a kill) closed the old alert with no newer one queued. When
+  // nothing matches the queue is not rewritten and the plain append below is
+  // all that runs.
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
@@ -288,6 +291,7 @@ async function add() {
     ensureFile();
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
     const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+    const item = `- [ ] ${stamp()} — ${text}`;
     if (supersede !== null) {
       const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
@@ -300,11 +304,17 @@ async function add() {
           lines[it.line] = updated + cr;
           superseded.push(it);
         }
+        // The last element is what follows the final newline: '' when the file
+        // ends with one, else an unterminated last line that needs its own.
+        const tail = lines.pop();
+        if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
+        lines.push(item + eol);
         writeQueue(lines);
+        return;
       }
     }
     const separator = needsLeadingNewline(PATH) ? eol : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
+    appendFileSync(PATH, `${separator}${item}${eol}`);
   }, { timeoutMs: 30_000 });
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
