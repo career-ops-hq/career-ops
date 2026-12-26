@@ -19,7 +19,7 @@ for (const code of ["EACCES", "ENOSPC", "ENOENT"]) {
     const originalWrite = fs.writeFileSync;
     const error = Object.assign(new Error(`backup ${code}`), { code });
     t.mock.method(fs, "writeFileSync", (target, ...args) => {
-      if (String(target).startsWith(`${file}.bak-`)) throw error;
+      if (path.basename(target).includes("cv.md.bak-")) throw error;
       return originalWrite(target, ...args);
     });
     assert.throws(() => atomicWriteWithBackup(file, "REPLACED"), (e) => e === error);
