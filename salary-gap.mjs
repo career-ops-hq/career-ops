@@ -279,7 +279,7 @@ export function reportToObservation(content, num, date, home = null) {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
       source: 'jd', note, parsed,
       period: compensationPeriod(adv), postingLocation,
-      ...(bands ? { bands } : {}),
+      ...(bands ? { bands, ...(home ? {} : { homeUnread: true }) } : {}),
     },
   };
 }
@@ -606,7 +606,7 @@ export function fold(observations, apps, profileDesired) {
   const currencyMismatches = [];
   const unparseable = observations
     .filter(o => o.parsed === null && o.amount && o.amount !== '?')
-    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount, ...(o.bands ? { bands: o.bands } : {}) }));
+    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount, ...(o.bands ? { bands: o.bands } : {}), ...(o.homeUnread ? { homeUnread: true } : {}) }));
   // pickEffective only trusts sources in TRUST[type]'s vocabulary — anything else
   // (e.g. the `recruiter_verbal` underscore typo) must be reported, not silently
   // dropped. Report-derived obs are always `jd` and profile obs `profile`, so in
@@ -1665,7 +1665,7 @@ function printSummary(result) {
     console.log(`  ⚠ ${quality.unparseable.length} unparseable amount${quality.unparseable.length === 1 ? '' : 's'} (excluded from all math):`);
     for (const u of quality.unparseable) {
       console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
-      if (u.bands) console.log(`        no band for your location; posted bands: ${u.bands.map((b) => `${b.label ?? 'unlabelled'} ${fmtVal(b.min)}-${fmtVal(b.max)}`).join('; ')}`);
+      if (u.bands) console.log(`        ${u.homeUnread ? 'your profile location names no US state' : 'no band for your location'}; posted bands: ${u.bands.map((b) => `${b.label ?? 'unlabelled'} ${fmtVal(b.min)}-${fmtVal(b.max)}`).join('; ')}`);
     }
   } else {
     console.log('  unparseable amounts: none');

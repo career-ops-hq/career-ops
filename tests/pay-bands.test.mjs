@@ -100,6 +100,21 @@ const STATES = 'CA, WA, NY: $185,000 - $245,000; all other U.S. states: $164,000
   check(parsePayBands('').length === 0 && parsePayBands(null).length === 0, 'empty text: no bands');
 }
 
+// A home or a label too vague to tell which band applies: no guess.
+{
+  const CA = homePlace('California');
+  const city = parsePayBands('San Francisco, CA: $180,000 - $200,000; All other locations: $150,000 - $160,000');
+  check(pickPayBand(city, CA) === null, `a state-only home may be in the listed city (got ${show(pickPayBand(city, CA))})`);
+  check(pickPayBand(city, homePlace('Fresno, CA'))?.min === 150000 && pickPayBand(city, homePlace('Illinois'))?.min === 150000,
+    'another city, or a state with no listed city, keeps the all-other tier');
+  const except = parsePayBands('CA except San Francisco, CA: $120,000 - $140,000; All other locations: $150,000 - $170,000');
+  check(pickPayBand(except, CA) === null, 'a state-only home may be in the excluded city');
+  const bare = parsePayBands('San Francisco: $180,000 - $200,000; All other locations: $150,000 - $160,000');
+  check(pickPayBand(bare, homePlace('San Francisco, CA')) === null, `a label with no readable place may be the home city (got ${show(pickPayBand(bare, homePlace('San Francisco, CA')))})`);
+  const scaled = parsePayBands('Springfield, IL: $150 - $170; All other locations: $130 - $140 (in thousands)');
+  check(pickPayBand(scaled, SPRINGFIELD) === null, `amounts stated in thousands are not read unscaled (got ${show(pickPayBand(scaled, SPRINGFIELD))})`);
+}
+
 // salary-gap.mjs reads the home band from a report's advertised_comp.
 const report = (comp) => [
   '# Eval: Example Co - Data Engineer',
@@ -142,6 +157,10 @@ const report = (comp) => [
   const miss = reportToObservation(report(CITY), '002', '2026-11-01', AUSTIN).observation;
   check(miss.parsed === null && miss.bands?.length === 3 && miss.bands[2].label === 'New York, NY' && miss.bands[2].max === 205000,
     `report: no band for home stays unparseable and lists the bands (got ${show(miss.bands)})`);
+
+  const noHome = reportToObservation(report(CITY), '006', '2026-11-01', homePlace('San Francisco')).observation;
+  check(noHome.bands?.length === 3 && noHome.homeUnread === true && miss.homeUnread === undefined,
+    'report: a home with no US state is told apart from a posting with no band for it');
 
   const single = reportToObservation(report('$150,000 - $170,000'), '003', '2026-11-01', SPRINGFIELD).observation;
   check(single.parsed.min === 150000 && single.note === 'from report Machine Summary' && !single.bands, 'report: one range is unchanged');
