@@ -30,6 +30,7 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { parseScoreSummary } from './lib/tracker-addition.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(ROOT, 'evals', 'golden');
@@ -120,28 +121,142 @@ function fixtureModelId(m) {
 }
 
 // ---------------------------------------------------------------------------
-// Shared SCORE_SUMMARY parser — same contract every *-eval.mjs already emits.
+// Read the verdict the way the evaluators read it.
 // ---------------------------------------------------------------------------
 
+const SUMMARY_BLOCK_RE = /---SCORE_SUMMARY---([\s\S]*?)---END_SUMMARY---/;
+// A tag the text only shows: "I end with `</think>`", or a pair inside a line: "I write <think>x</think>".
+const SHOWN_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`|(?<=\S[ \t]*)<think(?:ing)?>(?:(?!<think)[^\n])*?<\/think(?:ing)?>/gi;
+// Reasoning runs to a closing tag on a line of its own, which is how openai-eval writes it. Without
+// one it runs to the first closing tag, and without any to the end.
+const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<\/think(?:ing)?>[ \t]*$|[\s\S]*?<\/think(?:ing)?>|[\s\S]*)/gim;
+// A closing tag left after that ends the reasoning a chat template opened, unless a sentence
+// mentions it or quotes it: "Some models end with </think> here.", "the tags (<think>)".
+const THINK_TAG_RE = /<(?<close>\/)?think(?:ing)?>/gi;
+const isMentioned = (text, start, end) => {
+  const before = text.slice(Math.max(0, start - 3), start);
+  const after = text.slice(end, end + 20);
+  return (/[\p{L}\p{N},:][ \t]$/u.test(before) && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(after))
+    || (/["'(\[*_\u201c\u2018\u00ab]$/.test(before) && /^["')\]*_\u201d\u2019\u00bb]/.test(after));
+};
+// A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
+// A line that opens another block ends the search: the first one was never closed, and the tag
+// behind it is the real one. A fence with the other mark behind it ("```~") opens and closes nothing.
+const FENCE_RE = /^[ \t]*(([`~])\2{2,})(?![`~])[^`\n]*\n(?:(?![ \t]*\1\2*(?![`~]))[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
+// Blanked, not cut: a position in the result is the same one in the text.
+const blank = (part) => part.replace(/[^\n]/g, ' ');
+const REASONING = '\u0000';
+const markReasoning = (part) => part.replace(/[^\n]/g, REASONING);
+const withoutShownTags = (text) => text
+  .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? blank(code) : code))
+  .replace(SHOWN_TAG_RE, blank);
+
 /**
- * Parse the machine-readable summary block produced by the eval scripts.
+ * Find the summary block of the model's answer in a run's output.
+ *
+ * openai-eval prints a reasoning model's thinking above the answer, in <think>
+ * tags. Reasoning often drafts a block, and graded on a draft a model could
+ * pass with a wrong answer or fail with a right one.
+ *
+ * A chat template can open the reasoning in the prompt. Its closing tag then
+ * comes alone, and the answer is what follows the last one.
+ *
+ * @param {string} text - Output of openai-eval.mjs, or a recorded fixture.
+ * @returns {string} The block with its markers, or '' when the answer has none.
+ */
+function answerBlock(text) {
+  const tagged = withoutShownTags(text).replace(THINK_RE, markReasoning);
+  const pairs = [];
+  let opened = null;
+  for (const m of tagged.matchAll(THINK_TAG_RE)) {
+    const end = m.index + m[0].length;
+    const mentioned = isMentioned(tagged, m.index, end);
+    if (m.groups.close) {
+      pairs.push({ opened, at: opened ? opened.at : m.index, end, mentioned });
+      opened = null;
+    } else {
+      // "I use <think> tags" only names the tag. "Plan: <think> thought" can name it or open reasoning,
+      // so it counts before one that is only named.
+      const unclear = mentioned && /:[ \t]$/.test(tagged.slice(Math.max(0, m.index - 2), m.index));
+      if (!opened || (opened.mentioned && (!mentioned || (unclear && !opened.unclear)))) opened = { at: m.index, mentioned, unclear };
+    }
+  }
+  // Reasoning that never ends holds no answer.
+  let kept = opened && !opened.mentioned ? tagged.slice(0, opened.at) : tagged;
+  const hasBlock = (start, end) => tagged.slice(start, end).includes('---SCORE_SUMMARY---');
+  // From the last pair to the first: two tags that read as mentions hold reasoning only when an answer
+  // is left behind them, and that depends on the pairs further on.
+  let from = 0;
+  let next = kept.length;
+  let answered = false;
+  let ended = false;
+  // An answer's block has an end too, since a sentence can name the start marker. A mention inside
+  // the block splits it, so the end can stand in a part that was read before.
+  const readKept = (start, end) => {
+    const part = tagged.slice(start, end);
+    const at = part.indexOf('---SCORE_SUMMARY---');
+    answered ||= at >= 0 && (ended || part.includes('---END_SUMMARY---', at));
+    ended ||= part.includes('---END_SUMMARY---');
+  };
+  const reasoning = [];
+  for (const pair of pairs.reverse()) {
+    readKept(pair.end, next);
+    next = pair.at;
+    const drafted = hasBlock(pair.at, pair.end);
+    let isReasoning = false;
+    if (pair.opened && !pair.opened.mentioned) isReasoning = drafted || !pair.mentioned;
+    else if (pair.opened && pair.mentioned) isReasoning = drafted && answered;
+    // "Plan: <think> thought", and a closing tag that mentions nothing. With an answer behind it, all
+    // that stands in front can be reasoning opened in the prompt. Without one, only this pair is.
+    // Behind a tag that is only named, the closing tag always ends reasoning opened in the prompt.
+    else if (pair.opened) isReasoning = pair.opened.unclear && !answered;
+    if (isReasoning) {
+      // A block in front of the reasoning is the answer's, so only the reasoning goes.
+      reasoning.push(pair);
+    } else if (!pair.mentioned) {
+      from = pair.end;
+      break;
+    } else {
+      readKept(pair.at, pair.end);
+    }
+  }
+  let done = 0;
+  kept = reasoning.reverse().map(({ at, end }) => {
+    const part = kept.slice(done, at) + markReasoning(kept.slice(at, end));
+    done = end;
+    return part;
+  }).join('') + kept.slice(done);
+  const block = SUMMARY_BLOCK_RE.exec(kept.slice(from));
+  if (!block) return '';
+  // As it was written, but for the reasoning: the reason for a failed check can quote a tag.
+  const at = from + block.index;
+  return text.slice(at, at + block[0].length).replace(/[^\n]/g, (char, i) => (kept[at + i] === REASONING ? ' ' : char));
+}
+
+/**
+ * Parse the machine-readable summary block of the model's answer.
+ *
+ * parseScoreSummary() is what the evaluators save a report with, so a block they
+ * accept (bold or bulleted keys, a trailing "/5") is not counted against the model.
  *
  * @param {string} text - Raw model output containing a SCORE_SUMMARY block.
  * @returns {{score: number, archetype: string, expectFailures: string}} Parsed
  *   score/archetype; score is NaN and archetype is "unknown" when the block is
  *   missing or malformed. expectFailures is the case's failed objective checks
- *   (evals/record-claude.mjs fixtures), empty when none or not recorded.
+ *   (evals/record-claude.mjs fixtures), empty when none or not recorded. It is
+ *   read from the same block: the text around it is not part of the fixture.
  */
 function parseSummary(text) {
-  const block = text.match(/---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/);
-  const field = (key) => {
-    const m = block && block[1].match(new RegExp(`${key}:\\s*(.+)`));
-    return m ? m[1].trim() : '';
-  };
+  const block = answerBlock(text);
+  const summary = parseScoreSummary(block);
+  const fields = SUMMARY_BLOCK_RE.exec(block)?.[1] ?? '';
+  // The marks parseScoreSummary() allows around its keys are allowed here too, and either case. The
+  // value may start on the next line, unless that is another key.
+  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(?:\r?\n(?![^\w\n]*(?:COMPANY|ROLE|SCORE|ARCHETYPE|LEGITIMACY)[*_ \t]*:)[-+*_\u2022 \t]*)?(.+)$/im.exec(fields)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
   return {
-    score:     parseFloat(field('SCORE')),
-    archetype: (field('ARCHETYPE') || 'unknown').toLowerCase(),
-    expectFailures: field('EXPECT_FAILURES') === 'none' ? '' : field('EXPECT_FAILURES'),
+    score:     parseFloat(summary?.score),
+    archetype: (summary?.archetype || 'unknown').toLowerCase(),
+    expectFailures: expect === 'none' ? '' : expect,
   };
 }
 
