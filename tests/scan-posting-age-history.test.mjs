@@ -201,3 +201,11 @@ try {
 } catch (err) {
   fail(`scan over the re-dated fixture failed: ${err.message}`);
 }
+
+// A search hit rejected on title was never opened, so it does not show the posting existed.
+{
+  const row = (portal, status) => formatScanHistoryRow({ url: 'https://jobs.example/1', source: portal, title: 'Clerk', company: 'Acme' }, '2026-09-01', status);
+  const dates = (line) => { const ages = earliestHistoryDates(NOW - 30 * DAY); ages.add(line); return ages.dates.size; };
+  check(dates(row('websearch-api', 'skipped_title')) === 0, 'a title-rejected search hit dates no posting');
+  check(dates(row('greenhouse-api', 'skipped_title')) === 1, 'a title-rejected native posting still does');
+}
