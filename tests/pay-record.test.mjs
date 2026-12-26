@@ -130,3 +130,22 @@ test('a euro word marks only the range beside it', async () => {
     assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 45, true], text);
   }
 });
+
+test('an ISO code after each bound marks the range', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['30 USD - 35 USD', '30 USD to 35 USD', 'USD 30 - USD 35']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 35, true], text);
+  }
+  for (const text of ['USD 30-35; USD 1000 - USD 1500', 'USD 30-35; USD 1000 and up to USD 1500']) {
+    assert.equal(parseCompText(text)?.max, 1500, text);
+  }
+});
+
+test('a code that is not beside the range does not mark it', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Team of 10 to 15. Salary paid in USD', '10 people - 15 USD budget holders']) {
+    assert.equal(parseCompText(text)?.periodUnstated ?? false, false, text);
+    assert.notEqual(parseCompText(text)?.min, 10, text);
+  }
+});
