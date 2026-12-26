@@ -22,7 +22,7 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/nodesource.list \
        done \
     && for attempt in 1 2 3 4 5; do \
          apt-get install -y --no-install-recommends \
-           fonts-liberation fonts-noto-cjk poppler-utils && break; \
+           fonts-liberation fonts-noto-cjk poppler-utils python3 && break; \
          [ "$attempt" -lt 5 ] || exit 1; \
          sleep $((attempt * 20)); \
        done \

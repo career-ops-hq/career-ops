@@ -168,7 +168,7 @@ language:
 | Wants to debrief after a real interview and close gaps | `interview/debrief` |
 | Wants a red-flag check on a company before joining | `interview-redflag` |
 | Wants to generate CV/PDF | `pdf` |
-| Wants to build, import, review or validate a source-backed Master Career Profile | `master-profile` |
+| Wants to build, import, review or validate a source-backed Master Career Profile, or generate a checked PDF | `master-profile` |
 | Wants to check a generated CV is ATS-friendly, or prepare a render payload for an ATS parser | `ats` |
 | Wants a hiring-manager's read on a tailored CV before sending | `pdf --hm-audit`: opt-in, `modes/pdf/hm-audit.md` |
 | Wants an ATS-parseable copy of the tailored CV to paste into a form | `pdf --ats`: opt-in Step 21a |

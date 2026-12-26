@@ -4,7 +4,7 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--no-report-inference] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
  *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]
  *
  * --batch renders every document in a JSON manifest (an array of
@@ -86,6 +86,7 @@ import { readFile } from 'fs/promises';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -253,9 +254,6 @@ function resolvePdfCliPath(p) {
     return resolve(workspaceRoot, p);
   }
 }
-
-// Ensure output directory exists (fresh setup)
-mkdirSync(resolve(workspaceRoot, 'output'), { recursive: true });
 
 /**
  * Say what normalizeTextForATS() rewrote, so a changed character in a document
@@ -1407,16 +1405,36 @@ export function enforcePageBudget(pageCount, { maxPages = 2, strictPages = false
  * be writing it. 'wx' creates the file or fails with EEXIST in one step, so
  * two concurrent renders cannot both claim the same name.
  *
+ * With `noClobber` the draft is published through the same protected writer as
+ * the PDF itself: a rejected --strict-pages render must not be the one write
+ * that still opens the output directory by name after the anchor was pinned.
+ *
  * @param {string} outputPath - The PDF path the caller asked for.
  * @param {Buffer} pdfBuffer - The rendered PDF.
- * @returns {string} The draft path that was written.
+ * @param {{noClobber?: boolean, outputRoot?: string, outputAnchor?: object}} [options]
+ * @returns {Promise<string>} The draft path that was written.
  */
-function writeOverflowDraft(outputPath, pdfBuffer) {
+// A caller that owns a private directory (the Profile CV generator) can ask for
+// an explicit delivery receipt: this marker is written only once the PDF has
+// actually been published, so a warn-only overflow draft (exit 0, no PDF) leaves
+// it absent. The caller then reads the receipt instead of rescanning a pathname
+// that a racing ancestor rename may have moved.
+function writeDeliveryMarker() {
+  const marker = process.env.CAREER_OPS_PDF_DELIVERY_MARKER;
+  if (!marker) return;
+  writeFileSync(marker, 'delivered\n', { flag: 'wx' });
+}
+
+async function writeOverflowDraft(outputPath, pdfBuffer, { noClobber = false, outputRoot, outputAnchor } = {}) {
   const draftBase = outputPath.replace(/\.pdf$/i, '');
+  const publish = noClobber
+    ? (await import('./lib/workspace-output.mjs')).publishWorkspaceFile
+    : null;
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? `${draftBase}.overflow.pdf` : `${draftBase}.overflow-${n}.pdf`;
     try {
-      writeFileSync(candidate, pdfBuffer, { flag: 'wx' });
+      if (publish) publish(candidate, pdfBuffer, outputRoot, outputAnchor);
+      else writeFileSync(candidate, pdfBuffer, { flag: 'wx' });
       return candidate;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
@@ -1806,12 +1824,19 @@ export function applyManifestRow(existingLines, row) {
  * gitignored: it references gitignored output/ artifacts and is meaningless on
  * another machine.
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
-  const manifestPath = resolvePdfIndexPath(trackerPath);
-  const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, outputAnchor, outputRoot) {
+  const manifestRoot = outputAnchor ? outputRoot : workspaceRoot;
+  const manifestPath = outputAnchor && !process.env.CAREER_OPS_PDF_INDEX
+    ? resolve(outputAnchor.root, 'data/pdf-index.tsv') : resolvePdfIndexPath(trackerPath);
+  const toRel = (p) => relative(manifestRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
-  const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);
+  const relHTML = workspaceRelativeManifestPath(htmlPath, manifestRoot);
   const date = localToday();
+  if (outputAnchor) {
+    const { updateWorkspaceManifest } = await import('./lib/workspace-output.mjs');
+    updateWorkspaceManifest(manifestPath, { reportNum, pdf: relPDF, html: relHTML, format, date, kind }, manifestRoot, outputAnchor);
+    return relPDF;
+  }
 
   mkdirSync(dirname(manifestPath), { recursive: true });
   // Read, supersede and write under one lock, and publish atomically. Every
@@ -1854,18 +1879,21 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
  * was the path with no gate at all.
  *
  * Callers pass the normalized HTML and the HTML from before ATS normalization.
- * They skip the call when --skip-fact-check is set or the workspace has no cv.md.
+ * They skip the call when --skip-fact-check is set or the workspace has no cv.md,
+ * except when the single render explicitly requires a non-empty primary source at
+ * the fact gate.
  *
  * @param {string} html - Normalized HTML, as it will be printed.
  * @param {string} label - Document name for the error and warning lines.
  * @param {string} [rawHtml] - HTML before ATS normalization, so an em dash is still visible.
- * @param {{strictFactCheck?: boolean, allowAsk?: string[]}} [options] - `strictFactCheck` makes a `warn` verdict fatal,
+ * @param {{strictFactCheck?: boolean, allowAsk?: string[], requireCvSource?: boolean}} [options] - `strictFactCheck` makes a `warn` verdict fatal,
  *   except a warning that is only the unverifiable-count note (see the header);
- *   `allowAsk` names the ask-first cv.md entries the candidate approved for this document.
+ *   `allowAsk` names the ask-first cv.md entries the candidate approved for this document;
+ *   `requireCvSource` makes the workspace cv.md a required, non-empty fact source even below --skip-fact-check.
  * @returns {Promise<void>} Resolves when the document passes, or only warns without strict mode.
  * @throws {Error} When the voice check or the fact gate rejects the document, or a warning is fatal under strict mode.
  */
-async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [] } = {}) {
+async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [], requireCvSource = false } = {}) {
   // Imported lazily, by the callers' guard. A static import is resolved at module
   // load whether or not the gate runs, and the page-budget/batch suites copy
   // generate-pdf.mjs alone into a temp workspace — a static import of a sibling
@@ -1875,18 +1903,23 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // module is genuinely missing in a real workspace this throws and the render
   // fails, which is the correct direction to fail for a fact gate.
   const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
-  const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
-  const inputs = factGateInputs();
-  // The voice check allows wording the CV, voice-dna.md, and the cv-facts
-  // allow lists already have. article-digest.md backs facts, not phrasing.
-  const cvPath = resolve(workspaceRoot, 'cv.md');
-  const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
-  const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
-  const voiceError = voiceTellMessage(found, label);
-  if (voiceError) throw new Error(voiceError);
-  const dashWarning = voiceDashWarning(found, label);
-  if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
-  const factCheck = assertFacts(html, { label, ...inputs, allowAsk });
+    const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
+    const inputs = factGateInputs();
+    // The voice check allows wording the CV, voice-dna.md, and the cv-facts
+    // allow lists already have. article-digest.md backs facts, not phrasing.
+    const cvPath = resolve(workspaceRoot, 'cv.md');
+    const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
+    const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
+    const voiceError = voiceTellMessage(found, label);
+    if (voiceError) throw new Error(voiceError);
+    const dashWarning = voiceDashWarning(found, label);
+    if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
+    const factCheck = assertFacts(html, {
+      label,
+      ...inputs,
+      allowAsk,
+      ...(requireCvSource ? { requiredSourcePaths: [resolve(workspaceRoot, 'cv.md')] } : {}),
+    });
   // Ahead of the verdict, because it qualifies it: with no config the phrase
   // lists are empty, so a "passed" below covers metrics and facts only.
   if (factCheck.configMissing) {
@@ -1954,13 +1987,14 @@ async function generatePDF() {
   let strictFactCheck = false;
   const allowAsk = [];
   let uploadCopyFlag = false, uploadRole = '';
+  let requireCvSource = false, noClobber = false;
 
   // Parse arguments
   // Empty, not 'cv': an omitted --kind must fall through to inference from the
   // output filename rather than pinning every render to a CV.
   // Supplied and value are separate questions: `--kind=` yields '', which is
   // falsy, so a guard reading the value alone waves the flag through.
-  let kindFlag = '', kindSupplied = false, reportSupplied = false;
+  let kindFlag = '', kindSupplied = false, reportSupplied = false, reportInferenceDisabled = false;
   // No flag seen yet: null, not a paper size. The default belongs to
   // lib/page-format.mjs, which ranks it below the user's config/profile.yml.
   let inputPath, outputPath, format = null, country = null, reportNum = '', allowReorder = false, allowNonChronological = false;
@@ -1984,6 +2018,11 @@ async function generatePDF() {
     } else if (arg.startsWith('--report=')) {
       reportSupplied = true;
       reportNum = arg.split('=')[1].trim();
+    } else if (arg === '--no-report-inference') {
+      // For a caller that knows it has no report (the checked Profile CV
+      // path). Without this the filename guess below would key the render to
+      // whatever three-digit number a name happens to carry.
+      reportInferenceDisabled = true;
     } else if (arg === '--report') {
       // Same missing-operand case as --kind below. Swallowed, the render writes
       // no manifest row for the report the caller named. The value is CLEARED as
@@ -2052,6 +2091,10 @@ async function generatePDF() {
     } else if (arg.startsWith('--upload-role=')) {
       uploadCopyFlag = true;
       uploadRole = arg.slice('--upload-role='.length).trim();
+    } else if (arg === '--require-cv-source') {
+      requireCvSource = true;
+    } else if (arg === '--no-clobber') {
+      noClobber = true;
     } else if (!inputPath) {
       inputPath = arg;
     } else if (!outputPath) {
@@ -2067,6 +2110,9 @@ async function generatePDF() {
   // empty value cannot be caught by its return, and the CLI has to reject it
   // here: the caller typed the flag, and silently inferring instead is the
   // substitution the flag exists to prevent.
+  if (requireCvSource && skipFactCheck) throw new Error('--require-cv-source cannot be combined with --skip-fact-check.');
+  if (batchManifestPath && (requireCvSource || noClobber)) throw new Error('--require-cv-source and --no-clobber are supported only for single-file generation.');
+
   if (reportSupplied && !reportNum) {
     console.error('Invalid --report "". Use a numeric report number, e.g. --report=42.');
     process.exit(1);
@@ -2163,7 +2209,7 @@ async function generatePDF() {
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--no-report-inference] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--require-cv-source] [--no-clobber] [--upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2184,7 +2230,7 @@ async function generatePDF() {
   // modes/pdf.md names them (output/cv-{candidate}-{report}-{company}-...).
   // Only for a single render; a batch carries reportNum per entry. Printed, so
   // a wrong guess is visible; --report always wins.
-  if (!reportSupplied) {
+  if (!reportSupplied && !reportInferenceDisabled) {
     const inferred = inferReportNumber(outputPath, inputPath);
     if (inferred) {
       reportNum = inferred.reportNum;
@@ -2236,6 +2282,7 @@ async function generatePDF() {
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
+  if (requireCvSource && !cvMarkdown.trim()) throw new Error(`Required primary CV source is missing or empty: ${resolve(workspaceRoot, 'cv.md')}`);
   // Drop the optional sections that came in as a bare header — a title with
   // nothing under it (#3986). The builders already strip these from the payload
   // side, but neither builder is on every path here: the web pdf flow has the
@@ -2267,8 +2314,8 @@ async function generatePDF() {
   reportAtsReplacements(normalized.replacements);
 
   // Fact gate, on the normalized HTML: the document that actually prints.
-  if (!skipFactCheck) {
-    if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk });
+  if (requireCvSource || !skipFactCheck) {
+    if (requireCvSource || cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk, requireCvSource });
     else warnFactGateNotRun();
   }
 
@@ -2280,6 +2327,7 @@ async function generatePDF() {
     inputPath,
     maxPages: budget.maxPages,
     strictPages: budget.strictPages,
+    noClobber,
     styleTokens: readStyleTokens(workspaceProfilePath()),
   });
 
@@ -2289,9 +2337,15 @@ async function generatePDF() {
   if (upload.invalid) console.warn(`⚠️  ${upload.invalid}; no upload copy from config/profile.yml. Pass --upload-copy for this render.`);
   if ((uploadCopyFlag || upload.uploadCopy) && !result.draftPath) {
     if (resolveArtifactKind(kindFlag, outputPath).kind === 'cv') {
-      const role = uploadRole || trackerRoleForReport(reportNum, trackerPath);
-      const copy = await writeUploadCopyOrWarn(result.outputPath || outputPath, { fullName: upload.fullName, role, html });
-      if (copy) result.uploadCopyPath = copy;
+      if (noClobber) {
+        // The PDF is protected, the upload copy is not: it is a plain
+        // copyFileSync that would replace an earlier upload of the same name.
+        console.warn('⚠️  --no-clobber: no upload copy written (it would replace an existing file).');
+      } else {
+        const role = uploadRole || trackerRoleForReport(reportNum, trackerPath);
+        const copy = await writeUploadCopyOrWarn(result.outputPath || outputPath, { fullName: upload.fullName, role, html });
+        if (copy) result.uploadCopyPath = copy;
+      }
     } else if (uploadCopyFlag) {
       console.warn('⚠️  --upload-copy applies to a CV only; no copy written for this document.');
     }
@@ -2634,6 +2688,7 @@ export async function launchChromium(options = {}) {
  *   workspaceRoot?: string,
  *   maxPages?: number,
  *   strictPages?: boolean,
+ *   noClobber?: boolean,
  *   launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>
  * }} [opts]
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, draftPath?: string}>}
@@ -2648,7 +2703,11 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
+  // A protected (no-clobber) render stays in this process: the shared painter's
+  // option allowlist (lib/pdf-server.mjs) drops noClobber, so its writer would
+  // replace an existing PDF and lose the output anchor.
   if (!opts.launchBrowser
+    && !opts.noClobber
     && process.env.CAREER_OPS_PDF_SHARED === '1'
     && process.env.CAREER_OPS_PDF_SERVER_PROCESS !== '1') {
     try {
@@ -2687,11 +2746,15 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
     ...options,
     projectRoot: opts.workspaceRoot || getCareerOpsRoot(),
   }));
+  const outputAnchor = opts.noClobber
+    ? (await import('./lib/workspace-output.mjs')).openWorkspaceOutputRoot(opts.workspaceRoot || workspaceRoot)
+    : null;
   let browser = null;
   try {
     browser = await launchBrowser({ headless: true });
-    return await renderInPage(browser, html, outputPath, opts);
+    return await renderInPage(browser, html, outputPath, { ...opts, outputAnchor });
   } finally {
+    outputAnchor?.close();
     if (browser) {
       await browser.close().catch((err) => {
         console.warn(`⚠️  Browser cleanup failed: ${err.message}`);
@@ -2860,7 +2923,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     throw new Error(`Refusing to write the PDF outside the tracker workspace: ${outputPath}`);
   }
 
-  mkdirSync(dirname(outputPath), { recursive: true });
+  if (!opts.noClobber) mkdirSync(dirname(outputPath), { recursive: true });
 
   // Inject the user's theme tokens (config/profile.yml `style:`) as CSS custom
   // properties so the templates' var(--x, <default>) reads pick them up (#1837).
@@ -2873,11 +2936,12 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   html = await inlineLocalFonts(html);
   html = injectRenderCsp(html);
 
-  // Write HTML to a temp file in baseDir so page.goto() gives a file://
-  // origin that can load local images, fonts, and other resources.
-  const tmpHtmlPath = resolve(baseDir, `.career-ops-render-${randomUUID()}.html`);
-  const { writeFile, unlink } = await import('fs/promises');
-  await writeFile(tmpHtmlPath, html, 'utf-8');
+  // The protected path never creates renderer files through output ancestors.
+  // A private temp directory retains file:// loading; a base URL preserves
+  // relative images/resources that previously resolved beside the input HTML.
+  const { mkdtemp, rm, writeFile, unlink } = await import('fs/promises');
+  const renderDirectory = opts.noClobber ? await mkdtemp(resolve(tmpdir(), 'career-ops-render-')) : null;
+  const tmpHtmlPath = resolve(renderDirectory || baseDir, `.career-ops-render-${randomUUID()}.html`);
 
   let page = null;
   let context = null;
@@ -2920,6 +2984,330 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       });
     }
 
+    if (renderDirectory) {
+      // The scratch copy lives under tmpdir, so a relative reference would
+      // resolve beside it. RENDER_CSP sets base-uri 'none' (GHSA-m426): the
+      // browser ignores a <base> element, so the document's own references are
+      // made absolute here instead. The HTML parser tells a real <base href>
+      // from a comment, script/style text or a quoted attribute, and an
+      // omitted <head>; only the first base with an href counts.
+      html = await page.evaluate(({ html, baseHref }) => {
+        const parsed = new DOMParser().parseFromString(html, 'text/html');
+        let resolvedBase = baseHref;
+        const base = parsed.querySelector('base[href]');
+        if (base) {
+          try { resolvedBase = new URL(base.getAttribute('href'), baseHref).href; }
+          catch { /* An invalid base falls back to the original document URL. */ }
+          base.remove();
+        }
+        // Browser URL parsing strips only ASCII whitespace, and only from the
+        // two ends: a leading NBSP is part of the path. Scanned inward from
+        // both ends in one pass each — a regex that backtracks over a long run
+        // of spaces is quadratic on an attribute like src="a   …   b".
+        const trimAscii = (value) => {
+          const text = String(value || '');
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          let start = 0;
+          let end = text.length;
+          while (start < end && isSpace(text[start])) start += 1;
+          while (end > start && isSpace(text[end - 1])) end -= 1;
+          return text.slice(start, end);
+        };
+        const absolute = (value) => {
+          const trimmed = trimAscii(value);
+          if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+          try { return new URL(trimmed, resolvedBase).href; }
+          catch { return null; }
+        };
+        const cssUnescape = (raw) => raw.replace(/\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\s\S]))/g, (m, hex, ch) => {
+          if (hex) {
+            const cp = parseInt(hex, 16);
+            return cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : String.fromCodePoint(cp);
+          }
+          return ch === '\n' || ch === '\r\n' || ch === '\r' || ch === '\f' ? '' : ch;
+        });
+        // A resolved path may carry parentheses or quotes: always serialize it
+        // as a double-quoted CSS string with backslash escapes so the token
+        // stays valid (`url(/tmp/cv(1)/photo.png)` would be a bad URL token).
+        const cssQuote = (value) => '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+          .replace(/\n/g, '\\a ').replace(/\r/g, '\\d ').replace(/\f/g, '\\c ') + '"';
+        // Rewrite only real CSS URL tokens — url(), an @import string and an
+        // image-set() string candidate. CSS is scanned, not pattern-matched,
+        // so a string (`content: "see url(logo.png)"`) and a comment stay as
+        // written, while a quoted url() may hold parentheses and URL( names
+        // the same function as url(.
+        const rewriteCssUrls = (css, resolve) => {
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          const isNameChar = (ch) => /[A-Za-z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 0x80;
+          // The index just past the CSS escape starting at the backslash `k`,
+          // or -1 when the backslash is not an escape (end of text or a
+          // newline). A hex escape takes up to six digits and one whitespace
+          // that closes it — a CRLF pair counts as that one whitespace, so it
+          // is consumed as a unit rather than leaving its `\n` in the name.
+          const escapeEnd = (text, k) => {
+            let h = k + 1;
+            let hex = 0;
+            while (h < text.length && hex < 6 && /[0-9a-fA-F]/.test(text[h])) { h++; hex++; }
+            if (hex > 0) {
+              if (text[h] === '\r' && text[h + 1] === '\n') return h + 2;
+              return h < text.length && isSpace(text[h]) ? h + 1 : h;
+            }
+            const next = text[h];
+            if (next === undefined || next === '\n' || next === '\r' || next === '\f') return -1;
+            return h + 1;
+          };
+          // The end of a CSS identifier starting at `from`: a backslash escape
+          // (up to six hex digits and one trailing space, or any other single
+          // character) is part of the name, so `\url(` and `\75 rl(` scan as
+          // one name that ends right before `(`. A backslash that starts no
+          // escape (end of text, or a raw newline) still advances one character,
+          // so a malformed name cannot make the scanner stand still.
+          const identEnd = (text, from) => {
+            let k = from;
+            while (k < text.length) {
+              if (text[k] === '\\') {
+                const end = escapeEnd(text, k);
+                if (end < 0) { k += 1; break; }
+                k = end; continue;
+              }
+              if (!isNameChar(text[k])) break;
+              k++;
+            }
+            return k;
+          };
+          // An identifier's name with its escapes decoded, so the spelling the
+          // author used (`\url`, `\75 rl`) compares as `url`; the emitted CSS
+          // keeps that spelling, only the contents of the token change.
+          const identName = (raw) => cssUnescape(raw).toLowerCase();
+          const stringEnd = (text, start) => {
+            const quote = text[start];
+            let k = start + 1;
+            while (k < text.length) {
+              const ch = text[k];
+              if (ch === '\\') {
+                // A line continuation: backslash + LF, or the CRLF pair as one
+                // line break (CSS treats CR LF as a single newline).
+                k += text[k + 1] === '\r' && text[k + 2] === '\n' ? 3 : 2;
+                continue;
+              }
+              if (ch === quote) return k + 1;
+              if (ch === '\n' || ch === '\r' || ch === '\f') return k;
+              k++;
+            }
+            return k;
+          };
+          // { end, raw } for the url( token whose '(' is at open, or null when
+          // it is not a well-formed url token (left as the author wrote it).
+          const urlToken = (text, open) => {
+            let k = open + 1;
+            while (k < text.length && isSpace(text[k])) k++;
+            if (text[k] === '"' || text[k] === "'") {
+              const end = stringEnd(text, k);
+              if (end - 1 <= k || text[end - 1] !== text[k]) return null;
+              let t = end;
+              while (t < text.length && isSpace(text[t])) t++;
+              if (text[t] !== ')') return null;
+              return { end: t + 1, raw: text.slice(k + 1, end - 1) };
+            }
+            const from = k;
+            while (k < text.length && text[k] !== ')' && !isSpace(text[k])) {
+              if (text[k] === '\\') {
+                // A whitespace that closes a hex escape belongs to the escape,
+                // not to the end of the URL: `url(photo\20 image.png)` is one
+                // URL whose name holds a space.
+                const end = escapeEnd(text, k);
+                if (end < 0) return null;
+                k = end; continue;
+              }
+              if (text[k] === '"' || text[k] === "'" || text[k] === '(') return null;
+              k++;
+            }
+            const raw = text.slice(from, k);
+            while (k < text.length && isSpace(text[k])) k++;
+            if (text[k] !== ')') return null;
+            return { end: k + 1, raw };
+          };
+          // Index of the ')' closing the '(' at open, or -1.
+          const groupEnd = (text, open) => {
+            let k = open + 1;
+            let depth = 1;
+            while (k < text.length) {
+              const ch = text[k];
+              if (ch === '/' && text[k + 1] === '*') {
+                const end = text.indexOf('*/', k + 2);
+                if (end < 0) return -1;
+                k = end + 2; continue;
+              }
+              if (ch === '"' || ch === "'") { k = stringEnd(text, k); continue; }
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === '(') depth++;
+              else if (ch === ')') { depth--; if (depth === 0) return k; }
+              k++;
+            }
+            return -1;
+          };
+          const emit = (raw) => {
+            const next = resolve(cssUnescape(raw));
+            return next ? cssQuote(next) : null;
+          };
+          // image-set( "a.png" 1x, url(b.png) 2x ): a candidate may name its
+          // image with a bare string, which is a URL token of its own.
+          const rewriteImageSet = (args) => {
+            const parts = [];
+            let depth = 0;
+            let from = 0;
+            let k = 0;
+            while (k < args.length) {
+              const ch = args[k];
+              if (ch === '/' && args[k + 1] === '*') {
+                const end = args.indexOf('*/', k + 2);
+                k = end < 0 ? args.length : end + 2; continue;
+              }
+              if (ch === '"' || ch === "'") { k = stringEnd(args, k); continue; }
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === '(') depth++;
+              else if (ch === ')' && depth > 0) depth--;
+              else if (ch === ',' && depth === 0) { parts.push(args.slice(from, k)); from = k + 1; }
+              k++;
+            }
+            parts.push(args.slice(from));
+            return parts.map((part) => {
+              let k = 0;
+              while (k < part.length) {
+                if (isSpace(part[k])) { k++; continue; }
+                if (part[k] === '/' && part[k + 1] === '*') {
+                  const end = part.indexOf('*/', k + 2);
+                  k = end < 0 ? part.length : end + 2; continue;
+                }
+                break;
+              }
+              if (part[k] !== '"' && part[k] !== "'") return rewriteCss(part);
+              const end = stringEnd(part, k);
+              const next = emit(part.slice(k + 1, Math.max(k + 1, end - 1)));
+              return part.slice(0, k) + (next || part.slice(k, end)) + rewriteCss(part.slice(end));
+            }).join(',');
+          };
+          const rewriteCss = (text) => {
+            let out = '';
+            let i = 0;
+            let importNext = false;
+            while (i < text.length) {
+              const ch = text[i];
+              if (ch === '/' && text[i + 1] === '*') {
+                const end = text.indexOf('*/', i + 2);
+                const stop = end < 0 ? text.length : end + 2;
+                out += text.slice(i, stop); i = stop; continue;
+              }
+              if (ch === '"' || ch === "'") {
+                const end = stringEnd(text, i);
+                if (importNext) {
+                  const next = emit(text.slice(i + 1, Math.max(i + 1, end - 1)));
+                  out += next || text.slice(i, end);
+                  importNext = false;
+                } else out += text.slice(i, end);
+                i = end; continue;
+              }
+              if (isSpace(ch)) { out += ch; i++; continue; }
+              if (ch === '@') {
+                // The at-keyword is a CSS identifier: `@\69mport` is @import,
+                // and the emitted CSS keeps the spelling the author used.
+                const k = identEnd(text, i + 1);
+                out += text.slice(i, k);
+                importNext = identName(text.slice(i + 1, k)) === 'import';
+                i = k; continue;
+              }
+              if (isNameChar(ch) || ch === '\\') {
+                const k = identEnd(text, i);
+                const name = identName(text.slice(i, k));
+                if (text[k] === '(' && name === 'url') {
+                  const token = urlToken(text, k);
+                  if (token) {
+                    const next = emit(token.raw);
+                    out += text.slice(i, k + 1) + (next || text.slice(k + 1, token.end - 1)) + ')';
+                    i = token.end; importNext = false; continue;
+                  }
+                }
+                if (text[k] === '(' && (name === 'image-set' || name === '-webkit-image-set')) {
+                  const close = groupEnd(text, k);
+                  if (close > 0) {
+                    out += text.slice(i, k + 1) + rewriteImageSet(text.slice(k + 1, close)) + ')';
+                    i = close + 1; importNext = false; continue;
+                  }
+                }
+                out += text.slice(i, k);
+                i = k; importNext = false; continue;
+              }
+              out += ch; i++; importNext = false; continue;
+            }
+            return out;
+          };
+          return rewriteCss(String(css));
+        };
+        // srcset separates candidates by commas, but a URL token runs to the
+        // first whitespace, so a data: URL keeps its commas instead of being
+        // split and rewritten into a file URL.
+        const parseSrcset = (value) => {
+          const candidates = [];
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          let i = 0;
+          while (i < value.length) {
+            while (i < value.length && (isSpace(value[i]) || value[i] === ',')) i++;
+            if (i >= value.length) break;
+            const start = i;
+            while (i < value.length && !isSpace(value[i])) i++;
+            let url = value.slice(start, i);
+            let descriptor = '';
+            if (url.endsWith(',')) {
+              url = url.replace(/,+$/, '');
+            } else {
+              while (i < value.length && isSpace(value[i])) i++;
+              const from = i;
+              let depth = 0;
+              while (i < value.length) {
+                const ch = value[i];
+                if (ch === '(') depth++;
+                else if (ch === ')' && depth > 0) depth--;
+                else if (ch === ',' && depth === 0) break;
+                i++;
+              }
+              descriptor = value.slice(from, i).trim();
+              if (i < value.length && value[i] === ',') i++;
+            }
+            candidates.push([url, descriptor]);
+          }
+          return candidates;
+        };
+        for (const element of parsed.querySelectorAll('[href], [src], [poster], [srcset], [style]')) {
+          for (const attribute of ['href', 'src', 'poster']) {
+            const next = absolute(element.getAttribute(attribute));
+            if (next) element.setAttribute(attribute, next);
+          }
+          const srcset = element.getAttribute('srcset');
+          if (srcset) {
+            element.setAttribute('srcset', parseSrcset(srcset).map(([url, descriptor]) => {
+              const next = absolute(url) || url;
+              return descriptor ? `${next} ${descriptor}` : next;
+            }).join(', '));
+          }
+          const style = element.getAttribute('style');
+          if (style) element.setAttribute('style', rewriteCssUrls(style, absolute));
+        }
+        for (const style of parsed.querySelectorAll('style')) style.textContent = rewriteCssUrls(style.textContent, absolute);
+        // An SVG <image> or <feImage> names its file through the xlink
+        // namespace (xlink:href), which getAttribute('href') does not see.
+        const xlinkNs = 'http://www.w3.org/1999/xlink';
+        for (const element of parsed.querySelectorAll('*')) {
+          const xlinkHref = element.getAttributeNS ? element.getAttributeNS(xlinkNs, 'href') : null;
+          if (!xlinkHref) continue;
+          const next = absolute(xlinkHref);
+          if (next) element.setAttributeNS(xlinkNs, 'xlink:href', next);
+        }
+        const doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) + '\n' : '';
+        return doctype + parsed.documentElement.outerHTML;
+      }, { html, baseHref: pathToFileURL(baseDir + sep).href });
+    }
+    await writeFile(tmpHtmlPath, html, { encoding: 'utf-8', flag: opts.noClobber ? 'wx' : 'w' });
+
     // Load from file:// so the page origin allows the CV's local images
     await page.goto(mainDocUrl, {
       waitUntil: 'load',
@@ -2957,7 +3345,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // returns before success logs and manifest publication, exit code 0.
     if (pageCount > budget.maxPages) {
       const hadPrevious = existsSync(outputPath);
-      const draftPath = writeOverflowDraft(outputPath, pdfBuffer);
+      const draftPath = await writeOverflowDraft(outputPath, pdfBuffer, { noClobber: opts.noClobber, outputRoot, outputAnchor: opts.outputAnchor });
       if (budget.strictPages) {
         try {
           enforcePageBudget(pageCount, budget);
@@ -2977,7 +3365,17 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // Write PDF only after rendering has completed. Renderer cleanup still runs
     // if an injected browser fails before producing a buffer. The atomic write
     // keeps the previous PDF intact if this write fails partway.
-    writeFileAtomic(outputPath, pdfBuffer);
+    if (opts.noClobber && !isWorkspaceOutputPath(outputPath, outputRoot)) {
+      throw new Error(`Refusing to write the PDF outside the tracker workspace: ${outputPath}`);
+    }
+    if (opts.noClobber) {
+      const { publishWorkspaceFile } = await import('./lib/workspace-output.mjs');
+      publishWorkspaceFile(outputPath, pdfBuffer, outputRoot, opts.outputAnchor);
+    }
+    else {
+      writeFileAtomic(outputPath, pdfBuffer);
+      writeDeliveryMarker();
+    }
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);
@@ -2987,12 +3385,21 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
 
     try {
-      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind);
+      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, opts.outputAnchor, outputRoot);
       console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
     } catch (err) {
-      // The PDF itself succeeded — never fail the run over manifest bookkeeping.
+      // The PDF itself succeeded — never fail a plain run over manifest
+      // bookkeeping. A protected render is different: its caller treats exit 0
+      // plus the delivery marker as "the CV is in the tracker", so a missing
+      // PDF-index row has to reach that caller instead of ending as a warning.
+      if (opts.noClobber) {
+        throw new Error(`PDF published at ${outputPath}, but its data/pdf-index.tsv row could not be written: ${err.message}`);
+      }
       console.error(`⚠️  Manifest update failed: ${err.message}`);
     }
+    // Written only after the manifest row is in place: the marker is the
+    // protected caller's proof that the whole generation finished.
+    if (opts.noClobber) writeDeliveryMarker();
 
     return { outputPath, pageCount, size: pdfBuffer.length, pageFill };
   } finally {
@@ -3017,6 +3424,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
         console.warn(`⚠️  Temporary HTML cleanup failed: ${err.message}`);
       }
     });
+    if (renderDirectory) await rm(renderDirectory, { recursive: true, force: true });
   }
 }
 
