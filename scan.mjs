@@ -7171,9 +7171,11 @@ async function main() {
   // Each posting is recorded once per status, not once per scan, so the file
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
+    // Two searches can word one posting differently; an accepted wording wins.
+    const acceptedKeys = new Set(newOffers.map((o) => seenJobKey(o.url)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleFilteredOffers],
+      ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);

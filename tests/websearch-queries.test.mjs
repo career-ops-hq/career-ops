@@ -271,6 +271,7 @@ tracked_companies: []
           runs: read(marker).split('\n').filter(Boolean).length,
           pipeline: read(join(dir, 'data', 'pipeline.md')),
           health: read(join(dir, 'data', 'portal-health.tsv')),
+          history: read(join(dir, 'data', 'scan-history.tsv')),
         };
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -307,6 +308,15 @@ tracked_companies: []`);
       check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
       check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
       check(/\tsearch: Lever Platform\treachable/.test(on.health), 'portal-health.tsv records the query run', on.health);
+      {
+        const two = runScan(['--search-queries'], '', {}, PORTALS.replace('tracked_companies: []', `  - name: Lever Retitled
+    query: 'site:jobs.lever.co "Platform" retitled'
+    enabled: true
+tracked_companies: []`));
+        const rows = two.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(urlsIn(two.pipeline).has(HIT) && rows.includes('added') && !rows.includes('skipped_title'),
+          'a posting one search words past the filter and another words into it is added with no skipped_title row', two.history || two.out);
+      }
       {
         const seeded = runScan(['--search-queries'],
           `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HIT}\t2026-11-04\twebsearch-api\tOld title\tAcme Co\tskipped_title\n`);
