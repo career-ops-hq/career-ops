@@ -435,6 +435,7 @@ export const USER_PATHS = [
   'config/plugins.yml',
   'plugins.local/',
   'plugins.lock',
+  'templates.lock',
   'opencode.json',
   '.claude/settings.json',
   '.claude/hooks/',
@@ -3033,6 +3034,146 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
     merged.preservedPaths = [...new Set([...merged.preservedPaths, ...snapshot.preservedPaths])].sort();
   }
   return merged;
+}
+
+/**
+ * The template pack files `templates.mjs` installed in the checkout `root`, as
+ * templates.lock in the data root records them (#5951). They are the user's
+ * (DATA_CONTRACT.md), but they sit under `templates/`, a SYSTEM_PATHS entry, so
+ * no USER_PATHS prefix can name them. The lock is read here and not through
+ * lib/templates-install.mjs: mid-update, a module the target just replaced can
+ * import one that is not checked out yet. An entry that is not a file path
+ * inside its own `templates/<id>/` is ignored, so a bad lock cannot hold back
+ * system files elsewhere.
+ *
+ * @param {{root?: string, dataRoot?: string}} [ctx]
+ * @returns {string[]} repo-relative paths, whether or not each is on disk
+ * @throws when the lock exists but cannot be read: it could name any file
+ */
+export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const refuse = (reason, cause) => new Error(
+    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack. Fix the lock or restore it from a backup; without it, \`apply --force\` can replace pack files.`,
+    { cause },
+  );
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(join(dataRoot, 'templates.lock'), 'utf8'));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw refuse(`could not be read (${err.message})`, err);
+  }
+  if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
+  // .native gives the on-disk letter case, which can differ from the one typed,
+  // but not every volume supports it.
+  const real = (p) => { try { return realpathSync.native(p); } catch { return realpathSync(p); } };
+  // Resolved outside the loop's catch: failing here must stop the update.
+  const checkout = real(root);
+  const base = realpathSync(dataRoot);
+  const found = [];
+  for (const [key, packs] of Object.entries(lock.checkouts)) {
+    // Records are grouped by the checkout's path from the data root.
+    let here = false;
+    try { here = real(resolve(base, key)) === checkout; } catch { /* not a folder that resolves, so not this one */ }
+    if (!here) continue;
+    for (const [id, record] of Object.entries(packs)) {
+      if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) continue;
+      found.push(...Object.keys(record.files).filter((file) =>
+        file.startsWith(`templates/${id}/`) && !file.endsWith('/') && pathPosix.normalize(file) === file));
+    }
+  }
+  return [...new Set(found)].sort();
+}
+
+/**
+ * Which paths the checkout must leave out so that no recorded pack file is
+ * lost. Every one that exists is listed, not only those the target ships by
+ * the same name: a target can also ship a file where the pack has its folder,
+ * or a folder where it has a file, and the checkout's collision checks refuse
+ * that only for paths they are given.
+ *
+ * @param {string[]} packFiles - installedPackFiles().
+ * @param {string[]} otherPaths - Paths the update acts on: the target's files and the tracked ones.
+ * @param {string} [root]
+ * @returns {{existing: string[], aliases: string[]}} `existing`: pack files on
+ *   disk. `aliases`: other paths that reach one of those same files, through
+ *   another letter case or a symlinked folder.
+ */
+export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
+  const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
+  const existing = packFiles.filter((file) => {
+    try {
+      return stat(file);
+    } catch (err) {
+      if (err?.code === 'ENOTDIR') return false; // the pack folder is a file now
+      throw err;
+    }
+  });
+  if (existing.length === 0) return { existing, aliases: [] };
+  const known = new Set(existing);
+  // A filesystem without file ids reports 0 for all of them, which identifies nothing.
+  const id = (file) => {
+    let s;
+    // A path that cannot be looked up, one below a regular file say, reaches no pack file.
+    try { s = stat(file); } catch { return null; }
+    return s && s.ino !== 0n ? `${s.dev}:${s.ino}` : null;
+  };
+  const ids = new Set(existing.map(id).filter(Boolean));
+  const aliases = [...new Set(otherPaths)].filter((file) => !known.has(file) && ids.has(id(file)));
+  return { existing, aliases };
+}
+
+/**
+ * Why the checkout cannot run when a pack file sits behind a symlinked folder:
+ * git replaces the link with a real folder to write anything below it, and the
+ * pack file is then gone from its path. A target that writes nothing there is
+ * fine.
+ *
+ * @param {string[]} packFiles - Installed pack files that are on disk.
+ * @param {string[]} preservedPaths - Paths the checkout leaves out.
+ * @param {string[]} upstreamFiles - Every file in the target tree.
+ * @param {string} [root]
+ * @returns {string | null}
+ */
+export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles, root = ROOT) {
+  const links = new Set(packFiles.map((file) => symlinkedAncestor(file, root)).filter(Boolean));
+  const preserved = new Set(preservedPaths);
+  for (const link of links) {
+    const below = `${foldedPath(link)}/`;
+    const written = upstreamFiles.find((file) => !preserved.has(file) && foldedPath(file).startsWith(below));
+    if (written) {
+      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, then run the update again.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Take the lock `templates.mjs add` and `remove` hold on this checkout
+ * (acquireLocks() in lib/templates-install.mjs), so no pack file can appear
+ * between reading templates.lock and the end of the checkout and prune. They
+ * always hold the checkout's own lock, wherever the data root is, so that one
+ * is enough, and it is only tried, never waited for.
+ *
+ * @returns {Promise<() => void>} releases it; safe to call twice
+ */
+async function lockTemplateInstalls() {
+  // An install from before template packs has no installer to lock out.
+  if (!existsSync(join(ROOT, 'lib', 'templates-install.mjs'))) return () => {};
+  const { tryAcquireDirLockSync, releaseOrWarn } = await import('./lib/dir-lock.mjs');
+  const { canonicalLockPath } = await import('./lib/lock-path.mjs');
+  const lockDir = `${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`;
+  /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
+  let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
+  if (!held) {
+    throw new Error('A template pack is being installed or removed, or a backup is copying one, so the update stopped. '
+      + `Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
+  }
+  return () => {
+    if (held) releaseOrWarn(held);
+    held = null;
+  };
 }
 
 export function staleSystemFiles(localFiles, remoteFiles, systemPaths, userPaths = USER_PATHS, configuredVariants = {}) {
@@ -6537,6 +6678,8 @@ async function apply() {
     process.exit(1);
   }
 
+  // Set once the template install lock is held (step 3); every exit releases it.
+  let releaseTemplateInstalls = () => {};
   try {
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
@@ -6971,6 +7114,15 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
+    // Pack files this templates.lock records are the user's, so not even --force
+    // takes a release's version of one. One that is not on disk has nothing to
+    // keep, and one no record names is a local file like any other (3b). After a
+    // self-bootstrap the updater's own files are already the target's here; the
+    // parent puts them back when this throws.
+    releaseTemplateInstalls = await lockTemplateInstalls();
+    const packFiles = installedPackFiles({ dataRoot });
+    const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));
+    const packPreserved = [...packProtected.existing, ...packProtected.aliases];
 
     // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
     // so anything this install fixed locally and upstream has not adopted is
@@ -7076,7 +7228,7 @@ async function apply() {
     const atRisk = mergePathLists(
       locallyModifiedSystemFiles(updatePaths, targetCommit).filter((file) => !overlayHandled.has(file)),
       overlayKept.map((r) => r.file),
-    );
+    ).filter((file) => !packPreserved.includes(file));
     if (atRisk.length > 0) {
       console.log('');
       console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
@@ -7103,6 +7255,15 @@ async function apply() {
     if (configuredAtRisk.length > 0) {
       preservedPaths.push(...configuredAtRisk.filter((file) => !preservedPaths.includes(file)));
       console.log(`Keeping configured template variant(s) with local content: ${configuredAtRisk.join(', ')}`);
+    }
+    if (packPreserved.length > 0) {
+      preservedPaths.push(...packPreserved.filter((file) => !preservedPaths.includes(file)));
+      // Only a path the release also ships is news.
+      const shipped = new Set(configuredVariantRemoteFiles);
+      const kept = packPreserved.filter((file) => shipped.has(file));
+      if (kept.length > 0) console.log(`Keeping installed template pack file(s): ${kept.join(', ')}`);
+      const linked = symlinkedPackCollision(packProtected.existing, preservedPaths, upstreamTreeOutput.split('\0').filter(Boolean));
+      if (linked) throw new Error(linked);
     }
     // A preserved file is not checked out or staged, so a merge written into
     // it would be left uncommitted; it keeps its local version instead.
@@ -7321,7 +7482,7 @@ async function apply() {
         // so a preserved file with no upstream counterpart was backed up to
         // .bak by the block above and then unlinked by this one in the same run.
         const staleCandidates = staleSystemFiles(
-          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths), configuredVariants,
+          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths, packFiles), configuredVariants,
         );
         for (const f of staleCandidates) {
           if (isReferencedByPreservedFile(
@@ -7508,6 +7669,9 @@ async function apply() {
       // it manually.
       throw violation;
     }
+
+    // Nothing below writes under templates/ again.
+    releaseTemplateInstalls();
 
     // 5. Install any new dependencies, then the Playwright browser
     const dependencies = refreshDependencies();
@@ -7736,6 +7900,7 @@ async function apply() {
     }
 
   } finally {
+    releaseTemplateInstalls();
     // Remove lock
     if (!isReexec) releaseUpdateLock(ROOT);
   }
