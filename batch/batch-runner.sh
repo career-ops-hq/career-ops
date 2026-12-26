@@ -143,6 +143,7 @@ RATE_LIMIT_SLEEP=300
 WORKER_TIMEOUT=1800
 THIN_ACTION=webfetch   # webfetch | skip | browser-extract: what to do when the JD is still empty after the prefetch and the ATS API fallback
 LIVENESS_GATE=false   # --liveness-gate: run check-liveness.mjs before each worker and skip a posting it finds closed
+STALE_REQ_DAYS=180    # --stale-days: a posting dated this many days back or more is skipped; 0 turns it off
 BATCH_PAUSED=false
 EVIDENCE_FRESHNESS_JSON=""   # set once per run by check_evidence_freshness
 STATUS_ONLY=false
@@ -202,6 +203,10 @@ Options:
                        skipped ("posting closed (liveness)") and listed in the run
                        summary; a check that cannot decide (network error, blocked
                        page, no browser) lets the worker run
+  --stale-days N       A posting whose JD carries a posting date N or more days old is
+                       skipped ("stale requisition"), whatever its page still shows.
+                       Only the JD text the runner has before a worker starts is
+                       read (default: 180; 0 turns it off)
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit
@@ -297,6 +302,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --liveness-gate) LIVENESS_GATE=true; shift ;;
+    --stale-days)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: --stale-days must be a non-negative integer (days)."
+        exit 1
+      fi
+      STALE_REQ_DAYS="${2#"${2%%[!0]*}"}"
+      STALE_REQ_DAYS="${STALE_REQ_DAYS:-0}"
+      if [[ ${#STALE_REQ_DAYS} -gt 19 ]] || { [[ ${#STALE_REQ_DAYS} -eq 19 ]] && [[ "$STALE_REQ_DAYS" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --stale-days must be at most 9223372036854775807 days."
+        exit 1
+      fi
+      shift 2
+      ;;
     --worker-timeout)
       if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
         echo "ERROR: --worker-timeout must be a non-negative integer (seconds)."
@@ -1024,7 +1042,11 @@ log_discard() {
 liveness_gate_check() {
   local url="$1"
   local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
-  [[ -f "$script" ]] || return 0
+  local vfile="${LIVENESS_VERDICT_FILE:-}"
+  if [[ ! -f "$script" ]]; then
+    liveness_record_verdict "$vfile" "could not check (check-liveness.mjs is missing)"
+    return 0
+  fi
   local out rc=0
   if command -v timeout >/dev/null 2>&1; then
     out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
@@ -1034,15 +1056,86 @@ liveness_gate_check() {
   # An expired result exits 1 after printing the Results: summary, which comes
   # only after cleanup. Any other status (timeout 124, a signal, a fatal error
   # before the summary) is an unfinished check, so the worker runs.
-  [[ "$rc" -eq 1 ]] || return 0
-  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
-  local reason
-  reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
-  if printf '%s\n' "$out" | grep -q '^❌ expired'; then
-    printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160
+  if [[ "$rc" -eq 1 ]] && printf '%s\n' "$out" | grep -q '^Results: ' && printf '%s\n' "$out" | grep -q '^❌ expired'; then
+    local reason
+    reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
+    reason=$(printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "closed (${reason:-expired})"
+    printf '%s' "$reason"
     return 3
   fi
+  # The worker is told what was measured: live, or why the check could not say.
+  if printf '%s\n' "$out" | grep -q '^✅ active'; then
+    liveness_record_verdict "$vfile" "live"
+  elif printf '%s\n' "$out" | grep -q '^⚠️ uncertain'; then
+    local why
+    why=$(printf '%s\n' "$out" | awk '/^⚠️ uncertain/ { getline; sub(/^[[:space:]]+/, ""); print; exit }' | tr -d '\n' | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "could not check (${why:-no reason given})"
+  else
+    liveness_record_verdict "$vfile" "could not check (the check did not finish)"
+  fi
   return 0
+}
+
+# Writes the liveness verdict the worker is shown to $1 (a file, because the
+# gate runs in a command substitution). No file named: nothing to record.
+liveness_record_verdict() {
+  if [[ -n "$1" ]]; then printf '%s' "$2" > "$1" 2>/dev/null || true; fi
+  return 0
+}
+
+# Prints the liveness line the worker is shown. $1 is LIVENESS_GATE, $2 the
+# verdict file. An enabled gate with no readable verdict (the write failed, for
+# example on a full disk) could not check; only a disabled gate did not run.
+liveness_prompt_line() {
+  local verdict=""
+  if [[ -n "$2" && -s "$2" ]]; then
+    verdict=$(head -c 240 "$2" 2>/dev/null | tr -c '[:print:]' ' ') || verdict=""
+  fi
+  if [[ -n "${verdict//[[:space:]]/}" ]]; then
+    printf '%s' "$verdict"
+  elif [[ "$1" == "true" ]]; then
+    printf '%s' "could not check (verdict unavailable)"
+  else
+    printf '%s' "not run (--liveness-gate is off)"
+  fi
+}
+
+# A JD dated long ago is a requisition an aggregator or an ATS kept online, and
+# its page still reads as active. When its labelled posting date (posting-age.mjs)
+# is STALE_REQ_DAYS or more days old, prints "stale requisition (posted <date>,
+# <n> days old)" and returns 3. Every other case prints nothing and returns 0: no
+# date, a recent date, or the check off. CAREER_OPS_TODAY pins the day for tests.
+stale_requisition_reason() {
+  local jd_file="$2"
+  (( STALE_REQ_DAYS > 0 )) || return 0
+  [[ -s "$jd_file" && -f "$PROJECT_DIR/posting-age.mjs" ]] || return 0
+  # A prefetched page leaves its visible text beside the JD file: the date is
+  # read there, so one in hidden markup never counts.
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  local age posted
+  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+--today "$CAREER_OPS_TODAY"} 2>/dev/null)
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  (( age >= STALE_REQ_DAYS )) || return 0
+  printf 'stale requisition (posted %s, %s days old)' "$posted" "$age"
+  return 3
+}
+
+# Stale decision on the JD held before the liveness check, so a stale posting
+# never waits on liveness. It reads a guarded copy: the guard strips hidden
+# text, which must not be able to fake a posting date. A guard failure returns
+# 0 and leaves the decision to the gates after liveness.
+early_stale_check() {
+  local jd_file="$2" copy rc=0 out=""
+  [[ -s "$jd_file" ]] || return 0
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
+  if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
+    out=$(stale_requisition_reason "$1" "$copy") || rc=$?
+  fi
+  rm -f "$copy" "${copy}.verdict" "${copy}.clean"
+  printf '%s' "$out"
+  return "$rc"
 }
 
 # Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
@@ -1799,7 +1892,7 @@ process_offer() {
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
   # The worker guards a WebFetch fallback into the two files beside it (#46).
-  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" "${jd_file}.seen"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -1918,6 +2011,12 @@ process_offer() {
       # miscompare. Strip everything that is not a digit and default to 0.
       jd_prefetch_words="${jd_prefetch_words//[^0-9]/}"
       jd_prefetch_words="${jd_prefetch_words:-0}"
+      # The tag strip keeps hidden text, and only the markup says what was hidden,
+      # so the stale check reads this copy. A guard that cannot run leaves it
+      # empty: no date, no stale skip.
+      if [[ -s "$jd_raw_file" ]]; then
+        node "${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}" --html --in "$jd_raw_file" --out "${jd_file}.seen" >/dev/null 2>&1 || : > "${jd_file}.seen"
+      fi
       # Zero-token JD rescue: read the JD out of the structured data the board
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
@@ -1938,6 +2037,9 @@ process_offer() {
           IFS=$'\t' read -r _rs_words _rs_method <<< "$_rs_line"
           _rs_words="${_rs_words//[^0-9]/}"
           _rs_words="${_rs_words:-0}"
+          # Rescued text comes from structured data: the page copy is not its source.
+          # A location rescue only tops the page text, so its visible copy still applies.
+          [[ "$_rs_method" == "location" ]] || rm -f "${jd_file}.seen"
           if [[ "$_rs_words" -ge "$prefetch_min_words" ]]; then
             echo "    ℹ️  JD rescue: recovered ${_rs_words} words via ${_rs_method} (visible text had ${jd_prefetch_words})"
             jd_prefetch_words="$_rs_words"
@@ -1947,6 +2049,7 @@ process_offer() {
       rm -f "$jd_raw_file"
       if [[ "$jd_prefetch_words" -lt "$prefetch_min_words" ]]; then
         : > "$jd_file"
+        rm -f "${jd_file}.seen"
         echo "    ℹ️  JD prefetch: thin content (${jd_prefetch_words} words) — worker will WebFetch"
       else
         echo "    ℹ️  JD prefetch: ${jd_prefetch_words} words written to JD file"
@@ -1963,13 +2066,6 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
-  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
-    local _lv_reason _lv_rc=0
-    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
-    if [[ "$_lv_rc" -eq 3 ]]; then
-      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
-    fi
-  fi
   local jd_api_words=0
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
@@ -1998,6 +2094,35 @@ process_offer() {
     rm -f "$jd_api_tmp"
   fi
 
+  local liveness_verdict_file=""
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$early_stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
+    local _lv_reason _lv_rc=0
+    liveness_verdict_file="${jd_file}.liveness"
+    track_offer_file "$liveness_verdict_file"
+    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
+    if [[ "$_lv_rc" -eq 3 ]]; then
+      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
+    fi
+  fi
   # Thin is judged on the guarded text: an invisible-only page counts as empty.
   if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
     : > "$jd_file"
@@ -2100,7 +2225,7 @@ process_offer() {
     thin_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     update_state_retrying "$id" "$url" "$thin_state" "$started_at" "$thin_now" "-" "-" "$jd_thin_note" "$thin_retries" || true
     release_report_num "$report_num"
-    rm -f "$jd_file"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
     echo "    🚫 $jd_thin_note — no worker spawned"
     return 0
   fi
@@ -2117,13 +2242,36 @@ process_offer() {
       guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
       return 0
     fi
     jd_guard_verdict=$(head -n 1 "${jd_file}.verdict")
     rm -f "${jd_file}.verdict"
     echo "    🛡️  Posting guard: $jd_guard_verdict"
+  fi
+
+  # Stale requisition gate: a posting dated long ago is skipped, never scored.
+  # The report number goes back.
+  if [[ -s "$jd_file" ]]; then
+    local stale_out stale_rc=0
+    stale_out=$(stale_requisition_reason "$url" "$jd_file") || stale_rc=$?
+    if (( stale_rc == 3 )); then
+      local stale_now
+      stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
+      echo "    ⏭️  $stale_out — no worker spawned"
+      return 0
+    fi
   fi
 
   # Build the prompt with placeholders replaced
@@ -2139,6 +2287,10 @@ process_offer() {
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
   [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
+  local liveness_line
+  liveness_line=$(liveness_prompt_line "$LIVENESS_GATE" "$liveness_verdict_file")
+  prompt="$prompt Posting liveness check: $liveness_line"
+  rm -f "${jd_file}.liveness"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
@@ -2429,7 +2581,7 @@ process_offer() {
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
   if archive_guarded_jd "$report_num" "$jd_file"; then
-    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
     # The report may point at a capture that was never written: keep the text it evaluated.
     echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
