@@ -3288,6 +3288,7 @@ async function main() {
       const digest = [
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
+        ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
         '',
         ...offers.map(o => {
           const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
