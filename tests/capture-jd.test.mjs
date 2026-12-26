@@ -26,6 +26,8 @@ Object.assign(process.env, {
   GIT_CONFIG_VALUE_0: hooks,
   GIT_TERMINAL_PROMPT: '0',
   GIT_ALLOW_PROTOCOL: 'file',
+  // captureJd() writes to the inbox this names, whatever dataRoot a test passes.
+  CAREER_OPS_PIPELINE: '',
   // A broken server-side guard must never launch a real, potentially paid CLI.
   CAREER_OPS_CLI: path.join(sandbox, 'forbidden-evaluation'),
 });
@@ -239,7 +241,8 @@ for (const row of [
   '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
   test(`closed or failed row is a genuine no-op: ${row}`, async () => {
-    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
+    // Under Pending, so that the row's own state is what stops the write.
+    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n${row}\n\n## Processed\n` });
     const before = readPipeline(root);
     const result = await captureJd({ url: 'https://acme.test/jobs/processed/', text: 'must not archive', dataRoot: root });
     assert.equal(result.duplicate, true);

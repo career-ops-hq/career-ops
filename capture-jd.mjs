@@ -40,7 +40,7 @@
  * written — the "just the URL" path. Rows are deduplicated by URL, so capturing
  * the same posting twice changes nothing and commits nothing, with one
  * exception: JD text for an open row that has no capture yet is archived for
- * that row. A stored capture is never replaced.
+ * that row, and that never replaces a stored capture.
  *
  * Capture text is untrusted external content: it is stored verbatim as data and
  * is never interpreted as instructions.
@@ -49,8 +49,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
+  closeSync, constants, copyFileSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync,
+  mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
@@ -72,8 +72,10 @@ const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
  * need those to append one markdown line. Same steps, same guarantees — a
  * reader sees either the old file or the new one, never a truncated mix.
  * Pipeline writes intentionally follow existing symlinks; JD outputs opt out.
+ * With `replace: false` an existing file is kept and the call throws EEXIST,
+ * also when another process wrote it a moment ago.
  */
-export function atomicWrite(filePath, text, { followSymlinks = true } = {}) {
+export function atomicWrite(filePath, text, { followSymlinks = true, replace = true } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   if (!followSymlinks && fileStat?.isSymbolicLink()) {
     throw new Error('Refusing atomic write to a symlink capture output');
@@ -89,7 +91,17 @@ export function atomicWrite(filePath, text, { followSymlinks = true } = {}) {
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    renameSyncWithRetry(tempPath, targetPath);
+    if (replace) {
+      renameSyncWithRetry(tempPath, targetPath);
+      return;
+    }
+    try {
+      linkSync(tempPath, targetPath);
+    } catch (err) {
+      if (err.code === 'EEXIST') throw err;
+      copyFileSync(tempPath, targetPath, constants.COPYFILE_EXCL); // no hard links here; not atomic, but never replaces
+    }
+    try { unlinkSync(tempPath); } catch { /* saved; only the temp name is left */ }
   } catch (err) {
     if (fd !== null) { try { closeSync(fd); } catch { /* already closed */ } }
     try { unlinkSync(tempPath); } catch { /* never created, or already renamed */ }
@@ -621,8 +633,9 @@ export function urlAlreadyPresent(text, url) {
  * looks up (`--find`), not on the spelling submitted now.
  *
  * A stored capture keeps its bytes; only a leftover note is dropped, so a retry
- * finishes a capture that stopped between the two writes. A closed or failed
- * row is left alone. Caller must hold the pipeline lock.
+ * finishes a capture that stopped between the two writes. A finished,
+ * struck-through or failed row is left alone. Caller must hold the pipeline
+ * lock; another inbox has its own, so the archive is written without replacing.
  *
  * @returns {{capture: string|null, files: string[]}} the capture written now, if
  *   any, and the files a commit should include. None for a repaired row: the
@@ -632,7 +645,9 @@ export function urlAlreadyPresent(text, url) {
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
   const none = { capture: null, files: [] };
   const pipelineText = readFileSync(pipelinePath, 'utf-8');
-  const entry = pipelineEntries(pipelineText).find((e) => !e.checked && !e.expired && entryHoldsPosting(e, url));
+  // Struck through is a `~~` anywhere before the URL: a report number can come first.
+  const waiting = (e) => !e.finished && !e.line.split(/https?:/i, 1)[0].includes('~~');
+  const entry = pipelineEntries(pipelineText).find((e) => waiting(e) && entryHoldsPosting(e, url));
   if (!entry) return none;
 
   const posting = entryPostingRef(entry);
@@ -644,16 +659,21 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
   }
 
   // Listed here because findCaptureForUrl() answers null for a folder it cannot
-  // read, which would let the write below replace a capture it did not see.
+  // read, which would let the write below add a capture that hides an unseen one.
   mkdirSync(jdsDir, { recursive: true });
   readdirSync(jdsDir);
   const stored = findCaptureForUrl(jdsDir, queuedUrl)?.path;
   // A PDF is archive-posting's, which names the file before it is complete and
   // removes it on failure, so it is no proof that the note is untrue.
   if (stored && !stored.endsWith('.md')) return none;
-  const capture = stored ? null : path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
+  let capture = stored ? null : path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
   if (capture) {
-    atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
+    try {
+      atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false, replace: false });
+    } catch (err) {
+      if (err.code !== 'EEXIST' || !findCaptureForUrl(jdsDir, queuedUrl)) throw err;
+      capture = null; // another inbox saved its text first, and that one stays
+    }
   }
 
   // Past URL, company and role only: a company or role can read the same.

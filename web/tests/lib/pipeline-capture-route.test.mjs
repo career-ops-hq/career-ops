@@ -27,6 +27,7 @@ before(async () => {
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
   process.env.CAREER_OPS_TRACKER = "";
+  process.env.CAREER_OPS_PIPELINE = "";
   ({ POST } = await import("../../src/app/api/pipeline/capture/route.ts"));
 });
 

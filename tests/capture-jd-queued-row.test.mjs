@@ -2,7 +2,8 @@
 // the open row, and a stored capture is never replaced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -218,6 +219,79 @@ test('a jds/ folder that cannot be listed never costs a stored capture its bytes
     chmodSync(jdsDir, 0o700);
   }
   assert.ok(readFileSync(first.capture, 'utf-8').includes('original'));
+});
+
+test('a finished copy of the row above the open one does not get the text', async () => {
+  const url = 'https://acme.test/jobs/copy';
+  const row = `- [ ] ${url} | Acme | Engineer | note: url only`;
+  const root = scratch({ pipeline: `# Pipeline\n\n## Processed\n\n${row}\n\n## Pending\n\n${row}\n` });
+  const result = await captureJd({ url, text: 'later text', dataRoot: root });
+  assert.equal(result.archived, true);
+  assert.deepEqual(rowLines(root), [row, `- [ ] ${url} | Acme | Engineer`]);
+});
+
+test('a link struck through after its report number is left alone; a later ~~ is not that', async () => {
+  const url = 'https://acme.test/jobs/struck';
+  const struck = `- [ ] #7 | ~~${url} | Acme | Engineer~~ | note: url only`;
+  const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n${struck}\n` });
+  const result = await captureJd({ url, text: 'must not archive', dataRoot: root });
+  assert.equal(result.duplicate, true);
+  assert.equal(result.archived, false);
+  assert.deepEqual(rowLines(root), [struck]);
+  assert.equal(existsSync(path.join(root, 'jds')), false);
+
+  const open = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | ~~Lead~~ Engineer | note: url only\n` });
+  assert.equal((await captureJd({ url, text: 'later text', dataRoot: open })).archived, true);
+  assert.deepEqual(rowLines(open), [`- [ ] ${url} | Acme | ~~Lead~~ Engineer`]);
+});
+
+for (const links of [true, false]) {
+  test(`text saved from another inbox meanwhile is never replaced (hard links: ${links})`, async () => {
+    const root = scratch();
+    const jds = path.join(root, 'jds');
+    const url = 'https://acme.test/jobs/two-inboxes';
+    const labels = { company: 'Acme', role: 'Engineer', date: '2026-11-13' };
+    await captureJd({ url, ...labels, dataRoot: root });
+    const name = captureName({ url, ...labels });
+    const { openSync, linkSync } = fs;
+    // The other inbox has its own lock, so its save can land after this one looked.
+    fs.openSync = (file, ...rest) => {
+      if (String(file).startsWith(path.join(jds, name))) writeFileSync(path.join(jds, name), 'the other text');
+      return openSync(file, ...rest);
+    };
+    if (!links) fs.linkSync = () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+    syncBuiltinESMExports();
+    let result;
+    try {
+      result = await captureJd({ url, text: 'this text', ...labels, dataRoot: root });
+    } finally {
+      Object.assign(fs, { openSync, linkSync });
+      syncBuiltinESMExports();
+    }
+    assert.equal(result.archived, false);
+    assert.equal(result.capture, null);
+    assert.equal(readFileSync(path.join(jds, name), 'utf-8'), 'the other text');
+    assert.deepEqual(readdirSync(jds), [name], 'no temp file is left');
+    assert.deepEqual(rowLines(root), [`- [ ] ${url} | Acme | Engineer`]);
+  });
+}
+
+test('text is saved on a disk without hard links', async () => {
+  const root = scratch();
+  const url = 'https://acme.test/jobs/no-links';
+  await captureJd({ url, dataRoot: root });
+  const { linkSync } = fs;
+  fs.linkSync = () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); };
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = await captureJd({ url, text: 'later text', dataRoot: root });
+  } finally {
+    Object.assign(fs, { linkSync });
+    syncBuiltinESMExports();
+  }
+  assert.ok(readFileSync(result.capture, 'utf-8').includes('later text'));
+  assert.deepEqual(readdirSync(path.join(root, 'jds')), [path.basename(result.capture)]);
 });
 
 test('a URL-only duplicate of a queued row is still a no-op', async () => {
