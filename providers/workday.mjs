@@ -24,6 +24,9 @@ const STOP_REASON = {
   NO_DATE_SKIP: 'no-date-skip',
   FETCH_ERROR: 'fetch-error',
   CAP: 'cap',
+  // Stopped at the first page whose postings scan-history already has
+  // (lib/incremental-read.mjs). Every posting newer than that page was read.
+  KNOWN_STOP: 'known-stop',
 };
 
 // jobs.workdayTruncated: whether the board is worth a second attempt.
@@ -1180,6 +1183,9 @@ export function resolveWorkdaySearchTerms(entry) {
 export default {
   id: 'workday',
 
+  // Sorted newest-first; fetch() honors ctx.isKnownPosting / ctx.fullRead.
+  incremental: true,
+
   detect(entry) {
     const ep = resolveEndpoint(entry);
     return ep ? { url: ep.api } : null;
@@ -1233,6 +1239,19 @@ export default {
     // below (pagesToFetch === maxPages) stays quiet. No effect on real scans,
     // which don't set ctx.maxPages.
     const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+
+    // Incremental read (lib/incremental-read.mjs). Postings come newest-first,
+    // so once a whole page is postings an earlier scan recorded, every later
+    // page is older still: stop there. That those pages were read before is the
+    // caller's to know: it sets ctx.fullRead when it cannot. The stable posting
+    // id decides (workdayDedupKey via ctx.isKnownPosting), never the "Posted N
+    // Days Ago" label, which jitters and stops at "30+". ctx.fullRead and callers that pass no predicate read in full.
+    const isKnownPosting = ctxCap === Infinity && ctx?.fullRead !== true && typeof ctx?.isKnownPosting === 'function'
+      ? ctx.isKnownPosting
+      : null;
+    const pageAllKnown = (pageJobs) => isKnownPosting !== null && pageJobs.length > 0
+      && pageJobs.every((job) => isKnownPosting(job));
+    let anyKnownStop = false;
 
     // A probe asks only whether the board answers; never fan it out across
     // keywords. An entry with no `keywords` keeps the whole-board blind walk.
@@ -1321,6 +1340,7 @@ export default {
       // does nothing for a tenant that died on a rate limit rather than hit the cap.
       let stopReason = STOP_REASON.COMPLETE;
       if (pageIsPastWindow(jobs, sinceMs)) stopReason = STOP_REASON.EARLY_STOP;
+      else if (pageAllKnown(jobs)) stopReason = STOP_REASON.KNOWN_STOP;
       // Some tenants' CXS responses never include postedOn at all (e.g.
       // adventhealth, on every page). Early-stop can't apply then — there's
       // no dated posting to recognize as "past the window".
@@ -1385,6 +1405,7 @@ export default {
           lastRawCount = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
           if (total === null && lastRawCount < PAGE_SIZE) break; // short page → last page reached
           if (pageIsPastWindow(pageJobs, sinceMs)) { stopReason = STOP_REASON.EARLY_STOP; break; }
+          if (pageAllKnown(pageJobs)) { stopReason = STOP_REASON.KNOWN_STOP; break; }
         }
         // A cap stop needs a full last page and the entry's own cap, not a
         // probe's ctx.maxPages (verify-portals/discover-ats probe with 1).
@@ -1399,7 +1420,13 @@ export default {
       // offset ceiling. Splitting it would re-read the same window once per
       // facet value (circlek, hitachi, fivebelow: 50-100 slices each on a 3-day
       // scan) for nothing the unfaceted crawl did not already return.
-      return { jobs, total, facets, stopReason, clamped: clamped && stopReason !== STOP_REASON.EARLY_STOP };
+      // A known-stop is the same: the new postings sit above the stop page, all
+      // read, so a split would only re-read known ones.
+      if (stopReason === STOP_REASON.KNOWN_STOP) anyKnownStop = true;
+      return {
+        jobs, total, facets, stopReason,
+        clamped: clamped && stopReason !== STOP_REASON.EARLY_STOP && stopReason !== STOP_REASON.KNOWN_STOP,
+      };
     };
 
     let jobs = [];
@@ -1914,6 +1941,9 @@ export default {
     if (terms.length > 0 && keywordScope.length > 0) {
       markKeywordScope(jobs, 'keywords', keywordScope);
     }
+    // Not a truncation: nothing the board lists past the stop page is new.
+    // Reported so the scan can say how many boards it read incrementally.
+    if (anyKnownStop) /** @type {any} */ (jobs).incrementalRead = { pages: pagesSpent };
 
     return jobs;
   },
