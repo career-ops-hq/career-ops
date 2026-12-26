@@ -78,13 +78,16 @@ export function computeTrackerStats(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
   // set-status.mjs and dedup-tracker.mjs accept an indented or tab-separated
   // header above ordinary pipe rows; without it the legacy fixed layout reads
-  // a reordered Status/Score pair from the wrong cells.
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
+  // a reordered Status/Score pair from the wrong cells. The same allowance
+  // reads an indented or tab-separated row (#9269): find and funnel-velocity
+  // see those rows, so a count that skipped them said the tracker held nothing.
+  const options = { allowLegacyHeader: true, allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     total++;
     const status = canonicalStatus(row.status);
@@ -117,10 +120,11 @@ export function computeTrackerStats(content) {
 /** Map of tracker number → canonical status (for follow-up compliance). */
 export function trackerStatusByNum(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
+  const options = { allowLegacyHeader: true, allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const byNum = new Map();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row) byNum.set(row.num, canonicalStatus(row.status));
   }
   return byNum;

@@ -59,10 +59,15 @@ const cleanStatus = (s) =>
  */
 export function parseTrackerRows(text) {
   const lines = String(text ?? '').split('\n');
-  const colmap = resolveColumns(lines);
+  // Indented and tab-separated rows are live applications: set-status and
+  // merge-tracker preserve that layout (#9269), and verify-pipeline and
+  // close-stale already read it. Without the same options here a tracker laid
+  // out that way answered "no matches" for every row it holds.
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     const link = parseMarkdownLinks(row.report).find(l => /^\d+$/.test(l.label));
     rows.push({
