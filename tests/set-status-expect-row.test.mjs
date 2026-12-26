@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, rmSync } from './helpers.mjs';
 import { resolveColumns, parseTrackerRow, trackerRowIdentity } from '../tracker-parse.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const SCRIPT = join(ROOT, 'set-status.mjs');
 const HEADER = [
@@ -144,4 +144,22 @@ test('an alias of the expected status still matches, and a malformed hash is a u
   });
   assert.equal(bad.status, 1, describeSpawn(bad));
   assert.match(bad.stderr, /--expect-row expects a lowercase SHA-256 hash/);
+});
+
+test('--expect-posting-url reads the report again and refuses a changed posting', (t) => {
+  const row = '| 1 | 2026-09-01 | Example Labs | Backend Engineer | 4/5 | Evaluated | - | [7](../reports/007-example-labs.md) | - |';
+  const f = fixture(t);
+  writeFileSync(f.file, tracker([row]));
+  mkdirSync(join(f.root, 'reports'));
+  const report = url => writeFileSync(join(f.root, 'reports', '007-example-labs.md'), `**Score:** 4/5 | **URL:** <${url}>,\n`);
+  report('https://example.test/other');
+  const args = ['--row', '1', 'Discarded', '--expect-row', identityOf(row), '--expect-posting-url', 'https://example.test/job'];
+  const refused = run(f, ...args);
+  assert.ok(exitedNonZero(refused), describeSpawn(refused));
+  assert.equal(refused.json.code, 'posting-changed');
+  assert.equal(readFileSync(f.file, 'utf8'), tracker([row]));
+  report('https://example.test/job');
+  const written = run(f, ...args);
+  assert.equal(written.status, 0, describeSpawn(written));
+  assert.match(readFileSync(f.file, 'utf8'), /\| Discarded \|/);
 });

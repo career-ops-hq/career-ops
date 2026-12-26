@@ -52,6 +52,11 @@ try {
   const skipped = applyInboxSkip(FIXTURE, BETA, true);
   check('skip flips only that row, and every other line stays byte-identical',
     skipped.ok && skipped.matched === 1 && skipped.changed === 1 && skipped.text === SKIPPED);
+  const plain = `${BETA_PENDING}\n`;
+  check('pendingOnly leaves a file with no Pending heading alone',
+    applyInboxSkip(plain, BETA, true, { pendingOnly: true }).error === 'unmatched'
+    && applyInboxSkip(plain, BETA, true).changed === 1
+    && applyInboxSkip(FIXTURE, BETA, true, { pendingOnly: true }).text === SKIPPED);
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
   const again = applyInboxSkip(SKIPPED, BETA, true);

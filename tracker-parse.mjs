@@ -1011,6 +1011,19 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
   return null;
 }
 
+/**
+ * The posting a tracker row stands for: its URL cell, else the **URL:** of its
+ * report. The liveness planner picks what to check with this, and
+ * set-status.mjs --expect-posting-url reads it again under the tracker lock, so
+ * both judge a row the same way.
+ */
+export function trackerRowPostingUrl(row, reportsRoot) {
+  if (WEB_URL_RE.test(row.url)) return row.url;
+  return reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, (url) => WEB_URL_RE.test(url));
+}
+
+const WEB_URL_RE = /^https?:\/\//i;
+
 // A date in a Status cell and whatever joins it to the state: `Applied 2026-01-02`,
 // `Applied - 2026-01-02`, `Applied: 2026-01-02`, `Applied (2026-01-02)`,
 // `Applied on 2026-01-02`. Group 1 is the text after it.
@@ -1053,6 +1066,53 @@ export function stripStatusDecoration(input) {
 export function statusTextAfterDate(input) {
   return withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE)?.[1].trim() ?? '';
 }
+
+/**
+ * The words a Status cell puts after its date once the separator and a second
+ * date are off: `Evaluated 2026-12-01, Rejected` gives `Rejected`. A caller that
+ * holds the canonical states can tell a later state from a remark
+ * (`via referral`).
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @returns {string}
+ */
+export function stateTextAfterDate(input) {
+  let text = statusTextAfterDate(input).replace(/\*\*/g, '');
+  // More dates can sit between the first one and the state, each joined the way
+  // the first is (`Evaluated 2026-12-01 on 2026-12-02, Rejected`).
+  for (let next = text.replace(LEADING_EXTRA_DATE_RE, ''); next !== text; next = text.replace(LEADING_EXTRA_DATE_RE, '')) text = next;
+  return text
+    // Whatever separates the date from the state is no part of it: `, Rejected`,
+    // `→ Discarded`, `- Rejected`.
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    // The state can also carry a date of its own: `Rejected (2026-12-02)`,
+    // `Rejected on 2026-12-02`, `Rejected (on 2026-12-02)`.
+    .replace(TRAILING_STATE_DATE_RE, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim();
+}
+
+/**
+ * The last state a Status cell names behind its date, however many dated states
+ * precede it: `Evaluated 2026-12-01, Applied 2026-12-02, Rejected` is Rejected.
+ * The caller holds the canonical states, so it says what counts as one.
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @param {(text: string) => (string|null|undefined)} resolve - Text to a state, or nothing.
+ * @returns {string|null} The resolved state, or null when no later state is named.
+ */
+export function laterStateInCell(input, resolve) {
+  let found = null;
+  let previous = String(input ?? '');
+  for (let text = stateTextAfterDate(previous); text && text !== previous; text = stateTextAfterDate(text)) {
+    found = resolve(text) || resolve(stripStatusDecoration(text)) || found;
+    previous = text;
+  }
+  return found;
+}
+
+const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
+const TRAILING_STATE_DATE_RE = /\s*\(?\s*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
 
 /** Not checked as a real calendar day. That is the caller's job. */
 export function statusDateInCell(input) {

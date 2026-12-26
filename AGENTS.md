@@ -186,6 +186,7 @@ language:
 | Searches for new offers | `scan` |
 | Wants to turn company names into scannable ATS boards in `portals.yml`, or to share one with the registry | `discover` |
 | Processes pending URLs | `pipeline` |
+| Closed jobs | `liveness` |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |
 | Asks about rejection patterns or targeting, or wants interview answers matched to best-fit roles | `patterns` |

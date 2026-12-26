@@ -607,8 +607,14 @@ export function urlAlreadyPresent(text, url) {
       const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
       // Completed evaluations prefix the URL with a report number; expired
       // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
+      // A URL-only expired row has no `|`, so its cell runs on past the
+      // closing `~~` into the annotation: take what the wrapper encloses, up
+      // to the last `~~`, since `~` is a legal URL character. A row with `|`
+      // keeps the URL whole between a leading and a trailing `~~`.
       const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-      const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
+      const raw = (cells[index] || '').trim();
+      const struck = cells.length > index + 1 ? null : /^~~([\s\S]*)~~/.exec(raw);
+      const cell = struck ? struck[1].trim() : raw.replace(/^~~/, '').replace(/~~$/, '');
       return samePosting(cell, url);
     });
 }

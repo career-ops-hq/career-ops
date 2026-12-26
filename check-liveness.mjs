@@ -59,12 +59,13 @@ const USAGE = `Usage:
   node check-liveness.mjs --tracker --discard-expired [--apply]    # dry-run move expired Evaluated rows to Discarded; --apply writes
   node check-liveness.mjs --pipeline [--discard-expired [--apply]] # open Pending rows of data/pipeline.md; --apply closes expired ones ([x])
   node check-liveness.mjs --no-record             # check only; write nothing to scan-history
+  node check-liveness.mjs --skip-linkedin ...      # leave LinkedIn URLs unchecked (listed as not checked)
   node check-liveness.mjs --help                  # print this usage block and exit
   node check-liveness.mjs -h                      # alias for --help`;
 
 const KNOWN_FLAGS = [
   '--no-fallback', '--throttle', '--no-record', '--file', '--tracker', '--pipeline', '--status',
-  '--discard-expired', '--apply', '--help', '-h',
+  '--discard-expired', '--apply', '--skip-linkedin', '--help', '-h',
 ];
 
 /**
@@ -358,12 +359,12 @@ async function main() {
     trackerText = readFileSync(trackerPath, 'utf-8');
     states = loadCanonicalStates(STATES_FILE);
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
-    const { targets, noUrl, superseded } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });
+    const { targets, noUrl, superseded, rowsByUrl } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });
     console.log(`Tracker rows with status ${statuses.join(' or ')}: ${targets.length} with a posting URL${noUrl.length ? `, ${noUrl.length} without (${noUrl.map((n) => `#${n}`).join(' ')})` : ''}`);
     if (superseded.length) {
       console.log(`Skipped ${superseded.length} row(s) whose Status names another state after its date (${superseded.map((n) => `#${n}`).join(' ')}).`);
     }
-    for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
+    for (const t of targets) labels.set(t.url, rowsByUrl.get(t.url).map(trackerTargetLabel).join(' + '));
     urls = targets.map((t) => t.url);
   }
   if (fromPipeline) {
@@ -381,6 +382,19 @@ async function main() {
     urls = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
   } else if (!fromTracker && !fromPipeline) {
     urls = positional;
+  }
+
+  // --skip-linkedin: a bulk sweep must not spend the one bounded LinkedIn
+  // attempt AGENTS.md (#4121) gives the per-URL loop. Skipped URLs get no
+  // verdict, so nothing is recorded or discarded for them.
+  if (args.includes('--skip-linkedin')) {
+    const isLinkedIn = (u) => { try { return /(^|\.)linkedin\.com$/i.test(new URL(u).hostname.replace(/\.$/, '')); } catch { return false; } };
+    const skipped = urls.filter(isLinkedIn);
+    urls = urls.filter((u) => !isLinkedIn(u));
+    if (skipped.length) {
+      console.log(`Not checked (LinkedIn): ${skipped.length}`);
+      for (const u of skipped) console.log(`  · ${labels.has(u) ? `${labels.get(u)}  ` : ''}${u}`);
+    }
   }
 
   const notes = [
@@ -553,7 +567,8 @@ async function main() {
           continue;
         }
         const verb = r.dryRun ? 'would discard' : (r.changed ? 'discarded' : 'already Discarded');
-        console.log(`  ${r.dryRun ? '·' : '✅'} #${r.num} ${r.company} · ${r.role} — ${verb} (${note})`);
+        const identity = planned.find((p) => p.num === r.num)?.rowIdentity;
+        console.log(`  ${r.dryRun ? '·' : '✅'} #${r.num} ${r.company} · ${r.role} — ${verb} (${note})${r.dryRun && identity ? ` [expect-row ${identity}]` : ''}`);
       }
       if (!applyDiscards) {
         console.log('Re-run with --apply to write. Uncertain and Applied rows are left alone.');
