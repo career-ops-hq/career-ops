@@ -162,6 +162,21 @@ test('a Block D line keeps the period of the range it was read from', () => {
   assert.deepEqual([p.pay_min, p.pay_max, p.period_original], [48000, 60000, 'month']);
 });
 
+test('a stored period stays when Block D states it for the same range', () => {
+  const stored = 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n';
+  const blockD = (line) => summary('"$30-$35"', stored).replace('Nothing posted beyond the summary.', line);
+  const ws = workspace('stored-period', { reports: {
+    '001-stated.md': blockD('The JD lists a posted range of $30-$35 per hour.'),
+    '002-silent.md': blockD('Nothing posted beyond the summary.'),
+    '003-other.md': blockD('The JD lists a posted range of $50-$60 per hour.'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const pay = (f) => payOf(payForReport(`[1](../reports/${f})`, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  const stated = pay('001-stated.md');
+  assert.deepEqual([stated.comp_period, stated.salary_min, stated.period_original], ['hour', 62400, 'hour']);
+  for (const f of ['002-silent.md', '003-other.md']) assert.deepEqual([pay(f).comp_period, pay(f).salary_min], [null, null], f);
+});
+
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });

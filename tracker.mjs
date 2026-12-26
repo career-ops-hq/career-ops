@@ -73,7 +73,7 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, parseCompText, readProfileTarget,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget, withoutUnstatedPeriod,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
@@ -374,7 +374,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   // A posted summary skips compFromReport, so clear a stored period its text does not state.
-  if (fields?.comp_period != null && text && parseCompText(text)?.periodUnstated) fields = { ...fields, comp_period: null };
+  fields = withoutUnstatedPeriod(fields, text, md);
   let statedPeriod;
   let posted;
   // The scorer writes advertised_comp but not always comp_source: read the
