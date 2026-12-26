@@ -90,6 +90,16 @@ test('a cache hit is filtered by the reader\'s own --company match', async () =>
   assert.equal(jobs.length, 0);
 });
 
+test('a cache hit applies the company filter before the result cap', async () => {
+  const items = Array.from({ length: 25 }, (_, n) => ({ title: `t${n}`, url: `https://jobs.lever.co/other/${n}`, company: 'Other' }));
+  items.push({ title: 'Late', url: 'https://jobs.lever.co/acme/9', company: 'Acme' });
+  const run = async () => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(items) });
+  await provider({ cache, run }).fetch(target());
+  const hits = await provider({ cache, companyMatches: (name) => name === 'Acme' }).fetch(target());
+  assert.equal(calls, 0);
+  assert.deepEqual(hits.map((job) => job.title), ['Late']);
+});
+
 test('a cache file whose entries is a list is replaced, not kept', async () => {
   await provider({ cache }).fetch(target());
   writeFileSync(cache.file, '{"entries": []}');
