@@ -78,6 +78,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['a draft, and lines of both marks around the tag that ends the reasoning', `${WRONG}\n\`\`\`~\n</think>\n\`\`\`~\n\`\`\`\n${RIGHT}`],
     ['a pair of tags in a line of the answer', `${RIGHT}\n\nThe tags are <think>x</think> here.`],
     ['mentions of both tags around the block', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.`],
+    ['the same, with the start of a block named behind them', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.\nThe block starts with ---SCORE_SUMMARY---`],
+    ['the same, with that sentence between two more tags', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.\nOr <think> and\n---SCORE_SUMMARY---\nand </think> in one text.`],
     ['the same, with reasoning that never ends behind it', `I use <think> tags.\n${RIGHT}\nSome models end with </think> here.\nPlan: <think>draft\n${WRONG}`],
     ['reasoning opened in the prompt that drafts a block and mentions a tag', `${WRONG}\nI use <think> tags.\n</think>\n\n${RIGHT}`],
     ['a wrong draft between tags in the middle of a line', `Plan: <think>draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
@@ -107,6 +109,8 @@ test('a draft in the reasoning is not the verdict', () => {
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
     ['a right draft in the block', openedWith(`SCORE: 4.4\nARCHETYPE: ${LABEL.archetype}`, WRONG)],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
+    ['the same, with a tag named in the reasoning', `${RIGHT}\nI use <think> tags.\n</think>\nThe role is a good match.`],
+    ['the same, with that tag in brackets', `${RIGHT}\nI left the tags (<think>) out.\n</think>\nThe role is a good match.`],
     // The draft's fence is never closed, so the answer's opening fence seems to close it.
     ['the same, with the draft in a fence left open', `\`\`\`\n${RIGHT}\n</think>\n\n\`\`\`\n${WRONG}\n\`\`\``],
     ['the same, with its closing tag between two sentences', `${RIGHT}\nDone. </think> The role is a good match.`],

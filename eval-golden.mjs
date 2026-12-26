@@ -175,12 +175,19 @@ function answerBlock(text) {
       pairs.push({ opened, at: opened ? opened.at : m.index, end, mentioned });
       opened = null;
     } else if (!opened || (opened.mentioned && !mentioned)) {
-      opened = { at: m.index, mentioned };
+      // "I use <think> tags" only names the tag. "Plan: <think> thought" can name it or open reasoning.
+      opened = { at: m.index, mentioned, unclear: /:[ \t]$/.test(tagged.slice(Math.max(0, m.index - 2), m.index)) };
     }
   }
   // Reasoning that never ends holds no answer.
   let kept = opened && !opened.mentioned ? tagged.slice(0, opened.at) : tagged;
   const hasBlock = (start, end) => tagged.slice(start, end).includes('---SCORE_SUMMARY---');
+  // An answer's block has an end too: a sentence can name the marker.
+  const hasWholeBlock = (start, end) => {
+    const part = tagged.slice(start, end);
+    const at = part.indexOf('---SCORE_SUMMARY---');
+    return at >= 0 && part.includes('---END_SUMMARY---', at);
+  };
   // From the last pair to the first: two tags that read as mentions hold reasoning only when an answer
   // is left behind them, and that depends on the pairs further on.
   let from = 0;
@@ -188,7 +195,7 @@ function answerBlock(text) {
   let answered = false;
   const reasoning = [];
   for (const pair of pairs.reverse()) {
-    answered ||= hasBlock(pair.end, next);
+    answered ||= hasWholeBlock(pair.end, next);
     next = pair.at;
     const drafted = hasBlock(pair.at, pair.end);
     let isReasoning = false;
@@ -196,7 +203,8 @@ function answerBlock(text) {
     else if (pair.opened && pair.mentioned) isReasoning = drafted && answered;
     // "Plan: <think> thought", and a closing tag that mentions nothing. With an answer behind it, all
     // that stands in front can be reasoning opened in the prompt. Without one, only this pair is.
-    else if (pair.opened) isReasoning = !answered;
+    // Behind a tag that is only named, the closing tag always ends reasoning opened in the prompt.
+    else if (pair.opened) isReasoning = pair.opened.unclear && !answered;
     if (isReasoning) {
       // A block in front of the reasoning is the answer's, so only the reasoning goes.
       reasoning.push(pair);
@@ -204,7 +212,7 @@ function answerBlock(text) {
       from = pair.end;
       break;
     } else {
-      answered ||= drafted;
+      answered ||= hasWholeBlock(pair.at, pair.end);
     }
   }
   let done = 0;
