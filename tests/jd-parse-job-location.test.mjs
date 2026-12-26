@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 import { rescueDecision } from '../batch/jd-rescue.mjs';
-import { normalizeSmartRecruitersJob, normalizeHibobJob, normalizeAshbyJob } from '../browser-extract.mjs';
+import { normalizeSmartRecruitersJob, normalizeHibobJob, normalizeAshbyJob, normalizeGreenhouseJob, normalizeUltiproJob, normalizeHireHiveJob, normalizePeopleForceJob } from '../browser-extract.mjs';
 import { inspectPage } from '../lib/jd-page-fetch.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
@@ -171,6 +171,39 @@ check('a named entity the decoder does not know keeps its `;`',
 check('the same in a JSON-LD address', fromLdJson(`<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting',
   description: 'Body.', jobLocation: { address: { streetAddress: '1 &Scaron;koda St; Floor 2', addressLocality: 'Praha' } } })}</script>`)
   .text.split('\n')[0], '**Location:** 1 &Scaron;koda St, Floor 2, Praha');
+
+// No header line counts toward the floor, whichever board wrote it and however it
+// separates its places.
+const thinAt80 = async (result) => {
+  const got = await rescueDecision('https://careers.example.com/jobs/1', '<html></html>',
+    { minWords: 80, strippedWords: 0, thin: true, fetchJd: async () => ({ ...result, ats: 'x' }) });
+  return got.found === null && Boolean(got.thinFound);
+};
+const stub76 = 'word '.repeat(76).trim();
+const places = 'Berlin | Madrid | New York City; Paris · Rome';
+for (const [name, result] of [
+  ['Greenhouse', normalizeGreenhouseJob({ title: 'E', content: stub76, location: { name: places } }, 'u')],
+  ['Ashby', normalizeAshbyJob({ jobs: [{ id: 'a', title: 'E', location: places, descriptionPlain: stub76 }] }, 'a', 'u')],
+  ['SmartRecruiters', normalizeSmartRecruitersJob({ name: 'E', location: { fullLocation: places, remote: true },
+    jobAd: { sections: { jobDescription: { text: stub76 } } } }, 'u')],
+  ['HiBob', hibob('Remote', 76)],
+]) {
+  check(`${name}: header lines do not lift a stub description over the floor`,
+    [result.header.length > 0, await thinAt80(result)].join(), 'true,true');
+}
+check('every normalizer that writes header lines hands them over',
+  [normalizeUltiproJob, normalizeHireHiveJob, normalizePeopleForceJob]
+    .map((fn) => /header: meta/.test(fn.toString())).join(), 'true,true,true');
+
+// A normalizer near its text cap can leave the work-model line out of the text.
+const unwritten = await viaApi({ text: 'word '.repeat(30), header: ['Work model: hybrid'] });
+check('a work model left out of a capped text is still written',
+  unwritten.workModel, 'hybrid');
+
+check('a `;` after a one-letter `&` name is still a separator',
+  normalizeSmartRecruitersJob({ name: 'E', location: { address: 'R&D; Floor 2', city: 'Praha' },
+    jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'u').text.split('\n')[0],
+  'Location: R&D, Floor 2, Praha');
 
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,

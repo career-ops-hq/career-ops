@@ -724,3 +724,27 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     else fail(`duplicate location line: ${JSON.stringify(whole.slice(0, 40))}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+{
+  // ATS normalizers separate places with `|`; a page showing each of them needs no added line.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-pipes-'));
+  try {
+    const hooks = join(dir, 'hooks.mjs');
+    const apiText = 'Location: Chicago | Austin\n\nBody.';
+    writeFileSync(hooks, `export async function resolve(spec, ctx, next) {
+  if (spec.endsWith('browser-extract.mjs')) return { url: 'data:text/javascript,' + encodeURIComponent("export async function fetchJdViaKnownApi(){ return { text: " + JSON.stringify(${JSON.stringify(apiText)}) + ", ats: 'ashby' }; }"), shortCircuit: true };
+  return next(spec, ctx);
+}`);
+    const reg = join(dir, 'register.mjs');
+    writeFileSync(reg, `import { register } from 'node:module'; import { pathToFileURL } from 'node:url'; register(pathToFileURL(${JSON.stringify(hooks)}));`);
+    const pageText = 'Offices in Chicago and Austin. ' + 'word '.repeat(300);
+    const raw = join(dir, 'p.html');
+    writeFileSync(raw, `<html><body><p>${pageText}</p></body></html>`);
+    const out = join(dir, 'o.txt');
+    writeFileSync(out, pageText);
+    try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.ashbyhq.com/acme/1', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); }
+    catch { /* a non-zero exit means nothing was added, which the content check covers */ }
+    if (readFileSync(out, 'utf8') === pageText) pass('CLI: places listed with `|` that the page already shows are not added again');
+    else fail(`CLI repeated places: ${JSON.stringify(readFileSync(out, 'utf8').slice(0, 60))}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

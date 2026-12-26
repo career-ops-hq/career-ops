@@ -95,24 +95,23 @@ export async function fromKnownApi(url, fetchJd) {
 
 /**
  * What the header lines a normalizer built say, read from the lines themselves: in the
- * text, a description opening `Work model: …` looks exactly like one. `floorWords` leaves
- * out what `fromLdJson` leaves out: the work model and every place after the first.
+ * text, a description opening `Work model: …` looks exactly like one. The word floors
+ * judge the description, so no header line counts toward `floorWords`. A normalizer may
+ * leave a line out of a text near its cap: `unwritten` says the work model was.
  */
 function apiHeaderFacts(header, text) {
   if (!Array.isArray(header)) return {};
-  let workModel;
-  let extra = 0;
+  const facts = {};
+  let headerWords = 0;
   for (const line of header) {
+    const written = text.includes(line);
+    if (written) headerWords += wordCount(line);
     if (line.startsWith('Work model: ')) {
-      workModel = line.slice('Work model: '.length).replace(/\s+/g, ' ').trim();
-      extra += wordCount(line);
-    } else if (line.startsWith('Additional locations: ')) {
-      extra += wordCount(line);
-    } else if (line.startsWith('Location: ')) {
-      extra += wordCount(line) - wordCount(line.split(/ [|;] /, 1)[0]);
+      facts.workModel = line.slice('Work model: '.length).replace(/\s+/g, ' ').trim();
+      if (!written) facts.unwritten = true;
     }
   }
-  return { floorWords: wordCount(text) - extra, ...(workModel && { workModel }) };
+  return { ...facts, floorWords: wordCount(text) - headerWords };
 }
 
 /**
@@ -259,9 +258,11 @@ Options:
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
     // A "+N more" tail never matches, so a capped line is kept: the page cannot show it all.
-    const shown = (line) => place(line).split('; ').every(has);
+    // JSON-LD separates places with `;`, the ATS normalizers with `|`, `/` or `·`.
+    const places = (line) => place(line).split(/; | [|/·] /);
+    const shown = (line) => places(line).every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
-    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? [...eligible].sort((a, b) => place(b).split('; ').length - place(a).split('; ').length)[0];
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? [...eligible].sort((a, b) => places(b).length - places(a).length)[0];
     const stated = chain.workModel && `Work model: ${chain.workModel}`;
     const workLine = stated && !kept.toLowerCase().includes(stated.toLowerCase()) ? stated : undefined;
     const header = [locationLine, workLine].filter(Boolean).join('\n');
@@ -293,7 +294,7 @@ Options:
 
   // An API or embedded result can win over a thin JSON-LD posting that alone says the role
   // is remote: keep the flag, unless the API result states a work model itself.
-  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !found.workModel;
+  const addWorkModel = chain.workModel && found.method !== 'ld+json' && (!found.workModel || found.unwritten);
   const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
   // The same count the floor was applied to: added places and the work-model line do not raise it.
   const words = floorWordCount(found);
