@@ -42,7 +42,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Laget av <a href="https://github.com/santifer"><strong>@santifer</strong></a>, sammen&nbsp;med&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders">900+ bidragsytere</a></p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Laget av <a href="https://github.com/santifer"><strong>@santifer</strong></a>, sammen&nbsp;med&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders">1000+ bidragsytere</a></p>
 
 <p align="center">
 <strong>Måneder med CV-er sendt ut i&nbsp;stillheten.</strong><br>
