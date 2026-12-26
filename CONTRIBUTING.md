@@ -234,7 +234,9 @@ section inside `test-all.mjs`. Anything matching `tests/**/*.test.mjs` is
 auto-discovered, so there is nothing to register and no section number to pick.
 A new file also collides with nobody: several contributors adding sections to
 `test-all.mjs` at the same time all edit its final lines, and each merge forces
-a rebase on the rest.
+a rebase on the rest. A bug class that already has a contract suite is the
+exception: add a row to that suite's table instead. "Adding a test" in
+[`tests/README.md`](tests/README.md#adding-a-test) lists them.
 
 **Adding a scanner provider?** See
 [`providers/ADDING_A_PROVIDER.md`](providers/ADDING_A_PROVIDER.md) — the full

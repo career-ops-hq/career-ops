@@ -237,12 +237,18 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               steps: lastLabel ? [...j.steps, { kind: "status", label: lastLabel, ts: Date.now() }] : j.steps,
             }));
             // persist a readable log file so the CLI/assistant can read past runs
+            // the run stays finished when that fails, but its page says so
             if (status === "done" || status === "gated") {
               fetch("/api/runs/save", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id, title: opts.title, subtitle: opts.subtitle, page: opts.page, input: opts.input, status, gate, result, cost, steps, output: text }),
-              }).catch(() => {});
+              }).then((res) => {
+                if (!res.ok) throw new Error("run log not saved");
+              }).catch(() => patch(id, (j) => ({
+                ...j,
+                steps: [...j.steps, { kind: "status", label: t("This run's log could not be saved, so the assistant can't read it later."), ts: Date.now() }],
+              })));
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
               // worker just wrote a real tracker row / report they don't yet see.
               if (status === "done" && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
