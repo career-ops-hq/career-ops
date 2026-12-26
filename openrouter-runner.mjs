@@ -1275,17 +1275,20 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     const numStr = formatReportNumber(num);
     const relPath = `reports/${numStr}-${slug}-${today}.md`;
 
-    // Extract Legitimacy from LLM output or fall back to placeholder
-    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
-    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
-    writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
-
     // The score comes from the same SCORE_SUMMARY as company and role. A regex
     // over the whole reply read the first digit after "score", which could be
     // in COMPANY ("3M") when no Score label came before the block. The shared
     // helper refuses a denominator that is not 5 and returns the N/A sentinel
     // for a missing score (#3796, #1799).
     const scoreStr = normalizedTrackerScore(summary.score);
+
+    // Extract Legitimacy from LLM output or fall back to placeholder
+    const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
+    const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
+    // The score is the first line because cmdApply gates on the first Score line
+    // it finds, and the model's reply below can carry a different one (#9764).
+    writeFile(relPath, `**Score:** ${scoreStr}\n**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
+
     const tsvFile = `batch/tracker-additions/or-${numStr}-${slug}.tsv`;
     writeFile(tsvFile, trackerTsvLine({
       num: numStr,
