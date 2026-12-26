@@ -1,0 +1,222 @@
+// --md-out writes a dated digest for a completed sweep with no matches too, so a
+// scheduled report is not silently missing. It never replaces a digest already
+// written that day, and a dry run or a stopped sweep writes none.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { listTree } from '../lib/walk-tree.mjs';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
+  try {
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
+    const cache = join(dir, 'data', 'cache', 'ats-companies');
+    mkdirSync(cache, { recursive: true });
+    if (cached) writeFileSync(join(cache, 'greenhouse.json'),
+      JSON.stringify(Array.from({ length: boards }, (_, i) => `fictional-employer-${i}`)));
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
+provider.fetchListing = undefined;
+provider.fetch = async () => {
+  if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
+    title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
+  })), { icimsTruncated: ${capped} });
+  const err = new TypeError('fetch failed');
+  err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
+  throw err;
+};
+globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+if (${planted}) {
+  const day = new Date();
+  const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  fs.mkdirSync(${JSON.stringify(join(dir, 'digests'))}, { recursive: true });
+  fs.writeFileSync(${JSON.stringify(join(dir, 'victim'))}, 'keep me\\n');
+  fs.symlinkSync(${JSON.stringify(join(dir, 'victim'))}, ${JSON.stringify(join(dir, 'digests'))} + '/' + date + '.md.' + process.pid + '.tmp');
+  syncBuiltinESMExports();
+}
+if (${noLinks}) {
+  fs.linkSync = () => { throw Object.assign(new Error('operation not permitted, link'), { code: 'EPERM' }); };
+  syncBuiltinESMExports();
+}
+if (${noMove}) {
+  const real = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (!String(to).includes('digests')) return real(from, to);
+    throw Object.assign(new Error('input/output error, rename'), { code: 'EIO' });
+  };
+  syncBuiltinESMExports();
+}
+if (${diskFull}) {
+  const real = fs.writeFileSync;
+  fs.writeFileSync = (file, data, options) => {
+    if (!String(file).includes('digests')) return real(file, data, options);
+    real(file, '', options);
+    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  };
+  syncBuiltinESMExports();
+}
+`);
+    const out = join(dir, 'digests');
+    const sweep = (extra = [], env = {}) => {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'),
+        '--ats', 'greenhouse', '--md-out', out, '--json', ...extra], {
+        cwd: dir, encoding: 'utf8', timeout: 120000,
+        // Each override outranks CAREER_OPS_ROOT, so an inherited one would reach real files.
+        env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...env },
+      });
+      assert.equal(result.status, 0, describeSpawn(result));
+      return JSON.parse(result.stdout);
+    };
+    run({ sweep, out, dir });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a completed sweep with no matches writes an empty dated digest', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \|/m);
+  });
+});
+
+test('an empty sweep keeps the digest already written that day', () => {
+  withSweep(({ sweep, out }) => {
+    const { date } = sweep();
+    const file = join(out, `${date}.md`);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(file, 'earlier matches\n');
+    assert.equal(sweep().date, date);
+    assert.equal(readFileSync(file, 'utf8'), 'earlier matches\n');
+  });
+});
+
+test('a dry run writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    sweep(['--dry-run']);
+    assert.equal(existsSync(out), false);
+  });
+});
+
+test('a stopped sweep with no matches writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    assert.equal(sweep().stoppedByOutage, true);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { boards: 120, fail: true });
+});
+
+test('a sweep whose company list could not be loaded writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.datasetStatus.greenhouse, 'empty');
+    assert.match(summary.reportError ?? '', /could not be loaded/);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { cached: false });
+});
+
+test('a digest that could not be written whole is not left behind', () => {
+  withSweep(({ sweep, out }) => {
+    assert.match(sweep().reportError, /no space left/);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { diskFull: true });
+});
+
+test('a filesystem without hard links still gets the digest, and keeps the earlier one', () => {
+  withSweep(({ sweep, out }) => {
+    const first = sweep();
+    const file = join(out, `${first.date}.md`);
+    assert.equal(first.reportError, undefined);
+    assert.match(readFileSync(file, 'utf8'), /^> 0 jobs \|/m);
+    writeFileSync(file, 'earlier matches\n');
+    assert.equal(sweep().reportError, undefined);
+    assert.equal(readFileSync(file, 'utf8'), 'earlier matches\n');
+    assert.deepEqual(readdirSync(out), [`${first.date}.md`]);
+  }, { noLinks: true });
+});
+
+test('without hard links, the digest appears only by moving the finished file into place', () => {
+  withSweep(({ sweep, out }) => {
+    assert.match(sweep().reportError ?? '', /input\/output error, rename/);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { noLinks: true, noMove: true });
+});
+
+test('an output path that is a file is reported, not read as a digest already written', () => {
+  withSweep(({ sweep, out }) => {
+    writeFileSync(out, 'not a directory\n');
+    assert.match(sweep().reportError ?? '', /EEXIST|ENOTDIR/);
+  });
+});
+
+test('a seed portfolio that could not be fetched writes no empty digest', () => {
+  withSweep(({ sweep, out }) => {
+    sweep(['--seeds', 'yc']);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  });
+});
+
+// A Windows account may lack the right to create a symlink.
+const canSymlink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-symlink-'));
+  try {
+    symlinkSync(join(dir, 'target'), join(dir, 'link'));
+    return true;
+  } catch (err) {
+    if (err.code === 'EPERM') return false;
+    throw err;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+})();
+
+test('a symlink planted at a guessable temporary name is not written through', { skip: canSymlink ? false : 'no symlink permission' }, () => {
+  withSweep(({ sweep, out, dir }) => {
+    const { date } = sweep();
+    assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep me\n');
+    assert.match(readFileSync(join(out, `${date}.md`), 'utf8'), /^> 0 jobs \|/m);
+  }, { planted: true });
+});
+
+test('a digest from a sweep that hit a page cap says its coverage is partial', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.cappedBoards, 1);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board hit the page cap/m);
+  }, { capped: true });
+});
+
+test('a digest with matches says when part of the search is missing', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep(['--seeds', 'yc']);
+    assert.equal(summary.postingsKept, 1);
+    assert.equal(summary.incompleteSearch, true);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Incomplete search:/m);
+  }, { offers: 1 });
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.incompleteSearch, undefined);
+    assert.doesNotMatch(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /Incomplete search/);
+  }, { offers: 1 });
+});
+
+test('a continued sweep names the date window it searched', () => {
+  withSweep(({ sweep, out, dir }) => {
+    assert.equal(sweep().outageCheckpointWritten, true);
+    const [file] = listTree(join(dir, 'data'), { match: /checkpoint.*\.json$/ });
+    const checkpoint = JSON.parse(readFileSync(file, 'utf8'));
+    for (const days of [10, 0.25]) {
+      writeFileSync(file, JSON.stringify({ ...checkpoint, cutoffMs: Date.now() - days * 86_400_000 }));
+      const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
+      assert.equal(summary.resumed, true);
+      const digest = join(out, `${summary.date}.md`);
+      assert.ok(readFileSync(digest, 'utf8').includes(`> 0 jobs | since ${days}d |`), readFileSync(digest, 'utf8'));
+      rmSync(digest);
+    }
+  }, { boards: 120, fail: true });
+});
