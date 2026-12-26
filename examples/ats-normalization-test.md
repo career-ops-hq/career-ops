@@ -31,6 +31,7 @@ Some characters in the sample lines are invisible: the zero-width space sits bet
 | Pound sign | U+00A3 | £70k base | GBP 70k base | `pound` |
 | Markdown bold | `**...**` | **Led** the team | <strong>Led</strong> the team | `markdown-bold` |
 | Markdown italic | `_..._` | Shipped _Game Title_ on time | Shipped <em>Game Title</em> on time | `markdown-italic` |
+| Markdown link | `[...](https://...)` | Built [Acme](https://acme.example) alone | Built <a href="https://acme.example">Acme</a> alone | `markdown-link` |
 | Hyphenated word | `-` inside a word | Owned end-to-end delivery | Owned <span style="white-space:nowrap">end-to-end</span> delivery | `hyphen-nowrap` |
 
 A `\|` in the "Converts to" column is a literal `|`, escaped for the table. The normalizer leaves a Catalan `l·l` inside a word alone (`intel·ligència`), and it doesn't convert `¥`, since that sign means both the Japanese yen and the Chinese yuan.
