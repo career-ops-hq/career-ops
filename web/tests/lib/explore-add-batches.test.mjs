@@ -124,17 +124,35 @@ test("a route refusal in a later batch keeps the count and carries the reason", 
   assert.deepEqual(result, { added: 3, failure: { kind: "route", status: 413, error: "too large" } });
 });
 
-test("onAdded sees exactly the batches that added something", async () => {
+test("onAdded sees every batch that went through, including one that wrote nothing", async () => {
+  // A posting the core's dedup skipped is already in the pipeline, so its card
+  // is marked too; the count is what says whether a row was really written, and
+  // the caller refreshes on that (santifer on #8895).
   const seen = [];
   let call = 0;
-  await addInBatches({
+  const result = await addInBatches({
     batches: [batchOf(2), batchOf(1, 2), batchOf(1, 3)],
     // The route added rows for the first batch only (the rest were already there).
     post: async (batch) => ({ ok: true, added: call++ === 0 ? batch.length : 0 }),
     onAdded: (batch) => seen.push(batch.length),
   });
 
-  assert.deepEqual(seen, [2], "a batch that added nothing is not announced");
+  assert.deepEqual(seen, [2, 1, 1], "every accepted batch is announced");
+  assert.equal(result.added, 2, "the count still reports only the rows written");
+  assert.equal(result.failure, null);
+});
+
+test("onAdded does not see the batch that failed or the ones after it", async () => {
+  const seen = [];
+  let call = 0;
+  const result = await addInBatches({
+    batches: [batchOf(2), batchOf(1, 2), batchOf(1, 3)],
+    post: async (batch) => (call++ === 1 ? { ok: false, status: 413, error: "too large" } : { ok: true, added: batch.length }),
+    onAdded: (batch) => seen.push(batch.length),
+  });
+
+  assert.deepEqual(seen, [2], "only the batch before the refusal is announced");
+  assert.deepEqual(result.failure, { kind: "route", status: 413, error: "too large" });
 });
 
 test("a first batch that fails reports nothing added", async () => {

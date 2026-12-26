@@ -60,7 +60,7 @@ export function batchOffersForAdd(offers, maxBytes = MAX_ADD_BATCH_BYTES) {
  * @param {object} opts
  * @param {T[][]} opts.batches
  * @param {(offers: T[]) => Promise<{ok: boolean, added?: number, status?: number, error?: string}>} opts.post
- * @param {(offers: T[]) => void} [opts.onAdded] called once per batch that added something
+ * @param {(offers: T[]) => void} [opts.onAdded] called once per batch the route accepted, whether or not it wrote a row
  * @returns {Promise<{added: number, failure: null | {kind: "connection"} | {kind: "route", status?: number, error?: string}}>}
  */
 export async function addInBatches({ batches, post, onAdded }) {
@@ -78,7 +78,11 @@ export async function addInBatches({ batches, post, onAdded }) {
     }
     const n = outcome.added ?? 0;
     added += n;
-    if (n > 0) onAdded?.(batch);
+    // Every offer in a batch that went through is marked, not only the ones the
+    // route wrote: a posting the core's dedup skipped is already in the pipeline,
+    // so its card is marked too, as main does. The count still says how many rows
+    // were really written, and the caller refreshes on that.
+    onAdded?.(batch);
   }
   return { added, failure: null };
 }
