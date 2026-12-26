@@ -61,10 +61,11 @@
 
 import { robotsAllows } from '../robots-check.mjs';
 import { titleFromSlug } from './eploy.mjs';
+import { currentAbortSignal } from './_connection-scope.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { abortableSleep, fetchTextWithRetry } from './_http.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 // Slug-to-title logic is eploy's; re-exported so callers of this module keep one import.
@@ -96,7 +97,7 @@ export function paceRequests(ctx, paceMs) {
     ...ctx,
     async fetchText(url, opts) {
       const waitMs = last + paceMs - Date.now();
-      if (waitMs > 0) await sleep(waitMs, ctx);
+      if (waitMs > 0) await abortableSleep(waitMs, ctx, currentAbortSignal());
       try {
         return await ctx.fetchText(url, opts);
       } finally {
