@@ -288,7 +288,8 @@ test('a bonus the size of a salary does not replace the posted rate', () => {
 
 test('a component added after the salary does not disown it', () => {
   for (const text of ['Equipment 30-35 USD; base salary 120,000 USD plus equity', '30-35 USD; salary 120,000 USD and annual bonus',
-    '30-35 USD; salary 120,000 USD with stock', '30-35 USD; 120,000 USD + RSUs']) {
+    '30-35 USD; salary 120,000 USD with stock', '30-35 USD; 120,000 USD + RSUs',
+    '30-35 USD; salary 120,000 USD plus vested stock', '30-35 USD; salary 120,000 USD and vested RSUs']) {
     const got = parseCompText(text);
     assert.deepEqual([got?.min, got?.max], [120000, 120000], text);
   }
