@@ -30,12 +30,15 @@ test('a German compound form is read with or without its spaces', () => {
 test('a legal form added to a name made of one is still dropped', () => {
   assert.ok(known('The Limited Inc.', 'The Limited'));
   assert.ok(known('The Limited', 'The Limited'));
+  assert.ok(known('The Group Inc.', 'The Group'));
+  assert.ok(known('Acme Co., Ltd.', 'Acme Co.'));
 });
 
 test('a different name stays a different employer', () => {
   for (const name of ['Acme Robotics Limited', 'Acmeplc', 'Acme Solutions', 'Acme Technologies PLC', 'Acme Company', 'Acme & Co.']) assert.ok(!known(name), name);
   assert.ok(!known('The Corporation', 'The Limited'), 'a name made only of a legal form keeps it');
   assert.ok(known('PLC', 'PLC'));
+  assert.ok(!known(', PLC', ''), 'a blank name ties to nothing');
 });
 
 test('the short name is probed as well as the full one, which can be the brand', () => {
@@ -56,4 +59,19 @@ test('a listing under the registered name is confirmed on the known board', asyn
     },
   );
   assert.deepEqual([result.verdict, result.match, result.employerUrl], ['found', 'exact', `${BOARD}/1`]);
+});
+
+test('a board tied only by a shared suffix does not establish that the role is absent', async () => {
+  const OTHER = 'https://jobs.lever.co/acme-cv';
+  const ask = (company, portalsText, boards) => confirmAtEmployer(
+    { url: 'https://uk.indeed.com/viewjob?jk=a1', company, title: 'Senior Data Analyst' },
+    { portalsText, candidates: () => [BOARD, OTHER], listBoard: async (url) => boards[url] ?? null },
+  );
+  const chef = [{ title: 'Pastry Chef', url: `${BOARD}/2` }];
+  const absent = await ask('Acme CV', tracked('Acme'), { [BOARD]: chef });
+  assert.deepEqual([absent.verdict, absent.complete], ['board_without_role', false]);
+  const elsewhere = await ask('Acme CV', tracked('Acme'), { [BOARD]: chef, [OTHER]: [{ title: 'Senior Data Analyst', url: `${OTHER}/1` }] });
+  assert.deepEqual([elsewhere.verdict, elsewhere.employerUrl], ['found', `${OTHER}/1`], 'the other boards are still probed');
+  for (const company of ['Acme', 'Acme Ltd']) assert.equal((await ask(company, tracked('Acme'), { [BOARD]: chef })).complete, true, company);
+  assert.equal((await ask('Acme CV', tracked('Acme CV'), { [BOARD]: chef })).complete, true, 'the same name on both sides');
 });
