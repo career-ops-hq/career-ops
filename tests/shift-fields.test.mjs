@@ -778,3 +778,8 @@ test('a comment after a replaced multiline quoted value is kept', () => {
     assert.equal(loadMachineSummary(out)?.score, 4, q);
   }
 });
+
+test('every shift synonym counts as part of a list of past experience', () => {
+  const r = parseShiftFields('Prior day shift and overnight shift experience preferred.');
+  assert.equal(r.shift_class, parseShiftFields('').shift_class);
+});
