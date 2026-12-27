@@ -495,6 +495,15 @@ The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. The example as written does not ask for a zero-data-retention route, so the serving provider may retain them. `GET https://api.fluence.cloud/v1/models?zdr=true` lists the models that offer zero-data-retention routes (`zdr_available`); confirm the retention terms with Fluence if that matters to you.
 >
+> HaryAI (`https://api.haryai.com/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids have no vendor prefix, for example `deepseek-flash` or `kimi-k3.1-pro`; `GET https://api.haryai.com/v1/models` lists them (needs a key), and the table is at `https://haryai.com/en/docs/api`. Usage is billed from a prepaid balance:
+> ```bash
+> OPENAI_BASE_URL=https://api.haryai.com/v1 \
+> OPENAI_MODEL=deepseek-flash \
+> OPENAI_API_KEY=your_haryai_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. HaryAI forwards each request to the model's provider; how it handles request content is described at `https://haryai.com/en/legal/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
