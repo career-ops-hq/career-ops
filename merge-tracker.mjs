@@ -1751,7 +1751,7 @@ export async function mergeTracker(options = {}) {
    */
   function createMissingTracker() {
     const pending = existsSync(ADDITIONS_DIR)
-      ? readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv')).length
+      ? readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._')).length
       : 0;
     if (pending === 0) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
@@ -2161,7 +2161,9 @@ export async function mergeTracker(options = {}) {
       return 0;
     }
 
-    const tsvFiles = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv'));
+    // On a disk without extended attributes (exFAT), macOS keeps them in a
+    // `._<name>` file beside each file. That is metadata, not an addition.
+    const tsvFiles = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._'));
     if (tsvFiles.length === 0) {
       console.log('✅ No pending additions to merge.');
       // Nothing to merge, but an existing tracker left unsorted by earlier versions
