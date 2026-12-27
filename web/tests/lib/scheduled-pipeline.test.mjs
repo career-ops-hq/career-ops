@@ -13,9 +13,10 @@ import {
   postScanSteps,
   releaseScanLock,
   runNowTimeoutMs,
+  runNowPlan,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { removeOverlay, buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
+import { removeOverlay, buildScanCommand, executeJob, requestedSteps } from "../../scripts/scheduled-jobs-runner.mjs";
 
 // A lane exported by the developer's shell must not change what a test expects.
 delete process.env.CAREER_OPS_PIPELINE;
@@ -385,6 +386,35 @@ test("the scan writes the lane the follow-up steps were planned with", () => {
       },
     });
     assert.deepEqual(seen, [["scan.mjs", "data/lane.md"], ["archive-posting.mjs", "data/lane.md"]]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("Run now passes the steps it budgeted, so a board added before the runner plans waits", () => {
+  const temp = tempRoot("career-ops-run-now-plan-");
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const plan = runNowPlan(1_000, job, codeRoot, temp, {});
+    assert.equal(plan.timeoutMs, 1_000 + STEP_TIMEOUT_MS);
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const run = (runnerArgs) => {
+      const scripts = [];
+      executeJob(temp, job, {
+        env: {},
+        plannedSteps: requestedSteps(["--job", JOB_ID, ...runnerArgs]),
+        spawnFn: (_command, args) => {
+          scripts.push(args[0]);
+          return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+        },
+      });
+      return scripts;
+    };
+    assert.deepEqual(run(plan.runnerArgs), ["scan.mjs", "archive-posting.mjs"]);
+    // A runner started by hand plans for itself; an empty plan runs no step.
+    assert.deepEqual(run([]), ["scan.mjs", "scan-dayforce.mjs", "archive-posting.mjs"]);
+    assert.deepEqual(run(["--steps", ""]), ["scan.mjs"]);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

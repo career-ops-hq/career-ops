@@ -153,9 +153,8 @@ const SCAN_ATTEMPTS = 3;
  * How long a "Run now" request lets the runner work: the scan budget, plus the
  * wait for the shared scan lock, plus the time limit of every follow-up step.
  */
-export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
+export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env, steps = postScanSteps(job, codeRoot, root)) {
   const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
-  const steps = postScanSteps(job, codeRoot, root);
   // A step that takes the lock again can wait for it a second time.
   const relockMs = steps.some((step) => step.relock) ? lockMs : 0;
   // The job's or the environment's scan limit may exceed the route's budget, and
@@ -164,6 +163,18 @@ export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process
   const scanMs = Math.max(scanBudgetMs, set ? (Math.min(600, Math.max(5, Math.round(set))) * SCAN_ATTEMPTS + 1) * 60_000 : 0);
   // Node fires a timer past 2^31-1 ms at once.
   return Math.min(2_147_483_647, scanMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS);
+}
+
+/**
+ * A "Run now" request's time limit, and the runner arguments naming the steps it
+ * covers: a step that a later config change adds waits for the next run.
+ */
+export function runNowPlan(scanBudgetMs, job, codeRoot, root, env = process.env) {
+  const steps = postScanSteps(job, codeRoot, root);
+  return {
+    timeoutMs: runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env, steps),
+    runnerArgs: ["--steps", steps.map((step) => step.name).join(",")],
+  };
 }
 
 function lockWaitSeconds(env) {
