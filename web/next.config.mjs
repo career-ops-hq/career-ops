@@ -7,6 +7,9 @@ process.env.NEXT_TELEMETRY_DISABLED = "1";
 const nextConfig = {
   // Disable automatic AGENTS.md generation on next dev which triggers HMR file-watcher reload loops
   agentRules: false,
+  // The same for its upgrade block, which `next dev` adds to AGENTS.md on startup.
+  // This also turns off Next's own upgrade and security reminders: it has no setting for the block alone.
+  experimental: { agentUpgrade: false },
   // PDF.js resolves its local worker relative to its own package in Node.
   serverExternalPackages: ["pdfjs-dist"],
   // Two lockfiles exist on purpose (repo root + web/), so Next would infer the

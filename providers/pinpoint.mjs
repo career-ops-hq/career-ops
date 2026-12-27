@@ -14,6 +14,8 @@
 // match on `<safe-slug>.pinpointhq.com` rather than a static allowlist, the
 // same approach as the recruitee provider.
 
+import { workplaceField } from './_workplace-type.mjs';
+
 // The tenant label must be a valid DNS label: it may contain hyphens but must
 // not start or end with one (so `acme-.pinpointhq.com` is rejected). The
 // optional trailing group keeps single-character labels (e.g. `a.pinpointhq.com`)
@@ -183,8 +185,19 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
       const province = typeof loc.province === 'string' ? loc.province.trim() : '';
       const location = name || [city, province].filter(Boolean).join(', ');
 
+      // `workplace_type` is the board's own work model (onsite / hybrid /
+      // remote). Without it a remote role only read as remote when its office
+      // label happened to say so, and workplace_filter saw no type at all
+      // (#9860).
       const listingIdentity = pinpointListingIdentity(boardSlug, j?.id);
-      return { title, url, location, company: companyName, ...(listingIdentity ? { listingIdentity } : {}) };
+      return {
+        title,
+        url,
+        location,
+        company: companyName,
+        ...workplaceField(j?.workplace_type),
+        ...(listingIdentity ? { listingIdentity } : {}),
+      };
     })
     .filter(Boolean);
 }

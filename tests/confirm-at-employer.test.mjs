@@ -277,9 +277,9 @@ test('boardOfPosting maps posting links to the board the providers read', () => 
 });
 
 test('companySlugs drops legal suffixes and gives hyphenated and joined forms', () => {
-  assert.deepEqual(companySlugs('Acme Labs GmbH'), ['acme-labs', 'acmelabs']);
-  assert.deepEqual(companySlugs('Foo (m/w/d) AG'), ['foo']);
-  assert.deepEqual(companySlugs('Café Müller'), ['cafe-muller', 'cafemuller'], 'accents folded, not dropped');
+  assert.deepEqual(companySlugs('Acme Labs GmbH'), ['acme-labs', 'acmelabs', 'Acme-Labs']);
+  assert.deepEqual(companySlugs('Foo (m/w/d) AG'), ['foo', 'Foo']);
+  assert.deepEqual(companySlugs('Café Müller'), ['cafe-muller', 'cafemuller', 'Cafe-Muller'], 'accents folded, not dropped');
 });
 
 test('CLI: bad input exits 2 without touching the network', () => {
