@@ -19,13 +19,25 @@
 // that for doctor/review visibility.
 const APIFY_API_BASE = 'https://api.apify.com/v2';
 const DEFAULT_RUN_TIMEOUT_MS = 180_000;
+const MAX_TIMER_MS = 2_147_483_647;
 const POLL_INTERVAL_MS = 3_000;
 const PER_REQUEST_TIMEOUT_MS = 15_000;
 const CONNECT_RETRY_ATTEMPTS = 3;
 const TERMINAL_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT']);
 
 export function hasToken(token = process.env.APIFY_TOKEN) {
-  return Boolean(token);
+  return typeof token === 'string' && token.trim().length > 0 && !/[\r\n\0]/.test(token);
+}
+
+// Validate run IDs returned from remote API responses before interpolating them
+// into follow-up /actor-runs/<runId> requests carrying Authorization: Bearer.
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+export function normalizeRunId(runId) {
+  if (typeof runId !== 'string' || !RUN_ID_RE.test(runId) || runId.includes('..')) {
+    throw new Error(`apify: invalid runId ${JSON.stringify(runId)}`);
+  }
+  return encodeURIComponent(runId);
 }
 
 // Apify accepts both "user/actor" and "user~actor" in URLs; normalize to `~`.
@@ -49,7 +61,7 @@ export function normalizeActorId(actorId) {
 // form leaks the token into HTTP access logs and any error/log line that
 // includes the URL, so always use the header.
 function authHeaders(token) {
-  return { authorization: `Bearer ${token}` };
+  return { authorization: `Bearer ${String(token).trim()}` };
 }
 
 function sleep(ms) {
@@ -57,17 +69,22 @@ function sleep(ms) {
 }
 
 async function fetchJsonOnce(url, init = {}, timeoutMs = PER_REQUEST_TIMEOUT_MS) {
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(MAX_TIMER_MS, Math.ceil(timeoutMs)) : PER_REQUEST_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), safeTimeout);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text().catch(() => '');
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
       const err = new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
       err.status = res.status;
       throw err;
     }
-    return await res.json();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`HTTP ${res.status}: invalid JSON response (${text.slice(0, 300)})`);
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -121,16 +138,17 @@ async function startRun(actorId, input, token, deadline = null) {
     CONNECT_RETRY_ATTEMPTS,
     deadline,
   );
-  const runId = body?.data?.id;
-  if (!runId) {
+  const rawRunId = body?.data?.id;
+  if (!rawRunId) {
     throw new Error(`Apify did not return a run id: ${JSON.stringify(body).slice(0, 200)}`);
   }
-  return runId;
+  return normalizeRunId(rawRunId);
 }
 
 // Best-effort — if we give up on a run, stop the actor so credits aren't wasted.
 async function abortRun(runId, token) {
-  const url = `${APIFY_API_BASE}/actor-runs/${runId}/abort`;
+  const safeRunId = normalizeRunId(runId);
+  const url = `${APIFY_API_BASE}/actor-runs/${safeRunId}/abort`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
   try {
@@ -141,7 +159,8 @@ async function abortRun(runId, token) {
 }
 
 async function waitForRun(runId, token, deadline, timeoutMs) {
-  const url = `${APIFY_API_BASE}/actor-runs/${runId}`;
+  const safeRunId = normalizeRunId(runId);
+  const url = `${APIFY_API_BASE}/actor-runs/${safeRunId}`;
   let lastError;
   while (Date.now() < deadline) {
     const remainingMs = deadline - Date.now();
@@ -170,7 +189,8 @@ async function waitForRun(runId, token, deadline, timeoutMs) {
 }
 
 async function fetchDatasetItems(runId, token, deadline = null) {
-  const url = `${APIFY_API_BASE}/actor-runs/${runId}/dataset/items`;
+  const safeRunId = normalizeRunId(runId);
+  const url = `${APIFY_API_BASE}/actor-runs/${safeRunId}/dataset/items`;
   const items = await fetchJson(
     url,
     { headers: authHeaders(token) },
@@ -179,15 +199,15 @@ async function fetchDatasetItems(runId, token, deadline = null) {
     deadline,
   );
   if (!Array.isArray(items)) {
-    throw new Error(`Apify run ${runId} returned non-array dataset payload`);
+    throw new Error(`Apify run ${safeRunId} returned non-array dataset payload`);
   }
   return items;
 }
 
 export async function runActor(actorId, input, { timeoutMs = DEFAULT_RUN_TIMEOUT_MS, token = process.env.APIFY_TOKEN } = {}) {
-  if (!token) throw new Error('APIFY_TOKEN not set');
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error(`apify: invalid timeoutMs ${JSON.stringify(timeoutMs)} (must be a positive finite number of milliseconds)`);
+  if (!hasToken(token)) throw new Error('APIFY_TOKEN not set');
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
+    throw new Error(`apify: invalid timeoutMs ${JSON.stringify(timeoutMs)} (must be a positive finite number <= ${MAX_TIMER_MS} ms)`);
   }
   // Single deadline shared across startRun → waitForRun → fetchDatasetItems so
   // the caller's timeoutMs is the end-to-end ceiling, not just the wait loop.

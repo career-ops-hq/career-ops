@@ -17,8 +17,11 @@ export const maxDuration = 300;
 // Streamed agentic drive over an OPEN session: the AI drives the headed page to
 // REACH a fillable application form (the user watches each step live), then we
 // extract + finalize. NEVER submits (enforced in driveSession).
+// Up to MAX_QUESTIONS answers of MAX_ANSWER_CHARS each: more than the 1 MiB default.
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ sessionId?: string; cliId?: string; goal?: "reach" | "full"; answers?: { id?: string; label: string; value: string }[]; editedLabels?: string[]; company?: string; application?: string }>(req);
+  const body = await readJsonObject<{ sessionId?: string; cliId?: string; goal?: "reach" | "full"; answers?: { id?: string; label: string; value: string }[]; editedLabels?: string[]; company?: string; application?: string }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const { sessionId, goal = "reach", answers } = body;
   const editedLabels = Array.isArray(body.editedLabels) ? body.editedLabels.filter((label): label is string => typeof label === "string") : [];

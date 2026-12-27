@@ -109,6 +109,11 @@ function normalizeUrl(url) {
   if (typeof url !== 'string') return '';
   url = url.trim();
   if (!url) return '';
+  // A URL cannot carry a control character. A line break inside the href writes
+  // a multi-line <a …> tag, and the fact gate's tag strip is line-based on
+  // purpose ([^>\n]*), so the anchor markup stays in the text it compares with
+  // the sources and rejects a title that is in fact sourced (#9340 review).
+  if (/[\u0000-\u001f\u007f]/.test(url)) return '';
   const allowedSchemes = ['mailto:', 'tel:', 'http:', 'https:'];
   const lower = url.toLowerCase();
   const hasScheme = allowedSchemes.some(s => lower.startsWith(s));
@@ -621,6 +626,15 @@ function buildEducation(entries, partial) {
   }).join('\n  ');
 }
 
+// The rendered title of an awards/certifications entry: linked when the entry
+// carries a safe URL, plain escaped text otherwise — the same rule projects use
+// for their name (#9340).
+function linkedTitle(entry) {
+  const text = escapeHtml(entry.title || '');
+  const url = sanitizeUrl(entry.url);
+  return url ? `<a href="${url}">${text}</a>` : text;
+}
+
 function buildCertifications(entries, partial) {
   if (!Array.isArray(entries) || entries.length === 0) return '';
   if (!partial) {
@@ -628,7 +642,7 @@ function buildCertifications(entries, partial) {
       const org = e.org ? `<span class="cert-org">${escapeHtml(e.org)}</span>` : '<span class="cert-org"></span>';
       const year = e.year ? `<span class="cert-year">${escapeHtml(e.year)}</span>` : '<span class="cert-year"></span>';
       return `<div class="cert-item">
-      <span class="cert-title">${escapeHtml(e.title)}</span>
+      <span class="cert-title">${linkedTitle(e)}</span>
       ${org}
       ${year}
     </div>`;
@@ -644,7 +658,7 @@ function buildCertifications(entries, partial) {
       ['YEAR_BLOCK', { value: escapeHtml(e.year || ''), present: Boolean(e.year) }],
     ]);
     return fillEntry(entryTemplate, blocks, {
-      TITLE: escapeHtml(e.title || ''),
+      TITLE: linkedTitle(e),
       ORG:   escapeHtml(e.org || ''),
       YEAR:  escapeHtml(e.year || ''),
     }, blockValues);
@@ -662,7 +676,7 @@ function buildAwards(entries, partial) {
       const org = e.org ? `<span class="award-org">${escapeHtml(e.org)}</span>` : '<span class="award-org"></span>';
       const year = e.year ? `<span class="award-year">${escapeHtml(e.year)}</span>` : '<span class="award-year"></span>';
       return `<div class="award-item">
-      <span class="award-title">${escapeHtml(e.title)}</span>
+      <span class="award-title">${linkedTitle(e)}</span>
       ${org}
       ${year}
     </div>`;
@@ -678,7 +692,7 @@ function buildAwards(entries, partial) {
       ['YEAR_BLOCK', { value: escapeHtml(e.year || ''), present: Boolean(e.year) }],
     ]);
     return fillEntry(entryTemplate, blocks, {
-      TITLE: escapeHtml(e.title || ''),
+      TITLE: linkedTitle(e),
       ORG:   escapeHtml(e.org || ''),
       YEAR:  escapeHtml(e.year || ''),
     }, blockValues);
@@ -1021,8 +1035,13 @@ function renderMarkdown(payload, template) {
   section('education', edu);
 
   for (const key of ['certifications', 'awards']) {
-    const rows = list(payload[key]).filter(e => hasRequiredFields(e, key, 'html')).map(e =>
-      `- **${mdLine(e.title)}**${mdLine(e.org) ? ` — ${mdLine(e.org)}` : ''}${mdLine(e.year) ? ` · ${mdLine(e.year)}` : ''}`);
+    const rows = list(payload[key]).filter(e => hasRequiredFields(e, key, 'html')).map(e => {
+      const url = mdUrl(e.url);
+      // A title is a link when the entry carries a safe URL; its own delimiters
+      // are escaped, as a project name's are, so it cannot close the link early.
+      const title = url ? `[${mdLine(e.title).replace(/[\\[\]]/g, '\\$&')}](${url})` : mdLine(e.title);
+      return `- **${title}**${mdLine(e.org) ? ` — ${mdLine(e.org)}` : ''}${mdLine(e.year) ? ` · ${mdLine(e.year)}` : ''}`;
+    });
     section(key, rows.length ? [...rows, ''] : []);
   }
 

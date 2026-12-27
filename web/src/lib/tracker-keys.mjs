@@ -9,10 +9,11 @@ const STATUS_KEY = {
   "8": "SKIP",
 };
 
-/** @param {{ key?: string, metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, typing?: boolean, composing?: boolean, pending?: boolean, repeat?: boolean }} input */
+/** @param {{ key?: string, displayMode?: "table" | "kanban" | "timeline", metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, typing?: boolean, composing?: boolean, pending?: boolean, repeat?: boolean }} input */
 export function trackerCommand(input) {
   // pending: the list is mid-navigation and the rows on screen are the previous tab.
   if (!input || input.typing || input.composing || input.metaKey || input.ctrlKey || input.altKey || input.pending) return null;
+  if (input.displayMode !== undefined && input.displayMode !== "table") return null;
   // Arrow keys stay with the browser so the page still scrolls.
   // Holding j or k may repeat. Holding a status key must not set the cursor row after the selection clears.
   if (input.key === "j") return { name: "next" };
@@ -21,6 +22,13 @@ export function trackerCommand(input) {
   const status = STATUS_KEY[input.key];
   if (status) return { name: "status", status };
   return null;
+}
+
+/** @param {string[]} keys @param {{ key: string; index: number }} cursor */
+export function trackerCursorIndex(keys, cursor) {
+  if (cursor.index < 0) return -1;
+  const current = keys.indexOf(cursor.key);
+  return current >= 0 ? current : Math.min(cursor.index, keys.length - 1);
 }
 
 /**

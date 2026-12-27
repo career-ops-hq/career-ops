@@ -295,7 +295,10 @@ export function placeholderInterviewRows(content) {
 // Mirrors data/blacklist.md's table format (templates/blacklist.example.md):
 // | Company | Since | Scope | Reason |
 export function buildBlacklistSuggestion(company, todayStr, reason) {
-  return `| ${company} | ${todayStr} | company | ${reason} |`;
+  // data/blacklist.md is read by splitting on every `|`, escaped or not, so a
+  // pipe in the name would cut it short and list a different company.
+  const name = String(company).replace(/\|/g, '/');
+  return `| ${name} | ${todayStr} | company | ${reason} |`;
 }
 
 /**
@@ -506,7 +509,7 @@ function printSummary(result, meta) {
       );
     }
 
-    console.log('\n  Suggested data/blacklist.md rows (copy manually — nothing is written for you):\n');
+    console.log('\n  Suggested do-not-apply rows (copy manually into the file the gate reads: CAREER_OPS_BLOCKLIST when it is set (it wins when both are set), otherwise CAREER_OPS_BLACKLIST when that is set, otherwise data/blocklist.md when it exists, otherwise data/blacklist.md; nothing is written for you):\n');
     console.log('  | Company | Since | Scope | Reason |');
     console.log('  |---------|-------|-------|--------|');
     for (const f of result.flags) {
@@ -686,12 +689,27 @@ if (isMainModule(import.meta.url)) {
     runSelfTest();
   }
 
+  // A non-numeric --courtesy-days used to hit Number.parseInt's trailing-junk
+  // tolerance or NaN fallback, so `--courtesy-days abc` and `--courtesy-days -5`
+  // ran at the default 30, and `--courtesy-days 2.5` / `--courtesy-days 10x`
+  // silently became 2 and 10 — a threshold the caller never set, reported as
+  // fact at exit 0. Same class as interview-jd-terms' --top (#8260).
+  if (cliCourtesyDays !== null && (!/^\d+$/.test(cliCourtesyDays) || !Number.isSafeInteger(Number(cliCourtesyDays)) || Number(cliCourtesyDays) < 1)) {
+    console.error(`--courtesy-days must be a positive integer no larger than ${Number.MAX_SAFE_INTEGER}, got "${cliCourtesyDays}".`);
+    process.exit(2);
+  }
   const profile = loadProfile();
-  const profileCourtesy = Number.parseInt(profile.rejection_latency?.courtesy_days, 10);
-  const cliCourtesy = Number.parseInt(cliCourtesyDays, 10);
+  const profileCourtesyRaw = profile.rejection_latency?.courtesy_days;
+  const profileCourtesy = Number.parseInt(profileCourtesyRaw, 10);
+  if (profileCourtesyRaw !== undefined && profileCourtesyRaw !== null
+      && (!/^\d+$/.test(String(profileCourtesyRaw).trim()) || Number(profileCourtesyRaw) < 1)) {
+    const cliWins = cliCourtesyDays !== null && Number.parseInt(cliCourtesyDays, 10) > 0;
+    console.error(`rejection-latency: config/profile.yml rejection_latency.courtesy_days must be a positive whole number; ${cliWins ? `ignored, --courtesy-days ${Number.parseInt(cliCourtesyDays, 10)} is used` : `using the default of ${DEFAULT_COURTESY_DAYS} days`}.`);
+  }
+  const cliCourtesy = cliCourtesyDays === null ? NaN : Number.parseInt(cliCourtesyDays, 10);
   const courtesyDays = Number.isFinite(cliCourtesy) && cliCourtesy > 0
     ? cliCourtesy
-    : (Number.isFinite(profileCourtesy) && profileCourtesy > 0 ? profileCourtesy : DEFAULT_COURTESY_DAYS);
+    : (Number.isFinite(profileCourtesy) && profileCourtesy > 0 && /^\d+$/.test(String(profileCourtesyRaw).trim()) ? profileCourtesy : DEFAULT_COURTESY_DAYS);
 
   // The local day, the default computeRejectionLatency() documents. Passing
   // `new Date()` bypassed it: that default applies only when no Date is

@@ -150,6 +150,8 @@ ok('under budget: overBudget is false', !underBudget.budgetReport.overBudget);
 ok('under budget: contextBody contains _shared.md', underBudget.contextBody.includes('SYSTEM CONTEXT'));
 ok('under budget: contextBody contains cv.md', underBudget.contextBody.includes('CANDIDATE RESUME'));
 ok('under budget: contextBody contains JD', underBudget.contextBody.includes('JOB DESCRIPTION'));
+eq('under budget: neededMaxTokens is afterTokens + safetyMargin',
+  underBudget.budgetReport.neededMaxTokens, underBudget.budgetReport.afterTokens + 8192);
 
 // ============================================================================
 // 7. buildBudgetedPrompt — over budget (compression triggered)
@@ -171,6 +173,31 @@ ok('over budget: overBudget field is boolean', typeof overBudget.budgetReport.ov
 // P0 sections must still be present
 ok('over budget: P0 Scoring System still present', overBudget.contextBody.includes('## Scoring System'));
 ok('over budget: P0 Global Rules still present', overBudget.contextBody.includes('## Global Rules'));
+// neededMaxTokens is what a caller prints when it refuses to send an oversized
+// prompt, so it has to be a size that actually fits, not just a bigger number.
+// A long CV cannot be compressed away, so these stay over budget.
+const LONG_CV = 'Senior Engineer. '.repeat(200);
+const tightInputs = {
+  sharedContent: SHARED_STUB,
+  ofertaContent: 'Evaluate job offers.',
+  cvContent: LONG_CV,
+  jdText: 'We are hiring a Senior Engineer.',
+  safetyMargin: 100,
+};
+const tight = buildBudgetedPrompt({ ...tightInputs, maxTokens: 400 });
+ok('over budget after compression: overBudget is true', tight.budgetReport.overBudget);
+const tightRefit = buildBudgetedPrompt({ ...tightInputs, maxTokens: tight.budgetReport.neededMaxTokens });
+ok('over budget after compression: rerunning at neededMaxTokens fits', !tightRefit.budgetReport.overBudget);
+// With an explicit output cap the budget keeps 12% back for estimator error, so
+// the inverse has to divide it out again; the same rerun-at-that-size check.
+const capped = buildBudgetedPrompt({ ...tightInputs, maxTokens: 600, outputTokens: 200 });
+ok('output cap: the 600-token window is over budget', capped.budgetReport.overBudget);
+const cappedRefit = buildBudgetedPrompt({
+  ...tightInputs,
+  maxTokens: capped.budgetReport.neededMaxTokens,
+  outputTokens: 200,
+});
+ok('output cap: rerunning at neededMaxTokens fits', !cappedRefit.budgetReport.overBudget);
 
 // ============================================================================
 // 8. buildBudgetedPrompt — noCompress flag

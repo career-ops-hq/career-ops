@@ -4,6 +4,9 @@
 export const SCHEDULED_SCANS_INTRO =
   "Checks job boards on a schedule and adds new roles to your pipeline.";
 
+export const FILTER_FALLBACK_NOTE =
+  "A filter list left empty uses the matching list in your portals.yml. Title keywords set here take precedence, except when a saved company has its own positive title keywords. With none set here, a scheduled full scan uses the title_filter keywords, even when title_filter_full has its own. A location in always_allow is kept even when a block list matches it, but never when block_hard matches it.";
+
 export const EMPTY_SCHEDULES_HINT = "Add a schedule to check job boards for new roles.";
 
 /**
@@ -45,4 +48,18 @@ export function scheduleCadenceLabel(every, unit) {
   }
   if (name === "week") return count === 1 ? "Weekly" : `Every ${count} weeks`;
   return `Every ${count} ${name}${count === 1 ? "" : "s"}`;
+}
+
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * @param {number[] | undefined} weekdays 0 = Sunday; absent or empty = every day
+ * @returns {string} "" for every day
+ */
+export function scheduleWeekdaysLabel(weekdays) {
+  if (!Array.isArray(weekdays) || !weekdays.length || weekdays.length >= 7) return "";
+  const days = [...new Set(weekdays)].sort((a, b) => a - b);
+  if (days.join() === "1,2,3,4,5") return "Mon-Fri";
+  if (days.join() === "0,6") return "Weekends";
+  return days.map((day) => DAY_NAMES[day]).filter(Boolean).join(", ");
 }

@@ -58,6 +58,21 @@ if (!declaresTool(stripJsComments("// toolUnavailable('browser', 'x')\n"), 'brow
   fail('declaresTool matched a comment, or a call for another tool');
 }
 
+// A call that names a tool the registry lacks throws, and it throws on the
+// branch meant to report the skip. The suite then fails on every machine that
+// lacks the tool instead of warning, and passes wherever the tool is present,
+// CI included. cv-header-title-pdf-text.test.mjs shipped that way with
+// toolUnavailable('pdftotext', …).
+const TOOL_CALL = /\btool(?:Required|Unavailable)\(\s*['"`]([^'"`]+)['"`]/g;
+const unknownCalls = [];
+for (const f of listTree(TESTS_DIR, { match: /\.mjs$/ })) {
+  for (const [, tool] of stripJsComments(readFileSync(f, 'utf-8')).matchAll(TOOL_CALL)) {
+    if (!Object.hasOwn(REQUIRED_TOOL_ENV, tool)) unknownCalls.push(`${rel(f)} names "${tool}"`);
+  }
+}
+if (unknownCalls.length === 0) pass(`every toolRequired/toolUnavailable call names a registered tool (${Object.keys(REQUIRED_TOOL_ENV).join(', ')})`);
+else for (const c of unknownCalls) fail(`${c}, which tests/required-tools.mjs does not register, so that call throws instead of skipping`);
+
 // Every tool has a declaration pattern, and only a listed tool is one: the name
 // reaches these helpers from `--needs` on the command line.
 const missingPattern = Object.keys(REQUIRED_TOOL_ENV).filter((tool) => {

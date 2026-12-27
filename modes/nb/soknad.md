@@ -49,7 +49,23 @@ Før du lager svar, bekreft at skjemaet fortsatt peker på den tiltenkte, aktive
 
 **Svartelistesjekk (#1742):** før noe fylles ut, hvis `data/blacklist.md` finnes, sjekk både den synlige virksomheten og annonsens URL mot den. For `Scope: company` (også standard for tomme eller ukjente scopes) matches virksomheten uten hensyn til store/små bokstaver og tegnsetting. For `Scope: domain` er Company-cellen et vertsnavn-suffiks: sammenlign med vertsnavnet i annonsens URL, uten hensyn til store/små bokstaver og et avsluttende punktum, og match bare eksakt vert eller et underdomene (`ibm.com` matcher `jobs.ibm.com`, aldri `notibm.com`). Hold punktum og bindestrek atskilt. Mangler URL-en eller er den ugyldig, kan domeneregler ikke matche; sjekk likevel virksomhetsreglene. Filen er kandidatens egen liste over virksomheter de ikke vil søke hos -- ved treff, STOPP og vis kandidatens egen registrerte beslutning: "{Company} står på svartelisten din (siden {Since}): *{Reason}*. Vil du fortsatt søke?" Krev et eksplisitt ja før noe lages eller fylles ut -- aldri avvis stille, aldri fortsett stille; kandidatens valg vinner alltid. Ingen fil = hopp over sjekken.
 
-**Duplikatsjekk:** én gang per ny annonse, før du skriver en CV, kjør `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]` (bare lesing, rådgivende; sett hver variabel fra annonsen med enkle anførselstegn, eller gi en argumentliste, og lim aldri annonsetekst inn i kommandostrengen, siden `$(...)` i en tittel blir ekspandert inne i doble anførselstegn), og vis et eventuelt treff på én linje, f.eks. "Mulig gjentatt utlysning av #N (Applied, dato)". Et Rejected-treff er en advarsel, ikke en blokkering; kandidaten bestemmer.
+**Duplikatsjekk:** én gang per ny annonse, før du skriver en CV, kjør den faste kommandoen nedenfor og vis et eventuelt treff på én linje, f.eks. "Mulig gjentatt utlysning av #N (Applied, dato)". Den bare leser og er rådgivende. Selskap, tittel, stillings-ID og URL er annonsetekst, så skriv dem aldri inn på en kommandolinje, heller ikke i anførselstegn: `$(...)` eller en backtick i et navn kjøres inne i doble anførselstegn, og en apostrof bryter enkle anførselstegn (`modes/oferta.md`, **Command arguments**). Skriv `{"company": "…", "title": "…"}` til en JSON-fil med filverktøyet, legg til `"req"` og `"url"` når annonsen har dem, og kjør kommandoen med filens sti i stedet for `{json-file}`. Den gir hver verdi til skriptet som et eget argument, uten shell imellom:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+Et Rejected-treff er en advarsel, ikke en blokkering; kandidaten bestemmer.
 
 **Sjekk på tvers av kanaler (#1596):** før utkastet -- og ALLTID før brukeren gir et byrå fullmakt til å søke på vegne av seg -- sjekk `data/applications.md` for en eksisterende rad med samme virksomhet+rolle under en annen Via (byrå mot direkte, eller to byråer). En dobbel innsending brenner kandidaten hos både byrået og arbeidsgiveren. Finnes en slik rad, stopp og spør hvilken kanal som eier kandidaturen. Er sluttarbeidsgiveren ukjent (Company `?`), kjøres sjekken likevel i forenklet form -- den hoppes aldri stille over:
 
@@ -69,6 +85,7 @@ Dette er en påminnelse, ikke en gate -- vis den og fortsett med utkastet straks
 2. Er en URL tilgjengelig, verifiser liveness med Playwright:
    - tegn på aktiv annonse: tittel/rolle + stillingsbeskrivelse eller skjemafelt + vei til innsending/søknad
    - tegn på stengt annonse: utløpt/stengt/"tar ikke lenger imot søknader", passert søknadsfrist, manglende annonsetekst med bare navigasjon/bunntekst, hard omdirigering til en generell karriere- eller søkeside, eller 404/410
+   - en Workday-lenke som slutter på `/apply` og gir 404, er ikke stengt ennå: fjern `/apply` og spørrestrengen, og sjekk så den annonse-URL-en, slik **Workday — en direkte `/apply`-lenke kan gi 404 mens annonsen er aktiv (#6417)** under Known ATS Quirks sier
 3. Sammenlign den synlige virksomheten og annonsen med den matchende reporten (se **Posting identity** nedenfor).
 4. Holder ikke identiteten, tilhører reporten en annen søknad. Stopp før utkastet og spør:
    "Skjemaet ser ut til å gjelde [synlig virksomhet] — [synlig rolle], som ikke er annonsen i den matchende reporten, [reportens virksomhet] — [reportens rolle]. Vil du at jeg evaluerer denne annonsen som ny, lager svar uten å lagre dem i en report, eller stopper?"
@@ -148,7 +165,7 @@ Matcher et felt, advar kandidaten FØR du lager eller fyller ut et svar på det:
 
 ## Trinn 5e -- Midlertidig ansettelse (#4534)
 
-Før du lager svar, les den matchende reportens funn om midlertidig ansettelse i blokk G og den synlige annonseteksten. Beskriver en av dem uttrykkelig stillingen som midlertidig -- for eksempel `vikariat`, `engasjement`, `midlertidig stilling`, `prosjektstilling i 18 måneder`, `åremål`, `fixed-term`, `6-month contract` eller `temporary position` -- vis én påminnelse før første svar:
+Før du lager svar, les den matchende reportens funn om midlertidig ansettelse i blokk G og den synlige annonseteksten. På veien **Draft without saving** (Trinn 5) leser du bare den synlige annonseteksten: den matchende reporten er lagt til side, og blokk G beskriver en annen annonse. Beskriver en av dem uttrykkelig stillingen som midlertidig -- for eksempel `vikariat`, `engasjement`, `midlertidig stilling`, `prosjektstilling i 18 måneder`, `åremål`, `fixed-term`, `6-month contract` eller `temporary position` -- vis én påminnelse før første svar:
 
 > ℹ️ **Påminnelse om midlertidig stilling:** [Skriv på {language.output}: siter den eksakte formuleringen og behold en eventuell varighet ordrett. Si at stillingen uttrykkelig er tidsbegrenset, og foreslå å avklare forventninger om forlengelse eller fast ansettelse, hvilket grunnlag arbeidsgiveren bruker (for en stilling i Norge: arbeidsmiljøloven § 14-9, i staten statsansatteloven § 9; nevn ikke norsk lov når stillingen er i et annet land eller jurisdiksjonen er uklar), goder, vilkår ved utløp og oppsigelse, og om den samlede pakken tar hensyn til den begrensede perioden. Kommer lønn opp, si bare at midlertidige stillinger kan ha andre lønnsstrukturer, og at aktuelle tall for dette markedet og denne rollen bør sjekkes før kandidaten velger et anker.]
 
@@ -183,7 +200,7 @@ Før du lager svar, les den matchende reportens funn om midlertidig ansettelse i
 
    - **Exit 0** → JSON-en på stdout er grunnlaget av tidligere svar. `null` betyr at reporten ikke har seksjonen; behandle søknaden som ny.
    - **Exit forskjellig fra 0** → seksjonen er delvis uleselig, og streng modus avviste den og navnga hver uleselig linje på stderr. Fall IKKE tilbake til å lese seksjonen som prosa, og fortsett IKKE med et delvis grunnlag -- et svar som forsvinner stille, ser ut som et svar kandidaten aldri ga, og et som blir slukt, ødelegger et svar kandidaten ga. Vis kandidaten de navngitte linjene, og spør om reporten skal rettes først eller om du skal fortsette uten de berørte svarene.
-   - En **Section H** (`## H) Utkast til svar i søknadsskjemaet`, laget under evalueringen før noe skjema var sett) har sin egen leser, fordi innholdet er en konvensjon og ikke et format dette repoet skriver:
+   - En **Section H** (`## H) Utkast til svar i søknadsskjemaet (draft)`, laget under evalueringen før noe skjema var sett) har sin egen leser, fordi innholdet er en konvensjon og ikke et format dette repoet skriver. Leseren finner blokken på `(draft)`-merket på slutten av overskriften først, så en oversatt overskrift blir fortsatt funnet; reporter skrevet før merket fantes, blir funnet på det engelske navnet eller bokstaven `H)`:
 
      ```bash
      node application-answers.mjs --report reports/NNN-company-role-date.md --read-draft
@@ -219,13 +236,37 @@ leser de strukturerte feltene og vedlegget side om side, så et skjema fylt ut f
 **Finn den tilpassede CV-en før du lager eller fyller ut noe:**
 
 1. **Bundelen først, fordi stien ikke krever oppslag.** En søknad med bundle har den
-   tilpassede CV-en på en sti avledet av report-nummer, virksomhet og rolle:
-   `node application-artifacts.mjs --report {report#} --company {company} --role {role}`
-   skriver ut alle stier som JSON. Ta `{company}` og `{role}` fra den matchende reportens header, aldri fra siden, og gi hver verdi som sitt eget argument gjennom verktøyets argumentliste; flett dem aldri inn i en shell-streng, heller ikke i anførselstegn (samme regel som **Kommandoargumenter** i `stilling.md`). Utdataene er JSON, der `cv` → `tailored` → `html` er dokumentets sti,
+   tilpassede CV-en på en sti avledet av report-nummer, virksomhet og rolle. Ta
+   `{company}` og `{role}` fra den matchende reportens header, aldri fra siden. De er
+   likevel annonsetekst, så skriv dem aldri inn i en kommandolinje, heller ikke i
+   anførselstegn: `$(...)` eller en backtick i et navn kjøres inne i doble
+   anførselstegn, og en apostrof bryter enkle anførselstegn (samme regel som
+   **Kommandoargumenter** i `stilling.md`). Skriv
+   `{"report": "{report#}", "company": "{company}", "role": "{role}"}` til en
+   JSON-fil med filverktøyet, og kjør den faste kommandoen nedenfor med filens sti i
+   stedet for `{json-file}`. Den gir hver verdi til skriptet som sitt eget argument,
+   uten shell imellom:
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   Den skriver ut alle stier som JSON, der `cv` → `tailored` → `html` er dokumentets sti,
    `cv/tailored/vNNN/cv.html` på disk. Det er der `modes/pdf.md` skriver den. Les `.html`, ikke `.pdf`: samme innhold,
    lesbart direkte.
 2. Flere versjoner? Bundelen nøkler dem `v001`, `v002` osv. Ta den høyeste som finnes
-   på disk, og gi den tilbake som `--version N` når du vil ha de andre stiene ved siden av.
+   på disk, og legg `"version": N` til JSON-filen når du vil ha de andre stiene ved siden av.
 3. Ingen bundle, så en flat `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`.
    `data/pdf-index.tsv` kan korte ned søket, men er et hint og ikke et svar. Kolonnene
    er `report \t pdf \t html \t format \t date`, og det finnes ingen kolonne for
@@ -507,6 +548,12 @@ Testet i felten på ~12 Playwright-styrte søknader (Ashby, Greenhouse, Lever, W
 - **Symptom:** Å sette verdien i et Workday-tekstfelt programmatisk (uten ekte tastetrykk) gjør feltet synlig utfylt, men tomt for Workdays validering -- React sin `onChange` utløses aldri, så Lagre gir "obligatorisk" på et synlig utfylt felt. Ja/Nei-lister endrer også rekkefølgen på alternativene per spørsmål, så et klikk etter posisjon kan velge feil svar.
 - **Agent:** For obligatoriske tekstfelt, **skriv** med ekte tastetrykk (fokus → merk alt → skriv), eller bekreft hver verdi før Lagre, Neste, Fortsett eller Send. Kjør sjekken av obligatoriske felt i Trinn 7b på hvert steg. Fyll ut fra kildene i Trinn 4b. For nedtrekkslister, bruk **skriv for å søke** (åpne → skriv alternativets tekst → bekreft markeringen) i stedet for klikk etter posisjon, og bekreft hvert valg.
 - **Kandidat:** Går gjennom det utfylte steget -- særlig lister om arbeidstillatelse og juridiske erklæringer -- før Lagre/Send.
+
+### Workday — en direkte `/apply`-lenke kan gi 404 mens annonsen er aktiv (#6417)
+
+- **Symptom:** En lenke som går rett til `.../job/<slug>/apply`, ofte fra et sponset LinkedIn-innlegg med `utm_*`/`source=`-parametere, viser "Sorry, the page you are looking for doesn't exist". Den samme URL-en uten `/apply` laster hele annonsen. `check-liveness.mjs` sjekker URL-en den får, og Workday-API-stien beholder `/apply`, så en aktiv annonse kan komme tilbake som utløpt.
+- **Agent:** Ikke registrer annonsen som stengt. Fjern `/apply`-endelsen og spørrestrengen (`utm_*`, `source=`) først, kjør så liveness-sjekken og åpne annonsen fra den annonse-URL-en, og bruk sidens egen Søk-knapp. Hvis også den annonsen er borte, er den stengt, og vanlig håndtering av stengte annonser gjelder.
+- **Kandidat:** Hvis kandidaten får 404 i sin egen nettleser, gi annonse-URL-en å starte fra i stedet.
 
 ### SuccessFactors-familien — opplastet CV kan stille avvike fra den lagrede profilen (#1870)
 

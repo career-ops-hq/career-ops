@@ -270,3 +270,24 @@ func runStatusWriter(dataRoot string, app model.CareerApplication, status, note 
 	pendingRepairsMu.Unlock()
 	return nil
 }
+
+// envMilliseconds reads a positive millisecond count from name, or returns fallback.
+func envMilliseconds(name string, fallback time.Duration) time.Duration {
+	value, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return time.Duration(value) * time.Millisecond
+}
+
+// canonicalPath returns path made absolute, with symlinks resolved when it exists.
+func canonicalPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if canonical, err := filepath.EvalSymlinks(absolute); err == nil {
+		return canonical, nil
+	}
+	return filepath.Clean(absolute), nil
+}

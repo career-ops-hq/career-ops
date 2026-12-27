@@ -54,8 +54,8 @@ language:
   modes_dir: modes/in
 ```
 
-Remind the agent on your first session ("check `profile.yml`, I configured
-`language.modes_dir`"). For parallel campaigns (for example India and
+The router reads `language.modes_dir` from `config/profile.yml` in every
+session and loads `modes/in/` itself, so there is no need to remind the agent. For parallel campaigns (for example India and
 Singapore), declare both: `modes_dir: [modes/in, modes/sg]`. The first entry
 supplies the evaluation file; the market of each posting is judged from its
 hiring entity.

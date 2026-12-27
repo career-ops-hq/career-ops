@@ -9,7 +9,7 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from
 import { localISODate } from "@/lib/followups";
 import { accumulateTokens, createAgentTextJoiner, isFatalGenericStderr, killMsForKind, noOutputError, timeoutMessage } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
-import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, readLanguageConfig } from "@/lib/career-ops";
+import { careerOpsRoot, readMemory, findReportFile, readInbox, readLanguageConfig } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 import { resolvePdfPaths, type PdfPaths } from "@/lib/pdf-paths.mjs";
@@ -21,6 +21,7 @@ import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
+import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -40,8 +41,12 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailoring + render is heavy and multi-step
 
+// `input` may be a pasted job description (up to MAX_JD_CHARS characters, four
+// UTF-8 bytes at most each) with a cover brief beside it: more than the 1 MiB default.
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown }>(req);
+  const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
   const { kind = "evaluate", input, cliId: requestedCliId, brief } = body;
   const evaluation = kind === "evaluate" ? parseEvaluationOptions(body.evaluationSections) : undefined;
@@ -78,9 +83,12 @@ export async function POST(req: Request) {
   const cliId = spec.id;
   const substitution = cliSubstitutionNotice(resolved);
   const capabilities = capabilitiesFor(kind);
-  if (!isCliAllowedForCapabilities(cliId, capabilities)) {
+  if (!isCliAllowedForCapabilities(cliId, capabilities, kind)) {
+    const error = capabilities.writes
+      ? `CLI '${cliId}' cannot run write-capable worker '${kind}' without a verified permission adapter.`
+      : `CLI '${cliId}' cannot run worker '${kind}': it cannot be kept from running shell commands.`;
     return new Response(
-      JSON.stringify({ error: `CLI '${cliId}' cannot run write-capable worker '${kind}' without a verified permission adapter.` }),
+      JSON.stringify({ error }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }
@@ -121,6 +129,8 @@ export async function POST(req: Request) {
         mode: fs.readFileSync(/* turbopackIgnore: true */ requiredPath, "utf8"),
         canonicalMode: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/oferta.md"), "utf8"),
         shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/_shared.md"), "utf8"),
+        // sharedFiles[0] is modes/_shared.md; the rest are the declared markets' layers.
+        marketShared: lang.sharedFiles.slice(1).map((rel) => fs.readFileSync(/* turbopackIgnore: true */ path.join(root, rel), "utf8")),
         batch: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "batch/batch-prompt.md"), "utf8"),
         sections: evaluation.sections,
       });
@@ -148,6 +158,22 @@ export async function POST(req: Request) {
       JSON.stringify({ error: "Add your CV first so I can score this against you — drop it on the home page." }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
+  }
+
+  // A pasted job description is evaluated from its archive under jds/ (#7854):
+  // the text is read here, behind the reference and file checks in
+  // jd-local.mjs, and handed to the worker inline, so nothing is fetched. A
+  // plain PDF or HTML capture reference keeps its existing path: it is the run
+  // input, and the worker reads that file itself, as before. Any other `local:`
+  // input is refused before a worker or a tracker guard exists.
+  const localJd = kind === "evaluate" && isLocalInput(input) && !isWorkerReadLocalCapture(input) ? readLocalJd(careerOpsRoot(), input) : null;
+  if (localJd && !localJd.ok) {
+    return Response.json({ error: localJd.error }, { status: 400 });
+  }
+  // The same guard a prefetched JD gets below: text that carries the cut-off
+  // marker is not a whole posting, so it is not scored as one.
+  if (localJd && isTruncatedJd(localJd.text)) {
+    return Response.json({ error: "This job description says it was cut short (it contains \"[Job description truncated here:\"), so it was not scored. Paste the whole posting and try again. No AI run was started." }, { status: 422 });
   }
 
   const today = localISODate();
@@ -178,14 +204,15 @@ export async function POST(req: Request) {
   }
 
   // Resolve the posting date HERE rather than asking the agent for it. The
-  // scanner already wrote it from the provider's own `offer.postedAt`, so this
-  // copies a recorded value instead of inviting a guess — and modes/oferta.md is
+  // inbox row carries the provider's own `offer.postedAt`, so this copies a
+  // recorded value instead of inviting a guess. The scan's first_seen day is a
+  // found date, never a posting date, so it is not a fallback — and modes/oferta.md is
   // explicit that a guessed date is worse than an absent one (the POSTED column
   // renders absent as `—`, a wrong date as a fresh req). Unknown URL → undefined
   // → report-persist writes no segment at all.
   const postedAt =
     kind === "evaluate"
-      ? readInbox().find((j) => j.url === input)?.postedAt ?? readScanDates().get(input)
+      ? readInbox().find((j) => j.url === input)?.postedAt
       : undefined;
   // Which CV template the worker fills. Resolved HERE, for the same reason `lang`
   // is: the worker has no Bash (#2172), so it cannot run cv-templates.mjs and the
@@ -216,6 +243,7 @@ export async function POST(req: Request) {
   // the prompt inside the same try so preparation failures release it too. It is
   // taken before the JD prefetch, so a row delete cannot land in that window.
   const writeToken = kind === "evaluate" || kind === "pdf" ? acquireTrackerWrite() : null;
+  const prefetchStartedAt = Date.now();
   let child;
   let instructionFile: ReturnType<typeof writeEvaluationInstructions> | undefined;
   let spill: ReturnType<typeof spillOversizedPrompt> | undefined;
@@ -224,7 +252,7 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    const prefetch = kind === "evaluate" ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    const prefetch = kind === "evaluate" && !localJd ? await prefetchJd(input, runCoreCli, req.signal) : null;
     // The caller went away while the JD was being read: do not start a worker for nobody.
     if (req.signal.aborted) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
@@ -259,6 +287,7 @@ export async function POST(req: Request) {
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,
       closedEvidence,
+      localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
     });
 
     const isClaude = cliId === "claude";
@@ -276,7 +305,9 @@ export async function POST(req: Request) {
     // stdout matches spec.parseEvent below; spec.args stays the plain-text argv the
     // envelope-parsing routes rely on.
     const buildArgs = (p: string) =>
-      isClaude ? claudeCliArgs({ kind, prompt: p }) : (spec.streamArgs ?? spec.args)(p);
+      isClaude
+        ? claudeCliArgs({ kind, prompt: p, codeRoot: path.resolve(codeRoot) === path.resolve(careerOpsRoot()) ? undefined : codeRoot })
+        : (spec.streamArgs ?? spec.args)(p);
     // The prompt inlines the whole _profile.md (#4003), so it can outgrow the OS
     // command-line limit (ENAMETOOLONG on Windows). Every kind that reaches here
     // can Read (see TOOL_SCOPES), so an oversized prompt goes to a file under the
@@ -382,7 +413,10 @@ export async function POST(req: Request) {
       // routinely run past it — and the SIGTERM then surfaced as "didn't save a
       // report" (see the close handler), blaming the CLI for a limit we imposed
       // (#3124). 780s leaves ~20s under maxDuration for a graceful shutdown.
-      const killMs = killMsForKind(kind);
+      // The route's maxDuration clock started before the JD prefetch (server read
+      // plus browser read can take a minute), so the worker gets what is left.
+      // The 60s floor keeps a slow prefetch from starving the worker outright.
+      const killMs = Math.max(killMsForKind(kind) - (Date.now() - prefetchStartedAt), 60_000);
       // Set by the killer so the close handler can tell "we timed it out" apart
       // from "the CLI exited on its own" — different failures, different message.
       let killedByTimeout = false;
@@ -615,7 +649,7 @@ export async function POST(req: Request) {
         if (killedByTimeout) {
           send({
             type: "error",
-            msg: timeoutMessage(killMs, kind),
+            msg: timeoutMessage(killMsForKind(kind), kind),
           });
           return close();
         }
@@ -675,6 +709,10 @@ export async function POST(req: Request) {
                   setting: pageFormat?.setting ?? null,
                   declared: envelope.format,
                   country: envelope.country,
+                  // A reader that could not load the core reports it here, so the
+                  // run can say the profile was never read instead of letting a
+                  // null look like "nothing stated".
+                  coreUnavailable: pageFormat?.coreUnavailable ?? false,
                 });
                 sendWarnings(sheet.warnings);
                 await saveBuiltCv({

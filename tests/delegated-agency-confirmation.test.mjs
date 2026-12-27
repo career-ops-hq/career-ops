@@ -35,6 +35,7 @@ try {
   const harness = join(work, 'result.sh');
   writeFileSync(harness, `set -euo pipefail
 cd "$(dirname "$0")"
+PROJECT_DIR=${JSON.stringify(ROOT)}
 REPORTS_DIR="$PWD/reports"
 TRACKER_DIR="$PWD/tracker-additions"
 LOGS_DIR="$PWD/logs"
@@ -54,6 +55,8 @@ append_recovery_record() {
 sleep() { :; }
 ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
+${functionCode('tracker_addition_problem')}
+${functionCode('apply_ats_comp')}
 release_report_num() { printf '%s' "$1" > released; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 handle_result() {
@@ -187,6 +190,9 @@ done
   });
   check('normal completed reports still retain score and report number', () => {
     writeFileSync(join(work, 'reports/042-example.md'), '# Fictional completed evaluation\n');
+    mkdirSync(join(work, 'tracker-additions'), { recursive: true });
+    writeFileSync(join(work, 'tracker-additions/1.tsv'), 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\n'
+      + '42\t2026-01-31\tContoso\tAnalyst\tEvaluated\t4.2/5\t❌\t[42](reports/042-example.md)\tFictional\thttps://jobs.example.test/1\n');
     const { fields } = handle({ status: 'completed', score: 4.2, error: null });
     assert.equal(fields[2], 'completed');
     assert.deepEqual(fields.slice(5), ['042', '4.2', '-', '0']);

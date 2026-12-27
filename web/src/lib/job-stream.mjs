@@ -9,9 +9,21 @@
  *
  * @param {ReadableStream<Uint8Array>} stream
  * @param {(event: JobProgress) => void} onProgress
+ * @param {() => void} [onFailure]
  * @returns {Promise<JobCompletion>}
  */
-export async function readJobStream(stream, onProgress) {
+export async function readJobStream(stream, onProgress, onFailure) {
+  const completion = await readCompletion(stream, onProgress);
+  if (completion.status === "error") onFailure?.();
+  return completion;
+}
+
+/**
+ * @param {ReadableStream<Uint8Array>} stream
+ * @param {(event: JobProgress) => void} onProgress
+ * @returns {Promise<JobCompletion>}
+ */
+async function readCompletion(stream, onProgress) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

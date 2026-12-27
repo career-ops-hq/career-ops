@@ -60,7 +60,8 @@ test('a body that stalls after the headers is cut off at timeoutMs', async () =>
 });
 
 test('the same limit applies when the plugin reads fetch().text() itself', async () => {
-  const res = await ctx().fetch(`${base}/stall`, { timeoutMs: 300 });
+  // Headers must arrive before the timer on a loaded runner, or fetch() itself rejects.
+  const res = await ctx().fetch(`${base}/stall`, { timeoutMs: 1500 });
   await assert.rejects(res.text());
 });
 

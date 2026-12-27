@@ -2,21 +2,21 @@
 // and scalars parse fine but throw on the first property read, which surfaced
 // as a 500 instead of the route's own 400.
 //
-// `maxBytes` (optional) counts the bytes as they arrive and gives up past the cap, so an
-// oversized request is never buffered in full. Without it the behaviour is unchanged.
+// The bytes are counted as they arrive and the read gives up past `maxBytes`,
+// so an oversized request is never buffered in full. The default fits every
+// small settings or action body; a route whose body is legitimately larger (a
+// whole CV, template, conversation or pasted export) passes its own cap.
+export const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
+
 export async function readJsonObject<T extends object = Record<string, unknown>>(
   req: Request,
   opts: { maxBytes?: number } = {},
 ): Promise<T | null> {
   let value: unknown;
   try {
-    if (opts.maxBytes === undefined) {
-      value = await req.json();
-    } else {
-      const text = await readTextUpTo(req, opts.maxBytes);
-      if (text === null) return null;
-      value = JSON.parse(text);
-    }
+    const text = await readTextUpTo(req, opts.maxBytes ?? DEFAULT_MAX_JSON_BYTES);
+    if (text === null) return null;
+    value = JSON.parse(text);
   } catch {
     return null;
   }
@@ -24,7 +24,14 @@ export async function readJsonObject<T extends object = Record<string, unknown>>
 }
 
 async function readTextUpTo(req: Request, maxBytes: number): Promise<string | null> {
-  if (!req.body) return "";
+  const bytes = await readBytesUpTo(req, maxBytes);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
+}
+
+// The body's bytes, counted as they arrive: past `maxBytes` the stream is
+// cancelled and the answer is null, so an oversized body is never held in full.
+export async function readBytesUpTo(req: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -44,5 +51,5 @@ async function readTextUpTo(req: Request, maxBytes: number): Promise<string | nu
     all.set(c, at);
     at += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
 }

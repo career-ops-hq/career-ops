@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { normalizeChosenPageFormat, readPageFormatSetting } from "@/lib/core/page-format.mjs";
@@ -67,7 +68,7 @@ export async function POST(req: Request) {
     let seeded: unknown;
     try {
       source = firstProfileText(fs.readFileSync(path.join(codeRoot, "config", "profile.example.yml"), "utf8"));
-      seeded = yaml.load(source);
+      seeded = loadYaml(source);
     } catch {
       seeded = undefined;
     }
@@ -81,7 +82,7 @@ export async function POST(req: Request) {
     let parsed: unknown;
     try {
       source = fs.readFileSync(file, "utf8");
-      parsed = yaml.load(source);
+      parsed = loadYaml(source);
     } catch {
       return Response.json({ error: "config/profile.yml exists but is not valid YAML. Refusing to overwrite it." }, { status: 409 });
     }

@@ -28,6 +28,44 @@ const { parallelEach, withTimeout, datasetFingerprint, restorePendingRetries, re
   }
 }
 
+// formatRate: a fractional rate stays visible in the Host pacing summary line.
+{
+  const got = [360, 45, 9.99, 0.5, 0.01, 0.0125].map(mod.formatRate);
+  const want = ['360', '45', '10', '0.5', '0.01', '0.013'];
+  if (JSON.stringify(got) === JSON.stringify(want)) pass('formatRate keeps fractional rates instead of rounding them to 0');
+  else fail(`formatRate gave ${JSON.stringify(got)}`);
+}
+
+// withTimeout: time reported through extraMs moves the deadline out, so a
+// board's host-pacing wait does not use up its budget.
+{
+  let extra = 0;
+  const started = Date.now();
+  const done = new Promise((resolve) => setTimeout(() => resolve('done'), 120));
+  setTimeout(() => { extra = 150; }, 20);
+  try {
+    const v = await withTimeout(done, 60, 'acme/board', null, () => extra);
+    if (v === 'done') pass('withTimeout: extraMs added during the run extends the deadline');
+    else fail(`withTimeout returned ${v}`);
+  } catch (err) {
+    fail(`withTimeout timed out after ${Date.now() - started}ms despite extraMs: ${err.message}`);
+  }
+}
+
+// withTimeout: extraMs still ends in a timeout once the extended deadline passes.
+{
+  let aborted = false;
+  const started = Date.now();
+  try {
+    await withTimeout(new Promise(() => {}), 40, 'acme/board', () => { aborted = true; }, () => 60);
+    fail('withTimeout resolved a never-settling promise');
+  } catch (err) {
+    const took = Date.now() - started;
+    if (/acme\/board: timed out after/.test(err.message) && aborted && took >= 95) pass('withTimeout: the extended deadline still times out and aborts');
+    else fail(`withTimeout: took ${took}ms, aborted=${aborted}, message ${err.message}`);
+  }
+}
+
 // withTimeout: a loser that rejects AFTER the race is over must not surface as
 // an unhandled rejection — Node terminates the process on those, so the
 // watchdog meant to cost one company would take down the whole sweep.
@@ -210,6 +248,33 @@ const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
   } else {
     fail(`multiMismatch unexpected: ${multiMismatch}`);
   }
+}
+
+// A checkpoint written by a --shuffle sweep (#8723). The resuming run passes no
+// --shuffle, so only the checkpoint can say the saved offset belongs to a
+// shuffled list.
+{
+  const list = Array.from({ length: 1000 }, (_, i) => `board-${i}`);
+  const run = { ats: ['greenhouse'], limit: 600, includeUndated: false };
+  const cp = { version: 1, ...run, shuffle: true, current: { name: 'greenhouse', resumeAt: 300, datasetLen: list.length, datasetHash: datasetFingerprint(list) } };
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: false })) pass('a shuffled checkpoint is not resumed without --shuffle');
+  else fail('a shuffled checkpoint was accepted by an unshuffled resume');
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: true })) pass('a shuffled checkpoint is not resumed with --shuffle either');
+  else fail('a shuffled checkpoint was accepted by a shuffled resume');
+
+  const why = checkpointMismatch(cp, { ...run, shuffle: false });
+  if (why && why.includes('written by a --shuffle sweep') && !why.includes('--shuffle is set')) {
+    pass('checkpointMismatch names the shuffled checkpoint, not the current flags');
+  } else {
+    fail(`shuffled checkpoint mismatch unexpected: ${why}`);
+  }
+
+  const beforeFix = { ...cp };
+  delete beforeFix.shuffle;
+  if (checkpointCompatible(beforeFix, { ...run, shuffle: false })) pass('a checkpoint without the shuffle field resumes as before');
+  else fail(`a checkpoint without the shuffle field was refused: ${checkpointMismatch(beforeFix, { ...run, shuffle: false })}`);
 }
 
 // Filter fingerprints: a portals.yml filter edited between a run and its

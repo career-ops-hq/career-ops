@@ -9,6 +9,7 @@ Når kandidaten indsætter et opslag (tekst eller URL), så lever ALTID alle blo
 Denne fil er markedslaget for Danmark: dansk ordforråd, markedstjek og report-skabelonen. Forløbet er det kanoniske i `modes/oferta.md`. Læs den før blok A, og anvend disse afsnit, som de står der:
 
 - **Unattended runs**, **Liveness gate** (for LinkedIn-URL'er først AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** og **Agency confirmation gate** -- alle før blok A. En gate, der stopper, stopper også her.
+- **GitHub evidence freshness**: kør `node evidence-freshness.mjs` én gang efter gatene og før blok A. Ved `"stale": true` oversættes scriptets engelske `notice` til `language.output` og bliver svarets første linje, efterfulgt af det, der svarer til "Skal jeg køre `expand` og evaluere igen?" på `language.output`; fortsæt evalueringen uden at vente (spørg ikke i en unattended run). En batch-worker kører det ikke, men læser runnerens resultat (`batch/batch-prompt.md` -> Step 1.7). Ved alle andre resultater siges intet. Kør aldrig `expand` eller `github-evidence.mjs` herfra, og ændr aldrig en score, en blok eller en beslutning på grund af tjekket. Resultatet skrives i Machine Summary-feltet `evidence_freshness`; kun ved stale tilføjes linjen `**GitHub evidence:**` i rapportens hoved.
 - **Bounded Research Budget**: højst 5 WebSearch-forespørgsler for blok D og G tilsammen, ingen `deep`, ingen subagents.
 - De detaljerede regler for trin 0 og blok A-G (nævnt under hver blok nedenfor), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** og **Post-evaluation**.
 
@@ -139,9 +140,9 @@ Signaler (detaljer i `modes/oferta.md` -> Block G):
 - **Signaltabel:** hvert signal med fund og vægt (Positive / Neutral / Concerning)
 - **Kontekst:** forbehold (nicherolle, offentlig stilling, løbende rekruttering osv.)
 
-**Prior-contact FYI (påvirker ikke scoren):** kør `node company-history.mjs --company "<virksomhed>"` og følg `responsiveness.label` som beskrevet i `modes/oferta.md`. Ændrer hverken score eller Assessment.
+**Tidligere kontakt (kun til orientering):** skriv aldrig virksomhedsnavnet ind på en kommandolinje, heller ikke i anførselstegn (det kan indeholde `$`, backticks, anførselstegn eller `;`). Skriv `{"company": "…"}` til en JSON-fil med dit filværktøj, og kør `node company-history.mjs --input {json-file}`. Følg `responsiveness.label` og noteformatet i `modes/oferta.md`. Ved `silent-on-you` bruges den seneste ansøgning uden svar. Ved `mixed` bruges den seneste ansøgning med svar til felterne om svar og den seneste ansøgning uden svar til felterne om manglende svar. Er der flere ansøgninger i en kategori, angives antallet af øvrige ansøgninger særskilt for hver kategori i samme note. Ved `responded-before` eller `no-history` udelades noten. Den ændrer hverken score eller Assessment.
 
-**Særtilfælde:** offentlige stillinger og universiteter (60-90 dage er normalt), løbende rekruttering, niche- og lederroller, startups med uklart scope. Uden dato og uden andre advarselssignaler: `Proceed with Caution` med en note om begrænsede data -- aldrig `Suspicious` uden evidens.
+**Særtilfælde:** offentlige stillinger og universiteter (60-90 dage er normalt), løbende rekruttering samt niche- og lederroller. Vægt vage stillingsbeskrivelser mindre hos startups i tidlig fase eller uden omsætning, hvor rollen endnu kan være uafklaret. Uden dato og uden andre advarselssignaler: `Proceed with Caution` med en note om begrænsede data -- aldrig `Suspicious` uden evidens.
 
 ## Konklusion (lead)
 
@@ -155,7 +156,7 @@ Skriv en blok `## Konklusion (lead)` lige efter blok G og før `## Risk Summary`
 
 ## Risk Summary
 
-Efter `## Konklusion (lead)` skrives en blok `## Risk Summary`: én række pr. risikosignal, i den faste rækkefølge og med rækkenavnene fra `modes/oferta.md` -> Risk Summary (forbliver på engelsk, webvisningen læser dem). Kun aggregering, ingen ny vurdering. Tre tilstande: `✅ {fund}` / `⚠️ {fund}` / `— not evaluated`; for Interview red flags `— no interview sessions yet`. Spejles i Machine Summary som `risk_summary:` (skema i `batch/batch-prompt.md`).
+Efter `## Konklusion (lead)` skrives en blok `## Risk Summary`: brug rækkefølgen, de engelske rækkenavne og de tilladte statusværdier fra tabellen i `modes/oferta.md` -> Risk Summary. Medtag rækken `AI-screening disclosure`, når rapporten indeholder kontrollen fra signal 15, og brug statusreglerne for den række i tabellen. Blokken opsummerer eksisterende fund uden en ny vurdering. Spejl rækkerne i Machine Summary som `risk_summary:` (skema i `batch/batch-prompt.md`).
 
 ## Score Evidence
 
@@ -184,7 +185,7 @@ Gem den fulde evaluering i `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = dagens dato
 - Via et bureau uden kendt arbejdsgiver (#1596): slug `confidential-{agency-slug}`. Filen omdøbes aldrig, når arbejdsgiveren senere bliver kendt.
 
-Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) samt `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forbliver på engelsk: scripts og webvisningen læser dem ved navn.
+Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) samt `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forbliver på engelsk: scripts og webvisningen læser dem ved navn.
 
 **Report-format:**
 
@@ -200,6 +201,7 @@ Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`)
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {sti eller afventer}
+**GitHub evidence:** {tjekkets `notice`, oversat til `language.output`; kun når det meldte stale}
 
 {sætningen om at søge, kopieret ordret}
 

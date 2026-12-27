@@ -120,7 +120,20 @@ function explicitRoot(root, source) {
 }
 
 /**
- * Returns the resolved career-ops data directory root.
+ * The code root: the career-ops checkout that holds this file, the scripts,
+ * `modes/`, `templates/` and the rest of the System Layer. Look up a system
+ * file here, never under getDataRoot(): the two differ whenever the data root
+ * is overridden (CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR, the .career-ops-data
+ * marker, or a plugin install).
+ *
+ * @returns {string} Absolute path to the code checkout
+ */
+export function getCodeRoot() {
+  return __dirname;
+}
+
+/**
+ * Returns the resolved career-ops data directory root: the User Layer.
  * Priority: process.env.CAREER_OPS_ROOT or process.env.CAREER_OPS_DATA_DIR >
  * .career-ops-data marker file > ~/career-ops-data when the code root is a
  * Claude Code plugin install copy > codebase root (__dirname).
@@ -129,7 +142,7 @@ function explicitRoot(root, source) {
  * @throws {UnsafeDataRootError} When the environment or the marker names a
  *   folder inside a plugin install copy
  */
-export function getCareerOpsRoot() {
+export function getDataRoot() {
   const envName = process.env.CAREER_OPS_ROOT?.trim() ? 'CAREER_OPS_ROOT' : 'CAREER_OPS_DATA_DIR';
   const env = process.env.CAREER_OPS_ROOT?.trim() || process.env.CAREER_OPS_DATA_DIR?.trim();
   if (env) {
@@ -154,6 +167,12 @@ export function getCareerOpsRoot() {
   }
   return __dirname;
 }
+
+/**
+ * The data root under its original name, kept so existing callers and copies
+ * of this module keep working. New code calls getDataRoot().
+ */
+export const getCareerOpsRoot = getDataRoot;
 
 /**
  * True when CAREER_OPS_PROFILE names a profile. Callers that must tell "an
@@ -297,6 +316,41 @@ export function rawTrackerPath(rootDir) {
     : existsSync(join(rootDir, 'data/applications.md'))
       ? join(rootDir, 'data/applications.md')
       : join(rootDir, 'applications.md');
+}
+
+/**
+ * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
+ * or a legacy root/pipeline.md when only that one exists.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function defaultPipelinePath(rootDir) {
+  const current = join(rootDir, 'data', 'pipeline.md');
+  const legacy = join(rootDir, 'pipeline.md');
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+}
+
+/**
+ * CAREER_OPS_PIPELINE, trimmed, or null when unset or blank. It names a lane's
+ * own inbox, which may sit outside the data root.
+ *
+ * @returns {string|null}
+ */
+export function pipelineOverride() {
+  return process.env.CAREER_OPS_PIPELINE?.trim() || null;
+}
+
+/**
+ * The pipeline inbox as an absolute path: CAREER_OPS_PIPELINE when set (a
+ * relative value is relative to the working directory), else the default
+ * inbox. lib/pipeline-md.mjs parses what this names.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function resolvePipelinePath(rootDir) {
+  return resolve(pipelineOverride() ?? defaultPipelinePath(rootDir));
 }
 
 /**

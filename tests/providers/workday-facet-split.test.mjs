@@ -674,11 +674,13 @@ try {
     return { total: 20, facets: [], jobPostings: body.offset === 0 ? postings(key, 0) : [] };
   };
 
-  // `tier` wins the split (largest slice 300 beats jobFamily's 1500) but covers
-  // 600 of a 2700 board. The 2100 postings outside it are unreachable.
+  // `tier` wins the split (largest slice 500 beats jobFamily's 1500) but covers
+  // 1000 of a 2700 board. The 1700 postings outside it are unreachable. (Half
+  // the median facet coverage is the floor for a split facet at all, so tier
+  // has to cover at least that to be chosen; see the next case.)
   const UNDERCOVERING = [
     { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1500 }, { id: 'b', count: 1200 }] },
-    { facetParameter: 'tier', values: [{ id: 't1', count: 300 }, { id: 't2', count: 300 }] },
+    { facetParameter: 'tier', values: [{ id: 't1', count: 500 }, { id: 't2', count: 500 }] },
   ];
   const { result: underJobs, errors: underErrors } = await captureConsoleErrors(() => workday.fetch(
     ENTRY,
@@ -688,7 +690,7 @@ try {
   if (underJobs.workdayTruncated === STRUCTURAL) {
     pass(`workday.fetch() tags jobs.workdayTruncated='${STRUCTURAL}' for a split whose chosen facet covers materially less than the board`);
   } else {
-    fail(`a split facet covering 600 of a 2700 board leaves 2100 postings unreachable and must tag workdayTruncated='${STRUCTURAL}', got ${underJobs.workdayTruncated}`);
+    fail(`a split facet covering 1000 of a 2700 board leaves 1700 postings unreachable and must tag workdayTruncated='${STRUCTURAL}', got ${underJobs.workdayTruncated}`);
   }
 
   const underLine = underErrors.find((e) => String(e).includes('offset-clamped at'));
@@ -767,6 +769,67 @@ try {
     pass('workday.fetch() does not call a location-scoped split incomplete for postings outside the configured locations');
   } else {
     fail(`location-scoped split: workdayTruncated=${scopedJobs.workdayTruncated}, line=${JSON.stringify(scopedLine)}`);
+  }
+
+  // A facet covering a sliver of the board is not a partition: circlek's
+  // Job_Requisition (55 values of 1 posting on a ~10,600 board) won the split
+  // on its tiny largest slice and spent a slice query per posting it reached.
+  const SLIVER = [
+    { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1500 }, { id: 'b', count: 1200 }] },
+    { facetParameter: 'req', values: [{ id: 'r1', count: 1 }, { id: 'r2', count: 1 }, { id: 'r3', count: 1 }] },
+  ];
+  const sliverCalls = [];
+  await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    const key = sliceKey(body.appliedFacets);
+    if (key !== '') sliverCalls.push(key);
+    return coverageResponder(SLIVER, ['jobFamily=a', 'jobFamily=b'])(url, opts);
+  }, { includeUndated: true })));
+  if (sliverCalls.length > 0 && sliverCalls.every((k) => k.startsWith('jobFamily='))) {
+    pass('workday.fetch() never splits on a facet covering under half the median facet coverage');
+  } else {
+    fail(`sliver-facet board split on ${JSON.stringify([...new Set(sliverCalls)])}, expected jobFamily slices only`);
+  }
+
+  // A multi-valued facet (one count per skill, not per posting) sums far past
+  // the board. greystar: total 1371, jobFamily 1371, Skills 10,664. The total
+  // is honest because a partitioning facet accounts for it, so no split.
+  const multiValuedCalls = [];
+  await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    multiValuedCalls.push(sliceKey(body.appliedFacets));
+    return {
+      total: 60,
+      facets: [
+        { facetParameter: 'jobFamily', values: [{ id: 'a', count: 40 }, { id: 'b', count: 20 }] },
+        { facetParameter: 'Skills', values: [{ id: 's1', count: 1500 }, { id: 's2', count: 1200 }] },
+      ],
+      jobPostings: postings('mv', body.offset, body.offset < 60 ? 20 : 0),
+    };
+  }, { includeUndated: true })));
+  if (multiValuedCalls.every((k) => k === '')) {
+    pass('workday.fetch() does not read a multi-valued facet as an offset clamp when another facet sums to the total');
+  } else {
+    fail(`multi-valued facet board issued faceted requests: ${JSON.stringify([...new Set(multiValuedCalls)])}`);
+  }
+
+  // A clamped board whose unfaceted crawl early-stopped already read the whole
+  // --since window (newest-first); a split would re-read it once per value.
+  const earlyRootCalls = [];
+  await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    earlyRootCalls.push(sliceKey(body.appliedFacets));
+    const page = postings('er', body.offset);
+    return {
+      total: 2000,
+      facets: [{ facetParameter: 'jobFamily', values: [{ id: 'a', count: 1500 }, { id: 'b', count: 1200 }] }],
+      jobPostings: body.offset === 0 ? page : page.map((p) => ({ ...p, postedOn: 'Posted 20 Days Ago' })),
+    };
+  }, { includeUndated: true, sinceMs: Date.now() - 3 * 24 * 60 * 60 * 1000 })));
+  if (earlyRootCalls.length === 2 && earlyRootCalls.every((k) => k === '')) {
+    pass('workday.fetch() skips the facet split when the unfaceted crawl early-stopped past the --since window');
+  } else {
+    fail(`early-stopped clamped board issued ${JSON.stringify(earlyRootCalls)}, expected 2 unfaceted pages and no slice`);
   }
 
   // The unclamped path must not pay for any of this.

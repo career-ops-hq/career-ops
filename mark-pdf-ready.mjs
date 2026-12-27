@@ -12,6 +12,7 @@
  *
  * Usage:
  *   node mark-pdf-ready.mjs <report#> [--dry-run] [--json]
+ *   node mark-pdf-ready.mjs --help
  *
  * Row resolution is by REPORT NUMBER (the NNN in reports/NNN-{slug}-{date}.md),
  * not the tracker `#` column — those two numbers differ by design (see
@@ -53,11 +54,23 @@ const USAGE = `Usage: node mark-pdf-ready.mjs <report#> [--dry-run] [--json]
 
   <report#>    The NNN from reports/NNN-{slug}-{date}.md (NOT the tracker # column)
   --dry-run    Resolve and validate, but write nothing
-  --json       Machine-readable output on stdout (errors included)`;
+  --json       Machine-readable output on stdout (errors included)
+  --help, -h   Show this message`;
 
 // ── argument parsing ─────────────────────────────────────────────
 
 const rawArgs = process.argv.slice(2);
+
+// --help and -h print the usage and exit 0, as in set-status.mjs (#4066), so
+// `node mark-pdf-ready.mjs --help` answers instead of failing. The script has
+// no value flags, so neither can be another flag's value. Checked before the
+// loop, which reported --help as an unknown flag and -h as a report number,
+// both at exit 1.
+if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
+  console.log(USAGE);
+  process.exit(EXIT_OK);
+}
+
 const positional = [];
 const flags = { dryRun: false, json: false };
 
@@ -153,7 +166,8 @@ if (changed && !flags.dryRun) {
   const parts = lines[target.lineIdx].split('|').map(s => s.trim());
   while (parts.length <= colmap.pdf) parts.push('');
   parts[colmap.pdf] = '✅';
-  lines[target.lineIdx] = rebuildRow(parts);
+  // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
+  lines[target.lineIdx] = lines[target.lineIdx].endsWith('\r') ? rebuildRow(parts) + '\r' : rebuildRow(parts);
   try {
     writeFileAtomic(APPS_FILE, lines.join('\n'));
   } catch (err) {

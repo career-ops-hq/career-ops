@@ -31,19 +31,20 @@ export function isStaleRowError(error) {
 /** The existing status endpoint is the only writer. A 200 alone is not a save.
  * `current` is the status on screen and is sent as the expectation, so a row
  * another session moved on is refused instead of written (#5034).
- * @param {string} n
+ * @param {string | {n: string, report: string}} target Tracker number, optionally guarded by the displayed Report cell.
  * @param {string} current
  * @param {string} next
  * @param {typeof fetch} [request]
  * @returns {Promise<{status: string, followupSeeded?: {seeded?: boolean, nextDate?: string | null, reason?: string}} | null>}
  *   What the route sent, so its additive fields reach the caller.
  */
-export async function saveStatus(n, current, next, request = fetch) {
+export async function saveStatus(target, current, next, request = fetch) {
   if (next === current) return null;
+  const selector = typeof target === "object" && target !== null ? { n: target.n, expectReport: target.report } : { n: target };
   const response = await request("/api/status", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ n, status: next, ...(current ? { expectStatus: current } : {}) }),
+    body: JSON.stringify({ ...selector, status: next, ...(current ? { expectStatus: current } : {}) }),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) {

@@ -18,28 +18,69 @@
  *
  * Requires: a repo-local tectonic (`node install-latex-engine.mjs`, see
  * install-latex-engine.mjs), or tectonic / pdflatex on PATH.
+ *
+ * LATEX_COMPILE_TIMEOUT_MS sets the engine's budget for one compile. The default
+ * (120 s) is sized for rendering a CV, which is a few seconds on a warm cache.
+ * It is not sized for tectonic's first run on a cold cache, where the same
+ * budget goes to downloading the TeX bundle (#8904): that fetch belongs to a
+ * setup step of its own (`node warm-latex-cache.mjs`), which raises this
+ * variable for its own run instead of leaving the download inside a template
+ * check's budget.
  */
 
+import { randomUUID } from 'crypto';
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync } from 'fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from 'fs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
+// One compile's budget. A caller that expects a cold cache (the setup step)
+// raises it through the environment rather than this file guessing. The value
+// has to be a whole number of milliseconds: execFileSync rejects a fractional
+// timeout with ERR_OUT_OF_RANGE before the engine starts, which would report a
+// failed compile for a valid document.
+const DEFAULT_COMPILE_TIMEOUT_MS = 120_000;
+
+export function compileTimeoutMs(env = process.env) {
+  const raw = Number(env.LATEX_COMPILE_TIMEOUT_MS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_COMPILE_TIMEOUT_MS;
+}
+
+const COMPILE_TIMEOUT_MS = compileTimeoutMs();
+
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
-const MIN_SECTIONS = 4;
+// Education, Projects and Skills. Work Experience is optional since #2504: build-cv-latex.mjs
+// drops the section, header included, when a payload has no experience.
+const MIN_SECTIONS = 3;
 
 const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
   '\\\\resumeItem',
   '\\\\resumeProjectHeading',
 ];
+
+// Awards render through their own heading — reusing \resumeProjectHeading
+// drags the next section title into the last award line, and a plain
+// \resumeSubHeadingListStart opens a paragraph gap between two one-line
+// awards. But the command arrived with this release's templates: a .tex
+// exported from the previous one has no awards section that calls it and no
+// definition either, and requiring the name outright rejected those files
+// before they could compile (--compile-only, the documented way round a
+// rejected export, also skips the other template checks).
+//
+// So the award heading is required only when the document calls it. A
+// document that never calls it cannot be missing it, and one that does call
+// it has to define it — a bare call is an undefined control sequence.
+const AWARD_HEADING_COMMAND = 'resumeAwardHeading';
 
 // Proper Unicode script test (not a hand-picked codepoint range) so
 // supplementary-plane ideographs (CJK Unified Ideographs Extension B and
@@ -79,14 +120,15 @@ let resolvedEngineBin = null;
  */
 export function resolveLatexEngine() {
   const local = localTectonicPath();
+  const localStat = lstatSync(local, { throwIfNoEntry: false });
   const candidates = [
-    ...(existsSync(local) ? [{ name: 'tectonic', bin: local }] : []),
+    ...(localStat && localStat.isFile() && !localStat.isSymbolicLink() ? [{ name: 'tectonic', bin: local }] : []),
     { name: 'tectonic', bin: 'tectonic' },
     { name: 'pdflatex', bin: 'pdflatex' },
   ];
   for (const candidate of candidates) {
     try {
-      execFileSync(candidate.bin, ['--version'], { stdio: 'pipe' });
+      execFileSync(candidate.bin, ['--version'], { stdio: 'pipe', timeout: 15_000 });
       resolvedEngineBin = candidate.bin;
       return candidate.name;
     } catch { /* not found */ }
@@ -123,7 +165,7 @@ export function validateLatexContent(content, compileOnly, engine = null) {
 
   const sectionCount = (content.match(/\\section\{/g) || []).length;
   if (sectionCount < MIN_SECTIONS) {
-    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Work Experience, Projects, Skills — or localized equivalents), found ${sectionCount}`);
+    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Projects, Skills, and Work Experience when there is any — or localized equivalents), found ${sectionCount}`);
   }
 
   if (CJK_RE.test(content)) {
@@ -142,6 +184,15 @@ export function validateLatexContent(content, compileOnly, engine = null) {
     if (!new RegExp(cmd).test(content)) {
       issues.push(`Missing command: ${cmd}`);
     }
+  }
+
+  // Comments and \verb are not code: `% \resumeAwardHeading is unavailable`
+  // neither calls the command nor defines it. A name that only sits inside a
+  // \iffalse branch or an unused macro body is not a call either — and a call
+  // an invoked macro makes still counts.
+  if (callsTexCommand(content, AWARD_HEADING_COMMAND)
+      && !definesTexCommand(content, AWARD_HEADING_COMMAND)) {
+    issues.push(`Missing command definition: \\${AWARD_HEADING_COMMAND}`);
   }
 
   const unresolvedMatch = content.match(/\{\{[A-Z_]+\}\}/g);
@@ -202,11 +253,6 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   const defaultPdf = join(texDir, `${texBase}.pdf`);
   const targetPdf = outputPath ? resolve(outputPath) : defaultPdf;
 
-  const targetDir = dirname(targetPdf);
-  if (!existsSync(targetDir)) {
-    mkdirSync(targetDir, { recursive: true });
-  }
-
   if (!engine) {
     report.compiled = false;
     report.compileError = `No LaTeX engine found. Run \`${INSTALL_HINT}\` (downloads tectonic once, ~10-22 MB) or install tectonic/pdflatex yourself.`;
@@ -214,23 +260,40 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
     return report;
   }
 
-  report.engine = engine;
-
-  let compilePath = absPath;
-  if (engine === 'tectonic') {
-    const patched = content
-      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.tex`);
-    await writeFile(compilePath, patched, 'utf-8');
+  const targetStat = lstatSync(targetPdf, { throwIfNoEntry: false });
+  if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    report.compiled = false;
+    report.postCompileError = `Failed to finalize PDF: refusing to overwrite ${targetStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'} at ${targetPdf}`;
+    return report;
   }
 
+  const targetDir = dirname(targetPdf);
+  if (!existsSync(targetDir)) {
+    mkdirSync(targetDir, { recursive: true });
+  }
+
+  report.engine = engine;
+
+  // Compile a private snapshot of the checked content on every engine. The
+  // fact check read `content`; reopening absPath lets a concurrent rebuild
+  // replace it between the check and the engine's passes (pdfLaTeX reads its
+  // input twice), so a passed verdict would not pin what gets compiled.
+  const patched = engine === 'tectonic'
+    ? content
+      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
+      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
+    : content;
+  const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
+  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
+
+  const compileBase = basename(compilePath, '.tex');
   try {
     if (engine === 'tectonic') {
       execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
         cwd: texDir,
         stdio: 'pipe',
-        timeout: 120_000,
+        timeout: COMPILE_TIMEOUT_MS,
       });
     } else {
       const pdflatexArgs = [
@@ -238,42 +301,64 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         '-interaction=nonstopmode',
         '-halt-on-error',
         `-output-directory=${texDir}`,
-        absPath,
+        compilePath,
       ];
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
     }
 
     report.compiled = true;
   } catch (err) {
-    const logPath = join(texDir, `${texBase}.log`);
+    const candidateLogs = [join(texDir, `${compileBase}.log`), join(texDir, `${texBase}.log`)];
     let latexError = err.message;
-    try {
-      const log = await readFile(logPath, 'utf-8');
-      const errorLines = log.split('\n').filter(l => l.startsWith('!'));
-      if (errorLines.length > 0) {
-        latexError = errorLines.join('\n');
-      }
-    } catch { /* no log */ }
+    for (const logPath of candidateLogs) {
+      try {
+        const log = await readFile(logPath, 'utf-8');
+        const errorLines = log.split('\n').filter(l => l.startsWith('!'));
+        if (errorLines.length > 0) {
+          latexError = errorLines.join('\n');
+          break;
+        }
+      } catch { /* no log */ }
+    }
 
     report.compiled = false;
     report.compileError = latexError;
   } finally {
-    // The patched copy is a build input, not output: a failed compile left it
-    // in the user's directory.
-    if (engine === 'tectonic') {
-      await rm(compilePath).catch(() => {});
+    // The patched copy and its intermediate logs belong only to this compile;
+    // leave neither behind on failure.
+    await rm(compilePath, { force: true }).catch(() => {});
+    if (!report.compiled) {
+      for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
+        await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
+      }
     }
   }
 
   if (report.compiled) {
-    const compileBase = basename(compilePath, '.tex');
     const compiledPdf = join(texDir, `${compileBase}.pdf`);
+    let stagedPdf = null;
+    let finalized = false;
 
     try {
-      await copyFile(compiledPdf, targetPdf);
+      const compiledStat = lstatSync(compiledPdf, { throwIfNoEntry: false });
+      if (!compiledStat || compiledStat.isSymbolicLink() || !compiledStat.isFile()) {
+        throw new Error(`compiled PDF at ${compiledPdf} is missing or not a regular file`);
+      }
+      const preRenameStat = lstatSync(targetPdf, { throwIfNoEntry: false });
+      if (preRenameStat && (preRenameStat.isSymbolicLink() || !preRenameStat.isFile())) {
+        throw new Error(`refusing to overwrite ${preRenameStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'} at ${targetPdf}`);
+      }
+      if (preRenameStat) {
+        accessSync(targetPdf, fsConstants.W_OK);
+      }
+      stagedPdf = join(targetDir, `.${basename(targetPdf)}.part.${process.pid}.${randomUUID()}`);
+      await copyFile(compiledPdf, stagedPdf);
+      renameSyncWithRetry(stagedPdf, targetPdf);
+      stagedPdf = null;
+      finalized = true;
       if (resolve(compiledPdf) !== resolve(targetPdf)) {
-        await rm(compiledPdf).catch(() => {});
+        await rm(compiledPdf, { force: true }).catch(() => {});
       }
 
       const pdfStat = await stat(targetPdf);
@@ -285,11 +370,20 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       // The engine ran, but there is no PDF at the target, so the run failed.
       report.compiled = false;
       report.postCompileError = `Failed to finalize PDF: ${err.message}`;
+    } finally {
+      if (stagedPdf) {
+        await rm(stagedPdf, { force: true }).catch(() => {});
+      }
+      // Both engines compile a uniquely named snapshot: a pdfLaTeX finalize
+      // failure leaves a temporary PDF that no retry would reclaim either.
+      if (!finalized && resolve(compiledPdf) !== resolve(targetPdf)) {
+        await rm(compiledPdf, { force: true }).catch(() => {});
+      }
     }
 
     const auxExts = ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz'];
     for (const ext of auxExts) {
-      await rm(join(texDir, `${compileBase}${ext}`)).catch(() => {});
+      await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
     }
   }
 
@@ -404,6 +498,16 @@ async function main() {
   validateFlags(rawArgs, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const { positionals, sources, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  if (sources.some(s => !s || !s.trim())) {
+    console.error('Error: --source requires a non-empty file path.');
+    console.error(USAGE);
+    process.exit(1);
+  }
+  if (positionals.length > 2) {
+    console.error(`Error: unexpected argument(s): ${positionals.slice(2).join(', ')}`);
+    console.error(USAGE);
+    process.exit(1);
+  }
   const inputPath = positionals[0];
   const outputPath = positionals[1];
 
@@ -413,6 +517,11 @@ async function main() {
   }
 
   const absPath = resolve(inputPath);
+  const inputLstat = lstatSync(absPath, { throwIfNoEntry: false });
+  if (inputLstat && inputLstat.isDirectory()) {
+    console.error(`Error: input path is a directory: ${absPath}`);
+    process.exit(1);
+  }
   let content;
   try {
     content = await readFile(absPath, 'utf-8');

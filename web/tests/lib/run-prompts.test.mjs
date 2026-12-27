@@ -14,6 +14,7 @@ import { buildPrompt, cvTemplateAbsolute, isShellSafeCompanyName } from "../../s
 import { JSON_OPEN_MARK, JSON_CLOSE_MARK } from "../../src/lib/cv-envelope.mjs";
 import { OPEN_MARK as REPORT_OPEN, CLOSE_MARK as REPORT_CLOSE } from "../../src/lib/report-envelope.mjs";
 import { grantsWriteCapability, toolScopeFor } from "../../src/lib/claude-invocation.mjs";
+import { resolveEvalModeFiles } from "../../src/lib/core/eval-mode-files.mjs";
 
 const ARGS = { input: "018", memory: "", today: "2026-08-04" };
 const COVER_ARGS = {
@@ -249,17 +250,47 @@ test("buildPrompt: postedAt does not change the evaluate prompt", () => {
 // hardcoded modes/oferta.md, so a web-triggered evaluation silently ignored the
 // configured market. Every assertion below fails without the fix.
 
-const DE = { output: "de", modesDir: "modes/de", evalModeFile: "modes/de/angebot.md" };
+// What readLanguageConfig() returns for a modes_dir, from the same resolver.
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+function langFor(output, modesDir) {
+  const { markets, evalModeFile, sharedFiles, evaluationFiles } = resolveEvalModeFiles(REPO_ROOT, modesDir);
+  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile, sharedFiles, evaluationFiles };
+}
+/** The ordered read list in step 1 of the evaluate prompt. */
+function readList(prompt) {
+  const list = prompt.match(/Read these mode files in this order: ([^\n]*?)\. Then follow/)?.[1];
+  assert.ok(list, "the evaluate prompt names its mode files in order");
+  return list.split(", ");
+}
+
+const DE = langFor("de", "modes/de");
 
 test("buildPrompt: evaluate reads the MARKET's evaluation mode, not always oferta.md", () => {
   const prompt = buildPrompt({ kind: "evaluate", ...ARGS, lang: DE });
-  assert.match(prompt, /Read modes\/de\/angebot\.md and follow it EXACTLY/);
-  assert.doesNotMatch(prompt, /Read modes\/oferta\.md/);
+  assert.match(prompt, /Then follow modes\/de\/angebot\.md EXACTLY/);
 });
 
 test("buildPrompt: evaluate still reads oferta.md when no market is configured", () => {
   const prompt = buildPrompt({ kind: "evaluate", ...ARGS });
-  assert.match(prompt, /Read modes\/oferta\.md and follow it EXACTLY/);
+  assert.match(prompt, /Then follow modes\/oferta\.md EXACTLY/);
+});
+
+// #8740: the web named only the market evaluation mode; the CLI evaluators send
+// the English canon and every market layer, in the order modes/_markets.md gives.
+test("buildPrompt: evaluate reads the layered mode files in resolver order for modes/it", () => {
+  const prompt = buildPrompt({ kind: "evaluate", ...ARGS, lang: langFor("it", "modes/it") });
+  assert.deepEqual(readList(prompt), ["modes/_shared.md", "modes/it/_shared.md", "modes/oferta.md", "modes/it/annuncio.md"]);
+  assert.match(prompt, /Then follow modes\/it\/annuncio\.md EXACTLY/);
+});
+
+test("buildPrompt: evaluate reads modes/_shared.md then modes/oferta.md with no modes_dir", () => {
+  assert.deepEqual(readList(buildPrompt({ kind: "evaluate", ...ARGS })), ["modes/_shared.md", "modes/oferta.md"]);
+  assert.deepEqual(readList(buildPrompt({ kind: "evaluate", ...ARGS, lang: langFor("en", undefined) })), ["modes/_shared.md", "modes/oferta.md"]);
+});
+
+test("buildPrompt: evaluate reads every declared market's _shared.md, primary first, then the primary's mode", () => {
+  const prompt = buildPrompt({ kind: "evaluate", ...ARGS, lang: langFor("de", ["modes/de", "modes/zh"]) });
+  assert.deepEqual(readList(prompt), ["modes/_shared.md", "modes/de/_shared.md", "modes/zh/_shared.md", "modes/oferta.md", "modes/de/angebot.md"]);
 });
 
 test("buildPrompt: the output language is stated explicitly in the prompt", () => {
@@ -290,12 +321,7 @@ test("buildPrompt: the default configuration adds no market note", () => {
 // readLanguageConfig() (web/src/lib/career-ops.ts) normalizes both the single
 // string and the array shape into `modesDirs`, primary market first.
 
-const DE_ZH = {
-  output: "de",
-  modesDir: "modes/de",
-  modesDirs: ["modes/de", "modes/zh"],
-  evalModeFile: "modes/de/angebot.md",
-};
+const DE_ZH = langFor("de", ["modes/de", "modes/zh"]);
 
 test("buildPrompt: two declared markets both get a _shared.md pointer", () => {
   const prompt = buildPrompt({ kind: "evaluate", ...ARGS, lang: DE_ZH });
@@ -307,14 +333,10 @@ test("buildPrompt: modes counts in a multi-market declaration without a redundan
   const prompt = buildPrompt({
     kind: "evaluate",
     ...ARGS,
-    lang: {
-      ...DE_ZH,
-      modesDir: "modes",
-      modesDirs: ["modes", "modes/zh"],
-      evalModeFile: "modes/oferta.md",
-    },
+    lang: langFor("de", ["modes", "modes/zh"]),
   });
-  assert.doesNotMatch(prompt, /read modes\/_shared\.md/i);
+  assert.deepEqual(readList(prompt), ["modes/_shared.md", "modes/zh/_shared.md", "modes/oferta.md"]);
+  assert.doesNotMatch(prompt, /from modes\/_shared\.md/);
   assert.match(prompt, /modes\/zh\/_shared\.md/);
   assert.match(prompt, /MARKET signals/);
   assert.match(prompt, /first\/primary market \(modes\)/);
@@ -353,11 +375,11 @@ test("buildPrompt: research gets shared market context without evaluation stop r
 
 test("buildPrompt: the primary declared market still drives the evaluation-mode file with multiple markets configured", () => {
   const prompt = buildPrompt({ kind: "evaluate", ...ARGS, lang: DE_ZH });
-  assert.match(prompt, /Read modes\/de\/angebot\.md and follow it EXACTLY/);
+  assert.match(prompt, /Then follow modes\/de\/angebot\.md EXACTLY/);
 });
 
 test("buildPrompt: a one-element modesDirs array behaves exactly like a plain string modesDir", () => {
-  const singleArray = { output: "de", modesDir: "modes/de", modesDirs: ["modes/de"], evalModeFile: "modes/de/angebot.md" };
+  const singleArray = langFor("de", ["modes/de"]);
   const promptFromArray = buildPrompt({ kind: "evaluate", ...ARGS, lang: singleArray });
   const promptFromString = buildPrompt({ kind: "evaluate", ...ARGS, lang: DE });
   assert.equal(promptFromArray, promptFromString);
@@ -369,7 +391,7 @@ test("buildPrompt: a one-element modesDirs array behaves exactly like a plain st
 
 test("buildPrompt: missing modes_dir (no lang.modesDirs, no lang.modesDir) keeps the unconfigured default behavior", () => {
   const prompt = buildPrompt({ kind: "evaluate", ...ARGS });
-  assert.match(prompt, /Read modes\/oferta\.md and follow it EXACTLY/);
+  assert.match(prompt, /Then follow modes\/oferta\.md EXACTLY/);
   assert.doesNotMatch(prompt, /this market's vocabulary/);
   assert.doesNotMatch(prompt, /these markets' vocabulary/);
   assert.doesNotMatch(prompt, /MARKET signals/);
@@ -783,4 +805,60 @@ test("buildPrompt: prefetched text wins over a closure note, and neither changes
   assert.ok(both.includes(JSON.stringify({ posting_text: PREFETCHED })));
   const plain = buildPrompt({ kind: "evaluate", input: PREFETCH_URL, memory: "", today: "2026-08-04", closedEvidence: null });
   assert.match(plain, /Use WebFetch to read the posting/);
+});
+
+// ── #7507: a clear message when the posting cannot be read ──────────────────
+
+import { unreadablePostingMessage } from "../../src/lib/run-prompts.mjs";
+
+test("unreadablePostingMessage: a Workday posting names the known Cloudflare issue", () => {
+  const m = unreadablePostingMessage("https://acme.wd1.myworkdayjobs.com/careers/job/Remote/Analyst_JR1");
+  assert.match(m, /Workday/);
+  assert.match(m, /#7182/);
+  assert.match(m, /paste the job text/i);
+  assert.match(m, /Option 1/);
+});
+
+test("unreadablePostingMessage: any other site gets the generic message and the alternatives", () => {
+  const m = unreadablePostingMessage("https://careers.example.com/job/1");
+  assert.match(m, /could not read this job posting/i);
+  assert.match(m, /paste the job text/i);
+  assert.match(m, /command-line tool|\/career-ops/);
+  for (const n of [1, 2, 3]) assert.match(m, new RegExp(`^- Option ${n}: `, "m"), `option ${n} on its own line`);
+  assert.match(m, /Option 1: [^\n]*on its own/);
+  assert.match(m, /Option 3: [^\n]*plugin or hook/);
+  assert.doesNotMatch(m, /chat|assistant/i, "the built-in chat cannot take pasted text yet (#3768)");
+  assert.doesNotMatch(m, /#7182|Dayforce|Workday/);
+});
+
+test("unreadablePostingMessage: names the site the posting is on, without a www. prefix, and caps a long host", () => {
+  assert.match(unreadablePostingMessage("https://www.linkedin.com/jobs/view/123"), /could not read this job posting on linkedin\.com, so nothing was scored/);
+  assert.match(unreadablePostingMessage("https://newsletter.workingnomads.com/jobs/go/1/2/"), /on newsletter\.workingnomads\.com,/);
+  assert.match(unreadablePostingMessage("https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1"), /on acme\.wd1\.myworkdayjobs\.com,/);
+  const long = unreadablePostingMessage(`https://${"a".repeat(60)}.${"b".repeat(60)}.example.com/x`);
+  assert.ok(long.length <= 1000, `long host: ${long.length}`);
+  // No usable URL: the original wording, no site named.
+  assert.match(unreadablePostingMessage("not a url"), /^The app could not read this job posting, so nothing was scored\./);
+});
+
+test("unreadablePostingMessage: never names tools, hooks or tool discovery, and fits the gate's length limit", () => {
+  for (const u of ["https://a.wd5.myworkdayjobs.com/x/job/y", "https://careers.example.com/1", "not a url"]) {
+    const m = unreadablePostingMessage(u);
+    assert.doesNotMatch(m, /ToolSearch|ctx_|ctx-|WebFetch|Playwright/);
+    assert.ok(m.length > 0 && m.length <= 1000, `${u}: ${m.length}`);
+  }
+});
+
+test("buildPrompt: when the posting was not prefetched, the worker is told what to say if it cannot read it", () => {
+  for (const extra of [{}, { evaluationInstructions: "Read the instructions file." }]) {
+    const prompt = buildPrompt({ kind: "evaluate", input: "https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1", memory: "", today: "2026-08-04", ...extra });
+    assert.match(prompt, /#7182/, JSON.stringify(extra));
+    assert.match(prompt, /do not add internal tool names or tool-discovery details/i, "no tool internals in the user-facing message");
+    assert.doesNotMatch(prompt, /do not (mention|name)[^:]*(hooks|plugins)/i, "Option 3 of the message names a plugin or hook, so the instruction must not forbid it");
+  }
+});
+
+test("buildPrompt: a prefetched posting carries no unreadable-posting message", () => {
+  const prompt = buildPrompt({ kind: "evaluate", input: "https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1", memory: "", today: "2026-08-04", prefetchedJd: "A real posting text. ".repeat(40) });
+  assert.doesNotMatch(prompt, /#7182/);
 });

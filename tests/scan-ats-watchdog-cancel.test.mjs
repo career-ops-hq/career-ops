@@ -54,6 +54,36 @@ test('boardScope aborts the board signal when the watchdog fires', async () => {
   assert.ok(Date.now() - started < 2000, 'the board settles promptly after the watchdog');
 });
 
+test('boardScope does not count a host-pacing wait against the board budget', async () => {
+  const { configureHostPacing, resetHostPacing } = await import('../providers/_host-pacing.mjs');
+  const { currentPaceMeter, paceMeterWaitedMs } = await import('../providers/_connection-scope.mjs');
+  // 60 ms between requests, real clock. Requests sent before the board fill
+  // the queue, so the board's own request waits longer than its 50 ms budget.
+  configureHostPacing({ workday: { requests_per_minute: 1000 } });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{"total":0,"jobPostings":[]}', { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const url = 'https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/site/jobs';
+    const queued = Promise.all([fetchJson(url), fetchJson(url), fetchJson(url)]);
+    try {
+      const started = Date.now();
+      let meter = null;
+      const result = await boardScope({ singleHost: true }, 'workday/acme', 50, async () => {
+        meter = currentPaceMeter();
+        return fetchJson(url);
+      });
+      assert.deepEqual(result, { total: 0, jobPostings: [] }, 'the board finishes instead of timing out');
+      assert.ok(Date.now() - started >= 150, 'the board really waited past its 50 ms budget');
+      assert.ok(paceMeterWaitedMs(meter) >= 140, `the wait was recorded (${paceMeterWaitedMs(meter)} ms)`);
+    } finally {
+      await queued.catch(() => {});
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
+});
+
 test('a retry storm stops the moment the board is aborted', async () => {
   // A retryable error (no .status) would normally be retried `retries` times.
   // Once the board's watchdog has aborted, the abort is terminal: one attempt.

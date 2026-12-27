@@ -4,19 +4,34 @@
 
 export const RATES = {
   // MiniMax models (legacy entries remain available for explicit model requests)
+  // USD per token, from https://platform.minimax.io/docs/pricing/overview
+  'MiniMax-M4': { input: 0.80 / 1000000, output: 3.10 / 1000000, cachedInput: 0.05 / 1000000 },
   'MiniMax-M3.1-Flash': { input: 0.15 / 1000000, output: 0.60 / 1000000, cachedInput: 0.015 / 1000000 },
   'MiniMax-M3': { input: 0.60 / 1000000, output: 2.40 / 1000000, cachedInput: 0.12 / 1000000 },
   'MiniMax-M2.7': { input: 0.30 / 1000000, output: 1.20 / 1000000, cachedInput: 0.06 / 1000000 },
 
   // OpenAI models
+  // Standard token rates: https://developers.openai.com/api/docs/models/gpt-6-luna
+  'gpt-6-luna': { input: 0.10 / 1000000, output: 0.50 / 1000000, cachedInput: 0.01 / 1000000 },
   'gpt-4o-mini': { input: 0.150 / 1000000, output: 0.600 / 1000000 },
   'gpt-4o': { input: 2.50 / 1000000, output: 10.00 / 1000000 },
 
   // Gemini models (Developer API paid tier, USD per token; free tier is $0)
   'gemini-3.6-flash': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
+  // Same list price as 3.6 Flash on the pricing page. It is what
+  // spend_tier premium names, and where gemini-2.5-pro requests go.
+  'gemini-3.8-flash': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
+  // Each -lite row sits before its prefix, so a longer id ("...-lite-preview")
+  // cannot match the Flash row first. Without its own row, 2.5 Flash-Lite
+  // (spend_tier economy) was priced at 2.5 Flash's rate.
+  'gemini-3.5-flash-lite': { input: 0.30 / 1000000, output: 2.50 / 1000000, cachedInput: 0.03 / 1000000 },
   'gemini-3.5-flash': { input: 1.50 / 1000000, output: 9.00 / 1000000, cachedInput: 0.15 / 1000000 },
-  'gemini-2.5-flash': { input: 0.075 / 1000000, output: 0.300 / 1000000, cachedInput: 0.0375 / 1000000 },
-  'gemini-2.5-pro': { input: 1.25 / 1000000, output: 5.00 / 1000000, cachedInput: 0.625 / 1000000 },
+  'gemini-2.5-flash-lite': { input: 0.10 / 1000000, output: 0.40 / 1000000, cachedInput: 0.01 / 1000000 },
+  // From 2026-12-01 Google routes gemini-2.5-flash to gemini-3.5-flash-lite and
+  // gemini-2.5-pro to gemini-3.8-flash, each billed at the new model's rates
+  // (ai.google.dev/gemini-api/docs/deprecations), so these rows carry those rates.
+  'gemini-2.5-flash': { input: 0.30 / 1000000, output: 2.50 / 1000000, cachedInput: 0.03 / 1000000 },
+  'gemini-2.5-pro': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
 
   // OpenRouter / DeepSeek models
   'deepseek/deepseek-chat': { input: 0.14 / 1000000, output: 0.28 / 1000000 },
@@ -84,7 +99,40 @@ export function normalizeOpenAIUsage(usage) {
   };
 }
 
-export function estimateCost(model, usage, provider) {
+/**
+ * Normalize a Gemini `usageMetadata` object to the shape TokenAccumulator takes.
+ *
+ * Thinking models report their thought tokens in `thoughtsTokenCount`, apart
+ * from `candidatesTokenCount`, and Google bills them as output ("Output price
+ * (including thinking tokens)"), so both count as completion tokens.
+ *
+ * @param {object|null|undefined} meta - `response.usageMetadata` from the SDK.
+ * @returns {{ prompt_tokens: number, completion_tokens: number, total_tokens: number, cached_tokens: number }}
+ */
+export function normalizeGeminiUsage(meta) {
+  const prompt_tokens = meta?.promptTokenCount ?? 0;
+  const completion_tokens = (meta?.candidatesTokenCount ?? 0) + (meta?.thoughtsTokenCount ?? 0);
+  return {
+    prompt_tokens,
+    completion_tokens,
+    total_tokens: meta?.totalTokenCount ?? prompt_tokens + completion_tokens,
+    cached_tokens: meta?.cachedContentTokenCount ?? 0,
+  };
+}
+
+const LUNA_LONG_CONTEXT_THRESHOLD = 272_000;
+
+function costAtRate(usage, rate) {
+  const promptTokens = usage.prompt_tokens || 0;
+  const completionTokens = usage.completion_tokens || 0;
+  const cached = usage.cached_tokens || 0;
+  const promptCost = Math.max(promptTokens - cached, 0) * rate.input;
+  const cachedCost = cached * (rate.cachedInput ?? (rate.input * 0.5));
+  const completionCost = completionTokens * rate.output;
+  return promptCost + cachedCost + completionCost;
+}
+
+export function estimateCost(model, usage, provider, { longContextUsage, roundedTotal = false } = {}) {
   if (provider === 'ollama') return 0;
   if (provider === 'openrouter' && !process.env.CAREER_OPS_MODEL) {
     // OpenRouter free rotation models are free
@@ -126,16 +174,22 @@ export function estimateCost(model, usage, provider) {
     }
   }
 
-  const promptTokens = usage.prompt_tokens || 0;
-  const completionTokens = usage.completion_tokens || 0;
-  const cached = usage.cached_tokens || 0;
-  const promptCost = Math.max(promptTokens - cached, 0) * rate.input;
-  const cachedCost = cached * (rate.cachedInput ?? (rate.input * 0.5));
-  const completionCost = completionTokens * rate.output;
-  return promptCost + cachedCost + completionCost;
+  const baseCost = costAtRate(usage, rate);
+  if (rate === RATES['gpt-6-luna']) {
+    // Rounded worker totals cannot identify which requests crossed the threshold.
+    if (roundedTotal && usage.prompt_tokens >= LUNA_LONG_CONTEXT_THRESHOLD) return null;
+    const longUsage = longContextUsage ?? (usage.prompt_tokens > LUNA_LONG_CONTEXT_THRESHOLD ? usage : null);
+    if (longUsage?.prompt_tokens) {
+      // The full long request costs 2x for input and cached input and 1.5x for output.
+      return baseCost + costAtRate(longUsage, { ...rate, output: rate.output / 2 });
+    }
+  }
+  return baseCost;
 }
 
 export class TokenAccumulator {
+  #longContextUsage = { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 };
+
   constructor() {
     this.steps = {};
   }
@@ -156,11 +210,20 @@ export class TokenAccumulator {
       this.steps[stepName].completion_tokens += usage.completion_tokens || 0;
       this.steps[stepName].total_tokens += usage.total_tokens || 0;
       this.steps[stepName].cached_tokens += usage.cached_tokens || 0;
+      if (usage.prompt_tokens > LUNA_LONG_CONTEXT_THRESHOLD) {
+        this.#longContextUsage.prompt_tokens += usage.prompt_tokens;
+        this.#longContextUsage.completion_tokens += usage.completion_tokens || 0;
+        this.#longContextUsage.cached_tokens += usage.cached_tokens || 0;
+      }
     }
   }
 
   recordZeroToken(stepName) {
     this.record(stepName, null);
+  }
+
+  getLongContextUsage() {
+    return { ...this.#longContextUsage };
   }
 
   getTotals() {
@@ -214,7 +277,7 @@ export function formatBreakdown(accumulator, model, provider) {
   }
 
   const totals = accumulator.getTotals();
-  const cost = estimateCost(model, totals, provider);
+  const cost = estimateCost(model, totals, provider, { longContextUsage: accumulator.getLongContextUsage() });
   const totalK = formatK(totals.total_tokens);
   const labelTotal = 'total:'.padEnd(15);
   const costStr = cost === null ? 'est. cost n/a' : `$${cost.toFixed(4)}`;

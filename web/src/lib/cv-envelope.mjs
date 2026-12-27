@@ -37,8 +37,14 @@ export const JSON_CLOSE_MARK = "<</cv-json>>";
 // `exec` on a global regex advances `lastIndex` between calls, so the single-shot
 // lookup and the scanning one must not share an object; the opener is only ever
 // scanned with `matchAll`, which clones and needs just the one.
-const OPENER_SRC = String.raw`^<<cv-(html|json)(?:[ \t]+format="([^"\n]*)")?(?:[ \t]+country="([^"\n]*)")?>>[ \t]*$`;
-const CLOSER_SRC = String.raw`^<<\/cv-(html|json)>>[ \t]*$`;
+// A chat-trained agent that obeys the markers otherwise frequently wraps each
+// marker line in a backtick (`` `<<cv-json format="letter">>` ``), so a marker
+// line optionally tolerates ONE backtick on each side. The end anchors stay
+// strict: a CLI echoing the prompt's mid-line example ("`<<cv-json
+// format="a4">>`, and nothing else on that line.") carries prose after the
+// closing backtick and must never parse as an envelope.
+const OPENER_SRC = String.raw`^\`?<<cv-(html|json)(?:[ \t]+format="([^"\n]*)")?(?:[ \t]+country="([^"\n]*)")?>>\`?[ \t]*$`;
+const CLOSER_SRC = String.raw`^\`?<<\/cv-(html|json)>>\`?[ \t]*$`;
 const OPENER = new RegExp(OPENER_SRC, "gm");
 const CLOSER = new RegExp(CLOSER_SRC, "m");
 const CLOSER_ALL = new RegExp(CLOSER_SRC, "gm");
@@ -166,9 +172,26 @@ export function parseCvEnvelope(text) {
     return { ok: true, kind, html: body, format, country, warnings };
   }
 
+  // A chat-trained agent often wraps the JSON payload in a ```json markdown
+  // code fence even though the prompt says not to. The strip is presentation
+  // only: a leading line that is a fence and a trailing non-empty line that
+  // is a fence are dropped, then JSON.parse still gates every remaining byte —
+  // a payload that never parses keeps failing the run with the same error.
+  // HTML keeps the byte-exact behavior; only json bodies can be rescued this way,
+  // because a fence inside a JSON payload can only ever be part of what made the
+  // parse fail, never part of the payload that succeeds.
+  let jsonBody = body;
+  if (kind === "json") {
+    const stripped = stripJsonCodeFence(body);
+    if (stripped !== body) {
+      jsonBody = stripped;
+      warnings.push("The agent wrapped the payload in a markdown code fence; the fence was ignored.");
+    }
+  }
+
   let payload;
   try {
-    payload = JSON.parse(body);
+    payload = JSON.parse(jsonBody);
   } catch {
     return { ok: false, error: "The <<cv-json>> envelope was not valid JSON, so there is no CV to render." };
   }
@@ -184,12 +207,43 @@ export function parseCvEnvelope(text) {
  * True both while the text is a prefix of a marker (`<`, `<<c`) and once it has
  * passed one (`<<cv-html format="a4"` is still growing towards `>>`).
  *
+ * A leading backtick is ignored for the test, so a partially emitted backticked
+ * marker line (`` `<<cv json-`` ) is held back the same way a bare one is; when
+ * the line completes, the OPENER/CLOSER regexes — which tolerate one backtick
+ * per side — decide what it is.
+ *
  * @param {string} line - The unterminated final line.
  * @returns {boolean}
  */
 function couldBecomeMarker(line) {
+  const bare = line.startsWith("`") ? line.slice(1) : line;
   const marks = [OPEN_MARK, CLOSE_MARK, JSON_OPEN_MARK, JSON_CLOSE_MARK];
-  return marks.some((mark) => mark.startsWith(line) || line.startsWith(mark));
+  return marks.some((mark) => mark.startsWith(bare) || bare.startsWith(mark));
+}
+
+/**
+ * Drop one markdown code-fence wrapper from a JSON envelope body.
+ *
+ * Returns the input unchanged unless a first line that is a fence (with or
+ * without a language tag), paired with a trailing fence-only last non-empty
+ * line, can be removed. Only a full pair is recognized: a lone leading fence
+ * is never stripped, so a genuinely fenced-then-truncated payload still fails
+ * loudly instead of shipping a half-body.
+ *
+ * @param {string} body - The envelope body between the marker lines.
+ * @returns {string}
+ */
+function stripJsonCodeFence(body) {
+  const lines = body.split("\n");
+  let start = 0;
+  if (!/^\s*```/.test(lines[start])) return body;
+  const openOnly = lines[start] === "```" || /^\s*```\S+\s*$/.test(lines[start]);
+  if (!openOnly) return body;
+  start = 1;
+  let end = lines.length;
+  while (end > start && !lines[end - 1].trim()) end--;
+  if (end > start && /^\s*```\s*$/.test(lines[end - 1])) return lines.slice(start, end - 1).join("\n");
+  return body;
 }
 
 /**

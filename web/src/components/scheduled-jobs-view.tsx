@@ -32,7 +32,8 @@ type SchedulerStatus = {
   platform: "win32" | "darwin" | "linux" | string;
   available: boolean;
   running: boolean;
-  task: { exists: boolean; enabled: boolean; nextRun: string | null; lastRun: string | null };
+  external?: boolean;
+  task: { exists: boolean | null; enabled: boolean; status?: string | null; nextRun: string | null; lastRun: string | null };
 };
 
 function formatTaskTime(value: string | null) {
@@ -46,6 +47,7 @@ const OS_SCHEDULERS: Record<string, { title: string; install: string } | undefin
   darwin: { title: "macOS launchd Integration", install: "sh web/scripts/install-scan-schedule.sh" },
   linux: { title: "Linux cron Integration", install: "sh web/scripts/install-scan-schedule.sh" },
 };
+const EXTERNAL_SCHEDULER = { title: "External scheduler", install: "" };
 
 export function ScheduledJobsView() {
   const [store, setStore] = useState<Store>({ jobs: [], runs: [] });
@@ -155,7 +157,7 @@ export function ScheduledJobsView() {
   const totalRolesFound = store.runs.reduce((acc, r) => acc + (r.rolesFound || 0), 0);
   const successRate = scanSuccessLabel(totalRuns, successRuns);
 
-  const osScheduler = scheduler ? OS_SCHEDULERS[scheduler.platform] : undefined;
+  const osScheduler = scheduler?.external ? EXTERNAL_SCHEDULER : scheduler ? OS_SCHEDULERS[scheduler.platform] : undefined;
 
   return (
     <div className={`mx-auto px-5 py-8 md:px-8 space-y-8 ${pageFrameWidthClass.wide}`}>
@@ -221,26 +223,45 @@ export function ScheduledJobsView() {
                 <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                   {osScheduler?.title ?? "Manual scans"}
                   <span
-                    className={
-                      scheduler.task.exists && scheduler.task.enabled
-                        ? "rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400"
-                        : "rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
-                    }
-                  >
-                    {!osScheduler
-                      ? "No automatic schedule"
-                      : scheduler.task.exists
-                        ? scheduler.task.enabled ? "Task enabled" : "Task disabled"
-                        : "Task not installed"}
-                  </span>
+  className={
+    scheduler.task.exists === null
+      ? "rounded bg-surface-hover px-2 py-0.5 text-[10px] font-semibold text-muted"
+      : scheduler.task.exists && scheduler.task.enabled
+        ? "rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400"
+        : "rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+  }
+>
+  {!osScheduler
+    ? "No automatic schedule"
+    : scheduler.external
+      ? scheduler.task.status || "Status unknown"
+    : scheduler.task.exists === null
+      ? "Status unknown"
+      : scheduler.task.exists
+        ? scheduler.task.enabled
+          ? "Task enabled"
+          : "Task disabled"
+        : "Task not installed"}
+</span>
                 </div>
                 <div className="mt-0.5 text-xs text-muted">
-                  {!osScheduler
-                    ? "Automatic scheduling is not available on this platform."
-                    : scheduler.task.exists
-                      ? "Next OS check: " + formatTaskTime(scheduler.task.nextRun) + " · Last OS check: " + formatTaskTime(scheduler.task.lastRun)
-                      : `Install with ${osScheduler.install} to run due jobs automatically.`}
-                </div>
+  {!osScheduler
+    ? "Automatic scheduling is not available on this platform."
+    : scheduler.external
+      ? scheduler.task.enabled
+        ? "Run by a scheduler outside the app. Last check: " +
+          formatTaskTime(scheduler.task.lastRun)
+        : "No runner check was recorded in the last 35 minutes. Last check: " +
+          formatTaskTime(scheduler.task.lastRun)
+    : scheduler.task.exists === null
+      ? "Unable to check the OS task status. Try refreshing."
+      : scheduler.task.exists
+        ? "Next OS check: " +
+          formatTaskTime(scheduler.task.nextRun) +
+          " · Last OS check: " +
+          formatTaskTime(scheduler.task.lastRun)
+        : `Install with ${osScheduler.install} to run due jobs automatically.`}
+</div>
               </div>
             </div>
             {osScheduler && <button

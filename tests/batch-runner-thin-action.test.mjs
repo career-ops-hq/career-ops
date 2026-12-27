@@ -17,6 +17,7 @@ const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/
 console.log('\nbatch-runner.sh — --thin-action');
 
 const detect = SRC.match(/  local jd_thin_skip=0 jd_thin_note="" jd_thin_retryable=0\n[\s\S]*?\n  fi\n(?=\n  echo "--- Processing offer)/)?.[0] ?? null;
+const visibleFn = SRC.match(/\njd_has_visible_text\(\) \{[\s\S]*?\n\}\n/)?.[0] ?? '';
 const act = SRC.match(/  if \[\[ "\$jd_thin_skip" == "1" \]\]; then\n[\s\S]*?\n    return 0\n  fi\n/)?.[0] ?? null;
 if (detect && act) pass('batch-runner.sh has the thin-action detection block and skip handler');
 else fail('thin-action blocks are missing from batch-runner.sh');
@@ -56,9 +57,11 @@ if (!bash || !detect || !act) {
       "const m = process.env.STUB_MODE;",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
       `else if (m === 'short') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(20))} }));`,
+      `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
       "else if (m === 'noplaywright') { console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' })); process.exitCode = 1; }",
       "else if (m === 'unavailable') { console.error(JSON.stringify({ error: 'gone', code: 'unavailable' })); process.exitCode = 1; }",
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
+      "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
       "else { console.error(JSON.stringify({ error: 'navigation error', code: 'navigation_error' })); process.exitCode = 1; }",
       '',
     ].join('\n'));
@@ -79,6 +82,9 @@ if (!bash || !detect || !act) {
         `curl_status=${curl}`,
         'url="https://jobs.example.com/acme/1"',
         'jd_prefetch_words=0',
+        // The browser-extract branch asks the posting guard whether the text has anything visible (#46).
+        `POSTING_GUARD_SCRIPT=${JSON.stringify(join(ROOT, 'posting-guard.mjs'))}`,
+        visibleFn,
         'check() {',
         detect,
         '  echo "skip=$jd_thin_skip retryable=$jd_thin_retryable words=$jd_prefetch_words note=$jd_thin_note"',
@@ -113,6 +119,9 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract success: ${ok.out} trace=${ok.trace}`);
     }
+    const invisible = run({ action: 'browser-extract', mode: 'invisible' });
+    if (/^skip=1 /.test(invisible.out) && invisible.jd === '') pass('browser-extract: 250 words of invisible characters are not a JD, and the offer is skipped');
+    else fail(`browser-extract invisible-only: ${invisible.out}`);
     const thin = run({ action: 'browser-extract', mode: 'short' });
     if (/^skip=1 retryable=0/.test(thin.out) && thin.jd === '') pass('browser-extract: a near-empty page is not used and the offer is skipped');
     else fail(`browser-extract short: ${thin.out}`);
@@ -125,6 +134,24 @@ if (!bash || !detect || !act) {
     const gone = run({ action: 'browser-extract', mode: 'unavailable' });
     if (/^skip=1 retryable=0 .*needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: any code off the allowlist (unavailable) stays terminal');
     else fail(`browser-extract unavailable: ${gone.out}`);
+    // A sign-in wall (LinkedIn's, logged out) is terminal: the LinkedIn JD
+    // loading guard (#4121) allows one browser attempt per posting. The note
+    // says what to do instead of claiming Playwright is needed.
+    const signIn = run({ action: 'browser-extract', mode: 'signin' });
+    if (/^skip=1 retryable=0 .*sign-in wall.*paste the JD/.test(signIn.out) && !/needs-playwright/.test(signIn.out) && signIn.jd === '') {
+      pass('browser-extract: sign_in_required stays terminal and the note asks for the JD text or the employer posting');
+    } else {
+      fail(`browser-extract sign_in_required: ${signIn.out}`);
+    }
+    // A curl timeout before the browser attempt must not reopen it: the
+    // transport override below would otherwise make the wall retryable, and a
+    // retry is a second browser attempt on the same posting.
+    const signInAfterTimeout = run({ action: 'browser-extract', mode: 'signin', curl: 28 });
+    if (/^skip=1 retryable=0 .*sign-in wall/.test(signInAfterTimeout.out)) {
+      pass('browser-extract: sign_in_required stays terminal after a curl timeout');
+    } else {
+      fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
+    }
     const nopw = run({ action: 'browser-extract', mode: 'noplaywright' });
     if (/^skip=1 retryable=1 .*Playwright is not installed/.test(nopw.out)) pass('browser-extract: Playwright missing keeps the offer retryable');
     else fail(`browser-extract no playwright: ${nopw.out}`);

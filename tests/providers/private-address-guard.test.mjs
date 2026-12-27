@@ -81,6 +81,8 @@ test('blocks loopback, private, link-local and reserved ranges', () => {
     '2002:7f00:1::1.2.3.4', // 6to4 with a dotted tail -> 127.0.0.1
     '2002:a9fe:a9fe::10.0.0.1',
     '64:ff9b::10.0.0.1',    // NAT64 with a dotted tail
+    '64:ff9b::c0a8:101',    // NAT64 -> 192.168.1.1
+    '64:ff9b:0:0:1::808:808', // inside 64:ff9b::/16 but outside the /96: not unwrapped
     '::ffff:0:169.254.169.254',
     '::ffff:0:a9fe:a9fe',   // IPv4-translated -> 169.254.169.254
     '::ffff:0:7f00:1',      // IPv4-translated -> 127.0.0.1
@@ -97,6 +99,13 @@ test('a transition prefix carrying a PUBLIC IPv4 is still allowed', () => {
     '2002:808:808::',    // 6to4 -> 8.8.8.8
     '2002:101:101::',    // 6to4 -> 1.1.1.1
     '2002:808:808::8.8.8.8', // the same, with the dotted tail
+    // NAT64 well-known prefix: what DNS64 answers for an IPv4-only board on an
+    // IPv6-only network. Refusing these made every Greenhouse and Lever board
+    // unreachable there.
+    '64:ff9b::de0:5f2d',     // -> 13.224.95.45 (a CDN edge)
+    '64:ff9b::808:808',      // -> 8.8.8.8
+    '64:ff9b::8.8.8.8',      // the same, with the dotted tail
+    '0064:ff9b:0:0:0:0:808:808', // the same, written out
   ]) {
     assert.equal(isBlockedAddress(address), false, `${address} should be allowed`);
   }

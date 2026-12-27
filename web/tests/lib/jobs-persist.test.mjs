@@ -30,6 +30,24 @@ function harness(delayMs = 1000) {
 
 const running = (text) => [{ id: "a", status: "running", text }];
 
+test("a stored gate retains its job id and review reason while another run is interrupted", () => {
+  const gated = {
+    id: "gated-job",
+    status: "gated",
+    kind: "evaluate",
+    gate: { reason: "dealbreaker", message: "The role requires on-site work.", confirmationRequired: true },
+    text: "Evaluation stopped before scoring.",
+    steps: [{ kind: "status", label: "Evaluation stopped", ts: 5 }],
+  };
+  const { persister, writes } = harness();
+  persister.save([gated, ...running("partly scored")]);
+  persister.flush();
+  const restored = restoreStoredJobs(JSON.parse(JSON.stringify(writes[0])), 10);
+  assert.deepEqual(restored[0], gated);
+  assert.equal(restored[1].status, "error");
+  assert.equal(restored[1].steps.at(-1).label, "Interrupted (page reloaded)");
+});
+
 test("a streaming job is written once per delay, with the latest list", () => {
   const { persister, writes, timers, fire } = harness();
   for (let i = 0; i < 500; i++) persister.save(running(`chunk ${i}`));

@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — solidjobs');
 
@@ -213,7 +214,95 @@ try {
   } else {
     fail(`solidjobs.fetch() malformed members handling failed: ${JSON.stringify(safeParsed)}`);
   }
+
+  // the API holds pageSize offers per response; later pages need pageSize and pageIndex
+  const all = Array.from({ length: 1310 }, (_, i) => ({
+    title: `Role ${i}`, url: `https://solid.jobs/o/${i}/career-ops`, company: 'Acme', locations: [],
+  }));
+  const pagedStub = (requested) => async (url) => {
+    requested.push(url);
+    const q = new URL(url).searchParams;
+    const size = q.has('pageSize') ? Number(q.get('pageSize')) : 500;
+    // pageIndex is ignored unless pageSize is sent too, like the live API
+    const index = q.has('pageSize') ? Number(q.get('pageIndex') || 0) : 0;
+    return { jobs: all.slice(index * size, (index + 1) * size), pageIndex: index, pageSize: size, totalCount: all.length, totalPages: Math.ceil(all.length / size) };
+  };
+  const pagedEntry = { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops' };
+  {
+    const requested = [];
+    const got = await sj.fetch(pagedEntry, { fetchJson: pagedStub(requested) });
+    if (got.length === 1310) pass('solidjobs.fetch() reads every page of the API');
+    else fail(`solidjobs.fetch() returned ${got.length} of 1310 offers`);
+    const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
+    if (JSON.stringify(idx) === JSON.stringify([null, '1', '2'])) pass('solidjobs.fetch() stops on a short last page and keeps the campaign parameter');
+    else fail(`solidjobs.fetch() requested pageIndex ${JSON.stringify(idx)}`);
+    if (requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() sends campaign on every page');
+    else fail('solidjobs.fetch() dropped the campaign parameter on a later page');
+  }
+  {
+    const requested = [];
+    const got = await sj.fetch(pagedEntry, { fetchJson: pagedStub(requested), maxPages: 1 });
+    if (got.length === 500 && requested.length === 1) pass('solidjobs.fetch() respects a one-page probe');
+    else fail(`solidjobs one-page probe: ${got.length} offers, ${requested.length} requests`);
+  }
+  {
+    // a capped probe makes one request and does not retry a transient error
+    let calls = 0;
+    let threw = false;
+    try {
+      await sj.fetch(pagedEntry, {
+        maxPages: 1,
+        sleep: async () => {},
+        fetchJson: async () => { calls += 1; throw Object.assign(new Error('HTTP 503'), { status: 503 }); },
+      });
+    } catch { threw = true; }
+    if (threw && calls === 1) pass('solidjobs.fetch() does not retry a capped probe');
+    else fail(`solidjobs probe retry: threw=${threw}, ${calls} requests`);
+  }
+  {
+    // a page with nothing new is not the end: only an empty or short page is
+    let calls = 0;
+    const same = { jobs: all.slice(0, 3), pageSize: 3, totalCount: 99, totalPages: 33 };
+    const got = await sj.fetch(pagedEntry, {
+      fetchJson: async () => { calls += 1; return calls <= 2 ? same : { jobs: [], pageSize: 3 }; },
+    });
+    if (got.length === 3 && calls === 3) pass('solidjobs.fetch() keeps walking past a page of repeated offers until an empty page');
+    else fail(`solidjobs repeat page: ${got.length} offers, ${calls} requests`);
+  }
+  {
+    // the reported totalPages does not end the walk early
+    const requested = [];
+    const base = pagedStub(requested);
+    const got = await sj.fetch(pagedEntry, { fetchJson: async (u) => ({ ...(await base(u)), totalPages: 1 }) });
+    if (got.length === 1310 && requested.length === 3) pass('solidjobs.fetch() ignores a reported totalPages and reads the offers that arrive');
+    else fail(`solidjobs totalPages: ${got.length} offers, ${requested.length} requests`);
+  }
+  {
+    // a transient error on a later page is retried, not fatal
+    let calls = 0;
+    const requested = [];
+    const base = pagedStub(requested);
+    const got = await sj.fetch(pagedEntry, {
+      sleep: async () => {},
+      fetchJson: async (u) => {
+        calls += 1;
+        if (calls === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return base(u);
+      },
+    });
+    if (got.length === 1310 && calls === 4) pass('solidjobs.fetch() retries a transient error on a later page');
+    else fail(`solidjobs retry: ${got.length} offers, ${calls} requests`);
+  }
+  {
+    // max_pages set on the entry bounds the walk and marks the cut
+    const requested = [];
+    const origError = console.error;
+    console.error = () => {};
+    let got;
+    try { got = await sj.fetch({ ...pagedEntry, max_pages: 2 }, { fetchJson: pagedStub(requested) }); } finally { console.error = origError; }
+    if (got.length === 1000 && requested.length === 2 && boardTruncation(got)) pass('solidjobs.fetch() honours max_pages on the entry and marks the board truncated');
+    else fail(`solidjobs entry max_pages: ${got.length} offers, ${requested.length} requests, truncation ${JSON.stringify(boardTruncation(got))}`);
+  }
 } catch (e) {
   fail(`solidjobs provider tests crashed: ${e.message}`);
 }
-

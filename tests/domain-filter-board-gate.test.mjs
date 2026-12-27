@@ -278,7 +278,9 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
   // A deferred board finishes in the sweep, so a checkpoint can advance past it
   // before the retry runs. Both checkpoint writes carry the deferred indices
   // and the wider retry list. A resumed run restores the ones below its offset.
-  const writes = src.match(/current: \{ name, resumeAt: startAt \+ \w+, datasetLen: list\.length, datasetHash, \.\.\.retryCheckpointFields\(pendingRetries, deferred\) \}/g) ?? [];
+  // The outage write builds its record as `resumePoint`, since a throttled
+  // source keeps the same record in the parked map.
+  const writes = src.match(/(?:current: |const resumePoint = )\{ name, resumeAt: startAt \+ \w+, datasetLen: list\.length, datasetHash, \.\.\.retryCheckpointFields\(pendingRetries, deferred\) \}/g) ?? [];
   check(writes.length === 2, 'the periodic and outage checkpoints both carry the deferred board indices and the pending retries');
   check(sweep.includes('restorePendingRetries('), 'a resumed run restores pending retries below its offset');
   check(retry.includes('pendingRetries.delete(entry)'), 'a finished retry leaves the pending list');
@@ -311,6 +313,6 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
 {
   const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
   const partial = src.slice(src.indexOf("process.on('SIGTERM'"), src.indexOf('const snapshotCounters'));
-  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards,', 'domainGatedPostings,'].every((f) => partial.includes(f)),
+  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards:', 'domainGatedPostings:'].every((f) => partial.includes(f)),
     'the stoppedEarly JSON carries domainFilterActive and both gate counters');
 }

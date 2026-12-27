@@ -9,6 +9,7 @@ Quand le candidat colle une offre (texte ou URL), TOUJOURS livrer tous les blocs
 Ce fichier est la couche du marche francophone (FR/BE/CH/LU) : vocabulaire, verifications de marche et modele de report. La procedure est celle, canonique, de `modes/oferta.md`. Lire ce fichier avant le bloc A et appliquer ces sections telles qu'elles y sont ecrites :
 
 - **Unattended runs**, **Liveness gate** (pour une URL LinkedIn, d'abord AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** et **Agency confirmation gate** -- tous avant le bloc A. Un gate qui s'arrete s'arrete aussi ici.
+- **GitHub evidence freshness** : apres les gates et avant le bloc A, lancer une fois `node evidence-freshness.mjs`. Un worker batch ne le lance pas : il lit le resultat du runner (`batch/batch-prompt.md` -> Step 1.7). Si `"stale": true`, traduire la `notice` (en anglais) du script dans `language.output` et en faire la premiere ligne de la reponse, suivie de l'equivalent de "Lancer `expand`, puis reevaluer ?" dans `language.output`, et poursuivre l'evaluation sans attendre (ne rien demander dans un unattended run). Pour tout autre resultat, ne rien dire. Ne jamais lancer `expand` ni `github-evidence.mjs` depuis ici, et ne jamais changer un score, un bloc ou une decision a cause de ce controle. Consigner le resultat dans le champ `evidence_freshness` de la Machine Summary ; seulement si stale, ajouter la ligne `**GitHub evidence:**` a l'en-tete du report.
 - **Bounded Research Budget** : au plus 5 requetes WebSearch pour les blocs D et G ensemble, pas de `deep`, pas de sous-agents.
 - Les regles detaillees de l'etape 0 et des blocs A-G (indiquees pour chaque bloc ci-dessous), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** et **Post-evaluation**.
 
@@ -139,7 +140,7 @@ Signaux (details dans `modes/oferta.md` -> Block G) :
 - **Tableau des signaux :** chaque signal avec constat et poids (Positive / Neutral / Concerning)
 - **Contexte :** reserves (role de niche, fonction publique, vivier permanent, etc.)
 
-**Prior-contact FYI (sans effet sur le score) :** executer `node company-history.mjs --company "<entreprise>"` et suivre `responsiveness.label` comme decrit dans `modes/oferta.md`. Ne change ni le score ni l'Assessment.
+**Prior-contact FYI (sans effet sur le score) :** ne jamais taper le nom de l'entreprise dans une ligne de commande, meme entre guillemets (il peut contenir `$`, des backticks, des guillemets ou `;`) : ecrire `{"company": "…"}` dans un fichier JSON avec l'outil de fichiers, executer `node company-history.mjs --input {json-file}` et suivre `responsiveness.label` comme decrit dans `modes/oferta.md`. Ne change ni le score ni l'Assessment.
 
 **Cas particuliers :** fonction publique et universites (60-90 jours est normal), viviers permanents, roles de niche et de direction, startups au perimetre flou. Sans date et sans autre signal d'alerte : `Proceed with Caution` avec une note sur les donnees limitees -- jamais `Suspicious` sans preuve.
 
@@ -184,7 +185,7 @@ Sauvegarder l'evaluation complete dans `reports/{###}-{company-slug}-{YYYY-MM-DD
 - `{YYYY-MM-DD}` = date du jour
 - Via un cabinet sans employeur connu (#1596) : slug `confidential-{agency-slug}`. Le fichier n'est jamais renomme quand l'employeur est revele.
 
-Les libelles de l'en-tete (`**Date:**`, `**URL:**`, `**Archetype:**`, `**Score:**`, `**Legitimacy:**`, `**PDF:**`) s'ecrivent exactement comme ci-dessous, en anglais et sans espace avant les deux-points : les scripts du depot les lisent sous cette forme exacte, et `**URL :**` n'est trouve par aucun d'eux. `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` et `## Job Description (archived verbatim)` restent aussi en anglais.
+Les libelles de l'en-tete (`**Date:**`, `**URL:**`, `**Archetype:**`, `**Score:**`, `**Legitimacy:**`, `**PDF:**`, `**GitHub evidence:**`) s'ecrivent exactement comme ci-dessous, en anglais et sans espace avant les deux-points : les scripts du depot les lisent sous cette forme exacte, et `**URL :**` n'est trouve par aucun d'eux. `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` et `## Job Description (archived verbatim)` restent aussi en anglais.
 
 **Format du report :**
 
@@ -200,6 +201,7 @@ Les libelles de l'en-tete (`**Date:**`, `**URL:**`, `**Archetype:**`, `**Score:*
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {chemin ou en attente}
+**GitHub evidence:** {la `notice` du controle, traduite dans `language.output` ; cette ligne seulement si stale}
 
 {la phrase postuler ou non, copiée telle quelle}
 

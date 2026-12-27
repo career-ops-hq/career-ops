@@ -21,13 +21,18 @@ test("the inbox list sits above LinkedIn and the filters", () => {
   assert.doesNotMatch(pipeline, /LinkedInPaste/);
 });
 
+test("the keyboard hint is hidden on phones", () => {
+  const triage = readFileSync(join(root, "src/components/inbox/inbox-triage.tsx"), "utf8");
+  assert.match(triage, /<p className="[^"]*\bmax-sm:hidden\b[^"]*">\{t\("j and k move\./);
+});
+
 test("a filter keeps the batch cap and a way to see more", () => {
   const triage = readFileSync(join(root, "src/components/inbox/inbox-triage.tsx"), "utf8");
   assert.match(triage, /const BATCH = 20;/);
   assert.match(triage, /const capped = !showAll;/);
   assert.doesNotMatch(triage, /const capped = !showAll && !anyFacet;/);
   assert.match(triage, /ordered\.slice\(0, BATCH\)/);
-  assert.match(triage, /See all \{ordered\.length\}\{anyFacet \? " matches" : " in inbox"\}/);
+  assert.match(triage, /(?:See all \{ordered\.length\}\{anyFacet \? " matches" : " in inbox"\}|anyFacet \? t\("See all \{n\} matches →", \{ n: ordered\.length \}\) : t\("See all \{n\} in inbox →", \{ n: ordered\.length \}\))/);
   assert.match(triage, /onClick=\{\(\) => setShowAll\(true\)\}/);
   assert.match(triage, /listTopRef\.current\?\.scrollIntoView/);
   assert.match(triage, /setShowAll\(false\)/);

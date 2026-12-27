@@ -379,29 +379,10 @@ const twoPassManifestChecks = [
     name: 'apply pins the fetched target to an immutable SHA, with no fallback (#3052)',
     pattern: /const targetCommit = inheritedTarget\s*\n?\s*\? pinInheritedTarget\(inheritedTarget\)\s*\n?\s*: pinRefToCommit\('FETCH_HEAD'\);/,
   },
-  {
-    // Verifying the version direction is not verifying the target's identity:
-    // a rogue tree shipping a high VERSION passes the downgrade guard. apply()
-    // must consume the authoritative SHA check() has always resolved.
-    name: 'apply cross-checks the pinned target against the requested upstream ref (#3052)',
-    pattern: /const identity = targetIdentityRefusal\(targetCommit,\s*authoritativeCommit,\s*targetRefspec\);\s*\n\s*if \(identity\) throw new Error\(/,
-  },
-  {
-    // #3052: compareVersions() was only ever called from check(), which decides
-    // whether to NOTIFY. apply() installed whatever the fetch produced.
-    //
-    // The call SHAPE is pinned, not just the call: `versionAtRef('HEAD')` would
-    // compare the installed tree with itself, always return null, and otherwise
-    // survive every test in this repo. The guard is only a guard when it reads
-    // the same pinned commit the checkout will install from.
-    name: 'apply refuses a target older than the installed version (#3052)',
-    pattern: /const targetVersion = versionAtRef\(targetCommit\);\s*\n\s*const refusal = downgradeRefusal\(local, targetVersion\);\s*\n\s*if \(refusal\) \{\s*\n\s*throw new Error\(/,
-  },
-  {
-    // A guard whose refusal is unreachable is not a guard. Pin the throw.
-    name: 'a refused target aborts apply instead of being logged (#3052)',
-    pattern: /if \(refusal\) \{\s*\n\s*throw new Error\(refusalMessage\(targetCommit, refusal, isReexec\)\);\s*\n\s*\}/,
-  },
+  // #3052's direction and identity refusals, the "Update incomplete" exit
+  // (#1998), the WIP stash ref (#915) and a kept local edit staying out of the
+  // update commit (#2337) are not pinned here. tests/updater-apply-e2e-guards.test.mjs
+  // runs a real apply for each and checks what the user sees and what lands.
   {
     // #3052's reported symptom is the banner: `v1.26.0 -> v1.26.0`. Re-reading
     // VERSION off disk reports the target only when the checkout reached
@@ -509,9 +490,40 @@ const twoPassManifestChecks = [
     pattern: /\b(?:git|runGit)\('checkout',\s*'HEAD',\s*'--'/,
   },
   {
+    // A collision refusal is a verdict about the manifest, not a batch
+    // failure: the per-path loop would write the entries listed before the
+    // colliding one and then refuse the same path, and its restore would
+    // reset those writes — including a pre-update edit whose content already
+    // matched the target, which preserving never flagged.
+    name: 'a batched collision refusal rethrows instead of falling through to the per-path loop',
+    pattern: /\} catch \(err\) \{[\s\S]{0,500}?startsWith\('Cannot check out '\)\) throw err;/,
+  },
+  {
+    // A pre-update edit whose content already matched the target is not
+    // preserved (it does not differ from upstream), so it can sit in
+    // `written`; resetting it to HEAD would destroy an edit the checkout
+    // left byte-identical.
+    name: 'the failed-checkout restore excludes pre-update-dirty paths, not just preserved ones',
+    pattern: /restoreExclusions = mergePathLists\(preservedPaths, \[\.\.\.initialStatusPaths\]\)/,
+  },
+  {
+    name: 'the user-violation abort restores with the same pre-update-dirty exclusions',
+    pattern: /revertPaths\(\[\.\.\.updated\], initialStatusPaths, \{ exclude: restoreExclusions \}\)/,
+  },
+  {
+    // Genuine updater-file edits come back via restoreBootstrapBackups(); an
+    // equal-content edit has no .bak, so the HEAD reset must skip pre-dirty
+    // updater files too.
+    name: 'the self-reexec restore skips pre-update-dirty updater files',
+    pattern: /restoreAfterFailedUpdate\(checkedOutForReexec, initialStatusPaths, \{ what: 'updater file\(s\) loaded to run the new version', exclude: \[\.\.\.initialStatusPaths\] \}\)/,
+  },
+  {
     name: 'apply commit is scoped to expanded update files, not directories (#3504)',
-    // Through commitPathspecs, which keeps the list off argv (#5103).
-    pattern: /commitPathspecs\(`chore: auto-update system files to v\$\{remote\}`,\s*expandedPathsToStage\)/,
+    // Through commitPathspecs, which keeps the list off argv (#5103), with
+    // literal pathspecs so a bracketed filename is never read as a glob at
+    // commit time, matching staging and rollback. The message names overlays
+    // merged in this update (#4326).
+    pattern: /commitPathspecs\(updateCommitMessage\(remote,[^\n]{0,80}?\),\s*expandedPathsToStage,\s*\{\s*literal:\s*true\s*\}\)/,
   },
   {
     name: 'rollback expands backup and target manifests to safe concrete tree files',
@@ -521,67 +533,22 @@ const twoPassManifestChecks = [
     name: 'rollback restores and stages only concrete backup files',
     pattern: /if \(restored\.length > 0\) addPaths\(restored\)/,
   },
-  {
-    name: 'rollback removes only concrete target files absent from the complete backup tree',
-    pattern: /const backupTreeFiles = targetPairAvailable[\s\S]{0,800}?gitRaw\([^)]*'ls-tree'[^)]*latest[\s\S]{0,3000}?const conflict = backupTreeConflict\(file\);[\s\S]{0,300}?removalCandidates\.push\(file\)/,
-  },
-  {
-    name: 'rollback commit is scoped to concrete restore/removal files under literal pathspecs (#3504)',
-    // An index commit only when nothing unrelated is staged; otherwise scoped
-    // to the staged rollback paths, read from a file. Never a path list on argv.
-    pattern: /const scoped = stagedPathsOutside\(concreteRollbackPaths\)\.length > 0;[\s\S]{0,40}if \(!scoped\)\s*\{\s*git\('commit',\s*'-m',\s*message\);\s*\}\s*else\s*\{\s*commitPathspecs\(message,\s*stagedRollbackPaths,\s*\{\s*literal:\s*true\s*\}\)/,
-  },
-  {
-    name: 'apply captures uncommitted work via git stash create before branching (#915)',
-    pattern: /git\('stash',\s*'create'\)/,
-  },
-  {
-    // A client whose manifest predates the target checks out only its own
-    // paths, so everything added upstream since is silently absent and apply
-    // still printed "Update complete" (#1998).
-    name: 'apply verifies the target manifest materialized before claiming success (#1998)',
-    // The TARGET manifest is what must be verified — verifying the local one
-    // would re-introduce #1998, since a client whose manifest predates the
-    // target's is exactly the case this check exists for. Which entries are
-    // subtracted before the comparison is pinned separately below; the tree it
-    // is compared against must be the pinned target, not FETCH_HEAD.
-    pattern: /missingFromTargetManifest\(\s*remoteSystemPaths[\s\S]{0,160}?,\s*targetCommit,?\s*\)/,
-  },
-  {
-    name: 'an incomplete apply exits non-zero instead of reporting success (#1998)',
-    pattern: /Update incomplete[\s\S]{0,600}?process\.exit\(1\)/,
-  },
+  // Rollback's commit scope (#3504) is not pinned here: `upgrade-tests.mjs
+  // --failed-install` stages a file of the user's before a real rollback and
+  // checks the rollback commit leaves it out and leaves it staged.
   {
     // execFileSync inherits stderr, so an expected per-path skip printed git's
-    // raw pathspec error right before the success banner (#1998).
-    // The trailing spread is the #2337 preserve-exclusions; the property this
+    // raw pathspec error right before the success banner (#1998). The spread is
+    // the fallback's literal expansion specs (#3825 review); the property this
     // pins is the runner (gitQuiet, not git) and the ref, not the arity.
     name: 'per-path checkout pipes stderr so expected skips stay quiet (#1998)',
-    pattern: /gitQuiet\('checkout',\s*targetCommit,\s*'--',\s*path(?:,\s*\.\.\.\w+)?\)/,
-  },
-  {
-    // #2337: a system file this install edited must be listed and backed up
-    // before the checkout, not overwritten in silence.
-    name: 'locally edited system files are detected before checkout (#2337)',
-    pattern: /const atRisk = locallyModifiedSystemFiles\(updatePaths, targetCommit\)/,
-  },
-  {
-    name: 'the local copy is saved as .bak before any overwrite (#2337)',
-    // backupSystemFiles owns the byte copy for both the normal update and the
-    // earlier self-bootstrap overwrite (#3207); pin the normal call site here.
-    pattern: /backupSystemFiles\(atRisk\)/,
+    pattern: /fallbackCheckoutBatched\(\s*fallbackSpecs,\s*targetCommit\s*\)/,
   },
   // "Overwriting a locally edited system file requires --force" (#2337) is not
   // pinned here. A regex over the source matched the inverted branch just as
   // well; `upgrade-tests.mjs --local-edit` runs a real apply, with and without
   // --force, against a committed local edit, and `--local-edit-canary` proves
   // that leg goes red on the inverted branch (#5759).
-  {
-    // Excluded paths must stay out of the scoped commit too, or the
-    // "auto-update" commit records the very edit the user kept (#2337).
-    name: 'preserved paths are excluded from the update commit (#2337)',
-    pattern: /pathsToStage = \[\.\.\.updated, \.\.\.preserveSpecs\]/,
-  },
   {
     name: 'skipped upstream-absent paths are summarized explicitly (#1998)',
     pattern: /Skipped \$\{skippedPaths\.length\} path\(s\) absent upstream/,
@@ -604,7 +571,7 @@ const twoPassManifestChecks = [
     // The rethrow sits in a block because the paths already checked out are
     // restored first; the branch must still end in `throw err`.
     name: 'the checkout catch derives absentUpstream only from probeAbsentUpstream (#1998, #3824)',
-    pattern: /const absentUpstream = probeAbsentUpstream\(spec, targetCommit\);\s*if \(!checkoutErrorIsBenign\(err, \{ absentUpstream, preservedState \}\)\) \{[\s\S]{0,1200}?\n\s*throw err;\s*\n\s*\}/,
+    pattern: /const absentUpstream = probeAbsentUpstream\(spec, targetCommit\);\s*if \(!checkoutErrorIsBenign\(err, \{ absentUpstream, preservedState \}\)\) \{[\s\S]{0,2100}?\n\s*throw err;\s*\n\s*\}/,
   },
   {
     name: 'the checkout catch never assigns absentUpstream = true directly (#1998 regression)',
@@ -625,6 +592,13 @@ const twoPassManifestChecks = [
     pattern: /'--diff-filter=A'/,
   },
   {
+    // A persistent write blocker can defeat the restore's own HEAD checkout:
+    // record it, still remove the update's additions, keep restoring the
+    // other paths, and surface the specific error at the end (#3825 review).
+    name: 'revertPaths records a failed HEAD checkout and still cleans additions (#3825)',
+    pattern: /unrestored\.push\(`\$\{pathspec\} \(\$\{String\(err\.message\)/,
+  },
+  {
     // The cleanup must not delete a file the user already had staged before the
     // update ran, only additions the update itself introduced (#2015 review).
     name: 'rollback cleanup skips pre-update staged paths (protectedPaths) (#2015)',
@@ -634,7 +608,9 @@ const twoPassManifestChecks = [
     // The preserved files ride along: a bare `git checkout HEAD -- <dir>` would
     // reset an uncommitted edit the update had kept out of its checkout (#2337).
     name: 'revertPaths receives the pre-update snapshot and the preserved files at its call sites (#2015)',
-    pattern: /revertPaths\(updated, initialStatusPaths, \{ exclude: preservedPaths \}\)/,
+    // restoreExclusions = preservedPaths + every pre-update-dirty path, so the
+    // preserved files still reach the call through it.
+    pattern: /revertPaths\(updated, initialStatusPaths, \{ exclude: restoreExclusions \}\)/,
   },
   {
     // -z output is NUL-delimited/unquoted, so a path with spaces or newlines is
@@ -755,6 +731,14 @@ if (appearsInOrder(rollbackSource, [
   pass('rollback derives target removals only from the durable backup-paired ref, never FETCH_HEAD');
 } else {
   fail('rollback can derive target removals from a mutable or unpaired ref');
+}
+
+const completeBackupTree = /const backupTreeFiles = targetPairAvailable\s*\? gitRaw\('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--'\)/;
+const conflictFreeRemovals = /for \(const file of targetFiles\) \{\s*const conflict = backupTreeConflict\(file\);\s*if \(!conflict\) \{\s*removalCandidates\.push\(file\)/;
+if (completeBackupTree.test(rollbackSource) && conflictFreeRemovals.test(rollbackSource)) {
+  pass('rollback removes only concrete target files absent from the complete backup tree');
+} else {
+  fail('rollback removes only concrete target files absent from the complete backup tree');
 }
 
 // #1706: update-system.mjs must be self-loading — no static (top-level) relative

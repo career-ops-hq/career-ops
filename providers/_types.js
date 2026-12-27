@@ -22,12 +22,11 @@
  *                             at the list-page level; populated downstream.
  * @property {string} location May be empty.
  * @property {'remote' | 'hybrid' | 'onsite'} [workplaceType]
- *                               Workplace model, populated ONLY when the source
- *                               exposes a dedicated field (`ashby.mjs`, `lever.mjs`,
- *                               `getro.mjs`, `a16z-speedrun-talent.mjs` and
- *                               `consider.mjs`, from its `remote` and `hybrid`
- *                               flags, are producers; most providers omit it).
- *                               Normalized to lowercase: 'remote' | 'hybrid' | 'onsite'.
+ *                               Workplace model, set only when the source
+ *                               exposes a dedicated work-model field; a
+ *                               provider without one omits it. Normalized to
+ *                               lowercase: 'remote' | 'hybrid' | 'onsite'
+ *                               (`_workplace-type.mjs` has the shared normalizer).
  *                               Never inferred from location text, title, or
  *                               `isRemote`. Omitted when unknown or unspecified.
  *                               Consumed by scan.mjs's opt-in `workplace_filter`.
@@ -109,9 +108,17 @@
  *                               `department` is.
  * @property {number} [postedAt] Epoch ms when the posting was published.
  *                               Omitted when the source doesn't expose a
- *                               usable date. scan.mjs ignores it; consumers
- *                               like scan-ats-full.mjs use it for recency
- *                               filtering.
+ *                               usable date. The scanners store its UTC day and
+ *                               use it for recency filtering, so where the
+ *                               source gives a day and no time, it has to fall
+ *                               on that day in UTC (`postedDateMs` in
+ *                               `_posted-date.mjs`).
+ * @property {number} [minAgeDays] A lower bound on the posting's age in days,
+ *                               set only when postedAt is absent but the
+ *                               source states one (Workday "Posted 30+ Days
+ *                               Ago" → 30). scan.mjs's age and posted-date
+ *                               filters drop the posting when the bound puts
+ *                               it outside their window (#7514).
  * @property {{min?: number, max?: number, currency?: string, period?: string, posted?: {min?: number, max?: number}}} [salary]
  *                               Annualized compensation, attached ONLY when the
  *                               source exposes real figures — never inferred
@@ -294,6 +301,7 @@
  * @property {(string|null)}         [body]
  * @property {('error'|'follow'|'manual')} [redirect]
  * @property {number}                [maxBytes] Response-body ceiling for fetchJson/fetchText; defaults to _http.mjs DEFAULT_MAX_BODY_BYTES. Over-cap throws `code: 'response_too_large'`.
+ * @property {string}                [charset] fetchText / fetchJson: decode the body with this encoding (a WHATWG label such as `windows-1252`) instead of UTF-8, for a page served in a legacy single-byte encoding. An unknown label throws before the request.
  * @property {(res: { status: number, headers: Headers }) => void} [onResponse] Called with the response (status and headers) before the body is read, including on a non-2xx just before it throws. themuse.mjs reads `cf-mitigated` this way.
  */
 
@@ -307,6 +315,11 @@
  * @property {(url: string, opts?: FetchOptions) => Promise<string>}  fetchText
  * @property {(url: string, opts?: FetchOptions) => Promise<unknown>} fetchJson
  * @property {(url: string, opts?: FetchOptions) => Promise<Response>} fetchResponse  Raw Response (timeout + non-2xx guard applied); for providers needing response headers.
+ * @property {((url: string, opts?: FetchOptions, onText: (text: string) => Promise<void> | void) => Promise<{bytes: number, complete: boolean}>)} [fetchStream]
+ *                              Optional streaming text reader for a provider that reads one
+ *                              large document (level.mjs): present only when the caller
+ *                              supplies it (tests); otherwise the provider uses the shared
+ *                              fetchTextStream from _http.mjs. One request either way.
  * @property {number} [maxPages] Optional pagination hint. When set (verify-portals.mjs's
  *                              health probe passes 1), a paginating provider SHOULD stop
  *                              after this many pages — the probe only needs the first page
@@ -348,6 +361,11 @@
  *                              in scan.mjs and scan-ats-full.mjs runs, absent elsewhere
  *                              (verify-portals, tests), so a provider must work without it.
  *                              Values are stored as JSON.
+ * @property {(message: string) => void} [info] Where a provider's informational lines go
+ *                              (providerInfo() in _http.mjs): notes about one board that
+ *                              are not failures. scan-ats-full.mjs passes one that prints
+ *                              only under --verbose. Absent, the line goes to stderr.
+ *                              Warnings and failures never go through it.
  */
 
 /**

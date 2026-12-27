@@ -299,9 +299,8 @@ section('parseCompensation — zero values');
   const bothZero = parseCompensation({
     compensation: { minValue: 0, maxValue: 0, currency: 'USD', interval: '1 YEAR' }
   });
-  assert(bothZero != null, 'both zero returns non-null');
-  assert(bothZero.min === 0, 'both zero: min = 0');
-  assert(bothZero.max === 0, 'both zero: max = 0');
+  // A { 0, 0 } range is a placeholder, not a salary: null, so salary_filter does not drop the posting.
+  assert(bothZero === null, 'both zero is a placeholder and returns null');
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -524,6 +523,25 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
   const stringFilter = buildSalaryFilter({ min: '100k', max: 200000 });
   assert(stringFilter({ min: 50000, max: 80000, currency: 'USD' }) === true,
     '"100k" string min → filter disabled (no-op)');
+
+  // A currency that is not text used to throw, and that ended the whole scan.
+  for (const currency of [['USD', 'EUR'], 840]) {
+    const label = JSON.stringify(currency);
+    warnings = [];
+    let filter = null;
+    try {
+      filter = buildSalaryFilter({ min: 100000, currency });
+    } catch { /* reported by the assertion below */ }
+    assert(filter?.({ min: 1, max: 2, currency: 'USD' }) === true,
+      `currency ${label} → filter disabled (no-op)`);
+    assert(warnings.length === 1 && warnings[0].includes('min_by_currency'),
+      `currency ${label} → one warning that names min_by_currency`);
+  }
+
+  warnings = [];
+  const blankCurrency = buildSalaryFilter({ min: 100000, currency: '' });
+  assert(blankCurrency({ min: 1, max: 2, currency: 'USD' }) === false && warnings.length === 0,
+    'empty currency → still filters on the amounts, no warning');
 
   // Restore console.error
   console.error = originalError;

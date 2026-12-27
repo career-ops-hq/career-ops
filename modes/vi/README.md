@@ -71,7 +71,7 @@ Phần này ghi lại những gì đã được mã hóa, để người sau có
 7. **Không có phần "PcD-quota" của Brazil.** Kiểm tra hạn ngạch PcD ở Block A của mode chuẩn chỉ dành cho thị trường Brazil và không được đưa vào đây.
 8. **Thông tin cá nhân trên CV.** Ở Việt Nam, ảnh thẻ, ngày sinh, giới tính, tình trạng hôn nhân thường xuất hiện trên CV. Mode không tự thêm bất kỳ trường nào không có trong `cv.md`; việc có đưa vào hay không là quyết định của ứng viên.
 9. **Chức danh.** Thang chức danh phổ biến: Intern / Fresher / Junior / Middle / Senior / Lead / Principal. Mapping giữa công ty outsourcing và công ty sản phẩm có thể lệch, và Block C nhắc điều đó nhưng không cố chuẩn hóa.
-10. **Các cổng việc làm.** Có provider cho ITviec và CareerViet trong `providers/` (xem `docs/SUPPORTED_JOB_BOARDS.md`). TopCV, VietnamWorks, TopDev... không có provider tự động; với các cổng đó, dán nội dung tin vào hoặc dùng `local:jds/...`. Mode xử lý tin từ cổng tổng hợp theo quy tắc "Aggregator Listings" trong `AGENTS.md`: tin ở cổng là chưa xác nhận cho đến khi tìm thấy ở trang tuyển dụng của nhà tuyển dụng.
+10. **Các cổng việc làm.** Có provider cho CareerViet trong `providers/` (xem `docs/SUPPORTED_JOB_BOARDS.md`). ITviec, TopCV, VietnamWorks, TopDev... không có provider tự động; với các cổng đó, dán nội dung tin vào hoặc dùng `local:jds/...`. Mode xử lý tin từ cổng tổng hợp theo quy tắc "Aggregator Listings" trong `AGENTS.md`: tin ở cổng là chưa xác nhận cho đến khi tìm thấy ở trang tuyển dụng của nhà tuyển dụng.
 
 ## Bảng thuật ngữ tham chiếu
 
