@@ -249,9 +249,10 @@ export function parseAmount(raw) {
   // figure the same way "per year" does. A gross word may stand in front of
   // any of them ("gross/year", "brutto jährlich", "brut par an", "lordo
   // annuo"). On its own it states no period, and "4.000 € brutto" is often a
-  // monthly figure, so a bare gross word is not stripped.
+  // monthly figure, so a bare gross word is not stripped. Both bounds of a
+  // range can carry the marker ("$80K/yr - $100K/yr").
   const stripAnnual = (value) => value.replace(
-    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi,
     '',
   ).trim();
   s = stripAnnual(s);

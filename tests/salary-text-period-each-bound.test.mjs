@@ -1,0 +1,27 @@
+// tests/salary-text-period-each-bound.test.mjs - parseAmount reads a range with the period on both bounds.
+//
+// Postings write "$80K/yr - $100K/yr" and "£45,000 per annum - £50,000 per
+// annum". Only the last annual marker was removed, so both came back null.
+import { pass, fail } from './helpers.mjs';
+import { parseAmount } from '../providers/_salary-text.mjs';
+
+console.log('\n_salary-text - a range with the period on both bounds');
+
+function expect(raw, expected) {
+  const got = parseAmount(raw);
+  const same = expected === null
+    ? got === null
+    : got !== null && got.min === expected.min && got.max === expected.max;
+  same
+    ? pass(`${JSON.stringify(raw)} -> ${JSON.stringify(expected)}`)
+    : fail(`${JSON.stringify(raw)} -> ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+}
+
+expect("$80K/yr - $100K/yr", { min: 80000, max: 100000 });
+expect("$80,000.00/yr - $100,000.00/yr", { min: 80000, max: 100000 });
+expect("£45,000 per annum - £50,000 per annum", { min: 45000, max: 50000 });
+expect("$100,000 annually to $130,000 annually", { min: 100000, max: 130000 });
+expect("45.000 €/Jahr - 55.000 €/Jahr", { min: 45000, max: 55000 });
+expect("$90,000 a year - $95,000", { min: 90000, max: 95000 });
+expect("$40/hr - $50/hr", null);
+expect("$40/hr - $100K/yr", null);
