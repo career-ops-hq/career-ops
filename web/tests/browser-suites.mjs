@@ -26,13 +26,14 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { REQUIRE_WEB_SERVER_ENV } from "./helpers/live-server.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LIB = path.join(WEB, "tests", "lib");
 const FIXTURES = path.join(WEB, "tests", "fixtures");
 const READY_TIMEOUT_MS = 90_000;
+const FAVICON_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "favicon-stub.mjs")).href;
 
 // The suites refuse a data root outside os.tmpdir(), comparing it with the
 // root's realpath. On macOS TMPDIR is a /var symlink into /private/var, so the
@@ -72,6 +73,7 @@ const SUITES = {
   "employer-preset": { url: "EXPLORE_EMPLOYER_TEST_URL", fixture: "blank" },
   "evaluation-options": { url: "EVALUATION_OPTIONS_TEST_URL", fixture: "inbox-undo" },
   "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status" },
+  "inbox-pay": { url: "INBOX_PAY_TEST_URL", fixture: "inbox-pay" },
   "inbox-sort-pref": { url: "INBOX_SORT_PREF_TEST_URL", fixture: "inbox-undo" },
   "inbox-keys": { url: "INBOX_KEYS_TEST_URL", root: "INBOX_KEYS_TEST_ROOT", fixture: "inbox-undo" },
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
@@ -131,6 +133,10 @@ function startServer(root, port, log) {
   // allowlist there would let proxy-gate's foreign requests through.
   env.CAREER_OPS_ALLOWED_ORIGINS = "";
   env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
+  // Company logos get a fixed answer instead of a lookup at Google, so no suite
+  // depends on the internet for them. NODE_OPTIONS also reaches the next
+  // process, which server.mjs spawns.
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB}`.trim();
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });
