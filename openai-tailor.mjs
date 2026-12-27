@@ -442,21 +442,19 @@ try {
 // A page can name these tags as well, so inside one a browser's rules hold: a comment, a quoted
 // attribute and an element that holds plain text are stepped over whole, and such an element ends at
 // its own end tag. One that is left open takes the rest of the reply with it, so there is no whole page.
-// Outside a page only a page's first tag and its end count. Nor does a tag right behind a single
-// backtick, or a first tag with text behind it: both are named, not opened.
+// Outside a page only its first and last tags count. A single backtick can mark a tag
+// mention, but inside a page it does not stop an element from opening a text block.
 const NAME_END = String.raw`(?=[\s\/>])`;
 const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
 const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*(?:<|$))`;
 const LAST_TAG = String.raw`(?<close><\/html\s*>)`;
-const tagPattern = (...tags) => new RegExp(String.raw`(?<!(?<!\x60)\x60)(?:${tags.join('|')})`, 'gi');
-const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|--!?>)[\s\S])*--!?>`);
-const INSIDE_PAGE = tagPattern(
-  FIRST_TAG,
-  LAST_TAG,
-  String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`,
-  String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
-  String.raw`<[a-z]${ATTRIBUTES}>`,
-);
+const NOT_TAG_MENTION = String.raw`(?<!(?<!\x60)\x60)`;
+const tagPattern = (...tags) => `${NOT_TAG_MENTION}(?:${tags.join('|')})`;
+const OUTSIDE_PAGE = new RegExp(tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|--!?>)[\s\S])*--!?>`), 'gi');
+const INSIDE_PAGE = new RegExp([
+  String.raw`(?<whole>${NOT_TAG_MENTION}<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
+  tagPattern(FIRST_TAG, LAST_TAG, String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`, String.raw`<[a-z]${ATTRIBUTES}>`),
+].join('|'), 'gi');
 // A page's doctype right in front of a tag. A comment or a script that only names it has no tag there.
 const PAGE_START = /<!doctype\s+html[^<>]*>(?=\s*<)/i;
 const DOCTYPE_AT_END = /<!doctype\s+html[^<>]*>\s*$/i;

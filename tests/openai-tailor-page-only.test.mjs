@@ -60,6 +60,7 @@ const quoted = PAGE.replace('</head>', '<!-- <!DOCTYPE html><html> --><style>/* 
 const lookalike = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><body><scripture>CV</scripture><script-x></script-x></body></html>";</script></body>');
 const commentQuoted = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><!-- <script> --><body>CV</body></html>";</script></body>');
 const twice = PAGE.replace('\n<html', '\n<!-- outer <!-- inner --><!-- <!DOCTYPE html><html> --!> <!-->\n<html');
+const closingMention = PAGE.replace('</body>', '<p>The tag is `</html>`.</p></body>');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
   ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
@@ -83,10 +84,25 @@ for (const [name, reply, page = PAGE] of [
   ['a page that quotes another page in a comment, a style, a script and a textarea', quoted, quoted],
   ['a page whose script quotes one with a <scripture> element', lookalike, lookalike],
   ['a page whose script quotes one that names <script> in a comment', commentQuoted, commentQuoted],
+  ['a backticked closing-tag mention in the page', closingMention, closingMention],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
     const { status, out, saved } = tailor(reply);
+    assert.equal(status, 0, out);
+    assert.deepEqual(saved, [page]);
+  });
+}
+
+for (const [tag, content] of [
+  ['script', 'const tag = "</html>";'],
+  ['style', 'h1::after { content: "</html>" }'],
+  ['textarea', '</html>'],
+  ['title', '</html>'],
+]) {
+  test(`saves the whole page with a backtick before <${tag}>`, () => {
+    const page = `<!DOCTYPE html><html><body>\`<${tag}>${content}</${tag}><h1>CV</h1></body></html>`;
+    const { status, out, saved } = tailor(page);
     assert.equal(status, 0, out);
     assert.deepEqual(saved, [page]);
   });
@@ -97,6 +113,8 @@ for (const [name, reply] of [
   ['Markdown', '# Test Candidate\n\nWrites Go services.'],
   ['a page that stops before its end', PAGE.slice(0, PAGE.indexOf('</body>'))],
   ['a page whose end is only in a comment', PAGE.replace('</body>\n</html>', '<!-- </body></html> -->')],
+  ['a page with a backtick before both the script opener and the page closer',
+    '<!DOCTYPE html><html><body>`<script>const tag="</html>";</script><h1>CV</h1></body>`</html>'],
   ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
   ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
   ['a page with the first tag of a second one behind it', `${PAGE}\n<html>`],
