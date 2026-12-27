@@ -43,7 +43,7 @@ import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -295,13 +295,20 @@ export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot
   });
 }
 
-/** True only for a path that does not exist; existsSync also says false for EACCES. */
+/**
+ * True only for a path that does not exist. existsSync also says false for
+ * EACCES and a dangling symlink, and Windows reports ENOENT for a path below a
+ * regular file, so the nearest existing entry must be a directory.
+ */
 function isAbsent(path) {
-  try {
-    statSync(path);
-    return false;
-  } catch (error) {
-    return error.code === 'ENOENT';
+  for (let entry = path; ; entry = dirname(entry)) {
+    try {
+      lstatSync(entry);
+      return entry !== path && statSync(entry).isDirectory();
+    } catch (error) {
+      if (error.code !== 'ENOENT') return false;
+      if (dirname(entry) === entry) return true;
+    }
   }
 }
 
