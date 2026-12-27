@@ -1093,6 +1093,7 @@ title_filter:
 # Optional: users on one host can share each query's search results, so one
 # run pays for all of them. Point every user at the same file; each user still
 # applies their own filters. Off unless set.
+# Anyone who can write to the file can add postings to every user's scan.
 # search_queries_cache:
 #   file: /shared/search-cache.json
 #   ttl_hours: 20
