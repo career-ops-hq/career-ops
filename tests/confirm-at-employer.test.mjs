@@ -280,6 +280,7 @@ test('companySlugs drops legal suffixes and gives hyphenated and joined forms', 
   assert.deepEqual(companySlugs('Acme Labs GmbH'), ['acme-labs', 'acmelabs', 'Acme-Labs']);
   assert.deepEqual(companySlugs('Foo (m/w/d) AG'), ['foo', 'Foo']);
   assert.deepEqual(companySlugs('Café Müller'), ['cafe-muller', 'cafemuller', 'Cafe-Muller'], 'accents folded, not dropped');
+  assert.deepEqual(companySlugs('Acme™ GmbH'), ['acme', 'Acme'], 'trademark signs dropped, not spelled out');
 });
 
 test('CLI: bad input exits 2 without touching the network', () => {

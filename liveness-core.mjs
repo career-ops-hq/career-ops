@@ -675,6 +675,21 @@ const APPLY_PATTERNS = [
   // and only at the start of the label.
   /^(?:ga til|send) s[øo]knad(?:en)?(?![\p{L}\p{M}])/iu,
   /^s[øo]k (?:pa (?:denne |den )?(?:stillingen|jobben)|stillingen|her|na)(?![\p{L}\p{M}])/iu,
+  // Swedish (Varbi, Swedish public-sector and employer career sites): "Sök
+  // jobbet", "Sök tjänsten", "Ansök" / "Ansök nu". Varbi labels its apply
+  // button "Logga in och sök jobbet" even on the posting's English page —
+  // measured 2026-12-26 on vgregion.varbi.com (jobID 995406), where a live
+  // posting read no_apply_control without these. Bare "Sök" is not Apply: it
+  // is also every Swedish site's search button, so only the qualified labels
+  // count. Closed Varbi postings answer 404, so the button never outlives the
+  // posting there. NFD folds ö→o, ä→a and å→a; \b only knows ASCII word
+  // characters, so a trailing edge that must not grow ("ansok" must not match
+  // the noun "ansökan") uses the same lookaround as the Cyrillic/Norwegian
+  // patterns above. "Ansök" is anchored at the start of the label, like
+  // "postularme": a help link such as "Så här ansöker du" is not Apply.
+  /\bsok jobbet(?![\p{L}\p{M}])/iu,
+  /\bsok tjansten(?![\p{L}\p{M}])/iu,
+  /^ansok(?![\p{L}\p{M}])/iu,
 ];
 
 // CareerViet prints the application deadline in the posting's info block as
