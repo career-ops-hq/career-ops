@@ -48,3 +48,28 @@ test('cover letters for different Chinese companies and roles do not share a nam
   assert.equal(cover('腾讯', 'Data Engineer'), '腾讯-data-engineer-cover.pdf');
   assert.equal(cover('---', ''), 'company-role-cover.pdf');
 });
+
+test('role truncation never splits astral Unicode code points and respects atomic filename budget', () => {
+  const astralRole = 'ведущий-разработчик-программ-𠮷';
+  const got = cover('яндекс', astralRole);
+  assert.equal(got, `яндекс-${astralRole}-cover.pdf`);
+  assert.ok(got.isWellFormed(), 'no lone surrogate');
+
+  const astralOver30 = 'ведущий-разработчик-программа-𠮷';
+  const cut = cover('яндекс', astralOver30);
+  assert.equal(cut, 'яндекс-ведущий-разработчик-программа-cover.pdf');
+  assert.ok(cut.isWellFormed(), 'astral char at boundary is not split');
+
+  // 117-byte ASCII company + 60-byte own-script candidate must still leave room
+  // for writeFileAtomic()'s ~65-byte temporary suffix under 255-byte NAME_MAX.
+  const longCompany = 'a'.repeat(117);
+  const longCandidate = '张'.repeat(20); // 60 UTF-8 bytes
+  const standard = buildOutputName({ report: 24, company: longCompany, kind: 'cover', candidate: longCandidate, date: DATE });
+  assert.ok(Buffer.byteLength(standard) <= 185, `standard basename too long: ${Buffer.byteLength(standard)}`);
+  assert.ok(parseOutputName(standard)?.candidate, 'truncated standard name still parses back');
+
+  // Legacy cover fallback with 130-byte ASCII company + 30 Cyrillic letters.
+  const longLegacy = cover('a'.repeat(130), 'а'.repeat(30));
+  assert.ok(Buffer.byteLength(longLegacy) <= 185, `legacy basename too long: ${Buffer.byteLength(longLegacy)}`);
+  assert.ok(longLegacy.isWellFormed());
+});
