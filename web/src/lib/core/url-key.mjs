@@ -356,6 +356,13 @@ function linkedInCanonicalKey(raw) {
   return id ? `linkedin.com:${id}` : "";
 }
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === "jobs.smartrecruiters.com" || host === "api.smartrecruiters.com";
+}
+
 function greenhouseJobId(url) {
   let pathId = null;
   if (GREENHOUSE_BOARD_HOSTS.has(url.hostname)) {
@@ -364,7 +371,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get("gh_jid");
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get("gh_jid");
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
@@ -405,6 +412,15 @@ function smartRecruitersJobId(url) {
     match = url.pathname.match(SR_API_PATH);
   }
   return match ? `${match[1].toLowerCase()}/${match[2].toLowerCase()}` : null;
+}
+
+// A PeopleForce vacancy as `<tenant>/<id>` (mirror of the core's
+// peopleForceJobId): the slug, `/a/new` and the query are spellings of one page.
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === "app") return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
 }
 
 function indeedJobId(url) {
@@ -469,6 +485,11 @@ export function canonicalJobKey(raw) {
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
+
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;

@@ -54,6 +54,10 @@ process.env.CAREER_OPS_BROWSER_AUTODETECT = '';
 // the tracker override above. A test that wants the painter sets it itself.
 process.env.CAREER_OPS_PDF_SHARED = '';
 
+// The PDF index outranks a fixture's own root too. With it set in the shell,
+// the render suites appended their fixture rows to the developer's index.
+process.env.CAREER_OPS_PDF_INDEX = '';
+
 // The same rule for the data root itself, which is where everything else a
 // script reads and writes is resolved from (#5113). Left alone, the suite ran
 // against whatever the shell pointed at: with CAREER_OPS_ROOT exported the way
