@@ -288,17 +288,22 @@ test('createDirectConnect offers http/1.1, omits IP SNI, handles http and timeou
   }
 });
 
-test('a Workday host gets the browser-like ClientHello, other hosts offer http/1.1', async () => {
-  const { createDirectConnect, isWorkdayHost, supportedGroups, BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
+test('Workday and Rippling hosts get the browser-like ClientHello, other hosts offer http/1.1', async () => {
+  const { createDirectConnect, isBrowserLikeTlsHost, supportedGroups, BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
 
-  assert.equal(isWorkdayHost('acme.wd3.myworkdayjobs.com'), true);
-  assert.equal(isWorkdayHost('ACME.WD5.MyWorkdayJobs.com'), true);
-  assert.equal(isWorkdayHost('wd3.myworkdaysite.com'), true);
-  assert.equal(isWorkdayHost('acme.wd3.myworkdayjobs.com.'), true);
-  assert.equal(isWorkdayHost('notmyworkdayjobs.com'), false);
-  assert.equal(isWorkdayHost('acme.myworkdayjobs.com.example.org'), false);
-  assert.equal(isWorkdayHost('boards-api.greenhouse.io'), false);
-  assert.equal(isWorkdayHost(undefined), false);
+  assert.equal(isBrowserLikeTlsHost('acme.wd3.myworkdayjobs.com'), true);
+  assert.equal(isBrowserLikeTlsHost('ACME.WD5.MyWorkdayJobs.com'), true);
+  assert.equal(isBrowserLikeTlsHost('wd3.myworkdaysite.com'), true);
+  assert.equal(isBrowserLikeTlsHost('acme.wd3.myworkdayjobs.com.'), true);
+  assert.equal(isBrowserLikeTlsHost('notmyworkdayjobs.com'), false);
+  assert.equal(isBrowserLikeTlsHost('acme.myworkdayjobs.com.example.org'), false);
+  assert.equal(isBrowserLikeTlsHost('boards-api.greenhouse.io'), false);
+  assert.equal(isBrowserLikeTlsHost('ats.rippling.com'), true);
+  assert.equal(isBrowserLikeTlsHost('ATS.Rippling.com.'), true);
+  assert.equal(isBrowserLikeTlsHost('api.rippling.com'), false);
+  assert.equal(isBrowserLikeTlsHost('notats.rippling.com'), false);
+  assert.equal(isBrowserLikeTlsHost('ats.rippling.com.example.org'), false);
+  assert.equal(isBrowserLikeTlsHost(undefined), false);
 
   // An OpenSSL build that does not know a group rejects the whole list, so the
   // next list is used; the profile carries whichever list this build accepts.
@@ -326,11 +331,12 @@ test('a Workday host gets the browser-like ClientHello, other hosts offer http/1
     await connectTo(createDirectConnect(), 'wd3.myworkdaysite.com');
     await connectTo(createDirectConnect({ ALPNProtocols: ['h2'] }), 'boards-api.greenhouse.io');
     await connectTo(createDirectConnect({ ciphers: 'TLS_AES_128_GCM_SHA256' }), 'acme.wd3.myworkdayjobs.com');
+    await connectTo(createDirectConnect(), 'ats.rippling.com');
   } finally {
     tlsMod.connect = origTlsConnect;
   }
-  const [workday, site, other, override] = captured;
-  for (const call of [workday, site]) {
+  const [workday, site, other, override, rippling] = captured;
+  for (const call of [workday, site, rippling]) {
     assert.deepEqual(call.ALPNProtocols, ['h2', 'http/1.1'], 'a caller ALPN list is replaced by h2, http/1.1');
     assert.equal(call.ciphers, BROWSER_LIKE_TLS.ciphers);
     assert.equal(call.sigalgs, BROWSER_LIKE_TLS.sigalgs);
@@ -485,7 +491,7 @@ test('unscoped native fetchJson uses the direct connector while preserving globa
   assert.equal(nativeResult.status, 0, describeSpawn(nativeResult));
 });
 
-test('through a trusted proxy, a Workday host still gets the browser-like ClientHello inside the tunnel (#9414)', async () => {
+test('through a trusted proxy, Workday and Rippling hosts still get the browser-like ClientHello inside the tunnel (#9414)', async () => {
   const { BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
 
   // The target: records the server name and ALPN list of each ClientHello it
@@ -538,6 +544,7 @@ test('through a trusted proxy, a Workday host still gets the browser-like Client
     process.env.NO_PROXY = '';
 
     await assert.rejects(fetchJson('https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/site/jobs', { timeoutMs: 5000 }));
+    await assert.rejects(fetchJson('https://ats.rippling.com/api/v2/board/acme/jobs', { timeoutMs: 5000 }));
     await assert.rejects(fetchJson('https://jobs.example.com/api/jobs', { timeoutMs: 5000 }));
   } finally {
     tls.connect = originalConnect;
@@ -552,19 +559,22 @@ test('through a trusted proxy, a Workday host still gets the browser-like Client
   assert.ok(destinations.includes('acme.wd3.myworkdayjobs.com:443'), 'the Workday request went through the proxy');
   assert.ok(destinations.includes('jobs.example.com:443'), 'the other request went through the proxy');
 
-  // On the wire: the Workday hello offers h2 first, as BROWSER_LIKE_TLS does.
-  const workdayHello = hellos.find((h) => h.servername === 'acme.wd3.myworkdayjobs.com');
-  assert.ok(workdayHello, 'the target saw the Workday ClientHello');
-  assert.deepEqual(workdayHello.protocols, ['h2', 'http/1.1']);
+  for (const servername of ['acme.wd3.myworkdayjobs.com', 'ats.rippling.com']) {
+    // On the wire: the hello offers h2 first, as BROWSER_LIKE_TLS does.
+    const hello = hellos.find((h) => h.servername === servername);
+    assert.ok(hello, `the target saw the ClientHello for ${servername}`);
+    assert.deepEqual(hello.protocols, ['h2', 'http/1.1']);
 
-  // The tunneled TLS options: the browser-like profile for Workday only.
-  const workday = tunneled.find((o) => o.servername === 'acme.wd3.myworkdayjobs.com');
+    // The TLS options inside the tunnel are the browser-like profile.
+    const options = tunneled.find((o) => o.servername === servername);
+    assert.ok(options, `${servername} opened a TLS session inside the tunnel`);
+    assert.equal(options.ciphers, BROWSER_LIKE_TLS.ciphers);
+    assert.equal(options.sigalgs, BROWSER_LIKE_TLS.sigalgs);
+    assert.equal(options.requestOCSP, true);
+    assert.equal(options.secureOptions, BROWSER_LIKE_TLS.secureOptions);
+  }
   const other = tunneled.find((o) => o.servername === 'jobs.example.com');
-  assert.ok(workday && other, 'both requests opened a TLS session inside the tunnel');
-  assert.equal(workday.ciphers, BROWSER_LIKE_TLS.ciphers);
-  assert.equal(workday.sigalgs, BROWSER_LIKE_TLS.sigalgs);
-  assert.equal(workday.requestOCSP, true);
-  assert.equal(workday.secureOptions, BROWSER_LIKE_TLS.secureOptions);
+  assert.ok(other, 'the other request opened a TLS session inside the tunnel');
   assert.equal('ciphers' in other, false, 'another host keeps Node default ciphers');
   assert.equal('sigalgs' in other, false);
 });

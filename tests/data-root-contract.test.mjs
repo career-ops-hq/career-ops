@@ -70,7 +70,7 @@ function listing(dir) {
 
 // Any career-ops or model variable the developer has exported would pick a file
 // or a key for the script, so a row sees none of them.
-const OWNED = /^(CAREER_OPS_|GEMINI_|OPENAI_|OLLAMA_|OPENROUTER_|ANTHROPIC_)/;
+const OWNED = /^(CAREER_OPS_|GEMINI_|OPENAI_|OLLAMA_|OPENROUTER_|ANTHROPIC_)/i;
 
 /**
  * Runs `script` with `data` as CAREER_OPS_ROOT and `cwd` as the working

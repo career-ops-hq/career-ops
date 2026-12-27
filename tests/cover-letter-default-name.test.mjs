@@ -41,14 +41,11 @@ checkEqual('missing role falls back to role', name('Acme', ''), 'acme-role-cover
 checkEqual('plain ASCII name is unchanged', name('Acme', 'Data Engineer'), 'acme-data-engineer-cover.pdf');
 
 // The 30-character cap on the role still holds, without a trailing dash.
-{
-  const got = name('Acme', 'Senior Data Engineer, Cloud Platform Team');
-  const role = got.replace(/^acme-/, '').replace(/-cover\.pdf$/, '');
-  if (role.length <= 30) pass('role segment is capped at 30 characters');
-  else fail(`role segment is ${role.length} characters: ${role}`);
-  if (role.endsWith('-')) fail(`role segment ends in a dash: ${role}`);
-  else pass('role segment does not end in a dash');
-}
+checkEqual(
+  'long role is capped at exactly 30 characters',
+  name('Acme', 'Senior Data Engineer, Cloud Platform Team'),
+  'acme-senior-data-engineer-cloud-pla-cover.pdf',
+);
 
 // A missing company falls back to company, as before.
 checkEqual('missing company falls back to company', name(undefined), 'company-senior-data-engineer-cover.pdf');
