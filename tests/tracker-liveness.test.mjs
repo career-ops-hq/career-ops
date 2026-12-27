@@ -187,6 +187,8 @@ test('--tracker --pipeline checks the tracker when no pipeline file exists yet',
   assert.match(result.stdout, /Discard expired \(dry-run\): 1 Evaluated row/, result.stdout + result.stderr);
   assert.match(result.stdout, /checking the tracker only/);
   assert.doesNotMatch(result.stderr, /No pipeline at/);
+  assert.match(result.stdout, /#1 Acme · Engineer — would discard \(posting closed \d{4}-\d{2}-\d{2}\)/, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /❌ #1/);
 });
 
 test('--tracker --pipeline fails on a pipeline it cannot inspect', (t) => {
