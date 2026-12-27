@@ -2,10 +2,12 @@
 
 import { useEffect, useEffectEvent, useRef, type RefObject, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { cycleFocusIndex, recoverFocusIndex, tabMovesInsideControl } from "@/lib/modal-focus.mjs";
+import { createDialogStack, cycleFocusIndex, recoverFocusIndex, tabMovesInsideControl } from "@/lib/modal-focus.mjs";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+const openDialogs = createDialogStack();
 
 export function Modal({
   isOpen,
@@ -30,9 +32,13 @@ export function Modal({
     if (!isOpen) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusable = () => Array.from(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+    // Register before focusing, or a dialog already open pulls focus back.
+    const dialog = {};
+    const removeFromStack = openDialogs.add(dialog);
     (initialFocusRef?.current ?? focusable()[0])?.focus();
     let shiftTab = false;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!openDialogs.isTop(dialog)) return;
       if (event.key === "Escape") {
         close();
         return;
@@ -50,6 +56,7 @@ export function Modal({
       items[next]?.focus();
     };
     const handleFocusIn = (event: FocusEvent) => {
+      if (!openDialogs.isTop(dialog)) return;
       const panel = panelRef.current;
       if (!panel?.isConnected) return;
       const target = event.target;
@@ -68,6 +75,7 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("focusin", handleFocusIn);
+      removeFromStack();
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [initialFocusRef, isOpen]);

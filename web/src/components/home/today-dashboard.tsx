@@ -12,6 +12,7 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -333,12 +334,18 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
-          {staleConfigError && (
-            <p role="alert" data-testid="stale-config-error" className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-400">
-              {t("Stale badges use 60 days because {problem}.", { problem: staleConfigError })}{" "}
-              <Link href="/portals" className="underline">{t("Fix portals.yml")}</Link>
-            </p>
-          )}
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range.startsWith("below ") ? t("below {score}", { score: band.range.slice(6) }) : t("{score} and up", { score: band.range.replace(" and up", "") })}</span> = {t(band.label).toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . {t("Skip here marks the role Discarded. Applied records that you sent it.")}
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
