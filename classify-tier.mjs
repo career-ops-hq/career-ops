@@ -41,7 +41,11 @@ export function classifyTier(title) {
     .replace(/\bI\.T\./ig, 'IT')
     .replace(/\bI\.T\b/ig, 'IT')
     .replace(/\bI\.\s+T\b/ig, 'IT')
-    .replace(/\bi\/o\b/ig, 'IO');
+    .replace(/\bi\/o\b/ig, 'IO')
+    // "Semi Senior" is the Spanish name of the rung "Pleno" names below, so it
+    // is read as that word: left alone, its "senior" half matches the senior
+    // band here and in the guards.
+    .replace(/\bsemi[\s-]?s[eéê]nior\b/ig, 'Pleno');
 
   // "distinguished" is senior only when it modifies a role, not an event or
   // series ("Distinguished Lecture Series"); up to two qualifiers may sit
