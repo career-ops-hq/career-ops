@@ -221,7 +221,7 @@ export function companySlugs(company) {
   return [...new Set(names.flatMap((name) => {
     const slug = deriveSlug(name);
     // Lever and Ashby board slugs are case-sensitive ("Termius" answers, "termius" is a 404): also probe the name as written.
-    // deriveSlug lowercases, so this spelling folds its own accents: "Café" probes "Cafe", not "Caf".
+    // deriveSlug lowercases, so fold here too: "Café" probes "Cafe". Only ß and NFKD accents fold; ø, ł and ı are still dropped.
     const folded = name.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, '');
     const cased = folded.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     return [slug, slug.replace(/-/g, ''), cased];
