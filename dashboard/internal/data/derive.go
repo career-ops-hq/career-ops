@@ -65,6 +65,9 @@ var (
 	// "180,000 BRL", the "M" of "MXN" and the "K" of "KRW" are not read as
 	// billions, millions or thousands.
 	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]\b)?`)
+	// One figure whose dot groups thousands, as German, Spanish or Brazilian
+	// postings write it: "90.000".
+	reDotThousands = regexp.MustCompile(`^[1-9]\d{0,2}\.\d{3}$`)
 	// Estimate markers: "(est)", "(est;", "market est)" or "market" as its own
 	// word — but not "(EST/CST" timezones, "interest)" or "marketing".
 	reEstHint = regexp.MustCompile(`\(est[),;. ]|\best\)|\bmarket\b`)
@@ -205,12 +208,25 @@ func hasLeadingZeroAmount(span string) bool {
 	return false
 }
 
+// isDotFragment reports whether notes[start:end] is cut out of a longer dotted
+// number: "250.000 EUR" in "1.250.000 EUR", or "€1.250" in "€1.250.000".
+func isDotFragment(notes string, start, end int) bool {
+	digit := func(i int) bool { return i >= 0 && i < len(notes) && notes[i] >= '0' && notes[i] <= '9' }
+	return digit(start) && start > 0 && notes[start-1] == '.' && digit(start-2) ||
+		digit(end-1) && end < len(notes) && notes[end] == '.' && digit(end+1)
+}
+
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
 // "$140-210K" → 210000, "$174,986-209,983" → 209983, "$170K" → 170000.
 func payCeiling(span string) float64 {
 	top := 0.0
 	for _, p := range reMoneyPart.FindAllStringSubmatch(span, -1) {
-		v, err := strconv.ParseFloat(strings.ReplaceAll(p[1], ",", ""), 64)
+		amount := strings.ReplaceAll(p[1], ",", "")
+		// "82.500K" and "1.250M" keep the decimal point.
+		if p[2] == "" && reDotThousands.MatchString(p[1]) {
+			amount = strings.Replace(amount, ".", "", 1)
+		}
+		v, err := strconv.ParseFloat(amount, 64)
 		if err != nil {
 			continue
 		}
@@ -314,7 +330,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 		// "150 000 USD" (a space as thousands separator) leaves "000 USD"
 		// once the amount-first branch starts after the space. A number with
 		// a leading zero is a fragment, not an amount.
-		if hasLeadingZeroAmount(app.Notes[start:end]) {
+		if hasLeadingZeroAmount(app.Notes[start:end]) || isDotFragment(app.Notes, start, end) {
 			continue
 		}
 		start = withDollarPrefix(app.Notes, start)

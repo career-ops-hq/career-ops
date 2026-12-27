@@ -182,7 +182,9 @@ for (const engine of ['openai', 'ollama']) {
       assert.deepEqual(readdirSync(additionsDir), [`${prefix}-example-company.tsv`]);
       const [header, row] = readFileSync(join(additionsDir, `${prefix}-example-company.tsv`), 'utf-8').trim().split('\n');
       const addition = Object.fromEntries(header.split('\t').map((key, i) => [key, row.split('\t')[i]]));
-      assert.equal(addition.num, String(scenario.expected));
+      // trackerTsvLine() writes the reserved number as the report names it, as
+      // persist-evaluation-report.mjs does; merge-tracker reads either spelling.
+      assert.equal(addition.num, prefix);
       assert.equal(addition.report, `[${prefix}](reports/${created[0]})`);
       assert.equal(addition.url, postingUrl);
       for (const [path, original] of before) assert.equal(readFileSync(path, 'utf-8'), original, 'tracker stays unchanged until merge');

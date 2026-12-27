@@ -66,22 +66,12 @@ export function unsupportedClaims(cv, bullet) {
 
 // Grok has no read-only mode career-ops can apply, but it may still rewrite
 // (#5234): the run goes ahead and the fencing notice is shown with the result.
+// What the notice means is said here, not in the panel, which shows warnings
+// about the wording too: those runs could not touch a file.
 const RUNS_UNFENCED = new Set(["grok"]);
 
 /** @param {string} cliId @param {{level: string, notice: string|null}} report */
 export function rewriteGate(cliId, report) {
   if (report.level === "full") return { run: true, warning: null };
-  return RUNS_UNFENCED.has(cliId) ? { run: true, warning: report.notice } : { run: false, warning: null };
-}
-
-const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
-
-/** The one warning a rewrite proposal carries: the CLI's access notice, then the content warnings. */
-export function rewriteWarning(cliNotice, contentWarning) {
-  return [cliNotice, contentWarning].filter(Boolean).map(sentence).join(" ") || null;
-}
-
-/** The text a proposal shows for that warning. Every warning says the CLI could touch files. */
-export function proposalWarningText(warning) {
-  return warning ? `${sentence(warning)} It could read or change files while drafting this.` : null;
+  return RUNS_UNFENCED.has(cliId) ? { run: true, warning: `${report.notice}. It could read or change files while drafting this.` } : { run: false, warning: null };
 }
