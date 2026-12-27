@@ -243,3 +243,5 @@ check(pickPayBand(parsePayBands('Northern California: $180,000 - $200,000; All o
 
 check(pickPayBand(parsePayBands('Springfield, IL: $150,000 - $170,000; Remote (UK): $130,000 - $140,000 USD'), AUSTIN) === null,
   'a remote UK band is not the open tier for a US home');
+check(pickPayBand(parsePayBands('Remote: $150,000 - $170,000 USD (Canada); New York, NY: $100,000 - $120,000 USD'), AUSTIN) === null,
+  'a country named after the amount limits the remote band');
