@@ -783,3 +783,14 @@ test('every shift synonym counts as part of a list of past experience', () => {
   const r = parseShiftFields('Prior day shift and overnight shift experience preferred.');
   assert.equal(r.shift_class, parseShiftFields('').shift_class);
 });
+
+test('a long wording of experience to be gained keeps the offered shift', () => {
+  assert.equal(parseShiftFields('You will gain up to two years of night shift experience.').shift_class, 'night');
+});
+
+test('a qualification after "get hired" is not the offered shift', () => {
+  const none = parseShiftFields('').shift_class;
+  for (const text of ['To get hired you need night shift experience.', 'Must have gained night shift experience.']) {
+    assert.equal(parseShiftFields(text).shift_class, none, text);
+  }
+});
