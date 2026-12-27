@@ -1181,6 +1181,20 @@ test('a backup does not run during a first install, which has no pack to copy ye
   assert.match(JSON.stringify(during?.failed), /in use by another templates\.mjs command[\s\S]*nothing was copied/);
 });
 
+test('a symlinked templates/ in a checkout outside the data root is a warning, and inside it a failure', (t) => {
+  for (const inside of [false, true]) {
+    const data = root(false);
+    const checkout = inside ? join(data, 'checkout') : root();
+    mkdirSync(join(checkout, 'templates'), { recursive: true });
+    installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+    renameSync(join(checkout, 'templates'), join(checkout, 'moved'));
+    try { symlinkSync('moved', join(checkout, 'templates'), 'dir'); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    const result = runBackup({ dataRoot: data, dest: mk('tpl-bk-') });
+    assert.equal(result.failed.length, inside ? 2 : 0, JSON.stringify(result.failed));
+    assert.equal(result.warnings.filter((w) => /outside the data root/.test(w)).length, inside ? 0 : 1);
+  }
+});
+
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
   if (noChmod()) return t.skip('chmod does not stop writes here');
   const checkout = root();

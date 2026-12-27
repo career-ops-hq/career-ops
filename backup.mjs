@@ -210,9 +210,12 @@ function installedPackFiles(dataRoot, warnings, failed) {
     failed.push({ path: 'templates.lock', error: `could not list installed template packs: ${error.message}` });
     return [];
   }
-  for (const { rel, message } of recorded.refused) failed.push({ path: rel, error: message });
   const found = [];
   const outside = new Set();
+  for (const { checkout, rel, message } of recorded.refused) {
+    if (within(checkout, recorded.base)) failed.push({ path: rel, error: message });
+    else outside.add(checkout);
+  }
   for (const { checkout, abs } of recorded.files) {
     const rel = relative(recorded.base, abs);
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) outside.add(checkout);
