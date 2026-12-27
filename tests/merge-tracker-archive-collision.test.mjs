@@ -26,9 +26,9 @@ function workspace(t) {
     '|---|------|---------|------|-------|--------|-----|--------|-------|', '',
   ].join('\n'));
   return {
-    merge(content) {
+    merge(content, flags = []) {
       writeFileSync(join(adds, '1.tsv'), content);
-      const r = spawnSync(NODE, [join(ROOT, 'merge-tracker.mjs')], {
+      const r = spawnSync(NODE, [join(ROOT, 'merge-tracker.mjs'), ...flags], {
         encoding: 'utf-8', timeout: 30_000,
         env: {
           ...process.env, CAREER_OPS_ROOT: work, CAREER_OPS_DATA_DIR: '', CAREER_OPS_FOLLOWUPS: '',
@@ -83,4 +83,12 @@ test('a matching report is replaced even past a gap in the numbered names', (t) 
   ws.remove('1.2.tsv');
   ws.merge(addition(3, 'Initech', '3.1'));
   assert.deepEqual(ws.archive(), { '1.3.tsv': addition(3, 'Initech', '3.1'), '1.tsv': addition(1, 'Acme') });
+});
+
+test('a headerless archived addition is not replaced by a headed one for another report', (t) => {
+  const ws = workspace(t);
+  const headerless = '1\t2026-10-01\tAcme\tPlatform Engineer\tEvaluated\t4.2/5\t❌\t[1](reports/001-acme-2026-10-01.md)\tok\n';
+  ws.merge(headerless, ['--allow-headerless']);
+  ws.merge(addition(2, 'Globex'));
+  assert.deepEqual(ws.archive(), { '1.2.tsv': addition(2, 'Globex'), '1.tsv': headerless });
 });

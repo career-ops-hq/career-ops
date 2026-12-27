@@ -1618,7 +1618,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} filename - Source filename used in warning messages.
    * @returns {object|null} Parsed tracker addition, or null when malformed.
    */
-  function parseTsvContent(content, filename) {
+  function parseTsvContent(content, filename, allowHeaderless = ALLOW_HEADERLESS) {
     // Split the RAW content: trimming the whole file strips the data row's
     // trailing tab, and that tab IS the final empty cell (`…\tnotes\t` for an
     // absent url). Trimming first made a row's last column disappear, so the
@@ -1660,7 +1660,7 @@ export async function mergeTracker(options = {}) {
     // and is re-headed with the nine core labels only would leave the extra cell
     // unlabelled, and parseHeadedAddition reads by label, so the value is dropped
     // while the file is archived.
-    if (!ALLOW_HEADERLESS) {
+    if (!allowHeaderless) {
       console.warn(`⚠️  Skipping ${filename}: headerless tracker-addition refused — a positional file (TSV or Markdown row) cannot say which cell is the score and which is the status (#1427/#1799). Add a header row with one matching label for every populated field — num, date, company, role, status, score, pdf, report, notes, plus via, location or url when the row carries them — in the same order as the data cells, so every field resolves by name; or re-run with --allow-headerless to accept this legacy file`);
       return null;
     }
@@ -3217,7 +3217,7 @@ export async function mergeTracker(options = {}) {
       let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
-        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file)?.report);
+        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file, true)?.report);
         if (basename(archived) !== file) {
           console.warn(`⚠️  merged/ already has a ${file} for another report, so this one is archived as ${basename(archived)}`);
         }
