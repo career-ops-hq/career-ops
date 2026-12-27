@@ -368,6 +368,8 @@ function runScan(root, job, options) {
             // scanner spreads its first request to the career-ops index.
             // With it, the time limit below: the spread takes at most half of it.
             ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
+            // The lane the follow-up steps were planned with, whatever .env says by now.
+            ...(options.lane === undefined ? {} : { CAREER_OPS_PIPELINE: options.lane }),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
@@ -536,7 +538,7 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn });
+    const scan = runScan(root, job, { ...options, spawnFn, lane });
     if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {

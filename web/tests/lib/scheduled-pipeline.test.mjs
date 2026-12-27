@@ -368,6 +368,28 @@ test("a lane set only in the data root's .env reaches the follow-up steps", () =
   }
 });
 
+test("the scan writes the lane the follow-up steps were planned with", () => {
+  const temp = tempRoot("career-ops-lane-planned-");
+  try {
+    const dotenv = path.join(temp, ".env");
+    fs.writeFileSync(dotenv, "CAREER_OPS_PIPELINE=data/lane.md\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const seen = [];
+    executeJob(temp, job, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: path.join(temp, "scan.lock") },
+      spawnFn: (command, args, options) => {
+        // The .env is edited while the runner waits for the lock.
+        if (command === "flock") fs.writeFileSync(dotenv, "CAREER_OPS_PIPELINE=data/other.md\n", "utf8");
+        else seen.push([args[0], options.env.CAREER_OPS_PIPELINE]);
+        return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+      },
+    });
+    assert.deepEqual(seen, [["scan.mjs", "data/lane.md"], ["archive-posting.mjs", "data/lane.md"]]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("Run now waits for the follow-up steps and the scan lock, not only the scan", () => {
   const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
   const base = 76 * 60_000;
