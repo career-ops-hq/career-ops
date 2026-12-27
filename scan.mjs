@@ -37,12 +37,11 @@
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --core-only                  # core providers only: never load a provider plugin
  *   node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
-  node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
  *   node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, captureWorkplaceEvidence, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -5450,7 +5449,7 @@ function guardStatusFor(code) {
 // via lib/cli-flags.mjs's validateFlags() (#2775).
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
-  '--include-blacklisted', '--company', '--posted-after', '--posted-before',
+  '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
   '--since', '--quiet', '--json', '--core-only', '--dated-only', '--list-offers', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
@@ -5517,6 +5516,7 @@ const USAGE = `Usage:
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --core-only                  # core providers only: never load a provider plugin
   node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
+  node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
   node scan.mjs --index-held                 # list the Map offers held back past index_per_company, then exit
