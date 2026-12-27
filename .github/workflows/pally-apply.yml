@@ -1,7 +1,6 @@
 name: pally-apply
 on:
-  push:
-    branches: [fix/reply-matcher-company-key-nfc]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -33,6 +32,6 @@ jobs:
           git rm .github/workflows/pally-apply.yml
           git config user.name "adityajai119"
           git config user.email "tummalamohanaditya119@gmail.com"
-          git add reply-matcher.mjs tests/reply-matcher-company-key-nfc.test.mjs
+          git add reply-matcher.mjs
           git commit -m "fix(reply-matcher): normalize companyKey() to NFC" -m "Fixes #10221"
           git push origin HEAD:fix/reply-matcher-company-key-nfc
