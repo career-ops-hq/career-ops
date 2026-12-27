@@ -33,6 +33,7 @@ function doctorEnv(dataRoot) {
     env[key] = value;
   }
   env.CAREER_OPS_ROOT = dataRoot;
+  env.CAREER_OPS_DOCTOR_SKIP_BROWSER = '1';
   return env;
 }
 
