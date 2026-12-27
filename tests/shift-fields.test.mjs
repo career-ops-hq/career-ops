@@ -725,3 +725,16 @@ test('a comment after a replaced value stays, and a # line inside a multi-line v
   assert.equal(loadMachineSummary(out)?.score, 4);
   assert.deepEqual(readShiftFields(out), fields);
 });
+
+test('a sequence written at its key\'s indent is removed with the replaced key', () => {
+  for (const pad of ['', '  ']) {
+    const body = ['company: "Acme"', 'shift_weekend:', '- every other', '# note', '- required', 'shift_employment: # note', '- FT', 'risk:', '- low', 'score: 4'];
+    const md = `# R\n\n## Machine Summary\n\n\`\`\`yaml\n${body.map((l) => pad + l).join('\n')}\n\`\`\`\n`;
+    const fields = parseShiftFields('Night shift');
+    const out = writeShiftFields(md, fields);
+    assert.doesNotMatch(out, /- (every other|required|FT)\n/);
+    assert.deepEqual(readShiftFields(out), fields);
+    assert.deepEqual(loadMachineSummary(out)?.risk, ['low']);
+    assert.equal(loadMachineSummary(out)?.score, 4);
+  }
+});
