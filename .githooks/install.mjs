@@ -60,6 +60,7 @@ function main() {
     process.exit(1);
   }
   if (plan.action === 'set') {
+    const previousLocal = localHooksPath();
     const set = spawnSync('git', ['config', 'core.hooksPath', HOOKS_PATH], { encoding: 'utf-8' });
     if (set.status !== 0) {
       console.error(`hooks:install: git config failed: ${(set.stderr || set.error?.message || '').trim()}`);
@@ -71,9 +72,10 @@ function main() {
     // not run.
     const after = effectiveHooksPath();
     if (after !== HOOKS_PATH) {
+      restoreLocalHooksPath(previousLocal);
       console.error(
         `hooks:install: core.hooksPath is still "${after}" after setting it for this clone, so a ` +
-          'higher-precedence setting overrides it (run `git config --show-scope --show-origin --get-all ' +
+          'higher-precedence setting overrides it, and the clone keeps the value it had (run `git config --show-scope --show-origin --get-all ' +
           'core.hooksPath` to find it). For a worktree-scoped value, run ' +
           `\`git config --worktree core.hooksPath ${HOOKS_PATH}\` in this worktree.`,
       );
@@ -91,7 +93,34 @@ function main() {
  * @returns {string|null}
  */
 function effectiveHooksPath() {
-  const got = spawnSync('git', ['config', '--get', 'core.hooksPath'], { encoding: 'utf-8' });
+  return readHooksPath([]);
+}
+
+/** @returns {string|null} The core.hooksPath in this clone's own config, or null when unset. */
+function localHooksPath() {
+  return readHooksPath(['--local']);
+}
+
+/**
+ * Put this clone's core.hooksPath back after an install that did not take.
+ *
+ * @param {string|null} previous - What localHooksPath() read before the write.
+ */
+function restoreLocalHooksPath(previous) {
+  const args = previous === null ? ['--unset', 'core.hooksPath'] : ['core.hooksPath', previous];
+  const put = spawnSync('git', ['config', '--local', ...args], { encoding: 'utf-8' });
+  if (put.status !== 0) {
+    console.error(`hooks:install: could not restore core.hooksPath: ${(put.stderr || put.error?.message || '').trim()}`);
+    process.exit(1);
+  }
+}
+
+/**
+ * @param {string[]} scope - Extra `git config` flags, such as --local.
+ * @returns {string|null}
+ */
+function readHooksPath(scope) {
+  const got = spawnSync('git', ['config', ...scope, '--get', 'core.hooksPath'], { encoding: 'utf-8' });
   if (got.error) {
     console.error(`hooks:install: could not run git: ${got.error.message}`);
     process.exit(1);

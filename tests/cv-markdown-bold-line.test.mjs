@@ -31,6 +31,15 @@ test('a line that is only partly bold is still not a title line', () => {
   assert.equal(boldLineText('Title **2020**'), null);
 });
 
+test('a trailing italic qualifier is a note on the bold line, not mixed prose', () => {
+  assert.equal(
+    boldLineText('**Lyon | January 2021 – December 2025** *(contract signed in October 2020)*'),
+    'Lyon | January 2021 – December 2025',
+  );
+  assert.equal(boldLineText('**Senior Engineer** *contract*'), 'Senior Engineer');
+  assert.equal(boldLineText('**Senior Engineer** _contract_'), 'Senior Engineer');
+});
+
 test('the other delimiter and escaped markers inside a bold line are kept', () => {
   assert.equal(boldLineText('**Lead __Platform__ Engineer**'), 'Lead Platform Engineer');
   assert.equal(boldLineText('**Costs \\*\\*extra\\*\\***'), 'Costs **extra**');

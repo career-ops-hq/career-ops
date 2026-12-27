@@ -234,6 +234,12 @@ test('the secret check reads added lines only and honours the allow marker', () 
   const key = FAKES['AWS access key ID'];
   assert.deepEqual(findSecrets(diffOf('a.mjs', ['x'], { removed: [key] })), [], 'a removed line is not a leak');
   assert.deepEqual(findSecrets(diffOf('a.mjs', [`${key} // ${SECRET_ALLOW_MARKER}`])), []);
+  assert.deepEqual(findSecrets(diffOf('a.mjs', [`${key} // ${SECRET_ALLOW_MARKER}  \r`])), [], 'trailing whitespace');
+  assert.deepEqual(
+    findSecrets(diffOf('a.mjs', [`/* ${SECRET_ALLOW_MARKER} */ const k = '${key}';`])),
+    [{ file: 'a.mjs', line: 10, name: 'AWS access key ID' }],
+    'the marker counts only at the end of the line',
+  );
   assert.deepEqual(
     findSecrets(diffOf('a.mjs', ['sk-learn is a library', 'an AKIA prefix alone', 'ghp_short'])),
     [],
@@ -321,6 +327,14 @@ test('a commit is refused over a staged key, and the key is not printed', (t) =>
   assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a key staged'));
   assert.match(r.stderr, /src\/a\.mjs:1 {2}GitHub token/);
   assert.ok(!r.stderr.includes(key), 'the hook printed the secret it found');
+  assert.match(r.stderr, /It does not repeat secrets/);
+});
+
+test('a key in a file git treats as binary is found', (t) => {
+  const { commit } = hookRepo(t);
+  const r = commit({ 'src/blob.bin': `\0\0\ntoken=${FAKES['GitHub token']}\n` });
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a key in a binary file'));
+  assert.match(r.stderr, /src\/blob\.bin:2 {2}GitHub token/);
 });
 
 test('trailing whitespace blocks code but not Markdown', (t) => {
@@ -446,6 +460,15 @@ test('hooks:install sets core.hooksPath, and refuses to replace another value wi
   assert.ok(exitedNonZero(shadowed), describeSpawn(shadowed, 'install reported success under a worktree override'));
   assert.match(shadowed.stderr, /git config --worktree core\.hooksPath \.githooks/);
   assert.equal(hooksPath(), '.husky');
+
+  // A failed install leaves the clone's own value as it was, set or unset.
+  const localPath = () => git('config', '--local', '--get', 'core.hooksPath');
+  assert.equal(git('config', '--local', 'core.hooksPath', '.other-hooks').status, 0);
+  assert.ok(exitedNonZero(install('--force')));
+  assert.equal(localPath().stdout.trim(), '.other-hooks');
+  assert.equal(git('config', '--local', '--unset', 'core.hooksPath').status, 0);
+  assert.ok(exitedNonZero(install('--force')));
+  assert.equal(localPath().status, 1, 'a failed install left a core.hooksPath behind');
 });
 
 test('a clean commit passes and reports what it skipped', (t) => {

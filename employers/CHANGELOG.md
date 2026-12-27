@@ -324,6 +324,7 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-13 `2026-12-13-santifer.63` (20 boards, source `ats-directory`): ATS Company Directory by LastRound AI, CC BY 4.0: https://lastroundai.com/blog/salary-transparency-study-2026
 - 2026-12-13 `2026-12-13-santifer.64` (24 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.65` (289 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-14 `2026-12-14-salvadorcorreia` (41 boards, source `community`): Boards contributed by @salvadorcorreia
 - 2026-12-14 `2026-12-14-santifer.2` (1 board, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
 - 2026-12-14 `2026-12-14-santifer.4` (6 boards, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
 - 2026-12-14 `2026-12-14-santifer.5` (3 boards, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index
@@ -395,6 +396,7 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-14 `2026-12-14-santifer.94` (15 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-14 `2026-12-14-santifer.95` (15 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
 - 2026-12-14 `2026-12-14-santifer.96` (40 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-16 `2026-12-16-daniloborges` (3 boards, source `community`): Boards contributed by @daniloborges
 - 2026-12-19 `2026-12-19-santifer.3` (1 board, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-20 `2026-12-20-santifer` (4 boards, source `user-submissions@2026-12-20`): Sent by users of career-ops
 - 2026-12-20 `2026-12-20-santifer.2` (11 boards, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
@@ -402,3 +404,12 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-20 `2026-12-20-santifer.4` (4 boards, source `web-index:web-search@2026-12-19`): Found with an assistant's web search
 - 2026-12-20 `2026-12-20-santifer.10` (77 boards, source `user-submissions@2026-12-20`): Sent by users of career-ops
 - 2026-12-20 `2026-12-20-santifer.11` (7 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-12-21 `2026-12-21-kevin-boyle` (30 boards, source `community`): Boards contributed by @kevin-boyle
+- 2026-12-26 `2026-12-26-raviranjan6020` (3 boards, source `community`): Boards contributed by @raviranjan6020
+- 2026-12-26 `2026-12-26-santifer` (400 boards, source `prior-mit:kalil0321/ats-scrapers@c41ae285`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-27 `2026-12-27-santifer` (353 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
+- 2026-12-27 `2026-12-27-santifer.2` (512 boards, source `prior-mit:kalil0321/ats-scrapers@3124192e4edf2f823d4c01a7c21639ff8944533d`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-27 `2026-12-27-santifer.3` (3003 boards, source `prior-mit:kalil0321/ats-scrapers@c41ae285`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-27 `2026-12-27-santifer.4` (1061 boards, source `public-inbox@2026-12-27`): Sent by users of career-ops
+- 2026-12-27 `2026-12-27-santifer.5` (109 boards, source `web-index:commoncrawl@2026-11-21`): Common Crawl URL index: https://commoncrawl.org
+- 2026-12-27 `2026-12-27-santifer.6` (877 boards, source `web-index:commoncrawl@2026-12-23`): Common Crawl URL index: https://commoncrawl.org

@@ -1119,6 +1119,34 @@ test('a board on its vendor\'s domain says nothing about where the employer is',
   assert.deepEqual(placeHintField({ hq_country: 'ES' }, 'https://acme.jobs.personio.de/job/1'), { placeHint: 'Spain', placeHintFrom: 'hq' });
 });
 
+test('a card with no place: the city its SuccessFactors posting URL starts with, before headquarters and the site', () => {
+  const url = 'https://jobs.acme.com/job/Kuala-Lumpur-Platform-Engineer-Kual-60000/62125244/';
+  const job = cardToJob(card(27, { title: 'Platform Engineer', locations: [], hq_country: 'DE', url }));
+  assert.equal(job.location, '', 'a hint is never the location');
+  assert.equal(job.locations, undefined);
+  assert.deepEqual([job.placeHint, job.placeHintFrom], ['Kuala Lumpur', 'url'], 'where the role is, not where the employer is');
+  assert.deepEqual(placeHintField({ title: 'Platform Engineer' }, 'https://jobs.acme.ca/Acme/job/Toronto-Platform-Engineer-ON/608743717/'), { placeHint: 'Toronto', placeHintFrom: 'url' });
+  assert.deepEqual(placeHintField({ title: 'IT' }, 'https://jobs.acme.com/job/Detroit-IT/123/'), { placeHint: 'Detroit', placeHintFrom: 'url' }, 'whole words only');
+  assert.equal(cardToJob(card(28, { title: 'Platform Engineer', locations: ['Madrid'], url })).placeHint, undefined, 'a stated place needs no hint');
+  assert.equal(cardToJob(card(29, { title: 'Platform Engineer', locations: [], remote_regions: ['Europe'], url })).placeHint, undefined, 'what the posting says wins over a guess');
+  // No city in front of the title: the next hint decides.
+  assert.deepEqual(placeHintField({ title: 'Platform Engineer', hq_country: 'DE' }, 'https://jobs.acme.com/job/Platform-Engineer/1455107400/'), { placeHint: 'Germany', placeHintFrom: 'hq' });
+});
+
+test('a posting URL that is not a SuccessFactors one, or whose prefix cannot be a place, gives no city', () => {
+  for (const [title, url] of [
+    // The text before the title is the employer, or part of the title.
+    ['Customer Success Manager', 'https://jobs.example.com/job/acme-customer-success-manager/'],
+    ['Customer Success Manager', 'https://builtin.com/job/enterprise-customer-success-manager/11033439'],
+    ['Platform Engineer', 'https://jobs.acme.com/job/Senior-Platform-Engineer/2384-en_GB'],
+    ['Platform Engineer', 'https://acme.breezy.hr/job/Berlin-Platform-Engineer/1455107400/'],
+    // The prefix is third-party text that goes into pipeline.md.
+    ['Platform Engineer', 'https://jobs.acme.com/job/One-Two-Three-Four-Five-Six-Platform-Engineer/1455107400/'],
+    ['Platform Engineer', `https://jobs.acme.com/job/${'a'.repeat(61)}-Platform-Engineer/1455107400/`],
+    ['Platform Engineer', 'https://jobs.acme.com/job/8004-Platform-Engineer/1455107400/'],
+  ]) assert.deepEqual(placeHintField({ title }, url), {}, url);
+});
+
 test('an inferred place marks the offer and never drops it', () => {
   const job = cardToJob(card(24, { locations: [], url: 'https://careers.nus.edu.sg/job/24' }));
   for (const filter of [buildLocationFilter({ allow: ['Spain'] }), buildLocationFilter({ block: ['Singapore'] })]) {
@@ -1130,6 +1158,13 @@ test('an inferred place marks the offer and never drops it', () => {
     'place inferred: Singapore, from the career site; first seen by the Map 2026-12-10');
   assert.equal(indexOfferNote({ location: '', placeHint: 'Germany', placeHintFrom: 'hq' }, { placeFilter: false }), "place inferred: Germany, from the employer's headquarters");
   assert.equal(indexOfferNote({ ...job, location: 'Bern', firstSeenAt: undefined }, { placeFilter: true }), '', 'a copy brought a place: no guess');
+
+  const city = cardToJob(card(30, { title: 'Platform Engineer', locations: [], url: 'https://jobs.acme.com/job/Austin-Platform-Engineer-TX-78701/1455107400/' }));
+  // "Austin" alone names no country, so a country filter would drop this US role if the city counted as its location.
+  for (const filter of [buildLocationFilter({ allow: ['United States'] }), buildLocationFilter({ block: ['Austin'] })]) {
+    assert.equal(filter(city.location, city.url, city.title, city), true, 'a city from the URL does not drop');
+  }
+  assert.equal(indexOfferNote({ ...city, firstSeenAt: undefined }, { placeFilter: true }), "place inferred: Austin, from the posting's URL");
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {

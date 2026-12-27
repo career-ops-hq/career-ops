@@ -29,6 +29,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Fixes a bug listed in Issues
 - Addresses a feature request that was discussed and approved
 - Includes a clear description of what changed and why
+- Has a title that starts with `chore`, `ci`, `docs`, `feat`, `fix`, `i18n`, `perf`, `refactor` or `test`, then a colon and a space: `fix: …`. Add a scope when the change is confined to one area: `fix(scan): …`. Release Please reads the prefix, so keep `feat` for changes a user notices
 - Follows the existing code style and project philosophy (simple, minimal, quality over quantity)
 
 ### Owner-reviewed paths
@@ -187,6 +188,19 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 - Don't commit personal data (cv.md, profile.yml, applications.md, reports/)
 - An English doc change and its mechanical updates to the languages that already have that file go in the same PR, not one PR per language. A new language or market mode stays its own PR, since it usually brings prompts and core changes of its own.
 
+### Hosted model endpoints in the budget guide
+
+`openai-eval.mjs` already works with any OpenAI-compatible endpoint, so an entry in `docs/RUNNING_ON_A_BUDGET.md` is documentation, not a recommendation. Listing is free, every entry has the same format, and position cannot be bought: new entries go at the end of the list, in the order they are merged. Sponsorship is separate and always labeled. It never appears in that guide and never changes an entry.
+
+An entry needs all of these:
+
+1. **Someone answers for it.** The service names the company or person that runs it, and has public terms and a privacy policy. Link both.
+2. **The access is explained.** A public page says where the models come from: its own hardware, a named hosting provider, or the model provider's official API under terms that allow reselling it. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+Entries already in the guide have 30 days to meet this list. One that does not is removed, with the reason in the PR.
+
 ## What we do NOT accept
 
 - **PRs that read behind a login or solve CAPTCHAs** (LinkedIn and other signed-in platforms). A provider reads what any visitor sees without signing in, so one person can decide whether to apply there (Source Indexing Policy, rule 6).
@@ -234,7 +248,9 @@ section inside `test-all.mjs`. Anything matching `tests/**/*.test.mjs` is
 auto-discovered, so there is nothing to register and no section number to pick.
 A new file also collides with nobody: several contributors adding sections to
 `test-all.mjs` at the same time all edit its final lines, and each merge forces
-a rebase on the rest.
+a rebase on the rest. A bug class that already has a contract suite is the
+exception: add a row to that suite's table instead. "Adding a test" in
+[`tests/README.md`](tests/README.md#adding-a-test) lists them.
 
 **Adding a scanner provider?** See
 [`providers/ADDING_A_PROVIDER.md`](providers/ADDING_A_PROVIDER.md) — the full
@@ -275,7 +291,8 @@ without declaring it.
 `npm run hooks:install` points this clone's `core.hooksPath` at `.githooks/`.
 If `core.hooksPath` already names another directory, the install stops rather
 than switch those hooks off; `npm run hooks:install -- --force` replaces it and
-prints the command that restores the old value. After that, every
+prints the command that restores the old value. An install that fails leaves
+the clone's `core.hooksPath` as it was. After a successful install, every
 `git commit` runs a few checks that take about two seconds in total:
 
 | Check | What fails it |

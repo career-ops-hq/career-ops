@@ -209,7 +209,7 @@ export function findSecrets(diff) {
       continue;
     }
     if (text.startsWith('+')) {
-      if (file && !text.includes(SECRET_ALLOW_MARKER)) {
+      if (file && !text.trimEnd().endsWith(SECRET_ALLOW_MARKER)) {
         for (const { name, re } of SECRET_PATTERNS) {
           if (re.test(text)) {
             hits.push({ file, line, name });
@@ -266,8 +266,9 @@ function checkPaths(root, staged) {
 
 function checkSecrets(root) {
   // --no-textconv as well as --no-ext-diff: a local textconv driver could
-  // rewrite the added lines before findSecrets reads them.
-  const diff = git(root, ['diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMRT']);
+  // rewrite the added lines before findSecrets reads them. --text: a file git
+  // treats as binary would otherwise show no added lines at all.
+  const diff = git(root, ['diff', '--cached', '-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMRT']);
   const hits = findSecrets(diff);
   if (!hits.length) return { ok: true };
   return {
@@ -416,7 +417,9 @@ function main() {
   if (failed) {
     console.error(
       `\npre-commit: ${failed} check(s) failed. Fix them, or skip one with ` +
-        'CAREER_OPS_HOOK_SKIP=<name> (all of them with --no-verify). CI runs these checks either way.',
+        'CAREER_OPS_HOOK_SKIP=<name> (all of them with --no-verify).\n' +
+        'CI repeats lint, coverage, gofmt and the user-layer part of paths. It does not repeat secrets, ' +
+        'whitespace, or the root-CV and other .env* parts of paths.',
     );
     process.exit(1);
   }
