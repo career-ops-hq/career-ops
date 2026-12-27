@@ -7277,8 +7277,9 @@ async function main() {
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
     // Two searches can word one posting differently; a wording that survived
-    // every later filter wins.
-    const acceptedKeys = new Set(verifiedOffers.flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
+    // every later filter wins. So does one --verify could not settle: a title
+    // pin would keep the next scan from checking it again.
+    const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
       ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
