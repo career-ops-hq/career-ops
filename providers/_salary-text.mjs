@@ -227,6 +227,9 @@ export function parseAmount(raw) {
   const labelColon = firstDigit === -1 ? -1 : s.lastIndexOf(':', firstDigit);
   if (labelColon !== -1) s = s.slice(labelColon + 1).trim();
   s = s.split('•')[0].trim();
+  // German, French, Spanish, Italian, Portuguese, Dutch, Swedish and Polish range
+  // words, only between two figures: "60.000 € bis 80.000 €", "de 45k€ à 55k€".
+  s = s.replace(/^(?:(?:von|de|da|van|från|od)\s+)?([^\s\d]{0,3}\s?\d[\d.,' \u00a0\u202f]*[km]?\s?(?:€|[A-Z]{3}|zł|kr)?)\s+(?:bis|à|a|tot|till|do)\s+(?=(?:€|[A-Z]{3})?\s?\d)/i, '$1 - ');
   // A bracketed magnitude ("80–100 USD (in thousands)") scales the figure, so
   // it is read before the note strip below, which would drop it and leave
   // thousands read as units.
