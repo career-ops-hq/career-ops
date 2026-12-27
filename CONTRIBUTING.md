@@ -29,6 +29,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Fixes a bug listed in Issues
 - Addresses a feature request that was discussed and approved
 - Includes a clear description of what changed and why
+- Has a title that starts with `chore`, `ci`, `docs`, `feat`, `fix`, `i18n`, `perf`, `refactor` or `test`, then a colon and a space: `fix: …`. Add a scope when the change is confined to one area: `fix(scan): …`. Release Please reads the prefix, so keep `feat` for changes a user notices
 - Follows the existing code style and project philosophy (simple, minimal, quality over quantity)
 
 ### Owner-reviewed paths
@@ -186,6 +187,19 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 - Changes to `dashboard/` or `templates/states.yml` need `go test ./...` run from `dashboard/`: CI runs it on every pull request, and it is the only check that the dashboard accepts every state in `templates/states.yml`; `node test-all.mjs` does not run it
 - Don't commit personal data (cv.md, profile.yml, applications.md, reports/)
 - An English doc change and its mechanical updates to the languages that already have that file go in the same PR, not one PR per language. A new language or market mode stays its own PR, since it usually brings prompts and core changes of its own.
+
+### Hosted model endpoints in the budget guide
+
+`openai-eval.mjs` already works with any OpenAI-compatible endpoint, so an entry in `docs/RUNNING_ON_A_BUDGET.md` is documentation, not a recommendation. Listing is free, every entry has the same format, and position cannot be bought: new entries go at the end of the list, in the order they are merged. Sponsorship is separate and always labeled. It never appears in that guide and never changes an entry.
+
+An entry needs all of these:
+
+1. **Someone answers for it.** The service names the company or person that runs it, and has public terms and a privacy policy. Link both.
+2. **The access is explained.** A public page says where the models come from: its own hardware, a named hosting provider, or the model provider's official API under terms that allow reselling it. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+Entries already in the guide have 30 days to meet this list. One that does not is removed, with the reason in the PR.
 
 ## What we do NOT accept
 

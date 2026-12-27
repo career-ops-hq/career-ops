@@ -178,6 +178,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'cryptocurrencyjobs.co', // multi-employer crypto board, board-controlled URLs; providers/cryptocurrencyjobs.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
@@ -186,6 +187,10 @@ const AGGREGATOR_SUPPLEMENT = [
   'builtincharlotte.com', // board (Built In city site)
   'builtinlondon.uk',     // board (Built In city site)
   'builtinbristol.uk',    // board (Built In city site)
+  'web3.career',          // board (crypto/web3)
+  'cryptojobslist.com',   // board (crypto/web3)
+  'realworkfromanywhere.com', // board (remote)
+  'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
   'dejobs.org',           // board (DirectEmployers network)
@@ -236,6 +241,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.solana.com',      // portfolio board (Solana ecosystem)
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
@@ -410,6 +416,19 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
+  // with the same id answers a redirect to the canonical slug.
+  'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // realworkfromanywhere.com/jobs/{slug}-{id}: the trailing number is the listing id.
+  'realworkfromanywhere.com': (u) => /^\/jobs\/[^/]+-(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobs.solana.com/companies/{company}/jobs/{id}-{slug}: Getro's leading job id.
+  'jobs.solana.com': (u) => /^\/companies\/[^/]+\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // These three carry no number: the job slug is the posting (title-at-company on
+  // cryptojobslist, company-title on cryptocurrencyjobs, title plus a random
+  // suffix on removiet), like Himalayas' job slug.
+  'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
@@ -1109,6 +1128,11 @@ export function canonicalJobKey(raw) {
       u.searchParams.delete(key);
     }
   }
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment (`#/jobs/123?lang=de`) where the
+  // query loop above never looks. normalizeUrl() copies the route's parameters
+  // into the key, which made each language its own posting (#9832).
+  stripFragmentLanguage(u);
   const normalized = normalizeUrl(u.href);
   if (!normalized) return '';
   const out = new URL(normalized);

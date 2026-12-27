@@ -201,14 +201,16 @@ function main() {
         }
         return acc;
       }, { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0 });
-      const workerCost = estimateCost(model, workerUsage, provider);
+      const workerCost = estimateCost(model, workerUsage, provider, { roundedTotal: true });
       if (workerCost !== null) {
-        grandCost += workerCost;
+        if (grandCost !== null) grandCost += workerCost;
         console.log(`  ${padTotal}${formatK(workerTotalTokens)} tokens ($${workerCost.toFixed(4)})`);
       } else {
+        grandCost = null;
         console.log(`  ${padTotal}${formatK(workerTotalTokens)} tokens (est. cost n/a)`);
       }
     } else {
+      grandCost = null;
       console.log(`  ${padTotal}${formatK(workerTotalTokens)} tokens (est. cost n/a — no model metadata found)`);
     }
   }
@@ -235,7 +237,8 @@ function main() {
   }
 
   const padTotal = 'total:'.padEnd(15);
-  console.log(`  ${padTotal}${formatK(grandTotalTokens)} tokens ($${grandCost.toFixed(4)})\n`);
+  const cost = grandCost === null ? 'est. cost n/a' : `$${grandCost.toFixed(4)}`;
+  console.log(`  ${padTotal}${formatK(grandTotalTokens)} tokens (${cost})\n`);
 }
 
 const USAGE = `Usage: node batch/aggregate-tokens.mjs

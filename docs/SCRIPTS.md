@@ -15,6 +15,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run fix-report-links` | `fix-report-links.mjs` | Rewrite tracker Report cells whose link points at a missing file to `—` |
 | `npm run merge` | `merge-tracker.mjs` | Merge batch TSVs into applications.md |
 | `npm run pdf` | `generate-pdf.mjs` | Convert HTML to ATS-optimized PDF |
+| `npm run pdf:verify` | `verify-pdf.mjs` | Check a PDF on disk the way `pdf` checks each render when Poppler is installed: structure, encryption, embedded Unicode fonts, selectable text |
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
@@ -345,7 +346,27 @@ Generation fails when the Work Experience entries are not newest-first, and the 
 
 Generation also fails when the CV states a metric or fact that `cv.md` and `article-digest.md` do not back (the same gate as `verify-cv-facts.mjs`); it runs whenever the workspace has a `cv.md`. Pass `--skip-fact-check` to render anyway. With `--batch`, every manifest entry goes through the gate: a blocked entry is recorded as failed in `<manifest>.results.json` and the rest still render.
 
-**Exit codes:** `0` PDF generated, `1` missing arguments or generation failure.
+When Poppler is installed, the rendered PDF is verified before it is published (`lib/pdf-verify.mjs`, #1926). The bytes Chromium returned go to a hidden temp file beside the output; Poppler's `pdfinfo`, `pdffonts` and `pdftotext` read that file, and it is renamed into place only if it parses, is not encrypted, has every font embedded with a Unicode map, and yields selectable text. Only then is `data/pdf-index.tsv` updated. A failure prints why and exits `1`; the PDF already at the output path and the manifest are left as they were. Without Poppler the default (`CAREER_OPS_PDF_VERIFY=auto`) publishes and indexes the PDF unverified, with a "not verified" warning on stderr; `data/pdf-index.tsv` does not record which PDFs were verified. `require` refuses instead, and `off` skips the check. With `--batch`, an entry in `<manifest>.results.json` carries `verification` (`verified`, `unverified` or `skipped`) only when its PDF was published: a failed entry (`ok: false`) and an over-budget draft (`draftPath`) have none. [SETUP.md](SETUP.md#checking-generated-pdfs) has the install commands.
+
+The check does not prove who produced a file. `pdfinfo`'s Producer (`Skia/PDF …` for Chromium) is a string any tool can write, so it is never a pass condition; what ties a published PDF to the render is that the verified file is the one renamed into place.
+
+**Exit codes:** `0` PDF generated, `1` missing arguments, generation failure, or a PDF that failed verification.
+
+---
+
+## pdf:verify
+
+Runs the same checks on a PDF already on disk. A PDF that was copied, renamed or edited after `generate-pdf.mjs` wrote it is a different file: run this on the exact file you are about to upload.
+
+```bash
+npm run pdf:verify -- output/cv-jordan-example-acme-2026-12-11.pdf
+npm run pdf:verify -- some.pdf --json            # the full result: checks, fonts, metadata
+npm run pdf:verify -- cover.pdf --min-text=20    # lower the selectable-text floor (default 50 characters)
+```
+
+It prints the Producer as metadata only; it cannot tell who made the file.
+
+**Exit codes:** `0` verified, `1` failed or usage error, `2` one or more Poppler tools not found on PATH: the byte structure and the tools that are there found no problem, but the check is incomplete.
 
 ---
 
@@ -1827,7 +1848,29 @@ within a 90-day window — a strong ghost-job / re-listing signal.
 ```bash
 npm run reposts                 # JSON
 node detect-reposts.mjs --summary
+node detect-reposts.mjs --retain-days 365 --dry-run  # count the rows a prune would drop
+node detect-reposts.mjs --retain-days 365            # drop them, then report
 ```
+
+`--retain-days N` removes old rows from `data/scan-history.tsv`, which no scan does.
+It drops rows whose `first_seen` is more than N days ago, saves the previous file beside
+it with `.bak` added to the name (replacing an earlier `.bak`), and then runs the repost
+report on what is left. Rows with status `skipped_invalid_url`, `skipped_blocked_host`
+or `cooldown:*`, and rows it cannot read or date, stay whatever their age. The counts go
+to stderr, so the JSON on stdout still parses.
+
+The scanners use this file to know which postings you have already seen. **A posting
+whose row is dropped can come back as new** if its board still lists it and neither
+`data/pipeline.md` nor the tracker has it. Repost detection loses those rows too: at any
+N, a prune can drop the older half of a repost pair, and with N below `--window` (90 days
+by default) no pair can span the whole window. `stats.mjs --prune` can list a board as
+never produced when its matches were only dropped.
+
+To let old postings return without deleting anything, set
+`scan_history.recheck_after_days` in `portals.yml` instead: it lets a finished
+(checked-off or processed) `data/pipeline.md` entry come back too, while a pending entry or
+a tracker row still keeps its posting out. The [scan](#scan) section lists the statuses it
+covers.
 
 ---
 
@@ -1996,7 +2039,7 @@ Compares a candidate model's `---SCORE_SUMMARY---` block to the frozen golden ca
 
 ```bash
 npm run eval:golden -- --replay --model cheap-stub     # offline, deterministic, no API key
-npm run eval:golden -- --live --model gpt-4o-mini      # calls openai-eval; needs a key and cv.md
+npm run eval:golden -- --live --model gpt-6-luna      # calls openai-eval; needs a key and cv.md
 ```
 
 `--replay` reads a recorded fixture. `--live` spends tokens.
