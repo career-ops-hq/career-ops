@@ -122,7 +122,7 @@ function discardSandbox(t, rows, reportUrls) {
   const run = (...flags) => spawnSync(
     process.execPath,
     ['--import', pathToFileURL(stub).href, join(ROOT, 'check-liveness.mjs'), '--tracker', '--discard-expired', '--no-record', '--no-fallback', ...flags],
-    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data }, encoding: 'utf8', timeout: 60_000 },
+    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data, CAREER_OPS_PIPELINE: '' }, encoding: 'utf8', timeout: 60_000 },
   );
   return { trackerPath, reportsDir, run };
 }
