@@ -218,4 +218,10 @@ for (const text of [
 
 check(parsePayBands('In Thousand Oaks, CA: $150,000 - $170,000; New York, NY: $160,000 - $180,000 USD').length === 2,
   'a "Thousand Oaks" location label is not a scale note');
+{
+  const rest = parsePayBands('In Thousand Oaks, CA: $150,000 - $170,000; Rest of California: $130,000 - $140,000 USD');
+  check(pickPayBand(rest, homePlace('Fresno, CA'))?.min === 130000, '"Rest of California" applies in California');
+  check(pickPayBand(rest, homePlace('New York, NY')) === null, '"Rest of California" does not apply in New York');
+}
+
 check(parsePayBands('New York, NY: $150 - $170; Ohio: $140 - $160 (in thousands)').length === 0, 'an "in thousands" note still leaves the bands unread');
