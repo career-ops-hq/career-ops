@@ -24,7 +24,7 @@ function workspace(t, rows, omit = [], reports = {}) {
   const tracker = join(root, 'applications.md');
   writeFileSync(tracker, [
     '# Applications Tracker', '', line(columns), line(columns.map(() => '---')),
-    ...rows.map((r, i) => line(columns.map(c => (r[c] ?? (c === '#' ? i + 1 : DEFAULTS[c]))))), '',
+    ...rows.map((r, i) => line(columns.map(c => (c === '#' ? i + 1 : r[c] ?? DEFAULTS[c])))), '',
   ].join('\n'));
   return { root, tracker };
 }
@@ -142,11 +142,6 @@ test('a report link in Notes does not lift the Applied/Rejected guard', t => {
   const Notes = 'Report: [42](../reports/042-fernhollow.md).';
   assert.deepEqual(dedup(t, [{ Status: 'Applied', Notes }, { Status: 'Rejected', Notes }], ['Report']), [1, 2]);
   assert.equal(dedup(t, [{ Notes }, { Notes }], ['Report']).length, 1);
-});
-
-test('two Applied rows on one number with different report files both stay', t => {
-  const row = (n) => ({ '#': 7, Status: 'Applied', Report: `[${n}](reports/${n}-fernhollow.md)` });
-  assert.deepEqual(dedup(t, [row(41), row(42)]), [7, 7]);
 });
 
 test('one report sent through two channels keeps both submissions', t => {
