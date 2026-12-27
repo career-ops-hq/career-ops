@@ -3,7 +3,7 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
-import { visibleText } from '../../providers/_html-to-text.mjs';
+import { stripHtmlComments, visibleText } from '../../providers/_html-to-text.mjs';
 import { fragmentPostingId } from '../../url-key.mjs';
 
 /**
@@ -38,7 +38,7 @@ export function extractLinkTexts(body) {
   // The inner text is bounded so an `<a>` that never closes cannot make each
   // match rescan the rest of the body.
   const re = /<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,2000}?)<\/a>/gi;
-  for (const [, href, inner] of body.matchAll(re)) {
+  for (const [, href, inner] of stripHtmlComments(body).matchAll(re)) {
     const url = href.replace(/&amp;/g, '&');
     const text = visibleText(inner).slice(0, 200);
     if (text && !texts.has(url)) texts.set(url, text);
