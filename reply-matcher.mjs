@@ -116,7 +116,7 @@ const JOINED_NAME_RE = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=
 const COMPANY_SUFFIXES = [
   [/\p{Script=Hangul}/u, '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?'],
   [/\p{Script=Devanagari}/u, '(?:मध्ये|मधून|कडून|कडे|साठी|पासून|पर्यंत|चा|ची|चे|च्या|ला|ने)?'],
-  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|ের|র|এ|ে|য়|য়)?'],
+  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|ের|র|এ|ে|\u09af\u09bc|\u09df)?'],
 ];
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
@@ -637,7 +637,6 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
         && !textFields.some(text => checkCompanyMatch(text, app.company, { allowAttachedSuffix: false }));
       const usesInferredName = isCompanyMatch && (usesAttachedSuffix || !textFields.some(text =>
         checkCompanyMatch(text, app.company, { allowAttachedSuffix: false, allowUppercaseSpacing: false })));
-    
       // Partial role matches need company or domain evidence (#2671).
       // An inferred company alone needs a bounded title in the message itself.
       const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
@@ -1313,3 +1312,4 @@ export function classifyReply(cand) {
     suggestedTrackerUpdate: 'Needs Review'
   };
 }
+
