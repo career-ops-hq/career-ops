@@ -20,6 +20,7 @@ function check(name, fn) {
 const LOCALES = [
   { file: 'modes/ar/fursah.md', score: '**Score:** {X/5}', decision: '**القرار:** {تقدّم | فكّر | ابحث أولاً | تجاوز}', lede: '{جملة `## القرار (lead)` منسوخة حرفياً}', apply: 'تقدّم' },
   { file: 'modes/da/oferta.md', score: '**Score:** {X/5}', decision: '**Beslutning:** {Søg | Overvej | Undersøg først | Spring over}', lede: '{sætningen om at søge, kopieret ordret}', apply: 'Søg' },
+  { file: 'modes/sv/annons.md', score: '**Score:** {X/5}', decision: '**Beslut:** {Sök | Överväg | Undersök först | Hoppa över}', lede: '{meningen om att söka, kopierad ordagrant}', apply: 'Sök' },
   { file: 'modes/de/angebot.md', score: '**Score:** {X/5}', decision: '**Entscheidung:** {Bewerben | Prüfen | Zuerst recherchieren | Überspringen}', lede: '{der Bewerbungssatz, wortgleich kopiert}', apply: 'Bewerben' },
   { file: 'modes/es/oferta.md', score: '**Score:** {X/5}', decision: '**Decisión:** {Presentarse | Valorar | Investigar primero | Descartar}', lede: '{la frase de `## Veredicto (lead)`, copiada tal cual}', apply: 'Presentarse' },
   { file: 'modes/fr/offre.md', score: '**Score:** {X/5}', decision: '**Décision:** {Postuler | Envisager | Chercher d\'abord | Passer}', lede: '{la phrase postuler ou non, copiée telle quelle}', apply: 'Postuler' },
