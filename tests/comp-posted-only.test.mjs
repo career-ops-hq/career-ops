@@ -90,6 +90,7 @@ test('a single fixed figure has a score', () => {
 
 test('an unknown comp weight is divided out', () => {
   assert.match(read('modes/ofertas.md'), /divide the weighted sum by the sum of the weights used/);
+  assert.match(read('modes/ofertas.md'), /Every unknown case in `modes\/_shared\.md`/);
 });
 
 test('the China market notes do not score pay against the market', () => {
