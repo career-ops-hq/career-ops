@@ -1102,6 +1102,8 @@ export function earliestHistoryDates(cutoff) {
   const add = (line) => {
     const firstSeen = historyDayBound(scanHistoryCell(line, 'first_seen'));
     const status = (scanHistoryCell(line, 'status') || 'added').trim();
+    // A search hit rejected on title or location was never opened: it does not show the posting existed.
+    if ((status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(scanHistoryCell(line, 'portal').trim())) return;
     const posted = status === 'skipped_dup' ? NaN : historyDayBound(scanHistoryCell(line, 'posted_at'));
     const bound = Math.min(Number.isNaN(firstSeen) ? Infinity : firstSeen, Number.isNaN(posted) ? Infinity : posted);
     if (!(bound < cutoff)) return;
