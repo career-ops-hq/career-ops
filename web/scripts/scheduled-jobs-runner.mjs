@@ -510,7 +510,7 @@ export function executeJob(root, job, options = {}) {
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive, scoring) read the variable.
-    const lane = laneInbox(root, env);
+    const lane = laneInbox(root, CODE_ROOT, env);
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
