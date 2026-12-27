@@ -803,3 +803,15 @@ test('a kept comment does not become part of the block value before it', () => {
     assert.match(out, /^# ask the recruiter$/m, q);
   }
 });
+
+test('a comment left of the block value content is kept', () => {
+  const md = '## Machine Summary\n\n```yaml\nshift_raw: |\n    Night shift\n    # part of the value\n  # ask the recruiter\nscore: 4\n```\n';
+  const out = writeShiftFields(md, parseShiftFields('Night shift.'));
+  assert.match(out, /^# ask the recruiter$/m);
+  assert.doesNotMatch(out, /part of the value/);
+});
+
+test('"the required experience" to be gained is the offered shift', () => {
+  assert.equal(parseShiftFields('You will gain the required night shift experience.').shift_class, 'night');
+  assert.equal(parseShiftFields('To get this job, night shift experience is required.').shift_class, parseShiftFields('').shift_class);
+});
