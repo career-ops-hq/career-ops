@@ -15,6 +15,13 @@ nothing leaves your machine until you press Submit yourself).
 
 <!-- ENTRIES -->
 
+<!-- hire n=29 level=handle handle=trayharrington role="Web Developer" sector="Healthcare / aesthetics (in-house web te" geo="Omaha, NE (on-site)" weeks=12 link="https://github.com/career-ops-hq/career-ops/issues/9973" -->
+### Hire #29
+
+> Landed a Web Developer role through a warm referral from a former coworker, about five weeks from application to offer. career-ops kept my pipeline organized, prepped me for every
+
+<a href="https://github.com/trayharrington"><img src="https://github.com/trayharrington.png?size=64" width="28" height="28" align="top" alt="@trayharrington"> **@trayharrington**</a> · Web Developer · Omaha, NE (on-site) · 12 weeks · [story →](https://github.com/career-ops-hq/career-ops/issues/9973)
+
 <!-- hire n=28 level=role role="Analista de Tecnologia Junior (Engenharia de Software)" link="https://github.com/career-ops-hq/career-ops/issues/9755" -->
 ### Hire #28
 
