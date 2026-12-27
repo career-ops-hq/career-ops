@@ -64,19 +64,19 @@ test("follow-up steps run in pipeline order with their flags", () => {
       score: { model: "claude-haiku-5-5", limit: 40, livenessGate: true, resumePaused: true },
     });
     const steps = postScanSteps({ pipeline }, codeRoot);
-    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive"]);
-    assert.deepEqual(steps[3].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--fail-on-error", "--liveness-gate"]);
-    assert.equal(steps[4].args.at(-1), "--resume-paused");
+    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "archive", "batch input", "scoring", "paused rows"]);
+    assert.deepEqual(steps[4].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--fail-on-error", "--liveness-gate"]);
+    assert.equal(steps[5].args.at(-1), "--resume-paused");
     assert.deepEqual(steps.filter((step) => step.scanLock).map((step) => step.name), ["liveness"]);
     assert.deepEqual(steps[1].args.slice(-2), ["--uncertain-ok", "--expired-ok"]);
     assert.deepEqual(steps.find((step) => step.name === "archive").args, ["archive-posting.mjs", "--pipeline", "--failures-ok"]);
     assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["batch input", "scoring", "paused rows"]);
-    assert.equal(steps[4].continueOnExit, steps[3].continueOnExit);
+    assert.equal(steps[5].continueOnExit, steps[4].continueOnExit);
 
     fs.mkdirSync(path.join(codeRoot, "batch"));
     fs.writeFileSync(path.join(codeRoot, "batch", "pipeline-to-batch-input.mjs"), "", "utf8");
-    assert.deepEqual(steps[2].args, ["sync-batch-input.mjs"]);
-    assert.deepEqual(postScanSteps({ pipeline }, codeRoot)[2].args, ["batch/pipeline-to-batch-input.mjs"]);
+    assert.deepEqual(steps[3].args, ["sync-batch-input.mjs"]);
+    assert.deepEqual(postScanSteps({ pipeline }, codeRoot)[3].args, ["batch/pipeline-to-batch-input.mjs"]);
 
     const refreshScripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"];
     for (const script of refreshScripts) fs.writeFileSync(path.join(codeRoot, script), "", "utf8");
@@ -101,7 +101,7 @@ test("with every option on, the scan flags and step scripts exist in this reposi
     score: { livenessGate: true, resumePaused: true },
   });
   const steps = postScanSteps({ pipeline }, repoRoot);
-  assert.deepEqual([...new Set(steps.map((step) => step.name))], ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive", "refresh"]);
+  assert.deepEqual([...new Set(steps.map((step) => step.name))], ["reposts", "liveness", "archive", "batch input", "scoring", "paused rows", "refresh"]);
   assert.deepEqual(steps.map((step) => step.args[0]).filter((script) => !fs.existsSync(path.join(repoRoot, script))), []);
   const scanSource = fs.readFileSync(path.join(repoRoot, "scan.mjs"), "utf8");
   const scanFlags = buildScanCommand({ engine: "portals", filters: {}, pipeline }).args.filter((arg) => arg.startsWith("--"));
@@ -110,7 +110,7 @@ test("with every option on, the scan flags and step scripts exist in this reposi
 
 test("a job runs its steps after a good scan, skips past optional failures and stops at a required one", () => {
   const temp = tempRoot("career-ops-pipeline-run-");
-  const pipeline = cleanPipeline({ detectReposts: true, archivePostings: true, score: { limit: 5 } });
+  const pipeline = cleanPipeline({ detectReposts: true, archivePostings: true, score: { limit: 5, resumePaused: true } });
   const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline };
   try {
     const calls = [];
@@ -126,8 +126,8 @@ test("a job runs its steps after a good scan, skips past optional failures and s
     assert.equal(ok.rolesFound, 2);
     assert.equal(ok.message, "Scan finished with 2 matching roles. Follow-up step failed: reposts.");
     assert.equal(calls[0], "scan.mjs");
-    assert.equal(calls.at(-1), "archive-posting.mjs");
     assert.ok(calls.includes("batch/batch-runner.sh"));
+    assert.ok(calls.indexOf("archive-posting.mjs") < calls.indexOf("batch/batch-runner.sh"), "archived while the rows are still pending");
     assert.equal(postScanSteps(job, temp).filter((step) => step.args[0] === "batch/batch-runner.sh").every((step) => step.args.includes("--fail-on-error")), true);
 
     calls.length = 0;
@@ -141,7 +141,7 @@ test("a job runs its steps after a good scan, skips past optional failures and s
     });
     assert.equal(scoringFailed.state, "failed");
     assert.match(scoringFailed.message, /Follow-up step failed: scoring\./);
-    assert.equal(calls.includes("archive-posting.mjs"), false);
+    assert.equal(calls.filter((script) => script === "batch/batch-runner.sh").length, 1, "a failed batch stops the run");
 
     calls.length = 0;
     const someOffersFailed = executeJob(temp, job, {
@@ -153,8 +153,8 @@ test("a job runs its steps after a good scan, skips past optional failures and s
       },
     });
     assert.equal(someOffersFailed.state, "failed", "a failed offer is never reported as a good run");
-    assert.match(someOffersFailed.message, /Follow-up step failed: scoring\./);
-    assert.equal(calls.at(-1), "archive-posting.mjs", "the offers that did score still get the later steps");
+    assert.match(someOffersFailed.message, /Follow-up step failed: scoring, paused rows\./);
+    assert.equal(calls.filter((script) => script === "batch/batch-runner.sh").length, 2, "the offers that did score still get the later steps");
 
     calls.length = 0;
     const scanFailed = executeJob(temp, job, {
