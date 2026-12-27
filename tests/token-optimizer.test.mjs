@@ -92,14 +92,16 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(crlfRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
-test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates and all A-H report rules', () => {
+test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates, DEAD_POSTING, market boundary, and all A-H report rules', () => {
   const rawOferta = readFileSync(join(ROOT, 'modes', 'oferta.md'), 'utf-8');
   const { text, prunedSections } = pruneHeadlessOfertaSections(rawOferta);
 
   assert.ok(prunedSections.length >= 4, `expected >=4 pruned sections, got ${prunedSections.join(', ')}`);
-  assert.ok(!text.includes('## Liveness gate (URL inputs)'));
+  assert.ok(!text.includes('node browser-extract.mjs <url>'), 'Liveness CLI instructions should be pruned');
   assert.ok(!text.includes('## Bounded Research Budget'));
   assert.ok(!text.includes('### 1b. Embed ATS keyword coverage'));
+  assert.ok(text.includes('---DEAD_POSTING---'), 'DEAD_POSTING closure handoff must survive');
+  assert.ok(text.includes('## Blacklist gate (#1742)'), 'Blacklist gate must survive');
 
   for (const required of [
     '## Integrity gate (always)',
@@ -117,6 +119,21 @@ test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety
   ]) {
     assert.ok(text.includes(required), `pruned oferta.md lost required section: ${required}`);
   }
+
+  // Market-layer delimiter and regional preamble after Post-evaluation must never be cut.
+  const withMarket = [
+    rawOferta,
+    '',
+    '--- MARKET CONTEXT (canonical scoring rules still apply) ---',
+    'Apply these regional overrides only when the hiring entity is in India.',
+    '',
+    '## Regional Overrides',
+    'Keep regional rules intact.',
+  ].join('\n');
+  const marketResult = pruneHeadlessOfertaSections(withMarket);
+  assert.ok(marketResult.text.includes('--- MARKET CONTEXT (canonical scoring rules still apply) ---'));
+  assert.ok(marketResult.text.includes('Apply these regional overrides only when the hiring entity is in India.'));
+  assert.ok(marketResult.text.includes('Keep regional rules intact.'));
 });
 
 test('buildBudgetedPrompt preserves default output and compacts system instructions without altering CV or JD when opted in', () => {

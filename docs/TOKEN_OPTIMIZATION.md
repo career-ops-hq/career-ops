@@ -12,7 +12,7 @@ Default behavior is unchanged (`CAREER_OPS_CAVEMAN=off`). All processing happens
 
 ## Quick Start
 
-Enable deterministic Caveman prompt and output compression for direct evaluators (`openai-eval.mjs`, `openai-tailor.mjs`, `gemini-eval.mjs`, `batch-evaluate-gemini.mjs`, `ollama-eval.mjs`, `openrouter-runner.mjs`):
+Enable deterministic Caveman prompt and output compression for direct evaluators (`openai-eval.mjs`, `gemini-eval.mjs`, `batch-evaluate-gemini.mjs`, `ollama-eval.mjs`, `openrouter-runner.mjs`). Tailoring (`openai-tailor.mjs`) applies input instruction compression only and does not add the evaluation output rule, preserving its raw HTML output requirement:
 
 ```ini
 # .env
@@ -27,7 +27,7 @@ To use the more aggressive telegraphic narrative mode:
 CAREER_OPS_CAVEMAN=ultracave
 ```
 
-`CAREER_OPS_CAVEMAN` takes precedence over `CAVEMAN_DEFAULT_MODE`. Unset, empty, `0`, `false`, `off`, `none`, `disabled`, `no`, `manual`, or unrecognized values leave compression disabled.
+When `CAREER_OPS_CAVEMAN` is unset, it falls back to `CAVEMAN_DEFAULT_MODE`. An empty, `0`, `false`, `off`, `none`, `disabled`, `no`, `manual`, or unrecognized value turns compression off.
 
 Passing `--no-compress` to `openai-eval.mjs` or `gemini-eval.mjs` skips Caveman compression and pruning for that run even if `CAREER_OPS_CAVEMAN` is set.
 
@@ -35,7 +35,7 @@ Passing `--no-compress` to `openai-eval.mjs` or `gemini-eval.mjs` skips Caveman 
 
 ## Safety Guarantees
 
-- **Candidate data is never rewritten.** `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_custom.md`, and raw job descriptions are passed byte-for-byte intact.
+- **Candidate data is never rewritten by Caveman.** `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_custom.md`, and raw job descriptions are never passed through `cavemanCompressMarkdown()`. (Existing runner transforms still apply as usual: e.g. `openai-tailor.mjs`'s `readFile` trims leading/trailing whitespace, and `redactIfEnabled` may redact `cv.md`/`config/profile.yml` when privacy redaction is enabled.)
 - **Technical payloads survive verbatim.** `cavemanCompressMarkdown()` preserves YAML frontmatter, fenced code blocks (column-0 and indented, LF and CRLF line endings, matching delimiter family and minimum length), HTML comments, `---SCORE_SUMMARY---` envelopes, inline code, URLs, double-quoted literals, Markdown headings, table separators, and negation words (`not`, `never`, `no`, `only`).
-- **Evaluation gates stay intact.** `pruneHeadlessOfertaSections()` removes only browser/shell/filesystem-only sections (`Liveness gate`, `Local public facts reuse`, `Blacklist gate`, `GitHub evidence freshness`, `Bounded Research Budget`, and post-evaluation CLI shell steps). It preserves the Integrity gate, Dealbreaker gate, Agency confirmation gate, Step 0, Blocks A–H, Verdict, Risk Summary, Score Evidence, and Machine Summary rules.
+- **Evaluation gates stay intact.** `pruneHeadlessOfertaSections()` removes only browser/shell/filesystem-only sections (`Local public facts reuse`, `GitHub evidence freshness`, `Bounded Research Budget`, the browser/CLI steps of `Liveness gate`, and post-evaluation CLI shell steps). It preserves the Integrity gate, Dealbreaker gate, Blacklist gate, Agency confirmation gate, the `---DEAD_POSTING---` closure handoff, market-layer content after `MARKET_CONTEXT_MARK`, Step 0, Blocks A–H, Verdict, Risk Summary, Score Evidence, and Machine Summary rules.
 - **Proactive pruning uses an explicit allowlist.** `pruneGenerationSections` in `lib/context-budget.mjs` only drops known generation-only sections (`Voice DNA`, `Writing Style Calibration`, `Writing Style`, `Professional Writing & ATS Compatibility`) outside matched fenced blocks, preserving unknown regional/custom sections such as `Indian market rules (IMPORTANT)`.
