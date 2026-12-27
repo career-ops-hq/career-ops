@@ -53,7 +53,7 @@ test('slow-loris / stalled IPC clients do not starve startPdfServer render slots
   }
 });
 
-test('startPdfServer reads a request that arrived before a late read timeout ran', { timeout: 5_000 }, async () => {
+test('startPdfServer reads a request that arrived before a late read timeout ran', { timeout: 5_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'co-pdf-late-timer-'));
   const socketPath = testSocket(dir, 'late');
   const server = await startPdfServer({
@@ -63,25 +63,39 @@ test('startPdfServer reads a request that arrived before a late read timeout ran
     render: async (_browser, html, outputPath) => ({ outputPath, pageCount: 1, size: Buffer.byteLength(html) }),
   });
   try {
-    const reply = await new Promise((resolve, reject) => {
-      const chunks = [];
-      const sock = net.connect(socketPath, () => {
-        const body = Buffer.from(JSON.stringify({ html: '<p>sent</p>', outputPath: join(dir, 'late.pdf'), opts: {} }));
-        const head = Buffer.alloc(4);
-        head.writeUInt32BE(body.length);
-        // Send once the server holds the connection, then block the event loop
-        // past the read timeout, as a busy host does. setImmediate puts the
-        // expired timer ahead of the next socket read.
-        setTimeout(() => setImmediate(() => {
-          sock.write(Buffer.concat([head, body]));
-          const end = Date.now() + 400;
-          while (Date.now() < end);
-        }), 10);
+    // Hold the server's read timer and fire it by hand, so no real time is
+    // involved. It is armed once the server has accepted the connection.
+    const realSetTimeout = globalThis.setTimeout;
+    let expireRead;
+    const armed = new Promise((resolve) => {
+      t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+        if (ms !== 300 || expireRead) return realSetTimeout(fn, ms, ...args);
+        expireRead = fn;
+        resolve();
+        return realSetTimeout(() => {}, 0);
       });
+    });
+    const chunks = [];
+    const sock = net.connect(socketPath);
+    const replied = new Promise((resolve, reject) => {
       sock.on('data', (c) => chunks.push(c));
       sock.on('error', reject);
       sock.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).subarray(4).toString('utf8'))));
     });
+    await Promise.all([armed, new Promise((resolve) => sock.once('connect', resolve))]);
+    t.mock.restoreAll();
+    const body = Buffer.from(JSON.stringify({ html: '<p>sent</p>', outputPath: join(dir, 'late.pdf'), opts: {} }));
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(body.length);
+    // The request arrives and the timer expires before the next socket read,
+    // as on a busy host. Called from setImmediate, that read comes before any
+    // setImmediate the timer queues.
+    await new Promise((resolve) => setImmediate(() => {
+      sock.write(Buffer.concat([head, body]));
+      expireRead();
+      resolve();
+    }));
+    const reply = await replied;
     assert.equal(reply.ok, true);
 
     // A client that sends nothing is still dropped.
