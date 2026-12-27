@@ -155,6 +155,9 @@ var canonicalDiscardReasons = []string{
 	"size_mismatch",
 	"company_culture",
 	"posting_closed",
+	"role_mismatch",
+	"industry_mismatch",
+	"product_fit",
 }
 
 type reportSummary struct {
