@@ -85,6 +85,8 @@ function runnerFixture({ url }) {
   const env = { ...process.env, PATH: bin + delimiter + process.env.PATH };
   env.CAREER_OPS_ROOT = root;
   delete env.CAREER_OPS_DATA_DIR;
+  delete env.CAREER_OPS_BLOCKLIST;
+  delete env.CAREER_OPS_BLACKLIST;
   return {
     root, batch, marker, workBatch,
     run: (...args) => spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', ...args], { encoding: 'utf8', timeout: 60000, env }),
@@ -118,6 +120,8 @@ for (const url of [
       assert.equal(row[7], holdLine(new URL(url).hostname));
       assert.match(output, /Needs confirmation: 1/);
       const rerun = f.run();
+      assert.equal(rerun.status, 0, describeSpawn(rerun));
+      assert.match(rerun.stdout, /HOLD #1/);
       assert.doesNotMatch(rerun.stdout + rerun.stderr, /Report-number reservation/);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
