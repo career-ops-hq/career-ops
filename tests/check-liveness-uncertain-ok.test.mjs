@@ -1,7 +1,7 @@
 import { pass, fail, NODE, ROOT } from './helpers.mjs';
 import { spawnSync } from 'child_process';
 import { join } from 'path';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { livenessExitCode } from '../check-liveness.mjs';
 
@@ -59,7 +59,7 @@ try {
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md') };
   delete env.CAREER_OPS_DATA_DIR;
   delete env.CAREER_OPS_TRACKER;
-  const sweep = (args) => spawnSync(NODE, ['--import', SIMULATE_PLAYWRIGHT_NOT_INSTALLED, join(ROOT, 'check-liveness.mjs'), '--no-record', '--uncertain-ok', ...args], { encoding: 'utf-8', timeout: 30000, env });
+  const sweep = (args, preload = []) => spawnSync(NODE, ['--import', SIMULATE_PLAYWRIGHT_NOT_INSTALLED, ...preload, join(ROOT, 'check-liveness.mjs'), '--no-record', '--uncertain-ok', ...args], { encoding: 'utf-8', timeout: 30000, env });
   const both = sweep(['--tracker', '--pipeline', '--discard-expired', '--apply']);
   if (both.status === 0 && /1 uncertain/.test(both.stdout || '')) pass('CLI: a missing tracker does not stop the pipeline sweep');
   else fail(`CLI --tracker --pipeline with no tracker exited ${both.status}: ${JSON.stringify(`${both.stdout}${both.stderr}`.slice(0, 300))}`);
@@ -69,7 +69,7 @@ try {
   // A path below a regular file is a broken setting, not a tracker that is not there yet.
   env.CAREER_OPS_TRACKER = join(root, 'data', 'pipeline.md', 'applications.md');
   const broken = sweep(['--tracker', '--pipeline']);
-  if (broken.status === 1 && /ENOTDIR/.test(broken.stderr || '')) pass('CLI: an unreadable tracker path still fails the sweep');
+  if (broken.status === 1 && /ENOTDIR|ENOENT/.test(broken.stderr || '')) pass('CLI: an unreadable tracker path still fails the sweep');
   else fail(`CLI with a tracker path under a file exited ${broken.status}: ${JSON.stringify(`${broken.stdout}${broken.stderr}`.slice(0, 300))}`);
 
   // The default tracker path under a regular `data` file cannot be read; that is not "no tracker yet".
@@ -81,6 +81,42 @@ try {
   const blocked = sweep(['--tracker', '--pipeline']);
   if (blocked.status === 1 && /ENOTDIR|ENOENT/.test(blocked.stderr || '')) pass('CLI: an unreadable default tracker path fails the sweep');
   else fail(`CLI with data as a file exited ${blocked.status}: ${JSON.stringify(`${blocked.stdout}${blocked.stderr}`.slice(0, 300))}`);
+
+  env.CAREER_OPS_ROOT = root;
+  // Windows says ENOENT, not ENOTDIR, for a path below a regular file.
+  const enoentLikeWindows = 'data:text/javascript,' + encodeURIComponent(`
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+for (const name of ['statSync', 'lstatSync']) {
+  const real = fs[name];
+  fs[name] = (...args) => {
+    try { return real(...args); } catch (error) {
+      if (error.code === 'ENOTDIR') error.code = 'ENOENT';
+      throw error;
+    }
+  };
+}
+syncBuiltinESMExports();
+`);
+  env.CAREER_OPS_TRACKER = join(root, 'data', 'pipeline.md', 'applications.md');
+  const windows = sweep(['--tracker', '--pipeline'], ['--import', enoentLikeWindows]);
+  if (windows.status === 1) pass('CLI: a tracker path under a file fails when the platform reports ENOENT');
+  else fail(`CLI with a Windows-style ENOENT exited ${windows.status}: ${JSON.stringify(`${windows.stdout}${windows.stderr}`.slice(0, 300))}`);
+
+  const link = join(root, 'data', 'applications-link.md');
+  let linked = true;
+  try {
+    symlinkSync(join(root, 'data', 'gone.md'), link);
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    linked = false; // Windows without the symlink privilege
+  }
+  if (linked) {
+    env.CAREER_OPS_TRACKER = link;
+    const dangling = sweep(['--tracker', '--pipeline']);
+    if (dangling.status === 1 && /ENOENT/.test(dangling.stderr || '')) pass('CLI: a dangling tracker symlink fails the sweep');
+    else fail(`CLI with a dangling tracker symlink exited ${dangling.status}: ${JSON.stringify(`${dangling.stdout}${dangling.stderr}`.slice(0, 300))}`);
+  }
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
