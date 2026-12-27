@@ -4654,11 +4654,11 @@ function offersMissingFromPipeline(offers, pipelineText, historyRows = [], polic
   return fresh;
 }
 
-// A WebSearch title rejection is its own record: collectWebsearchTitleSkips
-// reads only websearch rows, so a native skipped_title row for the same URL
-// must not stand in for it.
+// A WebSearch title or location rejection is its own record. Its readers tell it
+// apart by portal (collectWebsearchTitleSkips, earliestHistoryDates), so it and a
+// native row for the same URL must not stand in for each other.
 function historyScope(status, portal) {
-  return status === 'skipped_title' && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
+  return (status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
 }
 
 // A WebSearch hit whose recorded skip was released (title_filter widened) and is

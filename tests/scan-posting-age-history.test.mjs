@@ -19,6 +19,7 @@ import {
   historyDayBound,
   loadDedupSnapshot,
   seenJobKey,
+  unrecordedOffers,
 } from '../scan.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
 import { localToday } from '../lib/local-today.mjs';
@@ -210,4 +211,9 @@ try {
   check(dates(row('greenhouse-api', 'skipped_title')) === 1, 'a title-rejected native posting still does');
   check(dates(row('websearch-api', 'skipped_location')) === 0, 'a location-rejected search hit dates no posting');
   check(dates(row('greenhouse-api', 'skipped_location')) === 1, 'a location-rejected native posting still does');
+  const native = [{ url: 'https://jobs.example/1', source: 'greenhouse-api', title: 'Clerk' }];
+  check(unrecordedOffers(native, 'skipped_location', row('websearch-api', 'skipped_location')).length === 1,
+    'a location-rejected search hit does not stop the native rejection being recorded');
+  check(unrecordedOffers(native, 'skipped_location', row('greenhouse-api', 'skipped_location')).length === 0,
+    'a recorded native location rejection is not written twice');
 }
