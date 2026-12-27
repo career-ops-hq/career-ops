@@ -44,6 +44,7 @@ import {
   existsSync,
   fchmodSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -4893,12 +4894,34 @@ function scanCaptureBody({ url, company, role, source, date, text }) {
   ].join('\n');
 }
 
+// Creates the capture and never replaces one: another writer, under another
+// lane's lock, can make the file after the lookup. false when it is already there.
+function createCapture(file, body) {
+  const staged = `${file}.tmp-${process.pid}-${randomUUID()}`;
+  atomicCaptureWrite(staged, body);
+  try {
+    linkSync(staged, file);
+  } catch (err) {
+    if (err.code === 'EEXIST') return false;
+    // No hard links on this filesystem.
+    try {
+      writeFileSync(file, body, { flag: 'wx' });
+    } catch (direct) {
+      if (direct.code === 'EEXIST') return false;
+      throw direct;
+    }
+  } finally {
+    unlinkSync(staged);
+  }
+  return true;
+}
+
 /**
  * Save each offer's provider description to jds/ under the capture-jd.mjs
  * name, so findCaptureForUrl() and auto-pipeline find it by URL. No request is
  * made: only text the list call already returned is written. A URL that
  * already has a capture keeps it. Text under MIN_SCAN_JD_CHARS is skipped, and
- * a symlinked target is refused as capture-jd.mjs refuses it.
+ * an existing file or symlink at the target is left alone.
  *
  * @param {object[]} offers
  * @param {string} date YYYY-MM-DD
@@ -4925,8 +4948,9 @@ export function saveScanJds(offers, date, jdsDir) {
     try {
       const name = captureName({ company: offer.company, role: offer.title, url, date });
       mkdirSync(jdsDir, { recursive: true });
-      atomicCaptureWrite(path.join(jdsDir, name), scanCaptureBody({ url, company: offer.company, role: offer.title, source: offer.source, date, text }), { followSymlinks: false });
-      counts.saved++;
+      const body = scanCaptureBody({ url, company: offer.company, role: offer.title, source: offer.source, date, text });
+      if (createCapture(path.join(jdsDir, name), body)) counts.saved++;
+      else counts.kept++;
     } catch (err) {
       counts.failed++;
       console.error(`  ⚠ could not save the description for ${url}: ${err.message}`);

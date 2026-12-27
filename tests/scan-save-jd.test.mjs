@@ -78,6 +78,19 @@ test('a literal < in a quoted attribute does not hide the markup from the guard'
   assert.ok(!text.includes('Hidden note') && text.includes('Visible duties.'), text.slice(-200));
 });
 
+test('a capture file that appears after the URL lookup is not replaced', (t) => {
+  const jdsDir = tempJds(t);
+  saveScanJds([offer()], DATE, jdsDir);
+  const name = findCaptureForUrl(jdsDir, offer().url).filename;
+  rmSync(join(jdsDir, name));
+  // previousUrl is read between the lookup and the write, so another writer lands there.
+  const raced = offer();
+  Object.defineProperty(raced, 'previousUrl', { get: () => { writeFileSync(join(jdsDir, name), 'written by another lane\n'); } });
+  assert.deepEqual(saveScanJds([raced], DATE, jdsDir), { saved: 0, kept: 1, failed: 0 });
+  assert.equal(readFileSync(join(jdsDir, name), 'utf8'), 'written by another lane\n');
+  assert.deepEqual(readdirSync(jdsDir), [name]);
+});
+
 test('a URL that already has a capture keeps it', (t) => {
   const jdsDir = tempJds(t);
   saveScanJds([offer()], DATE, jdsDir);
