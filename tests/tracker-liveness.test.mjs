@@ -122,7 +122,7 @@ function discardSandbox(t, rows, reportUrls) {
   const run = (...flags) => spawnSync(
     process.execPath,
     ['--import', pathToFileURL(stub).href, join(ROOT, 'check-liveness.mjs'), '--tracker', '--discard-expired', '--no-record', '--no-fallback', ...flags],
-    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data }, encoding: 'utf8', timeout: 60_000 },
+    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data, CAREER_OPS_PIPELINE: '' }, encoding: 'utf8', timeout: 60_000 },
   );
   return { trackerPath, reportsDir, run };
 }
@@ -176,4 +176,14 @@ test('--apply leaves a row that moved out of Evaluated after the check', (t) => 
     skipped: 'no longer Evaluated with this posting',
   }]);
   assert.equal(readFileSync(trackerPath, 'utf8'), before);
+});
+
+test('--tracker --pipeline checks the tracker when no pipeline file exists yet', (t) => {
+  const { run } = discardSandbox(t, [
+    '| 1 | 2026-09-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](../reports/001-acme.md) | |',
+  ], { '001-acme.md': EXPIRED_URL });
+  const result = run('--pipeline');
+  assert.match(result.stdout, /Discard expired \(dry-run\): 1 Evaluated row/, result.stdout + result.stderr);
+  assert.match(result.stdout, /checking the tracker only/);
+  assert.doesNotMatch(result.stderr, /No pipeline at/);
 });

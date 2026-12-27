@@ -370,6 +370,26 @@ test("a commute job whose plugin is not enabled still scans and never runs the c
   }
 });
 
+test("a board added while the scan runs waits for the next run, so the request budget covers every step", () => {
+  const temp = tempRoot("career-ops-dayforce-midrun-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const calls = [];
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        calls.push(args[0]);
+        fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.deepEqual(calls, ["scan.mjs"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("batch input, refresh and archive follow the lane inbox", () => {
   const before = process.env.CAREER_OPS_PIPELINE;
   process.env.CAREER_OPS_PIPELINE = "data/lane.md";
@@ -383,6 +403,30 @@ test("batch input, refresh and archive follow the lane inbox", () => {
   } finally {
     if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
     else process.env.CAREER_OPS_PIPELINE = before;
+  }
+});
+
+test("a lane set only in the data root's .env reaches the follow-up steps", () => {
+  const temp = tempRoot("career-ops-lane-dotenv-");
+  try {
+    fs.writeFileSync(path.join(temp, ".env"), 'CAREER_OPS_PIPELINE="data/lane.md" # own inbox\n', "utf8");
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const run = (env) => {
+      const seen = [];
+      executeJob(temp, job, {
+        env,
+        spawnFn: (_command, args, options) => {
+          if (args[0] !== "scan.mjs") seen.push([args[0], options.env.CAREER_OPS_PIPELINE]);
+          return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+        },
+      });
+      return seen;
+    };
+    assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]]);
+    // As dotenv does: a variable that is set wins over the file, even when empty.
+    assert.deepEqual(run({ CAREER_OPS_PIPELINE: "" }), [["archive-posting.mjs", ""]]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });
 
