@@ -251,7 +251,7 @@ export function parseAmount(raw) {
   // annuo"). On its own it states no period, and "4.000 € brutto" is often a
   // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|(?<![a-z])pa|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);

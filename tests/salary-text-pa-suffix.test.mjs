@@ -1,0 +1,28 @@
+// tests/salary-text-pa-suffix.test.mjs - parseAmount reads "pa" and "/annum" as a year.
+//
+// UK, Australian and Indian postings write "£30,000 pa". Only "p.a." and "per annum"
+// were removed, so these came back null.
+import { pass, fail } from './helpers.mjs';
+import { parseAmount } from '../providers/_salary-text.mjs';
+
+console.log('\n_salary-text - "pa" and "/annum" as a year');
+
+function expect(raw, expected) {
+  const got = parseAmount(raw);
+  const same = expected === null
+    ? got === null
+    : got !== null && got.min === expected.min && got.max === expected.max;
+  same
+    ? pass(`${JSON.stringify(raw)} -> ${JSON.stringify(expected)}`)
+    : fail(`${JSON.stringify(raw)} -> ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+}
+
+expect("£30,000 pa", { min: 30000, max: 30000 });
+expect("£30k pa", { min: 30000, max: 30000 });
+expect("£30,000 - £35,000 PA", { min: 30000, max: 35000 });
+expect("AUD 90,000 pa", { min: 90000, max: 90000 });
+expect("₹12-15 Lakhs PA", { min: 1200000, max: 1500000 });
+expect("$100,000/annum", { min: 100000, max: 100000 });
+expect("£30,000 p.a.", { min: 30000, max: 30000 });
+expect("$100,000 PAYE", null);
+expect("100,000 Papa", null);
