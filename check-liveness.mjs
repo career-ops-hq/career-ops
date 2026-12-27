@@ -43,7 +43,7 @@ import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -295,6 +295,16 @@ export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot
   });
 }
 
+/** True only for a path that does not exist; existsSync also says false for EACCES. */
+function isAbsent(path) {
+  try {
+    statSync(path);
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT';
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -370,7 +380,7 @@ async function main() {
     const root = getCareerOpsRoot();
     trackerPath = resolveTrackerPath(root);
     reportsRoot = join(root, 'reports');
-    const hasTracker = existsSync(trackerPath);
+    const hasTracker = !isAbsent(trackerPath);
     if (!hasTracker && !fromPipeline) {
       console.error(`No tracker at ${trackerPath}. Evaluate a role first.`);
       process.exitCode = 1;
