@@ -1301,6 +1301,49 @@ test('a backup fails when templates.lock is a symlink, and still copies the rest
   }
 });
 
+test('rewriting templates.lock keeps its permissions, from the first byte', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const lockFile = join(r, 'templates.lock');
+  chmodSync(lockFile, 0o600);
+  const real = fs.writeFileSync;
+  const seen = [];
+  fs.writeFileSync = (file, ...rest) => {
+    if (typeof file === 'number') seen.push(fs.fstatSync(file).mode & 0o777);
+    return real(file, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true });
+    assert.equal(lstatSync(lockFile).mode & 0o777, 0o600);
+    removePack(r, 'demo');
+  } finally { fs.writeFileSync = real; syncBuiltinESMExports(); }
+  assert.equal(lstatSync(lockFile).mode & 0o777, 0o600);
+  assert.deepEqual(seen, [0o600, 0o600, 0o600]);
+});
+
+test('a failed replacement never leaves a private template readable while it is put back', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  chmodSync(file, 0o600);
+  const real = { copy: fs.copyFileSync, write: fs.writeFileSync };
+  const seen = [];
+  fs.copyFileSync = () => { throw new Error('disk full'); };
+  fs.writeFileSync = (target, ...rest) => {
+    real.write(target, ...rest);
+    if (String(target) === file) seen.push(lstatSync(file).mode & 0o777);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /disk full/);
+  } finally { fs.copyFileSync = real.copy; fs.writeFileSync = real.write; syncBuiltinESMExports(); }
+  assert.deepEqual(seen, [0o600]);
+  assert.equal(lstatSync(file).mode & 0o777, 0o600);
+});
+
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
   if (noChmod()) return t.skip('chmod does not stop writes here');
   const checkout = root();
