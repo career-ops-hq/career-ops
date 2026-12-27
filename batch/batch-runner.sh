@@ -592,6 +592,8 @@ repair_state_header_unlocked() {
 # on Git Bash/Windows (MSYS PIDs from $!/$BASHPID don't reliably map to real
 # Windows process IDs), so a genuinely-dead lock holder can otherwise never
 # be recovered there and every other worker times out waiting for it.
+# acquire_state_lock also waits about this long before it clears a lock
+# directory that has no owner file.
 STATE_LOCK_STALE_AGE_SECONDS=15
 
 acquire_state_lock() {
@@ -601,14 +603,24 @@ acquire_state_lock() {
 
   local waited=0
   local owner_file=""
-  local create_misses=0
+  local create_misses=0 init_failures=0 ownerless_waits=0
+  # Bash 3.2 (macOS) has no BASHPID, and $$ is the runner's PID in every worker.
+  # The recorded PID must be this worker's: the runner outlives a killed worker.
+  local own_pid
+  own_pid="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
   local max_waits=$((STATE_LOCK_TIMEOUT_SECONDS * 10))
 
   while true; do
     if mkdir "$STATE_LOCK_DIR" 2>/dev/null; then
       # A unique metadata path binds cleanup to this acquisition, not its successor.
-      if owner_file=$(mktemp "$STATE_LOCK_DIR/owner.XXXXXXXXXXXX") &&
-          printf '%s\t%s\n' "${BASHPID:-$$}" "$(date +%s)" > "$owner_file"; then
+      # Only the last try may print: an earlier one can fail harmlessly (below).
+      local registered_owner=false
+      if (( init_failures >= 2 )); then
+        register_state_lock_owner && registered_owner=true
+      else
+        register_state_lock_owner 2>/dev/null && registered_owner=true
+      fi
+      if [[ "$registered_owner" == "true" ]]; then
         # mkdir may have belonged to a generation reclaimed before mktemp.
         # Register first, then decline if another owner is still registered.
         local competing_owner=false registered
@@ -628,9 +640,17 @@ acquire_state_lock() {
         return 0
       fi
       if [[ -n "$owner_file" ]]; then rm -f "$owner_file" 2>/dev/null || true; fi
-      rmdir "$STATE_LOCK_DIR" 2>/dev/null || true
-      echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
-      return 1
+      # A waiter may have cleared this directory as abandoned (below), or taken
+      # it since: try again. Only a directory that stays unusable is an error.
+      if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+        init_failures=$((init_failures + 1))
+        if (( init_failures >= 3 )); then
+          echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
+          return 1
+        fi
+      fi
+      sleep 0.1
+      continue
     fi
 
     if [[ ! -d "$STATE_LOCK_DIR" ]]; then
@@ -657,10 +677,28 @@ acquire_state_lock() {
     for candidate in "$STATE_LOCK_PID_FILE" "$STATE_LOCK_DIR"/owner.*; do
       if [[ -f "$candidate" ]]; then lock_file="$candidate"; break; fi
     done
-    if [[ -n "$lock_file" ]]; then
+    if [[ -z "$lock_file" ]]; then
+      # A kill between mkdir and the owner file leaves nobody to check. A live
+      # worker is here only for a moment, so clear the directory once it has
+      # stayed empty. rmdir takes only an empty one, and a slow worker that
+      # comes back registers and then checks for a competing owner (above).
+      ownerless_waits=$((ownerless_waits + 1))
+      if (( ownerless_waits >= STATE_LOCK_STALE_AGE_SECONDS * 10 )); then
+        ownerless_waits=0
+        if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+          echo "WARN: Recovered stale state lock (no owner registered for ${STATE_LOCK_STALE_AGE_SECONDS}s)." >&2
+          continue
+        fi
+      fi
+    else
+      ownerless_waits=0
       local lock_pid lock_epoch
       lock_pid=$(cut -f1 "$lock_file" 2>/dev/null || true)
       lock_epoch=$(cut -f2 "$lock_file" 2>/dev/null || true)
+      # Empty: killed before its line was written. Gone: released meanwhile.
+      if [[ -z "$lock_pid" && -f "$lock_file" && "${lock_file##*/}" =~ ^owner\.([0-9]+)\. ]]; then
+        lock_pid="${BASH_REMATCH[1]}"
+      fi
       local stale=false
       local stale_reason=""
 
@@ -717,6 +755,13 @@ acquire_state_lock() {
     sleep 0.1
     ((waited += 1))
   done
+}
+
+# Sets acquire_state_lock's owner_file. The PID is in the name too, for a kill
+# before the line is written.
+register_state_lock_owner() {
+  owner_file=$(mktemp "$STATE_LOCK_DIR/owner.$own_pid.XXXXXXXXXXXX") &&
+    printf '%s\t%s\n' "$own_pid" "$(date +%s)" > "$owner_file"
 }
 
 release_state_lock() {
@@ -1375,9 +1420,11 @@ update_state_retrying() {
   return "$status"
 }
 
+# A 429 counts only when it stands alone. Inside a longer number or an id,
+# such as "#14291" or "req_8a429b", it is not a rate limit.
 is_rate_limit_log() {
   local log_file="$1"
-  grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
+  grep -Eiq '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
 # True when the log shows a Claude Code session or usage limit, such as
@@ -1388,9 +1435,29 @@ is_rate_limit_log() {
 # "credit limit reached". Those fail again on every --resume-paused, and a
 # pause keeps the retry count, so the offer paused the batch each time and
 # never failed.
+# Current Claude Code starts the line with "You've hit your" or "You've
+# reached your", then the limit's name: "You've hit your weekly limit ·
+# resets Dec 29, 9am" or "You've reached your Fable limit". The name changes
+# with the plan and the model, so the check matches the start of the line,
+# not a list of names, and stops at a "." or "!" so it cannot run into the
+# next sentence. A model's version may hold a "." of its own ("Opus 5.5
+# requires usage credits"). The apostrophe may be straight or curly. The other lines
+# are Claude Code's messages for running out of usage credits, including the
+# one a headless run gets when switching models needs a confirmation nobody
+# can give. A spend cap, a team budget or used-up credits clears only when
+# credits are added or an admin raises it, not on a timer, but it stops every
+# offer the same way, so the batch pauses for those too. A posting quoted
+# mid-sentence matches none of these lines.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq \
+    -e '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' \
+    -e '^You.{0,3}ve (hit|reached) your [^.!]{0,40}(limit|budget)' \
+    -e '^You.{0,3}re out of (usage credits|extra usage)' \
+    -e '^Your org is out of usage' \
+    -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
+    -e 'uses usage credits, and the prompt to confirm' \
+    "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
@@ -1694,7 +1761,49 @@ reserve_report_num_retrying() {
   return 1
 }
 
-# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# The candidate's do-not-apply list, resolved the way the CLI resolves it
+# (lib/blocklist-path.mjs, #8638): an explicit CAREER_OPS_BLOCKLIST or
+# CAREER_OPS_BLACKLIST, then data/blocklist.md when the user has renamed the
+# file, then data/blacklist.md. Prints the path; it may not exist, which means
+# no gate.
+#
+# The override can live in DATA_ROOT/.env rather than the shell environment:
+# scan.mjs loads that file before it resolves the list, so the runner has to ask
+# the same module after the same load, or a batch run falls back to the legacy
+# filename and misses a company that is only in the override (#8638 review).
+# Resolved once, since neither the file nor the environment changes mid-run.
+BLACKLIST_PATH=""
+blacklist_path() {
+  if [[ -z "$BLACKLIST_PATH" ]]; then
+    local resolved=""
+    # A resolution that fails is not an absent list, and it is not a licence to
+    # read some other filename: the gate cannot run, so the caller leaves the
+    # offer pending for the next run (#8638 review).
+    # A runner copied out of the project (a fixture, or batch/ shipped on its
+    # own) has no shared resolver to ask, and that is the same state as an
+    # install with no list file: no gate. It is not a failed resolution.
+    if [[ ! -f "$PROJECT_DIR/lib/blocklist-path.mjs" ]]; then
+      return 0
+    fi
+    if ! resolved="$(node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const [, project, dataRoot] = process.argv;
+      // Importing scan.mjs is the .env load: it runs dotenv on DATA_ROOT/.env
+      // before anything resolves a path, exactly as a CLI run does.
+      await import(pathToFileURL(`${project}/scan.mjs`).href);
+      const { resolveBlocklistPath } = await import(pathToFileURL(`${project}/lib/blocklist-path.mjs`).href);
+      process.stdout.write(resolveBlocklistPath(dataRoot));
+    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)"; then
+      return 1
+    fi
+    [[ -n "$resolved" ]] || return 1
+    BLACKLIST_PATH="$resolved"
+  fi
+  printf '%s' "$BLACKLIST_PATH"
+}
+
+# Print the hold line for a posting on the candidate's do-not-apply list
+# (data/blocklist.md or data/blacklist.md), or nothing (#8735).
 # scan.mjs owns the match (#1742): a domain rule against the URL's host, a
 # company rule against the company in the notes, read the way --company reads
 # them (batch/company-scope.mjs). The URL and notes reach node as argv, never
@@ -1712,7 +1821,7 @@ blacklist_hold_line() {
       const reason = entry.reason ? `: ${one(entry.reason)}` : "";
       process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
     }
-  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+  ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
 # Process a single offer
@@ -1733,7 +1842,12 @@ process_offer() {
   # 1.4). No file means no gate; a check that cannot run leaves the offer
   # pending.
   local blacklist_hold=""
-  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+  local blacklist_file
+  if ! blacklist_file=$(blacklist_path); then
+    echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -2141,6 +2255,13 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # The worker gate has to read the same list the runner just checked (#8638
+  # review): an override or a renamed file would otherwise leave the worker
+  # looking at a file this run never opened. The path is already resolved, so
+  # it travels in the per-job prompt instead of a sed replacement.
+  if [[ -f "$blacklist_file" ]]; then
+    prompt="$prompt Do-not-apply list: $blacklist_file"
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 

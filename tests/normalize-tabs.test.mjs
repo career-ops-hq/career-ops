@@ -45,7 +45,7 @@ test('a tab-layout tracker normalizes in place and keeps its layout', () => {
     assert.match(outTab, /\tApplied\t/, `tab row status must be canonical, got: ${outTab}`);
     assert.ok(!outTab.includes(' | '), `tab row must keep its tab layout, got: ${outTab}`);
     assert.equal(outPipe, '| 3 | 2026-01-05 | PipeCo | Engineer | 4/5 | Applied | ❌ | — | seed |', 'pipe row behavior unchanged');
-    assert.ok(existsSync(apps + '.bak'), 'backup written as usual');
+    assert.ok(existsSync(apps + '.pre-normalize.bak'), 'backup written as usual');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

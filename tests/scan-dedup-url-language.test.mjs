@@ -54,6 +54,24 @@ check('non-string / malformed → none', [languageFormsFromUrl(null), languageFo
 check('all three versions share one URL key',
   [normalizeUrlForDedup(URL_BARE), normalizeUrlForDedup(URL_EN)], [KEY, KEY]);
 
+// A single-page careers site keeps its route in the hash, so the language of a
+// hash-route posting sits inside the fragment. The versions share one posting
+// key, so the language has to read back from the fragment or the second one is
+// dropped as a duplicate (#9850 review).
+check('a language in a hash route reads back, as in the query',
+  [languageFormsFromUrl('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    languageFormsFromUrl('https://jobs.example.com/careers#!/job/123?Locale=en_GB'),
+    languageFormsFromUrl('https://jobs.example.com/careers?lang=fr#/jobs/123?lang=de')],
+  [['de'], ['en'], ['fr']]);
+check('a language in a fragment that is not a posting route → none',
+  languageFormsFromUrl('https://jobs.example.com/careers#section?lang=de'), []);
+check('the other language of a hash-route posting is unseen',
+  isUnseenLanguageVersion(
+    [{ languages: ['en'], title: variantTitleKey('Engineer') }],
+    { languages: languageFormsFromUrl('https://jobs.example.com/careers#/jobs/123?lang=de'), title: 'Ingenieur' },
+    [{ languages: ['de'], title: 'Ingenieur' }],
+  ), true);
+
 // ── isUnseenLanguageVersion ─────────────────────────────────────────
 const siblings = [
   { languages: ['de'], title: TITLE_DE },

@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
+import { readFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -65,7 +65,7 @@ import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
 } from './tracker-parse.mjs';
 import {
-  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
+  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
   resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
@@ -1564,10 +1564,12 @@ async function exportMd(args, ctx) {
       // leave the tracker lock dir held until it goes stale.
       return 1;
     }
-    // Never silently clobber — whatever was there is backed up first.
+    // Never silently clobber — whatever was there is backed up first. Under the
+    // export's own suffix for every target: a plain `.bak` on a file named
+    // applications.md.pre-delete would land on the delete backup.
     if (existsSync(writeTarget)) {
-      copyFileSync(writeTarget, writeTarget + '.bak');
-      ctx.error(`Existing ${outPath} backed up to ${outPath}.bak`);
+      const backupPath = backupFileAtomically(writeTarget, '.pre-export.bak');
+      ctx.error(`Existing ${outPath} backed up to ${backupPath}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
@@ -1721,7 +1723,7 @@ async function deleteApp(args, ctx) {
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
-  const backupPath = `${trackerTransaction.path}.bak`;
+  const backupPath = `${trackerTransaction.path}.pre-delete.bak`;
   try {
     before = trackerTransaction.read();
     removal = removeRowByNum(before, num);
@@ -1733,8 +1735,9 @@ async function deleteApp(args, ctx) {
     // tracker writer (and this script's own `export`). A delete takes the
     // row's status, report link and notes with it, and nothing else on disk
     // holds them. If the backup cannot be written this throws and the row is
-    // not removed.
-    writeFileAtomic(backupPath, before);
+    // not removed. It takes the tracker's mode: a chmod 600 tracker must not
+    // leave a world-readable copy.
+    writeFileAtomic(backupPath, before, { mode: statSync(trackerTransaction.path).mode & 0o777 });
     trackerTransaction.replace(removal.newContent);
   } finally {
     trackerTransaction.close();
