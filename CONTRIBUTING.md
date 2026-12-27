@@ -29,6 +29,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 - Fixes a bug listed in Issues
 - Addresses a feature request that was discussed and approved
 - Includes a clear description of what changed and why
+- Has a title that starts with `chore`, `ci`, `docs`, `feat`, `fix`, `i18n`, `perf`, `refactor` or `test`, then a colon and a space: `fix: …`. Add a scope when the change is confined to one area: `fix(scan): …`. Release Please reads the prefix, so keep `feat` for changes a user notices
 - Follows the existing code style and project philosophy (simple, minimal, quality over quantity)
 
 ### Owner-reviewed paths
@@ -234,7 +235,9 @@ section inside `test-all.mjs`. Anything matching `tests/**/*.test.mjs` is
 auto-discovered, so there is nothing to register and no section number to pick.
 A new file also collides with nobody: several contributors adding sections to
 `test-all.mjs` at the same time all edit its final lines, and each merge forces
-a rebase on the rest.
+a rebase on the rest. A bug class that already has a contract suite is the
+exception: add a row to that suite's table instead. "Adding a test" in
+[`tests/README.md`](tests/README.md#adding-a-test) lists them.
 
 **Adding a scanner provider?** See
 [`providers/ADDING_A_PROVIDER.md`](providers/ADDING_A_PROVIDER.md) — the full
