@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
+import { canonicalLockPath } from '../lib/lock-path.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
 import { backupPaths, runBackup } from '../backup.mjs';
@@ -498,10 +499,12 @@ function killedInstall(r, { at, pack, version = '0.1.0', force = false }) {
     let copies = 0;
     fs.copyFileSync = (...a) => { if (++copies === ${at}) { fs.writeSync(1, 'killed at copy ' + copies); process.kill(process.pid, 'SIGKILL'); } return real(...a); };
     syncBuiltinESMExports();
-    const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
-    installPack(${JSON.stringify(r)}, { entry: ${JSON.stringify(reg({ version }))}, clone: () => ${JSON.stringify(pack)}, force: ${force} });
+    const [, module, r, entry, pack] = process.argv;
+    const { installPack } = await import(module);
+    installPack(r, { entry: JSON.parse(entry), clone: () => pack, force: ${force} });
     fs.writeSync(1, ' and went on');`;
-  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8' });
+  const args = [pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href, r, JSON.stringify(reg({ version })), pack];
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script, ...args], { encoding: 'utf-8' });
   assert.equal(res.stdout, `killed at copy ${at}`, res.stderr);
 }
 
@@ -1179,6 +1182,88 @@ test('a backup does not run during a first install, which has no pack to copy ye
   syncBuiltinESMExports();
   try { installPack(r, { entry: reg(), clone: cloner(() => packDir()) }); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
   assert.match(JSON.stringify(during?.failed), /in use by another templates\.mjs command[\s\S]*nothing was copied/);
+});
+
+// The backup starts first and sees no templates.lock; the install then writes its
+// record and one file, the backup copies both, and the install fails and undoes
+// everything. The run began and ended with no lock, but copied half a pack.
+test('a backup fails when a first install comes and goes while it runs', () => {
+  const r = root();
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  const lockFile = join(r, 'templates.lock');
+  const record = join(r, 'templates/demo/cv-template.plain.html');
+  const dest = mk('tpl-bk-');
+  const real = { read: fs.readFileSync, rename: fs.renameSync };
+  let started = false;
+  fs.readFileSync = (file, ...rest) => {
+    if (started || String(file) !== lockFile) return real.read(file, ...rest);
+    started = true;
+    try { return real.read(file, ...rest); } finally {
+      const files = { 'templates/demo/cv-template.plain.html': 'sha256-x', 'templates/demo/cover-letter-template.plain.html': 'sha256-y' };
+      writeFileSync(lockFile, lockJson({ demo: { files, pending: true } }));
+      mkdirSync(dirname(record));
+      writeFileSync(record, CV);
+    }
+  };
+  fs.renameSync = (from, to) => {
+    real.rename(from, to);
+    if (!String(to).endsWith(basename(record))) return;
+    rmSync(dirname(record), { recursive: true });
+    rmSync(lockFile);
+  };
+  syncBuiltinESMExports();
+  let result;
+  try { result = runBackup({ dataRoot: r, dest }); } finally {
+    fs.readFileSync = real.read;
+    fs.renameSync = real.rename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(existsSync(join(dest, 'templates/demo/cv-template.plain.html')) && !existsSync(lockFile), 'half a pack was copied and the install was undone');
+  assert.match(JSON.stringify(result.failed), /templates\.lock changed while the backup ran/);
+});
+
+test('a symlinked templates/ in a checkout outside the data root is a warning, and inside it a failure', (t) => {
+  for (const inside of [false, true]) {
+    const data = root(false);
+    const checkout = inside ? join(data, 'checkout') : root();
+    mkdirSync(join(checkout, 'templates'), { recursive: true });
+    installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+    renameSync(join(checkout, 'templates'), join(checkout, 'moved'));
+    try { symlinkSync('moved', join(checkout, 'templates'), 'dir'); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    const result = runBackup({ dataRoot: data, dest: mk('tpl-bk-') });
+    assert.equal(result.failed.length, inside ? 2 : 0, JSON.stringify(result.failed));
+    assert.equal(result.warnings.filter((w) => /outside the data root/.test(w)).length, inside ? 0 : 1);
+  }
+});
+
+// The update, the rollback and the backup find the lock through the symlink, so
+// the install must not swap the link for a file while it holds that lock.
+test('an install keeps a symlinked templates.lock, and its lock, until it ends', (t) => {
+  for (const [target, fail] of [['present', false], ['dangling', false], ['dangling', true]]) {
+    const r = root();
+    const store = join(mk('tpl-store-'), 'packs.json');
+    if (target === 'present') writeFileSync(store, lockJson({}));
+    try { symlinkSync(store, join(r, 'templates.lock')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    const real = fs.copyFileSync;
+    let during = null;
+    fs.copyFileSync = (...a) => {
+      if (during) return real(...a);
+      fs.copyFileSync = real;
+      syncBuiltinESMExports();
+      during = { lock: canonicalLockPath(join(r, 'templates.lock')), backup: runBackup({ dataRoot: r, dest: mk('tpl-bk-') }) };
+      assert.throws(() => removePack(r, 'demo'), /in use by another templates\.mjs command/);
+      if (fail) throw new Error('disk full');
+      return real(...a);
+    };
+    syncBuiltinESMExports();
+    const install = () => installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    try { if (fail) assert.throws(install, /disk full/); else install(); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+    assert.equal(during.lock, join(realpathSync(dirname(store)), 'packs.json'), 'the lock did not move');
+    assert.match(JSON.stringify(during.backup.failed), /in use by another templates\.mjs command/);
+    assert.ok(lstatSync(join(r, 'templates.lock')).isSymbolicLink());
+    assert.deepEqual(Object.keys(readLock(r).packs), fail ? [] : ['demo']);
+    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), !fail);
+  }
 });
 
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {

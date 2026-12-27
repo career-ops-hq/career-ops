@@ -210,9 +210,12 @@ function installedPackFiles(dataRoot, warnings, failed) {
     failed.push({ path: 'templates.lock', error: `could not list installed template packs: ${error.message}` });
     return [];
   }
-  for (const { rel, message } of recorded.refused) failed.push({ path: rel, error: message });
   const found = [];
   const outside = new Set();
+  for (const { checkout, rel, message } of recorded.refused) {
+    if (within(checkout, recorded.base)) failed.push({ path: rel, error: message });
+    else outside.add(checkout);
+  }
   for (const { checkout, abs } of recorded.files) {
     const rel = relative(recorded.base, abs);
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) outside.add(checkout);
@@ -656,7 +659,9 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   // run meanwhile. A dry run writes nothing and takes none, and a data root with
   // no templates.lock takes none either, so a read-only one can still be copied.
   // This one read decides both: with no file here the run expects none at the end,
-  // so a first install at any point after it fails the comparison below.
+  // so a first install at any point after it fails the comparison below. One that
+  // fails and takes its record away again is caught when templates.lock is copied:
+  // the record is there before any pack file, and this run copies it before them.
   const hadLock = readLockText(dataRoot) !== null;
   let held = [];
   if (!dryRun && hadLock) {
@@ -668,6 +673,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     }
   }
   let entries;
+  let lockAppeared = false;
   try {
     const lockBefore = hadLock ? readLockText(dataRoot) : null;
     entries = backupPaths(dataRoot, result.warnings, result.failed);
@@ -692,9 +698,10 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
         fail(entry, error);
         continue;
       }
+      if (!hadLock && entry === 'templates.lock' && files.length) lockAppeared = true;
       for (const file of files) copyFile(dataRoot, file, file.rel);
     }
-    if (readLockText(dataRoot) !== lockBefore) {
+    if (lockAppeared || readLockText(dataRoot) !== lockBefore) {
       result.failed.push({ path: 'templates.lock', error: 'templates.lock changed while the backup ran, so the copied lock and pack files may not match; run the backup again' });
     }
   } finally {
