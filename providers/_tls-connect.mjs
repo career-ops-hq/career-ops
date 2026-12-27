@@ -4,13 +4,13 @@
 // `ALPNProtocols: allowH2 ? ['http/1.1', 'h2'] : ['http/1.1']` to tls.connect(),
 // and Node's default ClientHello offers about fifty cipher suites (DHE, DSS,
 // ARIA, CCM) and eight key share groups that no browser sends. Cloudflare in
-// front of Workday answers such a ClientHello with HTTP 429 and
+// front of some ATS hosts answers such a ClientHello with HTTP 429 or 403 and
 // `cf-mitigated: challenge`.
 //
-// - A Workday host (*.myworkdayjobs.com, *.myworkdaysite.com) gets a
-//   browser-like ClientHello: BROWSER_LIKE_TLS below, with ALPN `h2, http/1.1`.
-//   undici reads the protocol the server picked from the socket, so such a
-//   connection runs HTTP/2 when the server chooses it.
+// - A host that BROWSER_LIKE_TLS_HOST_RES matches gets a browser-like
+//   ClientHello: BROWSER_LIKE_TLS below, with ALPN `h2, http/1.1`. undici reads
+//   the protocol the server picked from the socket, so such a connection runs
+//   HTTP/2 when the server chooses it.
 // - Every other host gets Node's default TLS options with ALPN `http/1.1`,
 //   what undici 7 sent by default (v1.40.0). Some hosts, www.jobbank.gc.ca
 //   for one, reset a handshake that offers no ALPN at all (#9558).
@@ -26,11 +26,16 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_KEEP_ALIVE_DELAY_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
 
-const WORKDAY_HOST_RE = /(?:^|\.)myworkday(?:jobs|site)\.com\.?$/i;
+// Add a host only after a live check shows that Cloudflare challenges Node's
+// default ClientHello there and accepts BROWSER_LIKE_TLS.
+const BROWSER_LIKE_TLS_HOST_RES = [
+  /(?:^|\.)myworkday(?:jobs|site)\.com\.?$/i, // Workday tenants
+  /^ats\.rippling\.com\.?$/i, // Rippling job boards
+];
 
-/** True for a Workday careers host: `*.myworkdayjobs.com` or `*.myworkdaysite.com`. */
-export function isWorkdayHost(hostname) {
-  return typeof hostname === 'string' && WORKDAY_HOST_RE.test(hostname);
+/** True for a host whose connections use BROWSER_LIKE_TLS. */
+export function isBrowserLikeTlsHost(hostname) {
+  return typeof hostname === 'string' && BROWSER_LIKE_TLS_HOST_RES.some((re) => re.test(hostname));
 }
 
 // The key share groups Chrome offers, the post-quantum hybrid first. OpenSSL
@@ -55,12 +60,13 @@ export function supportedGroups(candidates = [BROWSER_LIKE_GROUPS, CLASSIC_GROUP
 const groups = supportedGroups();
 
 /**
- * TLS options for a Workday host. Cipher suites and signature algorithms are
- * Chrome's, in Chrome's order. The list keeps Chrome's last four static-RSA
- * suites on purpose: leaving them out changes the cipher list that the
- * fingerprint is built from. A TLS 1.3 connection never uses them; a TLS 1.2
- * server may still pick one, as it may for Chrome. `requestOCSP` adds the status_request extension
- * and SSL_OP_NO_ENCRYPT_THEN_MAC drops encrypt_then_mac, as in Chrome's
+ * TLS options for a host that isBrowserLikeTlsHost() accepts. Cipher suites
+ * and signature algorithms are Chrome's, in Chrome's order. The list keeps
+ * Chrome's last four static-RSA suites on purpose: leaving them out changes the
+ * cipher list that the fingerprint is built from. A TLS 1.3 connection never
+ * uses them; a TLS 1.2 server may still pick one, as it may for Chrome.
+ * `requestOCSP` adds the status_request extension and
+ * SSL_OP_NO_ENCRYPT_THEN_MAC drops encrypt_then_mac, as in Chrome's
  * ClientHello. GREASE values, extension order and certificate compression are
  * outside what OpenSSL can set.
  */
@@ -113,9 +119,9 @@ function resolveServerName(servername, configuredServername, host, hostname) {
 
 /**
  * Create an undici-compatible `connect(opts, callback)` function. A caller's
- * `ALPNProtocols` is always dropped: a Workday host gets BROWSER_LIKE_TLS, and
- * every other host offers `http/1.1`. Other TLS options the caller passes
- * (`ca`, `ciphers`, …) override BROWSER_LIKE_TLS.
+ * `ALPNProtocols` is always dropped: a host that isBrowserLikeTlsHost() accepts
+ * gets BROWSER_LIKE_TLS, and every other host offers `http/1.1`. Other TLS
+ * options the caller passes (`ca`, `ciphers`, …) override BROWSER_LIKE_TLS.
  *
  * @param {Record<string, any>} [connectOpts]
  * @returns {(opts: Record<string, any>, callback: (err: Error | null, socket: any) => void) => any}
@@ -172,7 +178,7 @@ export function createDirectConnect(connectOpts = {}) {
         const resolvedServername = resolveServerName(servername, configuredServername, host, hostname);
         const tlsOpts = {
           highWaterMark: 16384,
-          ...(isWorkdayHost(resolvedServername ?? hostname) ? BROWSER_LIKE_TLS : { ALPNProtocols: ['http/1.1'] }),
+          ...(isBrowserLikeTlsHost(resolvedServername ?? hostname) ? BROWSER_LIKE_TLS : { ALPNProtocols: ['http/1.1'] }),
           ...tlsBaseOpts,
           ...(ipcPath !== undefined ? { path: ipcPath } : { host: hostname, port: portNum }),
           ...(resolvedServername ? { servername: resolvedServername } : {}),

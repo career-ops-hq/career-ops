@@ -67,7 +67,7 @@ try {
 
   // The file list is the updater's USER_PATHS, not a second copy.
   const listed = b.backupPaths(tmp);
-  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/local-paths.txt']) {
+  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/privacy.yml', 'config/local-paths.txt']) {
     assert.ok(listed.includes(p), `backs up ${p}`);
   }
   assert.ok(!listed.some((p) => p.endsWith('/')), 'no trailing slashes');

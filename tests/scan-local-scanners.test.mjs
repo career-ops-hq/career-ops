@@ -41,6 +41,35 @@ test('slugify and decodeHtml', () => {
   assert.strictEqual(decodeHtml('&#99999999;'), '&#99999999;');
 });
 
+test('decodeHtml uses the shared entity decoder: nbsp, hex, named letters, no NUL', () => {
+  // The private map knew only &lt; &gt; &quot; &#39;/&apos; &amp; and decimal
+  // references, so these reached the pipeline as written.
+  assert.strictEqual(decodeHtml('Senior&nbsp;Engineer'), 'Senior Engineer');
+  assert.strictEqual(decodeHtml('Dev &#x26; Ops'), 'Dev & Ops');
+  assert.strictEqual(decodeHtml('R&amp;D &ndash; Lead'), 'R&D \u2013 Lead');
+  assert.strictEqual(decodeHtml('Caf&eacute; Manager'), 'Caf\u00e9 Manager');
+  // A reference to a code point that cannot appear in text stays as written
+  // instead of putting a control character in the title.
+  assert.strictEqual(decodeHtml('A&#0;B'), 'A&#0;B');
+  assert.strictEqual(decodeHtml('A&#1;B'), 'A&#1;B');
+  assert.strictEqual(decodeHtml('It&#39;s &#039;q&#039; &apos;a&apos;'), "It's 'q' 'a'");
+});
+
+test('parseSeekPage decodes nbsp and hex references in title, company and salary', () => {
+  const html = `<html><script>window.SEEK_REDUX_DATA = ${JSON.stringify({
+    results: { results: { jobs: [
+      { id: '81000009', title: 'Senior&nbsp;Engineer &#x2013; Platform',
+        advertiser: { description: 'Dev &#x26; Ops&#0; Ltd' },
+        location: 'Auckland', salaryLabel: '&pound;60,000', teaser: 'R&amp;D &ndash; team' },
+    ] } },
+  })};</script></html>`;
+  const [offer] = parseSeekPage(html);
+  assert.strictEqual(offer.title, 'Senior Engineer \u2013 Platform');
+  assert.strictEqual(offer.company, 'Dev & Ops&#0; Ltd');
+  assert.strictEqual(offer.salary, '\u00a360,000');
+  assert.strictEqual(offer.teaser, 'R&D \u2013 team');
+});
+
 test('local gate: title, seen URL, same-role dedup within and across runs', () => {
   const gate = createLocalGate({
     gateOptions: {
@@ -278,7 +307,7 @@ test('seek page parsing reads SEEK_REDUX_DATA, dedups ids, decodes text', () => 
     salary: '$110k - $130k',
     teaser: 'Join our "insights" team',
     workTypes: ['Full time'],
-    postedAt: '2026-11-02',
+    postedAt: Date.UTC(2026, 10, 2),
     source: 'seek-nz',
   });
   assert.strictEqual(offers[1].postedAt, '');

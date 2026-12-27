@@ -14,6 +14,7 @@ import { cvReadiness } from "@/lib/cv/readiness.mjs";
 import { ingestErrorMessage } from "@/lib/cv/ingest-error.mjs";
 import { cvIngestSaveBody } from "@/lib/cv-write.mjs";
 import { canReviewIngest, planIngestSave } from "@/lib/cv-ingest-base.mjs";
+import { savedCvHash } from "@/lib/cv-hash.mjs";
 import { DEFAULT_FILTERS, filtersToParams } from "@/lib/explore";
 import { CV_UPLOAD_ACCEPT, cvUploadError } from "@/lib/cv/upload.mjs";
 import { useT } from "@/components/i18n-provider";
@@ -34,7 +35,7 @@ const STYLE = `
 .co-cvtrace{animation:co-rise .4s ease both}
 `;
 
-export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { onSaved?: (content: string) => void; onSavingChange?: (saving: boolean) => void; variant?: "onboarding" | "editor" }) {
+export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { onSaved?: (content: string, hash: string) => void; onSavingChange?: (saving: boolean) => void; variant?: "onboarding" | "editor" }) {
   const t = useT();
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>("input");
@@ -47,8 +48,8 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
   const [showConfigLink, setShowConfigLink] = useState(false);
   const [saveErr, setSaveErr] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
-  const baseRef = useRef<{ content: string; exists: boolean } | null>(null);
-  const baseLoad = useRef<Promise<{ content: string; exists: boolean }> | null>(null);
+  const baseRef = useRef<{ content: string; exists: boolean; hash: string } | null>(null);
+  const baseLoad = useRef<Promise<{ content: string; exists: boolean; hash: string }> | null>(null);
   const [baseReady, setBaseReady] = useState(false);
   const [baseFailed, setBaseFailed] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -59,10 +60,11 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
     const run = fetch("/api/cv")
       .then(async (r) => {
         if (!r.ok) throw new Error("load failed");
-        const data = (await r.json()) as { content?: unknown; exists?: unknown };
+        const data = (await r.json()) as { content?: unknown; exists?: unknown; hash?: unknown };
         const base = {
           content: typeof data.content === "string" ? data.content : "",
           exists: data.exists === true,
+          hash: typeof data.hash === "string" ? data.hash : "",
         };
         if (baseLoad.current !== run) return base;
         baseRef.current = base;
@@ -246,6 +248,7 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
       return;
     }
     setPhase("saving");
+    let hash = "";
     try {
       const r = await fetch("/api/cv", {
         method: "POST",
@@ -259,13 +262,16 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
         setPhase("review"); // keep the parsed CV so they don't lose it
         return;
       }
+      const d = (await r.json().catch(() => ({}))) as { hash?: unknown };
+      // A lost response body still means cv.md is now `md`: name it by its hash.
+      hash = typeof d.hash === "string" ? d.hash : await savedCvHash(md);
     } catch {
       setSaveErr(t("Couldn't save your CV — check your connection and try again."));
       setPhase("review");
       return;
     }
     window.dispatchEvent(new CustomEvent("co-cv-saved"));
-    onSaved?.(md);
+    onSaved?.(md, hash);
     if (variant === "editor") return;
     // WOW #1 — land in the Explorer with the CV-derived filters in the URL + run=1,
     // so the Explorer auto-fires the FREE scan itself (robust, no push/replaceState race).

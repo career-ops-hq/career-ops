@@ -397,3 +397,26 @@ A Danish job board. Every search page has an RSS twin, `https://www.jobindex.dk/
 **Rule 5 (aggregation stays in core).** Following "Se jobbet" on 12 collected postings (2026-11-23): 3 lead to the employer's own site or ATS, 3 to other job boards (jobbank.dk, it-jobbank.dk, thehub.io) and 6 show the ad on Jobindex itself. That is cross-source aggregation (#6471), so the provider leaves the collected postings out and counts them under `collected` in the scan summary. What it reads is Jobindex's own inventory, the ads employers place there, as with jobs.cz and prace.cz (#5627).
 
 **Rule 6 (read what is public).** The feed, the search pages and the posting pages read without signing in, and no CAPTCHA appeared over a few dozen requests. `www.jobindex.dk/robots.txt` (read 2026-11-24) states no `Crawl-delay` and, under `User-agent: *`, disallows search URLs carrying `page=`, `geoareaid=`, `subid=` and `jobage=` (patterns such as `/jobsoegning*page=`). Those patterns also match the feed URL whenever it carries one of these parameters, which is every page after the first. Under rule 6 since 2026-11-08, `robots.txt` is not a stop for a provider reading on the job seeker's machine. The provider reads one page at a time, 250 ms apart, and by default at most 25 pages a search. No request from the operator not to be read was found in the issues.
+
+## it-jobbank.dk
+
+| | |
+|---|---|
+| **Proposed by** | @SalvadorCorreia in issue [#9279](https://github.com/career-ops-hq/career-ops/issues/9279) (not the operator) |
+| **Provider** | `providers/itjobbank.mjs` |
+| **PR** | this PR · issue [#9279](https://github.com/career-ops-hq/career-ops/issues/9279) |
+| **Status** | Proposed |
+
+A Danish IT job board, run on the same search engine as jobindex.dk. Every search page has an RSS twin, `https://www.it-jobbank.dk/jobsoegning.rss`, with the same query parameters as Jobindex's (`q`, `geoareaid`, ...), 25 items a page and `page=N` to walk them. Search URLs that put filters in the path (`/jobsoegning/storkoebenhavn`) have no RSS twin (404), and the provider refuses them with a message.
+
+**Rule 1 (real listings, identifiable employer, free for candidates).** For `geoareaid=15182` (Greater Copenhagen) on 2026-12-14, all 103 items named their employer, and every item's card carried an `h` id (`data-jobad-tid="h<id>"`), the prefix Jobindex uses for ads placed on its own site. In a sample of 11 posting pages, all 11 held the ad text on it-jobbank itself (`/jobannonce/h<id>`). Reading needs no account.
+
+**Rule 2 (canonical URL).** The feed links only the it-jobbank posting page (`https://www.it-jobbank.dk/vis-job/h<id>`), and the provider uses it. None of the 11 sampled posting pages linked a posting on an employer's own site.
+
+**Rule 3 (complete inventory, no paid placement).** Employers pay to place ads (`/virksomhed/annonceringsloesninger`); no product sold as a higher position in search results was found. Walking every page of `geoareaid=15182` returned 103 distinct items on 2026-12-14, equal to the `hitcount` the search page reported. The provider walks every page up to `max_pages`, warns when the cap cuts a search short, and leaves ranking to the scanner.
+
+**Rule 4 (operator declared).** Computerworld it-jobbank (CVR 26533880), per the site footer. The site presents itself as part of the Jobindex group (its about page, `/om-it-jobbank`, and a company profile on jobindex.dk); the footers of both sites give the same address. Jobindex A/S has a different CVR (21367087). Whether the two count as one operator for the 40% cap is for the maintainer to decide (see the issue). The proposer is not the operator but a candidate using the board.
+
+**Rule 5 (aggregation stays in core).** The provider reads only it-jobbank.dk and keeps only cards with an `h` id; a card with an `r` id, the prefix Jobindex uses for postings collected from elsewhere, would be left out and counted under `collected` (none was seen). Jobindex lists some it-jobbank ads among its collected postings (for example `r14144888` on 2026-12-14, whose "Se jobbet" link goes to `it-jobbank.dk/c?t=h…&utm_medium=jobindex`), which `providers/jobindex.mjs` leaves out; this provider reads them from their own board. The jobindex.dk entry above names it-jobbank.dk among the other job boards that Jobindex's collected postings lead to; that is about Jobindex republishing it-jobbank's ads, which `providers/jobindex.mjs` leaves out, while this provider reads them on it-jobbank itself. Of the 103 items above, 35 were also found on Jobindex as placed ads. Their ids differ between the two sites, so URL dedupe does not merge them; only the scanner's company and role dedupe can.
+
+**Rule 6 (read what is public).** The feed, the search pages and the posting pages read without signing in, and no CAPTCHA appeared over about 20 requests. `www.it-jobbank.dk/robots.txt` (read 2026-12-14) states no `Crawl-delay` and has the same `Disallow` patterns as jobindex.dk's (such as `/jobsoegning*page=` and `/jobsoegning*geoareaid=`), which also match the feed URL when it carries those parameters. Under rule 6 since 2026-11-08, `robots.txt` is not a stop for a provider reading on the job seeker's machine. The provider reads one page at a time, 250 ms apart, and by default at most 20 pages a search.

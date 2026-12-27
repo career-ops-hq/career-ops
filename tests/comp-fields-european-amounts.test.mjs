@@ -41,6 +41,12 @@ test('a currency symbol written after the figure still marks it as money', () =>
   assert.deepEqual(range('R$ 8.000 - 10.000 per month'), [96000, 120000, 'BRL', 'year']);
 });
 
+test('a trailing euro symbol keeps space-grouped ranges intact', () => {
+  assert.deepEqual(range('45 000 - 55 000 €'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('45 000 - 55 000 € brut annuel'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('1 200 - 1 500 € par mois'), [14400, 18000, 'EUR', 'year']);
+});
+
 test('a sign set against the next figure leaves the number before it alone', () => {
   // A postcode, a zone or another figure before the sign is not part of the amount.
   assert.deepEqual(range('Administration Clerk, London, NW10 £22,000 per annum'), [22000, 22000, 'GBP', 'year']);
