@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { extractJdComp, profileFloor, scoreComp } from '../prescore.mjs';
+import { compensationPeriod } from '../providers/_salary-text.mjs';
 
 const bands = (text) => extractJdComp(text).annual.map((f) => [f.min, f.max, f.currency]);
 
@@ -60,6 +61,40 @@ test('a lakh figure on a monthly cadence is not annual pay', () => {
   assert.equal(comp.nonAnnual.raw, '₹6 lakh');
   const floor = profileFloor({ compensation: { minimum: '20 LPA' } });
   assert.equal(scoreComp(comp, floor).unknown, true);
+});
+
+test('pcm after a lakh or crore figure names monthly pay', () => {
+  const floor = profileFloor({ compensation: { minimum: '10 LPA' } });
+  for (const [text, raw] of [
+    ['Salary: ₹6 lakh pcm', '₹6 lakh'],
+    ['INR 6-8 lakhs pcm', 'INR 6-8 lakhs'],
+    ['Rs. 6lac p.c.m.', 'Rs. 6lac'],
+    ['₹6 lac pcm', '₹6 lac'],
+    ['₹6 LAC pcm', '₹6 LAC'],
+    ['₹6 lakh INR pcm', '₹6 lakh'],
+    ['₹0.5 crore per calendar month', '₹0.5 crore'],
+    ['6 lakh pcm', '6 lakh'],
+    ['₹80 lakh - ₹1.2 Cr pcm', '₹80 lakh - ₹1.2 Cr'],
+  ]) {
+    assert.equal(compensationPeriod(text), 'monthly', text);
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, raw, text);
+    assert.equal(scoreComp(comp, floor).unknown, true, text);
+  }
+  assert.equal(compensationPeriod('6 lakh users, PCM Engineer'), null);
+  assert.deepEqual(bands('Compensation: ₹18-24 LPA, paid pcm'), [[1800000, 2400000, 'INR']]);
+  assert.deepEqual(bands('Compensation: ₹18-24 LPA pcm'), [[1800000, 2400000, 'INR']]);
+});
+
+test('a lakh or crore profile floor stated as pcm stays unreadable', () => {
+  for (const minimum of ['6 lakh pcm', '₹6lakh pcm', '6-8 lakh pcm', 'INR 0.5 crore p.c.m.']) {
+    assert.equal(profileFloor({ compensation: { minimum } }).value, null, minimum);
+  }
+  assert.equal(profileFloor({ compensation: { minimum: '18 LPA, paid pcm' } }).value, 1800000);
+  // An LPA figure is annual, whatever monthly installment follows it.
+  assert.equal(profileFloor({ compensation: { minimum: '18 LPA • paid ₹1.5 lakh pcm' } }).value, 1800000);
+  assert.equal(profileFloor({ compensation: { minimum: '18 LPA • paid ₹1.5 lakh per month' } }).value, 1800000);
 });
 
 test('a monthly lakh floor is unreadable, while annual lakh floors keep their value', () => {

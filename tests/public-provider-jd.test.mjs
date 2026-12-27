@@ -50,6 +50,16 @@ test('Himalayas JD reuses publisher identity checks and caps the returned descri
   assert.equal(await fetchJdViaKnownApi(job.applicationLink), null);
 });
 
+test('a Himalayas posting the API answers 410 expired is a closure, not a miss', async (t) => {
+  const link = himalayas.job.applicationLink;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(
+    { ok: false, errors: 'This job has expired.', expired: true, expiryDate: Math.floor(Date.now() / 1000) - 3600 }, { status: 410 }));
+  const result = await fetchJdViaKnownApi(link, 1000, 1000);
+  assert.equal(result?.closed, true, JSON.stringify(result));
+  assert.equal(result.evidence, 'Himalayas API 410: posting expired');
+  assert.equal(result.text, '');
+});
+
 test('interactive Jobicy extraction reads posting JSON-LD without launching a browser', () => {
   const posting = {
     '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Platform Engineer', url: jobicy,

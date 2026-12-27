@@ -389,6 +389,17 @@ function assertMerged(rows, why) {
     `${why}: merged row must carry the addition's report link 2-acme.md, got ${cells[8]}`);
 }
 
+ok('two Jobspresso listings stay TWO rows; one listing stays ONE row', () => {
+  // A Jobspresso listing is /job/{slug}/. Two listings at one title differ only
+  // in the slug, so without that identity a fuzzy title match folds them.
+  assert.equal(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme/',
+    'https://jobspresso.co/job/director-of-marketing-acme-2/').length, 2, 'two slugs are two listings');
+  assertMerged(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme-2/',
+    'https://www.jobspresso.co/job/director-of-marketing-acme-2'), 'same slug');
+});
+
 ok('aggregator vs aggregator: one requisition, two boards, stays ONE row', () => {
   const rows = mergeTwoWithUrls(
     'https://www.linkedin.com/jobs/view/4001',
@@ -442,6 +453,35 @@ ok('one Greenhouse posting on boards. and job-boards.greenhouse.io stays ONE row
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://job-boards.greenhouse.io/acme/jobs/7001');
   assertMerged(rows, 'one Greenhouse id on its old and current board host');
+});
+
+ok('one posting with and without a channel param stays ONE row', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Director-of-Marketing_R7001';
+  assertMerged(mergeTwoWithUrls(WD, `${WD}?source=LinkedIn`), 'a Workday posting with ?source=LinkedIn');
+  const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(LV, `${LV}?lever-source%5B%5D=LinkedIn`), 'a Lever posting with lever-source[]');
+  const IC = 'https://careers-acme.icims.com/jobs/7001/director-of-marketing/job';
+  assertMerged(mergeTwoWithUrls(IC, `${IC}?in_iframe=1`), 'an iCIMS posting with ?in_iframe=1');
+  const AB = 'https://jobs.ashbyhq.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(AB, `${AB}?utm_source=x&source=LinkedIn`), 'an Ashby posting with a source param');
+  assert.equal(mergeTwoWithUrls(WD, `${WD.replace('R7001', 'R7002')}?source=LinkedIn`).length, 2,
+    'another Workday requisition with a channel param is still a second row');
+});
+
+ok('a re-evaluation of the same report updates the row across a channel param', () => {
+  const env = makeEnv();
+  try {
+    const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+    writeTracker(env, [
+      `| 1 | 2026-06-01 | Acme | Director of Marketing | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | n | ${LV} |`,
+    ]);
+    addTsv(env, '1-acme.tsv', ['1', '2026-06-03', 'Acme', 'Director of Marketing', 'Evaluated', '4.1/5', '❌',
+      '[1](reports/1-acme.md)', 're-eval', `${LV}?lever-source=LinkedIn`]);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 1, `expected the row to be UPDATED through the report number, got ${rows.length} rows`);
+    assert.ok(rows[0].includes('4.1/5'), 're-eval score written through');
+  } finally { cleanup(env); }
 });
 
 ok('a re-evaluation of the same report updates the row across two spellings of one posting', () => {

@@ -411,6 +411,21 @@ async function main() {
     }
   }
 
+  // The tracker can change while the prompt is open: a dedup run may remove the
+  // row this contact was matched to. Re-read it here so the contact never lands
+  // under a tracker number that no longer exists, or that now names another
+  // company.
+  const currentRow = loadTrackerApps().find((app) => String(app.num) === String(trackerNum));
+  const sameCompany = currentRow && (normalizeCompany(currentRow.company) === normalizeCompany(company)
+    || companiesMatchIgnoringCorporateForm(currentRow.company, company));
+  if (!sameCompany) {
+    console.error(currentRow
+      ? `Error: tracker #${trackerNum} is now "${currentRow.company}", not "${company}"; nothing was written. Re-run contact-extract to match the reply again.`
+      : `Error: tracker #${trackerNum} no longer exists in data/applications.md; nothing was written. Re-run contact-extract to match the reply again.`);
+    process.exitCode = 1;
+    return;
+  }
+
   const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
   const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
   const total = await appendContact(contact, CONTACTS_PATH, legacySender);
