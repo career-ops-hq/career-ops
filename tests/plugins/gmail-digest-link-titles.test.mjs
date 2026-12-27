@@ -28,6 +28,22 @@ try {
   );
   if (!links.has('https://x.test/hidden') && links.get('https://x.test/job') === 'Current role') pass('commented links are ignored even when they precede a visible link to the same job');
   else fail('a commented link supplied a job title');
+  const url = 'https://x.test/job';
+  const attrs = extractLinkTexts(
+    `<a data-href="https://x.test/other" title="see href='fake' >" HREF='${url}'>Engineer</a>`
+  );
+  if (attrs.size === 1 && attrs.get(url) === 'Engineer') pass('only the actual href supplies the destination');
+  else fail('another attribute supplied the link destination');
+  const styled = `<span class="${'x'.repeat(2500)}">Engineer</span>`;
+  const long = extractLinkTexts(`<a href="${url}">${styled}</a><a href="${url}/2">${'x'.repeat(201)}</a>`);
+  if (long.get(url) === 'Engineer' && long.get(url + '/2') === 'x'.repeat(200)) pass('only visible text is capped at 200 characters');
+  else fail('long markup lost the title or the visible text exceeded its cap');
+  const partial = extractLinkTexts(`<a href="${url}">Visible</a><!-- <a href="${url}/2">Hidden</a>`);
+  if (partial.size === 1 && partial.get(url) === 'Visible') pass('an unclosed comment hides the rest of the message');
+  else fail('an unclosed comment changed the visible links');
+  const broken = extractLinkTexts('<a href="fake" '.repeat(4000) + `<a href="${url}">Visible</a>`);
+  if (broken.get(url) === 'Visible') pass('incomplete opening tags do not swallow the next link');
+  else fail('incomplete opening tags hid a valid link');
   if (extractLinkTexts('<a href="https://x.test/a">' + 'x'.repeat(50000)).size === 0) pass('an <a> that never closes yields nothing');
   else fail('unclosed <a> produced an entry');
 } catch (err) {

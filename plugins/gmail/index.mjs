@@ -169,9 +169,11 @@ export default {
       // Keyed by posting, not exact URL: the plain-text part links the same job
       // without the HTML part's tracking params and carries no link text.
       const linkTexts = new Map();
-      for (const [url, text] of extractLinkTexts(body)) {
-        const key = postingKey(url);
-        if (!linkTexts.has(key)) linkTexts.set(key, text);
+      if (!seed?.role) {
+        for (const [url, text] of extractLinkTexts(body)) {
+          const key = postingKey(url);
+          if (!linkTexts.has(key)) linkTexts.set(key, text);
+        }
       }
       const cleanUrls = extractUrls(body).filter(isCleanUrl);
       const candidates = cleanUrls.map(url => ({
