@@ -1212,10 +1212,13 @@ export function classifyReply(cand) {
   // After the refusal, only its own clause counts: "we cannot extend an offer if
   // your references do not check out" is conditional, "we cannot make you an
   // offer, but if you reapply we will consider you" is not.
+  const deniedRefusal = /\bnot mean\b[^,;]*$/;
   const refusalClause = (rest) => rest.split(/;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/)[0];
   // The same goes for classifyEmail's phrases: "If you are not selected for this
-  // position, we will keep your resume on file" rejects nobody.
-  const conditionalClause = /\b(?:if|unless|in case|whether|should (?:you|we|i|it|they|the|our))\b[^,;.!?]*/gi;
+  // position, we will keep your resume on file" rejects nobody. Only the first
+  // words of the condition count: "if you have questions about our decision to
+  // pursue other candidates" still states the decision.
+  const conditionalClause = /\b(?:if|unless|in case|whether|should (?:you|we|i|it|they|the|our))\b(?:\s+[^\s,;.!?]+){0,5}/gi;
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -1264,6 +1267,7 @@ export function classifyReply(cand) {
   const refusals = sentences.flatMap(sentence => [...sentence.matchAll(negatedOffer)]);
   // One plain refusal decides it, even beside a limited or conditional one.
   const plainRefusal = refusals.find(match => !offerCondition.test(match.input.slice(0, match.index))
+    && !deniedRefusal.test(match.input.slice(0, match.index))
     && !offerCondition.test(refusalClause(match.input.slice(match.index + match[0].length)))
     && !offerLimit.test(match.input.slice(match.index + match[0].length)));
   const refusesOffer = Boolean(plainRefusal);

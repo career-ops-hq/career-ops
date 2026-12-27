@@ -133,6 +133,18 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     assert.equal(refused.type, 'Rejected', body);
   }
 
+  const denied = classifyReply({
+    from: 'careers@acme.com',
+    subject: 'Your application to Acme',
+    body_snippet: 'We cannot send you an offer letter by email, but this does not mean we cannot extend an offer.',
+  });
+  assert.equal(denied.suggestedTrackerUpdate, 'Needs Review');
+  const withdrawn = classifyReply({
+    from: 'careers@acme.com',
+    subject: 'Your application to Acme',
+    body_snippet: 'Your job offer has been withdrawn. Please contact us if you have questions about our decision to pursue other candidates.',
+  });
+  assert.equal(withdrawn.type, 'Rejected');
   const trailing = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: 'We cannot extend an offer if your references do not check out.' });
   assert.equal(trailing.suggestedTrackerUpdate, 'Needs Review');
   const onFile = classifyReply({
