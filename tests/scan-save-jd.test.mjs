@@ -255,11 +255,13 @@ test('a fallback close that fails removes the capture and keeps the first error'
         if (fd === finalFd) { finalFd = undefined; throw new Error('delayed close error'); }
       },
     });
-    t.mock.method(console, 'warn', (...a) => seen.push(a.join(' ')));
+    t.mock.method(console, 'error', (...a) => seen.push(a.join(' ')));
     const counts = saveScanJds([offer()], DATE, jdsDir);
     restore();
     t.mock.restoreAll();
     assert.deepEqual(counts, { saved: 0, kept: 0, failed: 1 }, String(writeFails));
     assert.deepEqual(readdirSync(jdsDir), [], String(writeFails));
+    assert.equal(seen.length, 1, String(writeFails));
+    assert.match(seen[0], writeFails ? /disk full$/ : /delayed close error$/);
   }
 });
