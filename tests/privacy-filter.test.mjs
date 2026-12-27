@@ -70,9 +70,11 @@ try {
   check(restoreCandidatePII('Cost: $& $1', PROFILE_ON) === 'Cost: $& $1', 'restore leaves unrelated text untouched');
 
   // ── anonymizeContext ─────────────────────────────────────────────────────
-  const ctx = { cv: CV, profile: PROFILE_ON, profileMode: 'Built by Jane Doe (jane.doe@example.org)', shared: 'Jane Doe' };
+  const ctx = { cv: CV, profile: PROFILE_ON, profileMode: 'Built by Jane Doe (jane.doe@example.org)', custom: 'Sign cover letters as Jane Doe, jane.doe@example.org', shared: 'Jane Doe' };
   const anon = anonymizeContext(ctx);
   check(!/\bjane\b/i.test(anon.cv) && !/\bjane\b/i.test(anon.profile) && !/\bjane\b/i.test(anon.profileMode), 'anonymizeContext redacts cv, profile and profileMode');
+  // openrouter-runner sends _custom.md as ctx.custom, so it goes to the model too.
+  check(!/\bjane\b/i.test(anon.custom) && anon.custom.includes(PLACEHOLDERS.email), 'anonymizeContext redacts the _custom.md house rules');
   check(anon.shared === 'Jane Doe', 'anonymizeContext leaves shared mode text alone');
   check(ctx.cv === CV, 'anonymizeContext does not mutate its input');
   check(isRedactionEnabled(anon.profile), 'redacted profile still parses and keeps the privacy flag');

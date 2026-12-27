@@ -135,6 +135,14 @@ Prepare STAR stories for distributed systems troubleshooting and latency reducti
 
 ## G) Posting Legitimacy
 Verified direct company board with transparent company information. High Confidence.
+
+---SCORE_SUMMARY---
+COMPANY: Acme
+ROLE: Senior Backend Engineer
+SCORE: 4.2
+ARCHETYPE: Backend
+LEGITIMACY: High Confidence
+---END_SUMMARY---
 `;
 
 // Preloaded with --import. Records the request the runner would have sent to

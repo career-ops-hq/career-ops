@@ -4,11 +4,13 @@ import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
+import { readFollowupsEnabled } from "@/lib/followups-server";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 
@@ -94,7 +96,7 @@ export async function POST(req: Request) {
   const setupLine = onboardingNeeded || generic === null || generic.length
     ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${sampleProfile ? "\n- config/profile.yml still carries the example's sample email (copied from config/profile.example.yml): it is not the user's profile yet. Tell them why setup is still needed and ask for their own name, email and location. Put email in setProfile only together with their own name and location; if they decline either, leave email out so setup stays open" : ""}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
     : `\n\nSETUP STATE: this user is fully set up (CV + profile + scanner + personalization all on file). Do NOT run onboarding or ask for a CV — just help them with what they actually asked.`;
-  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()))}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
+  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()), readFollowupsEnabled())}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
 
   // Claude Code streams token-level deltas via stream-json + partial messages.
   // Other CLIs: pass their stdout through raw.
@@ -104,6 +106,13 @@ export async function POST(req: Request) {
   const isClaude = cliId === "claude";
   // allowedTools must be COMMA-separated; disallowedTools is the hard guardrail
   // so the advisor can read (and WebFetch) but never blind-writes or shells out.
+  // The data root is the cwd below; on a split-root install the code root (modes/,
+  // scripts) is outside it, so Claude is granted that one directory too (#8433),
+  // with its .env files denied.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
+  );
   const argsFor = (p: string) => (isClaude
     ? [
         "-p",
@@ -120,9 +129,10 @@ export async function POST(req: Request) {
         // the capability record forbids, and cli-fencing refuses to certify that (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : spec.args(p));
 

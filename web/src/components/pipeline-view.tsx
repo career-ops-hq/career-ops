@@ -3,7 +3,7 @@
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition, type MouseEvent, type PointerEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
+import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText, Table, Kanban, Calendar, Archive, ArchiveRestore } from "lucide-react";
 import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
@@ -11,6 +11,7 @@ import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
 import { StatusSelect } from "@/components/status-select";
 import { applicationKey, applySavedStatus, saveStatuses } from "@/lib/pipeline-status.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
+import { PipelineAddUrl } from "@/components/pipeline-add-url";
 import { cn } from "@/lib/cn";
 import { companyPresentation, companySearchText } from "@/lib/company-presentation.mjs";
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
@@ -19,6 +20,7 @@ import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, ARCHIVE_MAX_KEYS, inBatches } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -40,6 +42,7 @@ import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -114,6 +117,8 @@ export function PipelineView({
   commute = null,
   commuteError = null,
   triage,
+  archivedKeys = [],
+  archiveError = null,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -133,14 +138,26 @@ export function PipelineView({
   commuteError?: string | null;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** applicationKey() of rows archived in data/pipeline-archive.json. */
+  archivedKeys?: string[];
+  /** Why data/pipeline-archive.json could not be read; archive actions are refused until it is fixed. */
+  archiveError?: string | null;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
+  // Optimistic over the server list: an archive click hides the row at once,
+  // and the refreshed snapshot takes over once the transition settles.
+  const [archived, showArchived] = useOptimistic(
+    archivedKeys,
+    (current: string[], change: { keys: string[]; archived: boolean }) => applyArchiveChange(current, change),
+  );
+  const archivedSet = useMemo(() => new Set(archived), [archived]);
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const t = useT();
   const [isPending, startNavigation] = useTransition();
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
+  const [displayMode, setDisplayMode] = useState<"table" | "kanban" | "timeline">("table");
   // Starts AFTER the POST succeeds. React replays the confirmed save over
   // intervening snapshots and discards it when the refresh transition settles.
   const [visibleApplications, showSavedStatus] = useOptimistic(applications, applySavedStatus<Application>);
@@ -375,7 +392,7 @@ export function PipelineView({
     (r: Application, status: string, restoreFocus: boolean) => {
       const key = applicationKey(r);
       const focusedRow = document.activeElement?.closest("tr");
-      if (tab !== "ALL" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
+      if (tab !== "ALL" && tab !== "ARCHIVED" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
         activeTab.current?.focus();
       }
       setAnnouncement(t("Application #{n} status saved as {status}.", { n: r.n, status: translateStatus(t, status) }));
@@ -384,7 +401,7 @@ export function PipelineView({
         router.refresh();
       });
     },
-    [tab, router, showSavedStatus],
+    [tab, router, showSavedStatus, t],
   );
   const onHeldSave = useCallback((
     key: string,
@@ -443,15 +460,19 @@ export function PipelineView({
   // Tab counts depend on the row list alone, never on the query or the sort.
   const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const archivedCount = useMemo(
+    () => archivedTabRows(visibleApplications, archivedSet, hiddenRows, showHidden).length,
+    [visibleApplications, archivedSet, hiddenRows, showHidden],
+  );
   const hiddenCounts = useMemo(
     () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
     [visibleApplications, hiddenRows],
   );
   const tabCountOf = useMemo(() => {
-    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length };
+    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length };
     for (const [t, n] of tabCounts) counts[t] = showHidden || !tabHidesRows(t) ? n : n - (hiddenCounts.get(t) ?? 0);
     return counts;
-  }, [inboxCount, visibleApplications, tabCounts, hiddenCounts, hiddenRows, showHidden]);
+  }, [inboxCount, visibleApplications, archivedSet, tabCounts, hiddenCounts, hiddenRows, showHidden]);
   const emptyTabs = useMemo(() => emptyStageTabs(tabCountOf, visibleTab), [tabCountOf, visibleTab]);
   const needle = query.toLowerCase();
   const matchesFilters = useCallback(
@@ -468,9 +489,10 @@ export function PipelineView({
 
   const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
-    if (tab === "ALL") return visibleApplications;
+    if (tab === "ALL") return activeRows(visibleApplications, archivedSet);
+    if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
-  }, [visibleApplications, tab]);
+  }, [visibleApplications, tab, archivedSet]);
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
   const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
@@ -497,12 +519,12 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters],
+    () => listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
+    () => (showHidden ? 0 : listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
     filtered.length > 0
@@ -608,7 +630,7 @@ export function PipelineView({
       window.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection]);
+  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection, displayMode]);
 
   const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
@@ -688,6 +710,68 @@ export function PipelineView({
     }
   }
 
+  async function commitArchive(rows: Application[], archive: boolean, onlyDeselect = false) {
+    if (rows.length === 0 || busyRef.current) return;
+    const keys = rows.map((row) => applicationKey(row));
+    busyRef.current = true;
+    setBulkBusy(true);
+    setBulkError("");
+    // Batches the server confirmed. Declared outside the try so a request that
+    // throws (network drop) reconciles them too, not only an HTTP error.
+    const doneKeys: string[] = [];
+    const reconcileDone = () => {
+      if (doneKeys.length === 0) return;
+      setSelected((current) => new Set([...current].filter((key) => !doneKeys.includes(key))));
+      startTransition(() => {
+        showArchived({ keys: doneKeys, archived: archive });
+        router.refresh();
+      });
+    };
+    try {
+      // The API takes at most ARCHIVE_MAX_KEYS keys per request: send big selections
+      // in batches and stop at the first failure, keeping what was not saved selected.
+      for (const batch of inBatches(keys, ARCHIVE_MAX_KEYS)) {
+        const response = await fetch("/api/pipeline/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: batch, archived: archive }),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.ok !== true) {
+          setBulkError(typeof result?.error === "string" ? result.error : t("Could not save the archive. Please try again."));
+          reconcileDone();
+          return;
+        }
+        doneKeys.push(...batch);
+      }
+      // A per-row action drops only its own row from the selection.
+      if (onlyDeselect) {
+        setSelected((current) => {
+          const next = new Set(current);
+          for (const key of keys) next.delete(key);
+          return next;
+        });
+      } else {
+        setSelected(new Set());
+      }
+      setAnnouncement(
+        archive
+          ? t.n(rows.length, "{n} application archived.", "{n} applications archived.")
+          : t.n(rows.length, "{n} application restored.", "{n} applications restored."),
+      );
+      startTransition(() => {
+        showArchived({ keys, archived: archive });
+        router.refresh();
+      });
+    } catch {
+      setBulkError(t("Could not save the archive. Please try again."));
+      reconcileDone();
+    } finally {
+      busyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
   function requestStatus(rows: Application[], status: string, confirmed = false) {
     const gate = appliedWriteAllowed({ status, confirmed });
     if (!gate.write) {
@@ -704,12 +788,18 @@ export function PipelineView({
     void commitStatus(rows, status);
   }
 
-  const keyState = useRef({ visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending });
+  const keyState = useRef({ visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending });
   const requestRef = useRef(requestStatus);
+  const archiveRef = useRef(commitArchive);
   useLayoutEffect(() => {
-    keyState.current = { visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending };
+    keyState.current = { visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending };
     requestRef.current = requestStatus;
+    archiveRef.current = commitArchive;
   });
+  // Stable for the memoized rows; the ref always calls the latest closure.
+  const archiveRow = useCallback((row: Application, archive: boolean) => {
+    void archiveRef.current([row], archive, true);
+  }, []);
   const selectionToken = appliedSelectionToken(selectedRows.map((row) => applicationKey(row)));
   useEffect(() => {
     if (!appliedAsk || !appliedAskScope.current) return;
@@ -732,7 +822,7 @@ export function PipelineView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const state = keyState.current;
-      if (state.visibleTab === "INBOX") return;
+      if (state.visibleTab === "INBOX" || state.displayMode !== "table") return;
       const target = event.target;
       const typing = typingFromTarget(target instanceof Element ? {
         tagName: target.tagName,
@@ -742,6 +832,7 @@ export function PipelineView({
       } : null);
       const command = trackerCommand({
         key: event.key,
+        displayMode: state.displayMode,
         typing,
         composing: event.isComposing || event.key === "Process",
         metaKey: event.metaKey,
@@ -852,6 +943,44 @@ export function PipelineView({
                 </button>
               )}
             </div>
+            <div className="flex items-center rounded-md border border-border bg-surface/60 p-0.5" role="group" aria-label={t("Pipeline view mode")}>
+              <button
+                type="button"
+                aria-pressed={displayMode === "table"}
+                onClick={() => setDisplayMode("table")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "table" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Table aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Table")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "kanban"}
+                onClick={() => setDisplayMode("kanban")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "kanban" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Kanban aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Kanban")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "timeline"}
+                onClick={() => setDisplayMode("timeline")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "timeline" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Calendar aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Timeline")}</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={downloadCsv}
@@ -925,16 +1054,20 @@ export function PipelineView({
           </fieldset>
         )}
         {visibleTab !== "INBOX" && (
-          <label className="inline-flex items-center gap-2 text-xs text-muted">
-            Sort
+          <label
+            className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
+            title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
+          >
+            {t("Sort")}
             <select
-              aria-label="Sort tracked roles"
+              aria-label={t("Sort tracked roles")}
+              disabled={displayMode === "timeline"}
               value={`${sort.key}:${sort.dir}`}
               onChange={(event) => {
                 const [key, dir] = event.target.value.split(":");
                 setParams({ sort: key, dir: Number(dir) });
               }}
-              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground disabled:cursor-not-allowed"
             >
               {!PHONE_SORTS.some((option) => option.value === `${sort.key}:${sort.dir}`) && (
                 <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
@@ -992,10 +1125,13 @@ export function PipelineView({
             tabKey === "INBOX"
               ? inboxCount
               : tabKey === "ALL"
-                ? listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length
-                : showHidden || !tabHidesRows(tabKey)
-                  ? (tabCounts.get(tabKey) ?? 0)
-                  : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
+                ? listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length
+                : tabKey === "ARCHIVED"
+                  ? archivedCount
+                  : showHidden || !tabHidesRows(tabKey)
+                    ? (tabCounts.get(tabKey) ?? 0)
+                    : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
+          // ARCHIVED stays visible even when empty so the archive is always one click away.
           if (tabKey === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
           if (!showEmptyTabs && emptyTabs.includes(tabKey)) return null;
           return (
@@ -1134,6 +1270,21 @@ export function PipelineView({
           >
             {bulkBusy ? t("Saving…") : t("Apply")}
           </button>
+          {(() => {
+            const restore = selectedRows.every((r) => archivedSet.has(applicationKey(r)));
+            return (
+              <button
+                type="button"
+                onClick={() => void commitArchive(selectedRows, !restore)}
+                disabled={bulkBusy}
+                title={restore ? t("Show these again on the ALL tab") : t("Hide these from the ALL tab. Status and report are kept.")}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text disabled:opacity-50"
+              >
+                {restore ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
+                {restore ? t("Unarchive") : t("Archive")}
+              </button>
+            );
+          })()}
           {selectedRows.length >= 2 && selectedRows.length <= COMPARE_MAX && (
             <Link
               href={`/pipeline/compare?n=${selectedRows.map((r) => r.n).join(",")}${liveListQuery ? `&${liveListQuery}` : ""}`}
@@ -1169,6 +1320,11 @@ export function PipelineView({
         </div>
       )}
 
+      {visibleTab !== "INBOX" && archiveError && (
+        <p role="alert" className="mt-2 text-xs text-red-500">
+          {t("The archive file could not be read, so archived rows show on the ALL tab. Fix data/pipeline-archive.json to restore it: {reason}", { reason: archiveError })}
+        </p>
+      )}
       {visibleTab !== "INBOX" && bulkError && (
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}
@@ -1183,7 +1339,9 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && (
+      <PipelineAddUrl />
+
+      {visibleTab !== "INBOX" && displayMode === "table" && (
         <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
@@ -1210,6 +1368,27 @@ export function PipelineView({
           )}
         </>
       ) : isPending || filtered.length > 0 ? (
+        displayMode === "kanban" ? (
+          <PipelineKanbanView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : displayMode === "timeline" ? (
+          <PipelineTimelineView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : (
         /* ── Tracker table ──
            overflow-x-auto, not overflow-hidden: the rounded corners still clip,
            but a table too wide for the viewport can now be scrolled to instead
@@ -1282,6 +1461,9 @@ export function PipelineView({
                     selected={selected.has(key)}
                     isCursor={cursor === index}
                     hasCv={hasCv.has(r.n)}
+                    archived={archivedSet.has(key)}
+                    archiveBusy={bulkBusy}
+                    onArchive={archiveRow}
                     commute={commuteOn ? (commute[r.n] ?? null) : undefined}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
@@ -1306,6 +1488,7 @@ export function PipelineView({
             )}
           </table>
         </div>
+        )
       ) : trackerEmptyMessage({ shape: trackerShape, query, min: minFilter, tab }).kind === "filtered" ? (
         <div className="mt-4 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center">
           <h2 className="font-display text-lg">{empty?.heading}</h2>
@@ -1342,6 +1525,9 @@ const TrackerRow = memo(function TrackerRow({
   selected,
   isCursor,
   hasCv,
+  archived,
+  archiveBusy,
+  onArchive,
   commute,
   detailQuery,
   heldSave,
@@ -1356,6 +1542,9 @@ const TrackerRow = memo(function TrackerRow({
   selected: boolean;
   isCursor: boolean;
   hasCv: boolean;
+  archived: boolean;
+  archiveBusy: boolean;
+  onArchive: (r: Application, archive: boolean) => void;
   /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
   commute?: CommuteCell | null;
   detailQuery: string;
@@ -1432,15 +1621,27 @@ const TrackerRow = memo(function TrackerRow({
         )}
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
-        <StatusSelect
-          n={r.n}
-          current={r.status}
-          inline
-          applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
-          heldSave={heldSave}
-          onHeldSave={(event) => onHeldSave(key, r.n, event)}
-          onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
-        />
+        <div className="flex items-center gap-1.5">
+          <StatusSelect
+            n={r.n}
+            current={r.status}
+            inline
+            applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
+            heldSave={heldSave}
+            onHeldSave={(event) => onHeldSave(key, r.n, event)}
+            onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
+          />
+          <button
+            type="button"
+            disabled={archiveBusy}
+            onClick={() => onArchive(r, !archived)}
+            aria-label={t(archived ? "Unarchive {company}, {role} (#{n})" : "Archive {company}, {role} (#{n})", { company: company.label, role: r.role, n: r.n })}
+            title={archived ? t("Unarchive") : t("Archive")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-40"
+          >
+            {archived ? <ArchiveRestore aria-hidden="true" className="size-3.5" /> : <Archive aria-hidden="true" className="size-3.5" />}
+          </button>
+        </div>
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>

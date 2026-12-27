@@ -137,7 +137,7 @@ test('explicit initialization uses local templates and preserves existing user f
   const result = state(dir, ['--json', '--init-templates']);
   assert.equal(result.onboardingNeeded, false);
   assert.deepEqual(result.missing, []);
-  assert.deepEqual(result.autoCopied, TARGETS.slice(1));
+  assert.deepEqual(result.autoCopied, [...TARGETS.slice(1), 'data/applications.md']);
   assert.equal(readFileSync(join(dir, 'modes/_profile.md'), 'utf8'), 'Personalized targeting\n');
   for (const target of TARGETS.slice(1)) {
     assert.equal(readFileSync(join(dir, target), 'utf8'), `Local template for ${target}\n`);
@@ -151,7 +151,8 @@ test('explicit initialization uses local templates and preserves existing user f
 test('explicit initialization supports a separate empty data root and retains personalization warnings', (t) => {
   const dir = fixture(t);
   const result = state(dir, ['--json', '--init-templates']);
-  assert.deepEqual(result.autoCopied, TARGETS);
+  assert.deepEqual(result.autoCopied, [...TARGETS, 'data/applications.md']);
+  assert.match(readFileSync(join(dir, 'data/applications.md'), 'utf8'), /\| Notes \| URL \|$/m);
   assert.deepEqual(result.missing, ['cv.md', 'config/profile.yml', 'portals.yml']);
   for (const target of TARGETS) {
     assert.deepEqual(readFileSync(join(dir, target)), readFileSync(join(ROOT, target.replace('.md', '.template.md'))));

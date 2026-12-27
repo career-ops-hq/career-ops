@@ -54,9 +54,6 @@ type PipelineClipboardResultMsg struct {
 	Err  string
 }
 
-// noPDFFlash is shown by `d` and `y` when no CV PDF matches the application.
-const noPDFFlash = "No CV PDF found for this application — generate one with /career-ops pdf"
-
 // PipelineOpenFailedMsg reports that an external open (job URL, manifesto or
 // CV PDF) failed. The dashboard runs under an alt-screen, so the failure has to
 // travel back to the pipeline screen as a flash: anything written to stderr is
@@ -648,38 +645,38 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 		return m, nil
 	case PipelinePDFGeneratedMsg:
 		if msg.Err != "" {
-			m.flash = "PDF regeneration failed: " + msg.Err
+			m.flash = i18n.Current.FlashPDFRegenFailed + msg.Err
 		} else {
-			m.flash = "PDF regenerated and opened: " + filepath.Base(msg.Path)
+			m.flash = i18n.Current.FlashPDFRegenerated + filepath.Base(msg.Path)
 		}
 		return m, nil
 	case PipelineOpenFailedMsg:
-		m.flash = "Could not open " + msg.Target + ": " + msg.Err
+		m.flash = fmt.Sprintf(i18n.Current.FlashOpenFailed, msg.Target, msg.Err)
 		return m, nil
 	case PipelineClipboardResultMsg:
 		if msg.Err != "" {
-			m.flash = "Could not copy CV PDF path to clipboard: " + msg.Err
+			m.flash = i18n.Current.FlashCopyPDFFailed + msg.Err
 		} else {
-			m.flash = "Copied CV PDF path to clipboard: " + msg.Path
+			m.flash = i18n.Current.FlashCopiedPDF + msg.Path
 		}
 		return m, nil
 	case StatusUpdateFailedMsg:
-		m.flash = "Could not update status: " + msg.Err
+		m.flash = i18n.Current.FlashStatusFailed + msg.Err
 	case PipelineReloadDegradedMsg:
 		// The lead names every stale screen, so a notice cut to the terminal
 		// width still says which ones are stale.
 		switch {
 		case msg.HistoryErr != "" && msg.ProfileErr != "":
-			m.flash = "Progress and Stats use previous data: " +
+			m.flash = i18n.Current.FlashStaleBoth +
 				msg.HistoryErr + "; " + msg.ProfileErr
 		case msg.HistoryErr != "":
-			m.flash = "Status history unavailable; progress uses previous data: " + msg.HistoryErr
+			m.flash = i18n.Current.FlashStaleHistory + msg.HistoryErr
 		default:
-			m.flash = "Profile unavailable; Stats use previous data: " + msg.ProfileErr
+			m.flash = i18n.Current.FlashStaleProfile + msg.ProfileErr
 		}
 		return m, nil
 	case PipelineTrackerFailedMsg:
-		m.flash = "Tracker unavailable; showing previous applications: " + msg.Err
+		m.flash = i18n.Current.FlashTrackerUnavailable + msg.Err
 		return m, nil
 	case PipelinePendingFailedMsg:
 		m.pendingErr = msg.Err
@@ -830,7 +827,7 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "o":
 		if app, ok := m.CurrentApp(); ok {
 			if app.JobURL == "" {
-				m.flash = "No URL found for this application"
+				m.flash = i18n.Current.FlashNoURL
 				break
 			}
 			return m, func() tea.Msg {
@@ -846,7 +843,7 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "d":
 		if app, ok := m.CurrentApp(); ok {
 			if rel, found := m.newestPDF(app); !found {
-				m.flash = noPDFFlash
+				m.flash = i18n.Current.FlashNoPDF
 			} else {
 				return m, m.openPDFCmd(rel)
 			}
@@ -855,11 +852,11 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "y":
 		if app, ok := m.CurrentApp(); ok {
 			if rel, found := m.newestPDF(app); !found {
-				m.flash = noPDFFlash
+				m.flash = i18n.Current.FlashNoPDF
 			} else {
 				fullPath, err := m.pdfAbsPath(rel)
 				if err != nil {
-					m.flash = "Could not resolve CV PDF path: " + err.Error()
+					m.flash = i18n.Current.FlashPDFPathFailed + err.Error()
 					return m, nil
 				}
 				return m, func() tea.Msg {
@@ -887,14 +884,14 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 				}
 			}
 			if !found || entry.HTMLPath == "" {
-				m.flash = "No source HTML found for this application — run /career-ops pdf first"
+				m.flash = i18n.Current.FlashNoSourceHTML
 				return m, nil
 			}
 			if _, err := os.Stat(filepath.Join(workspaceRoot, filepath.FromSlash(entry.HTMLPath))); err != nil {
-				m.flash = "Source HTML missing: " + entry.HTMLPath
+				m.flash = i18n.Current.FlashSourceHTMLMissing + entry.HTMLPath
 				return m, nil
 			}
-			m.flash = "Regenerating PDF via generate-pdf.mjs — this takes a few seconds..."
+			m.flash = i18n.Current.FlashRegenerating
 			path, report := workspaceRoot, entry.ReportNumber
 			html, pdf, format := entry.HTMLPath, entry.PDFPath, entry.Format
 			return m, func() tea.Msg {
@@ -1292,7 +1289,7 @@ func (m PipelineModel) handleHiredFlow(msg tea.KeyMsg) (PipelineModel, tea.Cmd) 
 		case "y", "Y":
 			weeks := m.calculateWeeksToHire()
 			if err := data.SaveAnonymousStat(m.careerOpsPath, m.hiredApp.Role, weeks); err != nil {
-				m.flash = "Could not record anonymous stat: " + err.Error()
+				m.flash = i18n.Current.FlashStatFailed + err.Error()
 			}
 			m.hiredStep = 0
 		case "n", "N", "enter", "esc":
@@ -2613,7 +2610,7 @@ func (m PipelineModel) renderPreview() string {
 	if summary, ok := m.reportCache[app.ReportPath]; ok {
 		if summary.archetype != "" {
 			lines = append(lines, padStyle.Render(
-				labelStyle.Render("Archetype: ")+valueStyle.Render(summary.archetype)))
+				labelStyle.Render(i18n.Current.LabelArchetype)+valueStyle.Render(summary.archetype)))
 		}
 		if summary.tldr != "" {
 			label := "TL;DR: "
@@ -2625,7 +2622,7 @@ func (m PipelineModel) renderPreview() string {
 		}
 		if summary.comp != "" {
 			lines = append(lines, padStyle.Render(
-				labelStyle.Render("Comp: ")+valueStyle.Render(summary.comp)))
+				labelStyle.Render(i18n.Current.LabelComp)+valueStyle.Render(summary.comp)))
 		}
 		if summary.remote != "" {
 			lines = append(lines, padStyle.Render(
@@ -2919,36 +2916,36 @@ func (m PipelineModel) overlayHiredFlow() string {
 	switch m.hiredStep {
 	case 1:
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("🎉 CONGRATULATIONS! 🎉"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredCongrats),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("You landed the job!"),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredTitle),
 			lipgloss.NewStyle().Foreground(m.theme.Text).Render(fmt.Sprintf("%s @ %s", m.hiredApp.Role, m.hiredApp.Company)),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render("This moment belongs entirely to you. Celebrate the win!"),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(i18n.Current.HiredSubtitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Enter ] to continue..."),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredContinue),
 		)
 	case 2:
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("Share your story? 🚀"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredShareTitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("We'd love to hear your story on GitHub!"),
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("Your story helps others in the community see what's possible."),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredShareBody1),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredShareBody2),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Y ] to open template in browser / [ N ] to skip"),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredShareKeys),
 		)
 	case 3:
 		weeks := m.calculateWeeksToHire()
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("Opt-in Anonymous Stat? 📊"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredStatTitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("Help us count community hires in the public README:"),
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf("- Role: %s", m.hiredApp.Role)),
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf("- Weeks to hire: %d", weeks)),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredStatBody),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf(i18n.Current.HiredStatRole, m.hiredApp.Role)),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf(i18n.Current.HiredStatWeeks, weeks)),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("No names, no companies, and no salaries are shared."),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredStatPrivacy),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Y ] to opt-in / [ N ] to keep completely local"),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredStatKeys),
 		)
 	}
 
@@ -2972,7 +2969,7 @@ func (m PipelineModel) overlayPDFPicker(body string) string {
 		Bold(true)
 
 	var picker []string
-	picker = append(picker, padStyle.Render(borderStyle.Render("Open CV PDF:")))
+	picker = append(picker, padStyle.Render(borderStyle.Render(i18n.Current.PickerOpenPDF)))
 
 	for i, choice := range m.pdfChoices {
 		style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
@@ -3122,7 +3119,7 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 
 	if m.discardCustomInput {
 		// Free-text sub-mode
-		picker = append(picker, padStyle.Render(titleStyle.Render("─── Reason (type + Enter) ───────────────")))
+		picker = append(picker, padStyle.Render(titleStyle.Render(i18n.Current.DiscardReasonInput)))
 		cursor := lipgloss.NewStyle().Foreground(m.theme.Blue).Render("█")
 		// Show the end of a long reason so the text being typed and the cursor
 		// stay on screen. Room is the row minus padding, "> ", and the cursor.
@@ -3133,18 +3130,18 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			}
 		}
 		picker = append(picker, padStyle.Render(inputStyle.Render("> "+typed+cursor)))
-		picker = append(picker, padStyle.Render(hintStyle.Render("Enter: confirm   Esc: back")))
+		picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardReasonInputHint)))
 	} else {
 		numPredicted := m.discardPredictedCount
 
-		heading := "─── Discard reason (↑↓ navigate · Enter confirm · Esc skip) ─"
+		heading := i18n.Current.DiscardReasonHeading
 		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
 		if numPredicted > 0 {
-			picker = append(picker, padStyle.Render(hintStyle.Render("  ★ Predicted by agent:")))
+			picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
 		}
 		for i, opt := range m.discardOptions {
 			if i == numPredicted && numPredicted > 0 {
-				picker = append(picker, padStyle.Render(hintStyle.Render("  ── Other options:")))
+				picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
 			}
 			style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
 			if i == m.discardCursor {

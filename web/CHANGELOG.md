@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.20.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.19.0...web-v0.20.0) (2026-12-16)
+
+
+### Features
+
+* **providers:** add 34 ATS providers ported from jobcrawl (Nordic, European and US small-business systems) ([#8900](https://github.com/career-ops-hq/career-ops/issues/8900)) ([b3e53fa](https://github.com/career-ops-hq/career-ops/commit/b3e53fad69cd9c7ed857a6d957bf8a37c76c1385))
+* the career-ops Map, a shared map of who's hiring ([#9285](https://github.com/career-ops-hq/career-ops/issues/9285)) ([d2c3c48](https://github.com/career-ops-hq/career-ops/commit/d2c3c487bd500c693fea572b1d6c566bcf594a9d))
+* **web:** add applications kanban tracker page and API ([#8443](https://github.com/career-ops-hq/career-ops/issues/8443)) ([65a1ad5](https://github.com/career-ops-hq/career-ops/commit/65a1ad543c78ada0687fce6f3304e8e6114396ab))
+* **web:** date sorts on every Pipeline tab ([#8565](https://github.com/career-ops-hq/career-ops/issues/8565)) ([9a373b9](https://github.com/career-ops-hq/career-ops/commit/9a373b97250737b83be1c143fb9f76f8c50681cc))
+* **web:** show the job description and report beside the CV Studio editor ([#8672](https://github.com/career-ops-hq/career-ops/issues/8672)) ([4220d92](https://github.com/career-ops-hq/career-ops/commit/4220d9281a2ad5efd769076aa65c3c98e3756891)), closes [#7409](https://github.com/career-ops-hq/career-ops/issues/7409)
+* **web:** sort Pipeline by posted and reposted date ([#8429](https://github.com/career-ops-hq/career-ops/issues/8429)) ([ed3f658](https://github.com/career-ops-hq/career-ops/commit/ed3f6587f972996f687b955ea9d6449de05cf2fd))
+
+
+### Bug Fixes
+
+* **cv-studio:** read the studio's data-root files under one handle rule ([#9079](https://github.com/career-ops-hq/career-ops/issues/9079)) ([874cc43](https://github.com/career-ops-hq/career-ops/commit/874cc43cb056f06c133237d87b625a975e74cdb8))
+* **eval:** resolve language.modes_dir once for every evaluation engine ([#8682](https://github.com/career-ops-hq/career-ops/issues/8682)) ([cf9f8da](https://github.com/career-ops-hq/career-ops/commit/cf9f8da45b3f01ef88b40b97b49e9fe536597f73))
+* **inbox-skip:** rebuild pipeline.md byte for byte, keeping each line's own ending ([#8964](https://github.com/career-ops-hq/career-ops/issues/8964)) ([c0c8538](https://github.com/career-ops-hq/career-ops/commit/c0c85386c28e26734d12852dffbe2a20419841c3))
+* **machine-summary:** close three gaps the shared fence reader opened ([#9205](https://github.com/career-ops-hq/career-ops/issues/9205)) ([3972f2c](https://github.com/career-ops-hq/career-ops/commit/3972f2c42c129fb0232b05d616d41448f6b3b766)), closes [#9204](https://github.com/career-ops-hq/career-ops/issues/9204)
+* **onboarding:** start setup on a greeting, catch the copied example profile, offer the first scan ([#8793](https://github.com/career-ops-hq/career-ops/issues/8793)) ([2eef67e](https://github.com/career-ops-hq/career-ops/commit/2eef67ec3c4f341b8f431c071339c31f67df8a43))
+* **onboarding:** write the user's _profile.md and give new trackers a URL column ([#9190](https://github.com/career-ops-hq/career-ops/issues/9190)) ([30b146a](https://github.com/career-ops-hq/career-ops/commit/30b146ad87166f661759b8b99958686df0423839))
+* **output-names:** fold ø, ß, ł, đ and æ in output file slugs ([#8886](https://github.com/career-ops-hq/career-ops/issues/8886)) ([1ceab8a](https://github.com/career-ops-hq/career-ops/commit/1ceab8a477506b69a5c6fde3f7afb9dbe6539785))
+* read compound number words in jd-years and keep "Needs review" evaluations when clearing workers ([#8561](https://github.com/career-ops-hq/career-ops/issues/8561)) ([bc4462b](https://github.com/career-ops-hq/career-ops/commit/bc4462b34aab6eba17f41b8368e700b067b6f13a))
+* **reports:** read the Machine Summary through one extractor ([#8734](https://github.com/career-ops-hq/career-ops/issues/8734)) ([ea79d1c](https://github.com/career-ops-hq/career-ops/commit/ea79d1cb16a8983c600440aca78ec45a20aecb12))
+* **text:** cut limited text on a character boundary ([#8887](https://github.com/career-ops-hq/career-ops/issues/8887)) ([c4db22a](https://github.com/career-ops-hq/career-ops/commit/c4db22a42946d42f536816dbabe6b078d7303442))
+* **ui-server:** validate IPv4 and IPv6 hosts and harden help and browser launch ([#8669](https://github.com/career-ops-hq/career-ops/issues/8669)) ([e038134](https://github.com/career-ops-hq/career-ops/commit/e0381344568d916ee58e1ac37352ac4a4274cac0))
+* **web:** a German user got US Letter, and the warning blamed their country code ([#8997](https://github.com/career-ops-hq/career-ops/issues/8997)) ([1d4125d](https://github.com/career-ops-hq/career-ops/commit/1d4125d62bb9414335f072472916da452eed936e))
+* **web:** an empty scheduled-job filter list keeps the user's portals.yml list ([#8473](https://github.com/career-ops-hq/career-ops/issues/8473)) ([d64aef8](https://github.com/career-ops-hq/career-ops/commit/d64aef883653abaa687ace4ce4a87af873151253))
+* **web:** capture failed worker streams in bug reports ([#8915](https://github.com/career-ops-hq/career-ops/issues/8915)) ([b47e74e](https://github.com/career-ops-hq/career-ops/commit/b47e74e1dce5b2823ccfefa2793c1a4b01bb60d6))
+* **web:** fail follow-up writes when the code root has no seeder; name both roots in path-resolver ([#8595](https://github.com/career-ops-hq/career-ops/issues/8595)) ([ee02771](https://github.com/career-ops-hq/career-ops/commit/ee02771fee7bd42928d9803b432b1127aafee1ef))
+* **web:** fall back to Apply when the application link does not navigate ([#8952](https://github.com/career-ops-hq/career-ops/issues/8952)) ([536ba12](https://github.com/career-ops-hq/career-ops/commit/536ba12e7afe7589a238e0649688000d96b608f7)), closes [#8943](https://github.com/career-ops-hq/career-ops/issues/8943)
+* **web:** fence Gemini CLI workers with a per-run policy file ([#9100](https://github.com/career-ops-hq/career-ops/issues/9100)) ([1ebe372](https://github.com/career-ops-hq/career-ops/commit/1ebe372d865b5b310d97caacdd8ff691549ababf)), closes [#2507](https://github.com/career-ops-hq/career-ops/issues/2507)
+* **web:** group Analytics archetypes by the user's _profile.md table ([#8642](https://github.com/career-ops-hq/career-ops/issues/8642)) ([56449e2](https://github.com/career-ops-hq/career-ops/commit/56449e2bd0c9a537de44c65f495d02b7ae4eaf52))
+* **web:** harden API request handling: run-log fields, output folder lookup, body caps ([#8791](https://github.com/career-ops-hq/career-ops/issues/8791)) ([cf03afc](https://github.com/career-ops-hq/career-ops/commit/cf03afcaafc1dedd0fd0d10c2c98696971cf8f87))
+* **web:** name the layered mode files in the evaluate prompt ([#8744](https://github.com/career-ops-hq/career-ops/issues/8744)) ([1731e23](https://github.com/career-ops-hq/career-ops/commit/1731e2381a15b45b6f0cac803f01ff3ced7efb4b))
+* **web:** read a posting's visible text before the worker's WebFetch ([#7507](https://github.com/career-ops-hq/career-ops/issues/7507)) ([#7563](https://github.com/career-ops-hq/career-ops/issues/7563)) ([645419a](https://github.com/career-ops-hq/career-ops/commit/645419a8197f4961f185ca57ad747fda2632c108))
+* **web:** read every YAML file through loadYaml ([#9142](https://github.com/career-ops-hq/career-ops/issues/9142)) ([5d08134](https://github.com/career-ops-hq/career-ops/commit/5d081348618047aeac7badfe7fe5b9d620a5833f))
+* **web:** record the HTTP method in the bug reporter's [api] log line ([#8674](https://github.com/career-ops-hq/career-ops/issues/8674)) ([02c39d6](https://github.com/career-ops-hq/career-ops/commit/02c39d6de09b4314a239120e93636315ab13dde8))
+* **web:** render quick-evaluate errors as visible alerts ([#8949](https://github.com/career-ops-hq/career-ops/issues/8949)) ([cefafa5](https://github.com/career-ops-hq/career-ops/commit/cefafa505b87792bf533478f9f55ffe8b5df6459))
+* **web:** satisfy Claude CLI fencing in application kit ([#8925](https://github.com/career-ops-hq/career-ops/issues/8925)) ([a33e680](https://github.com/career-ops-hq/career-ops/commit/a33e680fa39be95cd17df109f5cf74e4d6384660))
+* **web:** size the portal health check's timeout to portals.yml ([#8631](https://github.com/career-ops-hq/career-ops/issues/8631)) ([#8632](https://github.com/career-ops-hq/career-ops/issues/8632)) ([5a90242](https://github.com/career-ops-hq/career-ops/commit/5a90242f126a197225a3b4033a9c24ba19ea0da7))
+
 ## [0.19.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.18.0...web-v0.19.0) (2026-12-01)
 
 

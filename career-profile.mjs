@@ -61,6 +61,9 @@ function entityEvidenceKey(entry) {
 }
 
 function classifyHeading(heading) {
+  // A trailing colon ("## Experience:") is punctuation, not part of the name,
+  // as lib/cv-markdown.mjs's isExperienceHeading() reads it.
+  heading = heading.trim().replace(/\s*[:\uFF1A]$/, '');
   const text = heading.toLowerCase();
   if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
@@ -112,6 +115,30 @@ function levelLabelledSkill(label, payload) {
   if (parts.length === 0 || !SKILL_LEVELS.test(parts[0])) return null;
   if (!parts.slice(1).every((p) => LEVEL_DETAIL.test(p))) return null;
   return `${name} (${value})`;
+}
+
+// A skill list follows a plain label when no item is a duration, a level word,
+// a first-person clause (`I use Python`) or a `Name: value` pair of its own. A
+// single item counts only under a category word (`Cloud: AWS`), so `Rust: 3
+// Jahre` keeps its skill name. Each item is a short name (at most four words
+// outside brackets), except in a list under a category word.
+const FIRST_PERSON = /^(?:i|i'm|i've|my|we|our)\b/i;
+function isSkillList(label, payload) {
+  const parts = splitSkills(payload);
+  const category = CATEGORY_LABEL.test(label.trim());
+  if (parts.length === 0 || (parts.length === 1 && !category)) return false;
+  return parts.every((p) => {
+    if (LEVEL_DETAIL.test(p) || FIRST_PERSON.test(p)) return false;
+    let depth = 0;
+    let outside = '';
+    for (const ch of p) {
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      else if (depth === 0) outside += ch;
+    }
+    if (/:\s/.test(outside)) return false;
+    return (category && parts.length > 1) || outside.trim().split(/\s+/).length <= 4;
+  });
 }
 
 function parseCv(text, source) {
@@ -199,9 +226,18 @@ function parseCv(text, source) {
       // `**Category:** a, b` lists skills under a label. Each skill is its own
       // fact, so the label is dropped rather than glued to the first one, and a
       // separator inside brackets belongs to its skill: `Measurement (a, b)`.
-      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
-      // Bold markers come off the chosen payload, labelled or not, before it is split.
-      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
+      // A plain `Category: a, b` label is a label too: a label holds no
+      // separator or bracket, and a colon with no space after it (`C++:20`,
+      // a URL) is not one. A plain label counts only when a skill list follows
+      // it: a level (`Rust: advanced`) or a skill list (isSkillList), so `Rust:
+      // 3 years` and a sentence (`Tools: I use Python`) keep their words.
+      const plain = unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      const plainPayload = plain?.[2].replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
+      const plainLabelled = plain && (levelLabelledSkill(plain[1], plainPayload) || isSkillList(plain[1], plainPayload)) ? plain : null;
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/) ?? plainLabelled;
+      // Bold markers come off the chosen payload, labelled or not, before it is
+      // split, and so does a period that ends the line (`AWS, GCP.`).
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
       const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
       if (levelled) addFact(section, levelled, lineNo);
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);

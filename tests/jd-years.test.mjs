@@ -19,7 +19,7 @@ import {
   fetchJdText,
 } from '../jd-years.mjs';
 import { formatPipelineOffer, loadCandidateYears } from '../scan.mjs';
-import { extractLabels } from '../sync-batch-input.mjs';
+import { entryLabels, parsePipelineEntry } from '../lib/pipeline-md.mjs';
 
 const ok = async (name, fn) => {
   try { await fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); }
@@ -99,6 +99,18 @@ const PARSE_CASES = [
   ['5 years preferred, 2 years of experience required', 'stated', 2, true, '2+'],
   ['Minimum 2 years of experience, 5 years preferred', 'stated', 2, true, '2+'],
   ['10+ years of experience (15+ preferred)', 'stated', 10, true, '10+'],
+  ['7+ years of experience (10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Preferred 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Required 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (With 10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Ideally 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (And 10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (10+ preferred (remote))', 'stated', 7, true, '7+'],
+  ['Requirements:\n- 5+ years of experience in finance (8+ is a plus)', 'stated', 5, true, '5+'],
+  ['5 years of experience (preferred)', 'preferred-only', null, false, 'pref 5+'],
+  // A digit that is not a years figure ("Python 3") keeps the cue around it
+  ['5 years of experience (preferred for Python 3 roles)', 'preferred-only', null, false, 'pref 5+'],
+  ['5 years of experience (preferred for Python 3+ roles)', 'preferred-only', null, false, 'pref 5+'],
   ['5 years of experience, ideally 8', 'stated', 5, true, '5+'],
   ['5 years (8 preferred) of experience in sales', 'stated', 5, true, '5+'],
   ['Ideally 4+ years in a strategy role', 'preferred-only', null, false, 'pref 4+'],
@@ -536,7 +548,7 @@ await ok('a hostile label cannot add a column or a checkbox', () => {
 
 await ok('pipeline readers treat `yrs:` as a label, not a location', async () => {
   const line = '- [ ] https://x/3 | Acme | Analyst | yrs: 3-5 | note: keep';
-  assert.deepStrictEqual(extractLabels(line.slice(6)), { yrs: '3-5', note: 'keep' });
+  assert.deepStrictEqual(entryLabels(parsePipelineEntry(line)), { yrs: '3-5', note: 'keep' });
   // web/ is optional in a checkout (#3269), so its reader is loaded only when present.
   const webReader = join(ROOT, 'web', 'src', 'lib', 'pipeline-table.mjs');
   if (!existsSync(join(ROOT, 'web', 'src'))) {

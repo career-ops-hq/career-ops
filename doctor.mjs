@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -22,6 +22,7 @@ import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
 import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
+import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, probePoppler, resolveVerifyMode } from './lib/pdf-verify.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -1442,6 +1443,37 @@ function checkFonts() {
   return { pass: true, label: 'Fonts directory ready' };
 }
 
+// generate-pdf.mjs reads every PDF back with Poppler before indexing it
+// (lib/pdf-verify.mjs). Without Poppler it still renders, but indexes the PDF
+// unverified, or refuses it under CAREER_OPS_PDF_VERIFY=require; either way the
+// user should hear about it here, before a tailored CV is rendered.
+async function checkPdfVerifier() {
+  let mode;
+  try {
+    mode = resolveVerifyMode(undefined, { projectRoot });
+  } catch (err) {
+    return { pass: false, label: err.message, fix: `Unset ${VERIFY_MODE_ENV}, or set it to auto, require or off.` };
+  }
+  if (mode === 'off') {
+    return { warn: true, label: `PDF verification is off (${VERIFY_MODE_ENV}=off): PDFs are indexed without checking fonts or selectable text` };
+  }
+  const { available, missing, unusable } = await probePoppler();
+  if (available) return { pass: true, label: 'PDF verification ready (Poppler: pdfinfo, pdffonts, pdftotext)' };
+  // A tool that is installed but cannot run does not fall back to unverified
+  // publishing: every render fails until it is fixed, whatever the mode.
+  if (unusable.length) {
+    return {
+      pass: false,
+      label: `PDF verification cannot run: ${unusable.map(({ tool, reason }) => `${tool} ${reason}`).join('; ')}, so every PDF render will fail`,
+      fix: 'Check that the Poppler tools on PATH are executable (run pdfinfo -v), or reinstall Poppler.',
+    };
+  }
+  const label = `PDF verification unavailable: ${missing.join(', ')} not found on PATH`;
+  return mode === 'require'
+    ? { pass: false, label: `${label}, and ${VERIFY_MODE_ENV}=require refuses every PDF until it is installed`, fix: POPPLER_INSTALL_HINT }
+    : { warn: true, label: `${label}; PDFs will be indexed unverified`, fix: POPPLER_INSTALL_HINT };
+}
+
 function checkAutoDir(name) {
   const dirPath = join(projectRoot, name);
   if (existsSync(dirPath)) {
@@ -1754,12 +1786,14 @@ async function main() {
     profileParses && checkScanExtractor(projectRoot),
     ...prereqChecks.values(),
     checkFonts(),
+    await checkPdfVerifier(),
     checkPersonalization(projectRoot),
     // The shape check quotes the parser's message for a profile that does not
     // parse, and that message can carry file content (an alias or tag name).
     // The prereq line above already reports the broken file, by position only.
     profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
+    await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
     ...(userLayerWritable
@@ -2009,7 +2043,28 @@ function checkTitleFilterConflicts(root) {
   };
 }
 
-function onboardingState(root) {
+// The career-ops index: one line. Off (or not agreed to) is said and never
+// probed; on is a short GET of the server's status page, a warning when it
+// does not answer, since a scan then simply runs on the user's portals.
+async function checkCareerOpsIndex(root) {
+  const portalsPath = prereqFile(root, PORTALS_PREREQ);
+  let config = {};
+  if (existsSync(portalsPath)) {
+    try {
+      config = loadYaml(readFileSync(portalsPath, 'utf-8')) ?? {};
+    } catch {
+      // A portals.yml that does not parse is reported by its own check.
+      config = {};
+    }
+  }
+  const { resolveIndexSetting, readIndexState, checkIndexServer } = await import('./lib/career-ops-index.mjs');
+  const { setting } = resolveIndexSetting(config);
+  const stored = readIndexState(root).consent;
+  const { fetchJson } = await import('./providers/_http.mjs');
+  return checkIndexServer({ setting, stored, fetchJson });
+}
+
+async function onboardingState(root) {
   const autoCopied = [];
   // Same rule as main(): never seed User Layer files inside a plugin copy.
   const pluginInstall = checkPluginInstall(root);
@@ -2034,6 +2089,24 @@ function onboardingState(root) {
         // Gracefully handle read-only filesystems (e.g., CI/CD or containerized environments)
         // by leaving the file uncopied and letting onboardingNeeded/prereq checks handle it.
       }
+    }
+  }
+  // The tracker, so the dashboard and web have one before the first merge.
+  // --target names another checkout, so CAREER_OPS_TRACKER must not redirect it
+  // (the same rule checkDataRoot follows).
+  const trackerPath = explicitTarget ? defaultTrackerPath(root) : resolveTrackerPath(root);
+  if (INIT_TEMPLATES && userLayerWritable && !existsSync(trackerPath)) {
+    const writePath = explicitTarget ? join(root, 'data', 'applications.md') : resolveTrackerPathForWrite(root);
+    try {
+      // Loaded here, not at the top: tracker-parse.mjs reads tracker-aliases.json
+      // on import, and a plain doctor run must not depend on it.
+      const { NEW_TRACKER_CONTENT } = await import('./tracker-parse.mjs');
+      mkdirSync(dirname(writePath), { recursive: true });
+      writeFileSync(writePath, NEW_TRACKER_CONTENT, { flag: 'wx' });
+      const rel = relative(root, writePath);
+      autoCopied.push(rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.split(sep).join('/') : writePath);
+    } catch {
+      // Same as the templates: a read-only root leaves the tracker for the first merge.
     }
   }
   const missing = USER_LAYER_PREREQS
@@ -2377,7 +2450,7 @@ if (CHECK_DATA) {
   // lets the process end after stdout drains.
   process.exitCode = result.ok ? 0 : 1;
 } else if (JSON_OUT) {
-  console.log(JSON.stringify(onboardingState(projectRoot)));
+  console.log(JSON.stringify(await onboardingState(projectRoot)));
   process.exit(0);
 } else {
   main().catch((err) => {

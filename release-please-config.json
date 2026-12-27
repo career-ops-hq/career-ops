@@ -6,6 +6,7 @@
     ".": {
       "release-type": "simple",
       "package-name": "career-ops",
+      "release-as": "2.0.0",
       "exclude-paths": ["web"],
       "extra-files": [
         {
@@ -36,6 +37,11 @@
           "type": "json",
           "path": ".claude-plugin/marketplace.json",
           "jsonpath": "$.plugins[0].version"
+        },
+        {
+          "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.plugins[0].source.ref"
         },
         {
           "type": "json",

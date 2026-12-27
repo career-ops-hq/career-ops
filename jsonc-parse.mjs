@@ -76,6 +76,9 @@ export function stripJsoncSyntax(source) {
       continue;
     }
     if (char === '/' && next === '*') {
+      // A comment separates tokens like whitespace does: without this space,
+      // `[1/*x*/2]` would come out as `[12]` instead of being rejected.
+      out += ' ';
       comment = 'block';
       index++;
       continue;

@@ -13,6 +13,11 @@ import { departmentTeamFields } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 
 const RECRUITEE_HOST_RE = /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/;
+// /api/offers/ carries every offer's full text and settings: 11.05 MB for
+// TransPerfect's 761 offers (about 14.5 KB each, measured 2026-12-15), so the
+// shared 10 MB cap failed that board whole. 32 MB fits about 2,300 offers of
+// that size; the cap still stops one endless response (as in dvinci.mjs).
+export const RECRUITEE_MAX_BYTES = 32 * 1024 * 1024;
 
 function assertRecruiteeUrl(url) {
   let parsed;
@@ -95,7 +100,7 @@ export default {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`recruitee: cannot derive API URL for ${entry.name}`);
     assertRecruiteeUrl(apiUrl);
-    const json = await ctx.fetchJson(apiUrl, { redirect: 'error' });
+    const json = await ctx.fetchJson(apiUrl, { redirect: 'error', maxBytes: RECRUITEE_MAX_BYTES });
     return parseRecruiteeResponse(json, entry.name, {
       allLanguages: ctx?.dedupIncludeLanguage === true,
       preferredLanguageRank: typeof ctx?.preferredLanguageRank === 'function' ? ctx.preferredLanguageRank : null,
