@@ -50,16 +50,15 @@ import { fileURLToPath } from 'url';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 import { redactIfEnabled } from './utils/privacy-filter.mjs';
 import {
-  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
-import { NO_INVENTED_PAY_RULE, normalizeEvaluationText } from './lib/eval-evidence.mjs';
+import { normalizeEvaluationText } from './lib/eval-evidence.mjs';
 
 const tracker = new TokenAccumulator();
 tracker.recordZeroToken('scan');
 tracker.recordZeroToken('pdf payload');
 import { execFileSync } from 'child_process';
-import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
-import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
+import { evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
@@ -88,7 +87,6 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -106,7 +104,6 @@ const PATHS = {
   evaluate:    join(CODE_ROOT, '.claude', 'skills', 'career-ops', 'SKILL.md'),
   cv:          join(DATA_ROOT, 'cv.md'),
   profile:     join(DATA_ROOT, 'modes', '_profile.md'),
-  custom:      join(DATA_ROOT, 'modes', '_custom.md'),
   profileYml:  getProfilePath(),
   reports:     join(DATA_ROOT, 'reports'),
   tracker:     resolveTrackerPath(DATA_ROOT),
@@ -116,14 +113,6 @@ const PATHS = {
 function stripBom(str) {
   return str.charCodeAt(0) === 0xFEFF ? str.slice(1) : str;
 }
-
-// language.modes_dir picks the market layers read on top of the English canon.
-// lib/eval-mode-files.mjs owns that resolution for every engine.
-const modeFiles = resolveEvalModeFiles(
-  CODE_ROOT,
-  existsSync(PATHS.profileYml) ? parseModesDir(readFileSync(PATHS.profileYml, 'utf-8')) : undefined,
-);
-for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
 
 // ---------------------------------------------------------------------------
 // CLI argument parsing
@@ -150,7 +139,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
                      used as the tracker's dedup key
     --no-save        Do not save report to reports/ directory
     --no-compress    Skip token budget compression (full context injection)
-    --context-only   Print the resolved context/token budget and exit — never calls Gemini. Deterministic; used by automated tests to verify modes_dir resolution without live API calls.
+    --context-only   Print the resolved context, token budget and system prompt, and exit — never calls Gemini. Deterministic; used by automated tests to verify modes_dir resolution without live API calls.
     --help           Show this help
 
   SETUP
@@ -321,31 +310,30 @@ function validateEvaluationShape(text) {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const { sharedContent: sharedContext, evaluationContent: ofertaPrompt } = assembleEvalModeText(
-  modeFiles,
-  (rel) => readFile(join(CODE_ROOT, rel), rel),
-);
-console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
 // Opt-in privacy filter (privacy.redact_contact_info in config/profile.yml):
 // keep name/contact details out of the prompt sent to the model.
 const profileYmlRaw  = readFile(PATHS.profileYml,  'config/profile.yml');
+// Mode files, _custom.md and the output language: lib/eval-context.mjs, as for every engine.
+const evalContext = loadEvalContext({
+  codeRoot: CODE_ROOT,
+  dataRoot: DATA_ROOT,
+  profileYml: profileYmlRaw,
+  readModeFile: (rel) => readFile(join(CODE_ROOT, rel), rel),
+});
 const cvContent      = redactIfEnabled(readFile(PATHS.cv,      'cv.md'),            profileYmlRaw);
 const profileContent = redactIfEnabled(readFile(PATHS.profile, 'modes/_profile.md'), profileYmlRaw);
 const profileYml     = redactIfEnabled(profileYmlRaw, profileYmlRaw);
-// _custom.md is optional: an absent file is a valid end state, so no warning.
-const customContent  = existsSync(PATHS.custom) ? stripBom(readFileSync(PATHS.custom, 'utf-8')).trim() : '';
-const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
 // ---------------------------------------------------------------------------
 // Build the system prompt with token budget management
 // ---------------------------------------------------------------------------
 const { contextBody, budgetReport } = buildBudgetedPrompt({
-  sharedContent: sharedContext,
-  ofertaContent: ofertaPrompt,
+  sharedContent: evalContext.sharedContent,
+  ofertaContent: evalContext.evaluationContent,
   cvContent,
   profileYml,
   profileContent,
-  customContent,
+  customContent: evalContext.customContent,
   jdText,
   // The user turn below carries the JD. Left in the context too, it went to
   // Gemini twice, inside systemInstruction and again as the user turn; it is
@@ -356,7 +344,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
 });
 
 if (contextOnly) {
-  console.log(`🧭  Evaluation mode: ${modeFiles.evalModeFile}`);
+  console.log(`🧭  Evaluation mode: ${evalContext.modeFiles.evalModeFile}`);
 }
 
 // Log token budget info
@@ -379,25 +367,12 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-═══════════════════════════════════════════════════════
-IMPORTANT OPERATING RULES FOR THIS CLI SESSION
-═══════════════════════════════════════════════════════
-1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-   - ${NO_INVENTED_PAY_RULE}
-   - For Block G (Legitimacy): analyze the JD text only; skip URL/page freshness checks.
-   - Post-evaluation file saving is handled by the script, not by you.
-2. ${languageInstruction}
-3. Generate Blocks A through G in full.
-4. At the very end, output a machine-readable summary block in this exact format:
+${evaluationRules(evalContext.languageInstruction)}`;
 
----SCORE_SUMMARY---
-COMPANY: <company name or "Unknown">
-ROLE: <role title>
-SCORE: <global score as decimal, e.g. 3.8>
-ARCHETYPE: <detected archetype>
-LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
----END_SUMMARY---
-`;
+// --context-only shows the whole prompt, so a test can compare what each engine sends.
+if (contextOnly) {
+  console.log(`\n<<<SYSTEM PROMPT\n${systemPrompt}\nSYSTEM PROMPT>>>`);
+}
 
 // Deterministic seam for context-resolution tests. This reports the computed
 // budget without constructing a client or making a network request.
@@ -549,30 +524,19 @@ ${withJdArchiveSection(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END
 
       writeFileSync(reportPath, reportContent, 'utf-8');
       mkdirSync(PATHS.trackerAdditions, { recursive: true });
-      const trackerFields = [
-        String(parseInt(num, 10)),
+      // The optional `url` column puts the row on merge-tracker's URL tier, the
+      // one that can tell two same-title openings apart (#3517).
+      writeFileSync(trackerPath, trackerTsvLine({
+        num,
         today,
-        tsvSafe(company),
-        tsvSafe(role),
-        'Evaluated',
-        normalizedTrackerScore(score),
-        '❌',
-        `[${num}](reports/${filename})`,
-        'Gemini evaluation',
-      ];
-      // Optional `url` column, appended only when there is a real URL to put in
-      // it. merge-tracker.mjs matches on the URL FIRST -- the one tier that can
-      // prove two same-title rows are different openings -- so writing it here
-      // puts the row on that tier at merge time instead of leaving it to a
-      // later `--backfill-urls`. Label and value are appended together: the
-      // headed path resolves cells by NAME, so a value without its label would
-      // be dropped, and a label without its value would leave the url cell
-      // absent (#3517).
-      const trackerHeader = postingUrl ? `${TSV_ADDITION_HEADER}\turl` : TSV_ADDITION_HEADER;
-      if (postingUrl) trackerFields.push(tsvSafe(postingUrl));
-      // Header row first: merge-tracker resolves the fields by name, so this
-      // row cannot be ingested into the wrong columns (#3517).
-      writeFileSync(trackerPath, `${trackerHeader}\n${trackerFields.join('\t')}\n`, 'utf-8');
+        company: tsvSafe(company),
+        role: tsvSafe(role),
+        score: normalizedTrackerScore(score),
+        reportFile: filename,
+        notes: 'Gemini evaluation',
+        via: null,
+        url: postingUrl ? tsvSafe(postingUrl) : '',
+      }), 'utf-8');
       console.log(`\n✅  Report saved: reports/${filename}`);
       console.log(`📊  Tracker addition saved: batch/tracker-additions/${num}-${companySlug}.tsv`);
       reportSaved = true;

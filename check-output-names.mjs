@@ -16,7 +16,7 @@
  *   slug-mismatch  the company slug is neither equal to the report filename's slug
  *                  nor a hyphen-delimited leading part of it (or the reverse): the
  *                  report number is the key, so the role may be left out of the name
- *   unexpected-subdir  a subdirectory of output/ other than `diagnostics/`
+ *   unexpected-subdir  a subdirectory of output/ other than `diagnostics/` or `upload/`
  *                  (report only: nothing is renamed, moved or deleted)
  *
  * Usage:
@@ -29,10 +29,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
-import { parseOutputName, slugFromReport } from './lib/output-names.mjs';
+import { parseOutputName, reportSlugs as reportSlugsFor } from './lib/output-names.mjs';
 
-// Agent working files that are not deliverables live in this one subdirectory.
-const ALLOWED_SUBDIR = 'diagnostics';
+// diagnostics/ holds agent working files that are not deliverables. upload/
+// holds the recruiter-named CV copies generate-pdf.mjs writes for
+// --upload-copy or cv.upload_copy (#7582).
+const ALLOWED_SUBDIRS = new Set(['diagnostics', 'upload']);
 // The single named exception: scan outputs of github-evidence.mjs. Both it and
 // evidence-freshness.mjs find the newest scan by directory + this filename shape,
 // so it must not be renamed or moved. Exact shape only; near-misses are judged normally.
@@ -95,11 +97,11 @@ export function checkOutputNames(outputDir, reportsDir) {
   for (const entry of readdirSync(outputDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const file = entry.name;
     if (entry.isDirectory()) {
-      if (file !== ALLOWED_SUBDIR) {
+      if (!ALLOWED_SUBDIRS.has(file)) {
         findings.push({
           file,
           code: 'unexpected-subdir',
-          message: `output/ holds deliverables plus one "${ALLOWED_SUBDIR}/" subdirectory; "${file}/" is neither`,
+          message: `output/ holds deliverables plus the ${[...ALLOWED_SUBDIRS].map((d) => `"${d}/"`).join(' and ')} subdirectories; "${file}/" is not one of them`,
         });
       }
       continue;
@@ -117,7 +119,11 @@ export function checkOutputNames(outputDir, reportsDir) {
     if (OVERFLOW_DRAFT.test(file)) continue;
     checked++;
     const num = /^(\d{3,})-/.exec(file)?.[1];
-    const reportSlug = num ? slugFromReport(num, reportsDir) : null;
+    // A shared number is not a missing one: two reports carrying 042 leave the
+    // company in this file's name unverifiable, and saying "no report numbered
+    // 042" sent the reader looking for a file that is right there.
+    const reportSlugs = num ? reportSlugsFor(num, reportsDir) : [];
+    const reportSlug = reportSlugs.length === 1 ? reportSlugs[0] : null;
     const parsed = parseAgainstReport(file.replace(ATS_PDF, '.pdf'), reportSlug);
     if (!parsed) {
       findings.push({
@@ -128,7 +134,13 @@ export function checkOutputNames(outputDir, reportsDir) {
       continue;
     }
     const slug = reportSlug;
-    if (slug === null) {
+    if (reportSlugs.length > 1) {
+      findings.push({
+        file,
+        code: 'ambiguous-report',
+        message: `${reportSlugs.length} reports carry number ${parsed.report} in reports/ (${reportSlugs.join(', ')}), so the company in this file's name cannot be checked`,
+      });
+    } else if (slug === null) {
       findings.push({ file, code: 'unknown-report', message: `no report numbered ${parsed.report} in reports/` });
     } else if (!companyMatches(parsed.company, slug)) {
       findings.push({
