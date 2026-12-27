@@ -1552,7 +1552,7 @@ node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --apply          
 node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --jd jd.txt --apply # read this JD instead
 ```
 
-Only `.md` and `.txt` captures that `archive-posting.mjs` or `capture-jd.mjs` named after the posting URL are read. A report with no such capture is counted as "no saved JD text" and left alone, because nothing is guessed from the report's own prose. A posting that says nothing about a field gets `not stated`. The saved JD is the source, so a run replaces a `shift_*` value that differs from it, a hand edit included.
+Only `.md` and `.txt` captures that `archive-posting.mjs` or `capture-jd.mjs` named after the posting URL are read. A report with no such capture is counted as "no saved JD text" and left alone, because nothing is guessed from the report's own prose. A posting that says nothing about a field gets `not stated`, except `shift_start`, `shift_end`, `shift_fte` and `shift_raw`, which are `null`. The saved JD is the source, so a run replaces a `shift_*` value that differs from it, a hand edit included.
 
 A batch run needs no backfill: `batch-runner.sh` calls the `--file --jd` form with the JD the worker read. It also runs `lib/shift-fields.mjs --gate`, which adds a `Parsed shift:` line to the worker's message when the profile's `dealbreakers` hold a shift rule such as `1st shift only`.
 

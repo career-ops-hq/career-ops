@@ -38,7 +38,7 @@ function weekendLabel(t, value) {
     case "every 3rd": return t("every 3rd weekend");
     default: {
       const nth = /^every (\d+th)$/.exec(value)?.[1];
-      return nth ? t("every {nth} weekend", { nth }) : "";
+      return nth ? t("every {nth} weekend", { nth: t(nth) }) : "";
     }
   }
 }

@@ -91,3 +91,9 @@ test("every weekend value the core writes is shown", async () => {
     assert.match(shiftLabel(makeT("en"), reportShift(md)), new RegExp(`${value} weekend`));
   }
 });
+
+test("the weekend ordinal is written the Bokmål way", () => {
+  for (const n of [4, 5, 6, 7, 8, 9]) {
+    assert.equal(shiftLabel(makeT("nb"), { weekend: `every ${n}th` }), `hver ${n}. helg`);
+  }
+});

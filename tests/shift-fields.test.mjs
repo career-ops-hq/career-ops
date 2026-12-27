@@ -714,3 +714,27 @@ test('a rule with a weekend part is not reported as fully kept', () => {
   assert.match(note, /other parts .* Step 1\.6/);
   assert.match(gateNote(['no nights'], parseShiftFields('Day shift')), /is kept/);
 });
+
+test('a comment after a replaced value stays, and a # line inside a multi-line value goes with it', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\ncompany: "Acme"\nshift_class: day\n  # checked by hand\nshift_raw: "Days\n  # 7a-3p"\nshift_weekend: none\n  # ask the recruiter\nshift_employment: |\n  # part of the value\nscore: 4\n```\n';
+  const fields = parseShiftFields('Night shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  # checked by hand\n/);
+  assert.match(out, /\n  # ask the recruiter\n/);
+  assert.doesNotMatch(out, /7a-3p|part of the value/);
+  assert.equal(loadMachineSummary(out)?.score, 4);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a sequence written at its key\'s indent is removed with the replaced key', () => {
+  for (const pad of ['', '  ']) {
+    const body = ['company: "Acme"', 'shift_weekend:', '- every other', '# note', '- required', 'shift_employment: # note', '- FT', 'risk:', '- low', 'score: 4'];
+    const md = `# R\n\n## Machine Summary\n\n\`\`\`yaml\n${body.map((l) => pad + l).join('\n')}\n\`\`\`\n`;
+    const fields = parseShiftFields('Night shift');
+    const out = writeShiftFields(md, fields);
+    assert.doesNotMatch(out, /- (every other|required|FT)\n/);
+    assert.deepEqual(readShiftFields(out), fields);
+    assert.deepEqual(loadMachineSummary(out)?.risk, ['low']);
+    assert.equal(loadMachineSummary(out)?.score, 4);
+  }
+});
