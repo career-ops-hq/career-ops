@@ -1182,6 +1182,44 @@ test('a backup does not run during a first install, which has no pack to copy ye
   assert.match(JSON.stringify(during?.failed), /in use by another templates\.mjs command[\s\S]*nothing was copied/);
 });
 
+// The backup starts first and sees no templates.lock; the install then writes its
+// record and one file, the backup copies both, and the install fails and undoes
+// everything. The run began and ended with no lock, but copied half a pack.
+test('a backup fails when a first install comes and goes while it runs', () => {
+  const r = root();
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  const lockFile = join(r, 'templates.lock');
+  const record = join(r, 'templates/demo/cv-template.plain.html');
+  const dest = mk('tpl-bk-');
+  const real = { read: fs.readFileSync, rename: fs.renameSync };
+  let started = false;
+  fs.readFileSync = (file, ...rest) => {
+    if (started || String(file) !== lockFile) return real.read(file, ...rest);
+    started = true;
+    try { return real.read(file, ...rest); } finally {
+      const files = { 'templates/demo/cv-template.plain.html': 'sha256-x', 'templates/demo/cover-letter-template.plain.html': 'sha256-y' };
+      writeFileSync(lockFile, lockJson({ demo: { files, pending: true } }));
+      mkdirSync(dirname(record));
+      writeFileSync(record, CV);
+    }
+  };
+  fs.renameSync = (from, to) => {
+    real.rename(from, to);
+    if (!String(to).endsWith(basename(record))) return;
+    rmSync(dirname(record), { recursive: true });
+    rmSync(lockFile);
+  };
+  syncBuiltinESMExports();
+  let result;
+  try { result = runBackup({ dataRoot: r, dest }); } finally {
+    fs.readFileSync = real.read;
+    fs.renameSync = real.rename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(existsSync(join(dest, 'templates/demo/cv-template.plain.html')) && !existsSync(lockFile), 'half a pack was copied and the install was undone');
+  assert.match(JSON.stringify(result.failed), /templates\.lock changed while the backup ran/);
+});
+
 test('a symlinked templates/ in a checkout outside the data root is a warning, and inside it a failure', (t) => {
   for (const inside of [false, true]) {
     const data = root(false);
