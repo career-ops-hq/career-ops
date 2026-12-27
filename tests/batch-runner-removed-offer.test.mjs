@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -41,6 +42,9 @@ function fixture(edit, { offers = ['a', 'b'], state = '', recovery = '', editOn 
   }
   if (editOn === 'blacklist') {
     writeFileSync(file('data/blacklist.md'), '');
+    // Without the resolver the runner has no list, and so no blacklist check.
+    mkdirSync(file('lib'));
+    writeFileSync(file('lib/blocklist-path.mjs'), `export * from ${JSON.stringify(pathToFileURL(join(ROOT, 'lib/blocklist-path.mjs')).href)};\n`);
     writeFileSync(file('batch/company-scope.mjs'), "export const companyOfNotes = () => '';\n");
     writeFileSync(file('scan.mjs'), [
       "import { spawnSync } from 'node:child_process';",
@@ -107,9 +111,11 @@ function fixture(edit, { offers = ['a', 'b'], state = '', recovery = '', editOn 
   return {
     root,
     run(...args) {
-      const r = spawnSync(getBash(), [file('batch/batch-runner.sh'), '--model', 'test-model', '--parallel', '1', ...args], {
+      // No time limit for the worker: the runner looks at it once a second, so
+      // each stand-in worker would take a full second.
+      const r = spawnSync(getBash(), [file('batch/batch-runner.sh'), '--model', 'test-model', '--worker-timeout', '0', '--parallel', '1', ...args], {
         cwd: root, encoding: 'utf8', timeout: 90_000,
-        env: ownRootEnv({ PATH: file('bin') + delimiter + process.env.PATH, CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '', CAREER_OPS_BATCH_STATE: '' }),
+        env: ownRootEnv({ PATH: file('bin') + delimiter + process.env.PATH, CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '', CAREER_OPS_BATCH_STATE: '', CAREER_OPS_BLOCKLIST: '', CAREER_OPS_BLACKLIST: '' }),
       });
       assert.ifError(r.error);
       assert.equal(r.status, 0, describeSpawn(r));
