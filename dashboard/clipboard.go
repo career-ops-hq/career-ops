@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf16"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -78,6 +80,22 @@ func clipboardCandidates(goos string) []clipboardCommand {
 	return nil
 }
 
+// clipboardInput encodes text the way goos's utilities read stdin. Windows'
+// clip decodes plain bytes with the console code page, so UTF-8 survives only
+// when that is 65001, but it recognizes UTF-16LE under any code page. No byte
+// order mark: clip would copy it as the first character.
+func clipboardInput(goos, text string) string {
+	if goos != "windows" {
+		return text
+	}
+	units := utf16.Encode([]rune(text))
+	encoded := make([]byte, 0, len(units)*2)
+	for _, unit := range units {
+		encoded = binary.LittleEndian.AppendUint16(encoded, unit)
+	}
+	return string(encoded)
+}
+
 // copyToClipboard copies text with the first available utility for the host.
 // On Linux, wl-copy is tried first and xclip is the fallback, including when
 // wl-copy is installed but fails (e.g. no Wayland session).
@@ -86,6 +104,7 @@ func copyToClipboard(text string) error {
 	if len(candidates) == 0 {
 		return fmt.Errorf("clipboard is not supported on %s", clipboardGOOS)
 	}
+	input := clipboardInput(clipboardGOOS, text)
 	var tried []string
 	var lastErr error
 	for _, c := range candidates {
@@ -93,7 +112,7 @@ func copyToClipboard(text string) error {
 		if _, err := clipboardLookPath(c.name); err != nil {
 			continue
 		}
-		if err := runClipboardCmd(c.name, c.args, text); err != nil {
+		if err := runClipboardCmd(c.name, c.args, input); err != nil {
 			lastErr = fmt.Errorf("%s failed: %w", c.name, err)
 			continue
 		}
