@@ -299,6 +299,13 @@ test('a component added after the salary does not disown it', () => {
   }
 });
 
+test('a stock grant qualified by its vesting schedule is not the salary', () => {
+  for (const text of ['Base $30-$35; $120,000 with a four-year vesting schedule in stock', 'Base $30-$35; $120,000 with vesting over four years in RSUs']) {
+    const got = parseCompText(text);
+    assert.deepEqual([got?.min, got?.max], [30, 35], text);
+  }
+});
+
 test('a code before a range that parses without it is still read', () => {
   const found = compFromReport('# Report\n\n## D) Comp and Demand\n\nJD salary: EUR 4000-5k per month.\n\n## E) Next\n');
   assert.equal(found.fields?.comp_currency, 'EUR');
