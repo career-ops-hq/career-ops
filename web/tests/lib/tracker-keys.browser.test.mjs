@@ -35,6 +35,17 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
     }
   }
 
+  // Added before the page loads and switched by failSaves. When a page gets its
+  // first route after loading, Chrome can still let the next request past it,
+  // and a key pressed right after page.route() then really saves.
+  let failSaves = false;
+  let statusPosts = 0;
+  await page.route("**/api/status", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    statusPosts += 1;
+    return failSaves ? route.fulfill({ status: 503, json: { error: "Fixture tracker busy" } }) : route.continue();
+  });
+
   await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
   await row(13).getByRole("checkbox").waitFor();
   const scrollBefore = await page.evaluate(() => window.scrollY);
@@ -77,9 +88,7 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   }
 
   // No checked rows. A failed save on the cursor row still has to show the alert.
-  await page.route("**/api/status", (route) => route.request().method() === "POST"
-    ? route.fulfill({ status: 503, json: { error: "Fixture tracker busy" } })
-    : route.continue());
+  failSaves = true;
   await page.keyboard.press("4");
   const alert = page.locator('p[role="alert"]');
   await until(async () => (await alert.count()) === 1);
@@ -87,12 +96,8 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   assert.equal(statusOf(cursorN), "Offer");
 
   // Switching to Kanban or Timeline disables table shortcuts so number keys change no status.
-  await page.unroute("**/api/status");
-  let statusPostsInAltModes = 0;
-  await page.route("**/api/status", (route) => {
-    if (route.request().method() === "POST") statusPostsInAltModes += 1;
-    return route.continue();
-  });
+  failSaves = false;
+  statusPosts = 0;
 
   const viewModes = page.getByRole("group", { name: "Pipeline view mode" });
   await viewModes.getByRole("button", { name: "Kanban" }).click();
@@ -100,7 +105,7 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   await page.keyboard.press("1");
   await page.keyboard.press("6");
   await page.waitForTimeout(150);
-  assert.equal(statusPostsInAltModes, 0);
+  assert.equal(statusPosts, 0);
   assert.equal(statusOf(cursorN), "Offer");
 
   await viewModes.getByRole("button", { name: "Timeline" }).click();
@@ -108,7 +113,7 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   await page.keyboard.press("2");
   await page.keyboard.press("6");
   await page.waitForTimeout(150);
-  assert.equal(statusPostsInAltModes, 0);
+  assert.equal(statusPosts, 0);
   assert.equal(statusOf(cursorN), "Offer");
 
   assert.ok(scrollBefore >= 0);
