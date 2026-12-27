@@ -69,6 +69,9 @@ function runnerFixture({ url }) {
   const shim = (path) => `export * from ${JSON.stringify(pathToFileURL(join(ROOT, path)).href)};\n`;
   writeFileSync(join(root, 'url-key.mjs'), shim('url-key.mjs'));
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));
+  // Without the resolver the runner takes the copy for a list-less install and runs no blacklist gate.
+  mkdirSync(join(root, 'lib'));
+  writeFileSync(join(root, 'lib', 'blocklist-path.mjs'), shim('lib/blocklist-path.mjs'));
   writeFileSync(join(batch, 'company-scope.mjs'), shim('batch/company-scope.mjs'));
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   const workBatch = batch;
