@@ -1341,7 +1341,8 @@ you live elsewhere, so check eligibility before evaluating. "Non-remote" and "no
 remote" do not. A two-letter code in `candidate.location`, such as the `CA` of
 `San Francisco, CA`, is not matched: set `location.country` to match a whole country.
 
-`data/shortlist.md` is rewritten on every successful run and safe to delete. An
+`data/shortlist.md` is rewritten on every successful run and safe to delete, unless
+`CAREER_OPS_PIPELINE` points at it: its Pending rows are then the only copy. An
 error leaves the previous one in place, and so does a missing pipeline file, which
 exits `0` with a note that the old shortlist was left unchanged. A file there is
 overwritten only if it starts with `# Shortlist` or `## Worth a look` and has no
