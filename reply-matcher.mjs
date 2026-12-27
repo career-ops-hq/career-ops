@@ -573,7 +573,9 @@ function canonicalStatus(raw) {
 }
 
 function companyKey(raw) {
-  return normalizeStr(normalizeChinese(String(raw ?? ''))).replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  // Same Unicode form as checkCompanyMatch(): NFC precomposes what NFD splits,
+  // so two tracker rows for one employer in different forms share one key.
+  return normalizeStr(normalizeChinese(String(raw ?? ''))).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function sameCompany(a, b) {
