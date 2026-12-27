@@ -208,4 +208,6 @@ try {
   const dates = (line) => { const ages = earliestHistoryDates(NOW - 30 * DAY); ages.add(line); return ages.dates.size; };
   check(dates(row('websearch-api', 'skipped_title')) === 0, 'a title-rejected search hit dates no posting');
   check(dates(row('greenhouse-api', 'skipped_title')) === 1, 'a title-rejected native posting still does');
+  check(dates(row('websearch-api', 'skipped_location')) === 0, 'a location-rejected search hit dates no posting');
+  check(dates(row('greenhouse-api', 'skipped_location')) === 1, 'a location-rejected native posting still does');
 }
