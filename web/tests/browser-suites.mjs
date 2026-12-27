@@ -96,6 +96,7 @@ const SUITES = {
   "shortlist-score-one": { url: "SHORTLIST_SCORE_ONE_TEST_URL", fixture: "inbox-undo" },
   "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
+  "today-followups-reload": { url: "TODAY_FOLLOWUPS_TEST_URL", fixture: "pipeline-status" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
   "worker-feedback": { url: "WORKER_FEEDBACK_TEST_URL", fixture: "blank" },
