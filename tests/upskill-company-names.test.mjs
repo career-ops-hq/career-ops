@@ -116,6 +116,25 @@ try {
     }
   }
 
+  // ── a dotted legal form matches the same way ──────────────────────────────
+  // "L.L.C." and "S.A." reach the legal-form list through the helper's
+  // initialism folding, not as written, so they get their own assertion.
+  {
+    const { gaps, excludedAsCompanyName } = aggregateGaps(
+      [{ num: 1, score: 3.0, gapText: 'Seen before at Datadog and Snowflake' }],
+      new Set(),
+      new Set(['Datadog L.L.C.', 'Snowflake S.A.']),
+    );
+    const names = gaps.map(g => g.skill);
+    const excluded = excludedAsCompanyName.map(e => e.skill).sort();
+    if (!names.includes('Datadog') && !names.includes('Snowflake')
+        && excluded.join(',') === 'Datadog,Snowflake') {
+      pass('a dotted legal form (L.L.C., S.A.) excludes the bare employer name');
+    } else {
+      fail(`dotted legal form => gaps=${names.join(',')} excluded=${excluded.join(',')}`);
+    }
+  }
+
   // ── only legal forms may differ, not other words ─────────────────────────
   // "Snowflake Computing" and "Kafka Solutions" are names with a substantive or
   // descriptive extra word; neither proves the bare token is that employer.
