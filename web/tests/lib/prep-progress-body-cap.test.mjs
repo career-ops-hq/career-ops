@@ -112,12 +112,13 @@ test("ticking and unticking at the grandfathered limit always saves", async t =>
   const root = useRoot(t);
   seed(root, fullLists(50, CJK));
   const state = await (await GET()).json();
-  state.tasks["fictional-co-0"][0].done = true;
-  assert.equal((await put(state)).status, 200);
-  state.tasks["fictional-co-0"][0].done = false;
-  assert.equal((await put(state)).status, 200);
-  state.tasks["fictional-co-0"][0].done = true;
-  assert.equal((await put(state)).status, 200);
+  // Each save answers with the new revision, which the next one starts from, as in the viewer.
+  for (const done of [true, false, true]) {
+    state.tasks["fictional-co-0"][0].done = done;
+    const res = await put(state);
+    assert.equal(res.status, 200);
+    state.revision = (await res.json()).revision;
+  }
 });
 
 test("long company and tick keys in saved progress survive GET and the next save", async t => {
@@ -187,4 +188,29 @@ test("a saved file that exists but can't be read, such as a symlink loop, is ref
   assert.equal(res.status, 500);
   assert.match((await res.json()).error, /could not be read/);
   assert.equal(fs.readlinkSync(file), "prep-progress.json");
+});
+
+// The size limit sits on top of the revision check: a save from another tab's
+// older state is a 409 with the newer progress, whatever its size, and the
+// file stays as the newer save left it.
+test("a stale revision is a 409 before the size limit applies, and nothing is written", async t => {
+  const root = useRoot(t);
+  seed(root, fullLists(1));
+  const file = path.join(root, "data", "prep-progress.json");
+  const stale = await (await GET()).json();
+  const newer = await (await GET()).json();
+  newer.tasks["fictional-co-0"][0].done = true;
+  assert.equal((await put(newer)).status, 200);
+  const onDisk = fs.readFileSync(file, "utf8");
+
+  const res = await put({ ...fullLists(2), revision: stale.revision });
+  assert.equal(res.status, 409);
+  const answer = await res.json();
+  assert.equal(answer.tasks["fictional-co-0"][0].done, true);
+  assert.equal(fs.readFileSync(file, "utf8"), onDisk);
+
+  const huge = { ...fullLists(48, CJK), revision: stale.revision };
+  assert.ok(progressBytes(huge) > PROGRESS_STATE_MAX_BYTES && Buffer.byteLength(JSON.stringify(huge)) < PROGRESS_MAX_BYTES);
+  assert.equal((await put(huge)).status, 409);
+  assert.equal(fs.readFileSync(file, "utf8"), onDisk);
 });
