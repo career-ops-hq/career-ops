@@ -16,6 +16,9 @@ const hits = [
   { title: 'Platform Lead', url: 'https://www.indeed.com/viewjob?jk=fixture0001', company: 'Indeed Co', location: 'Remote' },
   { title: 'Platform Director', url: 'https://www.glassdoor.com/job-listing/platform-director-fixture', company: 'Glass Co', location: 'Remote' },
 ];
+// A query naming "retitled" reports the Lever posting under a title the
+// filter rejects, as a second search wording the same page differently would.
+if (process.argv.some((a) => a.includes('retitled'))) hits[0] = { ...hits[0], title: 'Director, Engineering' };
 process.stdout.write(JSON.stringify({
   type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01,
   result: JSON.stringify(hits),

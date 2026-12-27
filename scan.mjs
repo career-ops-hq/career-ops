@@ -1102,6 +1102,8 @@ export function earliestHistoryDates(cutoff) {
   const add = (line) => {
     const firstSeen = historyDayBound(scanHistoryCell(line, 'first_seen'));
     const status = (scanHistoryCell(line, 'status') || 'added').trim();
+    // A search hit rejected on title or location was never opened: it does not show the posting existed.
+    if ((status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(scanHistoryCell(line, 'portal').trim())) return;
     const posted = status === 'skipped_dup' ? NaN : historyDayBound(scanHistoryCell(line, 'posted_at'));
     const bound = Math.min(Number.isNaN(firstSeen) ? Infinity : firstSeen, Number.isNaN(posted) ? Infinity : posted);
     if (!(bound < cutoff)) return;
@@ -4657,11 +4659,11 @@ function offersMissingFromPipeline(offers, pipelineText, historyRows = [], polic
   return fresh;
 }
 
-// A WebSearch title rejection is its own record: collectWebsearchTitleSkips
-// reads only websearch rows, so a native skipped_title row for the same URL
-// must not stand in for it.
+// A WebSearch title or location rejection is its own record. Its readers tell it
+// apart by portal (collectWebsearchTitleSkips, earliestHistoryDates), so it and a
+// native row for the same URL must not stand in for each other.
 function historyScope(status, portal) {
-  return status === 'skipped_title' && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
+  return (status === 'skipped_title' || status === 'skipped_location') && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
 }
 
 // A WebSearch hit whose recorded skip was released (title_filter widened) and is
@@ -7257,9 +7259,12 @@ async function main() {
   // Each posting is recorded once per status, not once per scan, so the file
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
+    // Two searches can word one posting differently; a wording that survived
+    // every later filter wins.
+    const acceptedKeys = new Set(verifiedOffers.flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleFilteredOffers],
+      ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);
