@@ -90,10 +90,11 @@ import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanH
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, postingLanguageKey, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -2671,7 +2672,12 @@ export function languageFormsFromUrl(url) {
   for (const [name, value] of parsed.searchParams) {
     if (LANGUAGE_PARAMS.includes(name.toLowerCase())) return languageFormsForDedup(value);
   }
-  return [];
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment. The language versions share one
+  // posting key, so without reading it back here the second language would be
+  // dropped as a duplicate of the first (#9850 review).
+  const { language } = postingLanguageKey(url);
+  return language ? [language] : [];
 }
 
 /**
@@ -3791,6 +3797,10 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
   for (const row of trackerRoleRows(applicationsText)) {
+    // A Telegram post permalink is the channel provider's opt-in fallback url,
+    // not an employer posting: it must not suppress the employer's own listing
+    // of the same role. URL dedup still tracks the permalink itself.
+    if (isTelegramPostPermalink(row.url)) continue;
     const attributes = attributesFor(row.url);
     add(row.company, row.role, row.location,
       requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
@@ -3813,6 +3823,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
+    if (isTelegramPostPermalink(row.url)) continue;
     if (status !== 'added') continue;
     if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
@@ -3843,6 +3854,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
   for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+    if (isTelegramPostPermalink(postingUrl)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -4158,6 +4170,25 @@ function offerWorkMode(offer) {
   const type = normalizeWorkplaceType(offer?.workplaceType);
   if (type) return type;
   return offer?.isRemote === true ? 'remote' : '';
+}
+
+/**
+ * What a filtered-out posting keeps until the scan ends and its scan-history
+ * row is written: the job without its body. A big scan filters out hundreds of
+ * thousands of postings, and holding every description until then took more
+ * memory than Node's default heap. The row needs only the body's fingerprint,
+ * so that is taken here, while the body is still at hand.
+ *
+ * The JSON round trip copies the strings: a title cut out of a page's HTML can
+ * otherwise keep the whole page in memory.
+ *
+ * @param {Record<string, any>} job
+ * @param {string} source
+ * @returns {Record<string, any>}
+ */
+export function filteredOfferRecord(job, source) {
+  const { description, ...rest } = job;
+  return JSON.parse(JSON.stringify({ ...rest, source, fingerprint: job.fingerprint ?? fingerprintText(description) }));
 }
 
 export function formatScanHistoryRow(offer, date, status = 'added') {
@@ -6471,7 +6502,7 @@ async function main() {
         if (failedField === 'title') {
           totalFilteredTitle++;
           st.title++;
-          if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (failedField !== null) {
@@ -6494,7 +6525,7 @@ async function main() {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
-          if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
@@ -6510,7 +6541,7 @@ async function main() {
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
-          if (!dryRun) ageFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
@@ -6546,7 +6577,7 @@ async function main() {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
             st.title++;
-            if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+            if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
             continue;
           }
           totalRescuedByContent++;
@@ -6598,7 +6629,11 @@ async function main() {
         // duplicate of the first. Seeding already skips such rows
         // (collectSeenCompanyRoles), so they dedup by URL only, as an
         // aggregator's do.
-        const key = company.aggregator === true || !canonicalizeCompany(job.company)
+        // A Telegram post permalink (opt-in post_link_fallback) is a message
+        // page, not the employer's posting: dedup it by URL only, so it never
+        // suppresses the employer's own listing or an updated post carrying an
+        // employer link for the same role.
+        const key = company.aggregator === true || isTelegramPostPermalink(job.url) || !canonicalizeCompany(job.company)
           ? null
           : (dedupIncludeLocation
             ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)
