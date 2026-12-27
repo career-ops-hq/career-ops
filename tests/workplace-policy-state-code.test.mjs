@@ -366,6 +366,7 @@ for (const [location, country, onsite] of [
   ['PALMA DE MALLORCA', 'Spain', ['Palma de Mallorca']],
   ['Hybrid - Palma de Mallorca', 'Spain', ['Palma de Mallorca']],
   ['La Rochelle', 'France', ['La Rochelle']],
+  ['Centre, La Rochelle', 'France', ['La Rochelle']],
   ['Can Tho', 'Vietnam', ['Can Tho']],
   ['La Crosse', 'United States', ['La Crosse']],
   ['Villeneuve-la-Garenne', 'France', ['Villeneuve-la-Garenne']],

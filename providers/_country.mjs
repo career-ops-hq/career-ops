@@ -416,7 +416,7 @@ const usTownPlace = (segment, found) => {
 // stands before a comma or postcode, still counts. A foreign code before another
 // word of the entry does not ("DE Berlin" for Spain). Once "la" is no country,
 // "La Crosse, AK 12345" passes for Germany, as "Springfield, AK 12345" does.
-const withoutTownCodes = (place, towns, allowed) => [...towns].sort((a, b) => b.length - a.length).reduce((text, town) => (
+const withoutTownCodes = (place, towns, allowed) => towns.filter(town => place.includes(town)).sort((a, b) => b.length - a.length).reduce((text, town) => (
   text.replace(new RegExp(word(town), 'gu'), name => name.replace(/(?<![\p{L}\p{N}])[a-z]{2,3}(?=[ -]\p{L})/gu, part => {
     const code = isoCountryCode(part);
     return code && !allowed.has(code) ? 'x' : part;
@@ -425,10 +425,16 @@ const withoutTownCodes = (place, towns, allowed) => [...towns].sort((a, b) => b.
 const segmentOnsiteAllowed = (segment, onsite, allowed) => {
   if (!has(segment, onsite)) return false;
   let found = countries(segment, true);
+  const onlyElsewhere = () => found.size > 0 && ![...found].some(code => allowed.has(code));
   // Asked about the place as written: "La Crosse, Wisconsin" is in the US.
   if (usTownPlace(segment, found)) found = new Set(['US']);
-  else found = countries(withoutTownCodes(segment, onsite, allowed), true);
-  if (found.size && ![...found].some(code => allowed.has(code))) return false;
+  else if (onlyElsewhere()) {
+    // Read the countries again only when a short word was replaced.
+    const place = withoutTownCodes(segment, onsite, allowed);
+    if (place === segment) return false;
+    found = countries(place, true);
+  }
+  if (onlyElsewhere()) return false;
   return !stateOutsideAllowedCountries(segment, allowed, found);
 };
 // Config country lists and structured applicant-country fields have an exact
