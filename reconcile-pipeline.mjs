@@ -397,6 +397,8 @@ function reconcile(lockedPath = null) {
   const appendDiscardLog = (text) => {
     try {
       mkdirSync(dirname(DISCARD_LOG), { recursive: true });
+      // Windows lets an empty append to a folder succeed.
+      if (statSync(DISCARD_LOG, { throwIfNoEntry: false })?.isDirectory()) throw new Error('it is a folder');
       appendFileSync(DISCARD_LOG, text, 'utf-8');
       return true;
     } catch (err) {
