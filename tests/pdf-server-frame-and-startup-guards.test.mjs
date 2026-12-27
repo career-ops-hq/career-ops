@@ -53,6 +53,52 @@ test('slow-loris / stalled IPC clients do not starve startPdfServer render slots
   }
 });
 
+test('startPdfServer reads a request that arrived before a late read timeout ran', { timeout: 5_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-late-timer-'));
+  const socketPath = testSocket(dir, 'late');
+  const server = await startPdfServer({
+    socketPath,
+    readTimeoutMs: 300,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, html, outputPath) => ({ outputPath, pageCount: 1, size: Buffer.byteLength(html) }),
+  });
+  try {
+    const reply = await new Promise((resolve, reject) => {
+      const chunks = [];
+      const sock = net.connect(socketPath, () => {
+        const body = Buffer.from(JSON.stringify({ html: '<p>sent</p>', outputPath: join(dir, 'late.pdf'), opts: {} }));
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(body.length);
+        // Send once the server holds the connection, then block the event loop
+        // past the read timeout, as a busy host does. setImmediate puts the
+        // expired timer ahead of the next socket read.
+        setTimeout(() => setImmediate(() => {
+          sock.write(Buffer.concat([head, body]));
+          const end = Date.now() + 400;
+          while (Date.now() < end);
+        }), 10);
+      });
+      sock.on('data', (c) => chunks.push(c));
+      sock.on('error', reject);
+      sock.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).subarray(4).toString('utf8'))));
+    });
+    assert.equal(reply.ok, true);
+
+    // A client that sends nothing is still dropped.
+    const answered = await new Promise((resolve) => {
+      let bytes = 0;
+      const sock = net.connect(socketPath);
+      sock.on('data', (c) => { bytes += c.length; });
+      sock.on('error', () => {});
+      sock.on('close', () => resolve(bytes));
+    });
+    assert.equal(answered, 0, 'a silent client is dropped with no reply');
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('startPdfServer validates IPC payload and filters unknown/prototype opts without launching browser', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-pdf-opts-'));
   const socketPath = testSocket(dir, 'opts');
