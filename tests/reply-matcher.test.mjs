@@ -39,6 +39,29 @@ test('checkCompanyMatch', () => {
   assert.equal(checkCompanyMatch('Interview with Random', 'Acme Corp'), false);
 });
 
+test('checkCompanyMatch - normalizes Unicode forms (NFD vs NFC) (#9994)', () => {
+  const company = 'Société Générale';
+  const email = 'Merci pour votre candidature chez Société Générale.';
+
+  assert.ok(checkCompanyMatch(email.normalize('NFD'), company.normalize('NFC')));
+  assert.ok(checkCompanyMatch(email.normalize('NFC'), company.normalize('NFD')));
+  assert.ok(checkCompanyMatch('Bienvenue chez Société Générale.'.normalize('NFD'), 'Société Générale SA'.normalize('NFC')));
+
+  // Word boundary still holds across Unicode forms.
+  assert.equal(checkCompanyMatch('Please review Riva\u0301 today.', 'Riva'.normalize('NFC')), false);
+  assert.equal(checkCompanyMatch('Nos cafés sont ouverts.'.normalize('NFD'), 'Café'.normalize('NFC')), false);
+
+  // matchCandidates picks up the NFD email against the NFC tracker row.
+  const [matched] = matchCandidates([{
+    message_id: 'msg-nfd-1',
+    from: 'recruiting@other.example',
+    subject: 'Votre candidature'.normalize('NFD'),
+    body_snippet: email.normalize('NFD'),
+  }], [{ num: 1, company: company.normalize('NFC'), role: 'Backend Engineer' }]);
+  assert.equal(matched?.application_num, 1);
+  assert.ok(matched?.signals.includes('company-name'));
+});
+
 test('checkRoleMatch', () => {
   assert.ok(checkRoleMatch('Update for Software Engineer role', 'Software Engineer'));
   // Chinese role matches

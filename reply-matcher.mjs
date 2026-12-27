@@ -143,7 +143,8 @@ function matchesSpacedUppercaseCompany(text, company) {
 
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
-  company = company.trim();
+  text = text.normalize('NFC');
+  company = company.normalize('NFC').trim();
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
