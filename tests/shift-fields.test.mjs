@@ -810,3 +810,8 @@ test('a comment left of the block value content is kept', () => {
   assert.match(out, /^# ask the recruiter$/m);
   assert.doesNotMatch(out, /part of the value/);
 });
+
+test('"the required experience" to be gained is the offered shift', () => {
+  assert.equal(parseShiftFields('You will gain the required night shift experience.').shift_class, 'night');
+  assert.equal(parseShiftFields('To get this job, night shift experience is required.').shift_class, parseShiftFields('').shift_class);
+});
