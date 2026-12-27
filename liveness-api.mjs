@@ -40,6 +40,7 @@ import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-p
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { parseWwrFeed } from './providers/weworkremotely.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
+import { peopleForceDetailUrl, peopleForceTenantOf, peopleForceVacancyId } from './providers/peopleforce.mjs';
 import { ZOHO_HOST_RE, isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
 import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from './providers/ultipro.mjs';
 import { BOARD_URL as ATLASSIAN_BOARD_URL, parseListings as parseAtlassianListings } from './providers/atlassian.mjs';
@@ -116,61 +117,16 @@ function withoutApplySuffix(jobPath) {
   return jobPath.replace(/\/apply(?:\/.*)?$/i, '');
 }
 
+// Boards whose own link names the posting, so a gh_jid on it is a leftover (ids from
+// ats-vendor.mjs, or the hostname where it has none). Not every such board is here.
+// A site that can front another ATS, such as CareerPuck, must stay off the list.
+const OWN_ID_BOARDS = new Set([
+  'lever', 'ashby', 'workable', 'jobs.workable.com', 'workday', 'smartrecruiters',
+  'jobvite', 'teamtailor', 'recruitee', 'icims', 'personio', 'breezy', 'bamboohr',
+  'rippling', 'hirehive', 'zoho-recruit', 'ultipro', 'hibob',
+]);
+
 const ATS_PROVIDERS = [
-  {
-    id: 'greenhouse-embedded',
-    // Company careers pages can expose only gh_jid, with no Greenhouse board.
-    // The embed redirect supplies the board; a second per-job API request is
-    // still required because even closed jobs can have an embed redirect.
-    // Scanners often record these pages as plain http (http://block.xyz/careers/
-    // jobs/N?gh_jid=N); only the gh_jid matters and both API hosts are fixed, so
-    // the page's scheme is accepted. Without this the posting fell to the browser,
-    // which timed out or saw the id dropped by a redirect and answered uncertain.
-    acceptsHttp: true,
-    match(u) {
-      if (GREENHOUSE_BOARD_HOSTS.has(u.hostname)) {
-        if (u.protocol !== 'https:' || !/^\/embed\/job_app\/?$/.test(u.pathname) || u.searchParams.has('for')) return null;
-        const id = u.searchParams.get('token');
-        return id && /^\d+$/.test(id) ? { id } : null;
-      }
-      if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
-      const id = u.searchParams.get('gh_jid');
-      if (!id || !/^\d+$/.test(id)) return null;
-      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
-      // board slug. It is only a guess, so followEmbed uses it only after the
-      // embed endpoint has no public job under this id, and only when that
-      // board exists.
-      const labels = u.hostname.toLowerCase().split('.');
-      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
-      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
-    },
-    api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
-    async followEmbed(res, { id, boardHint }, signal) {
-      // A closed job answers the embed with 404 and no board, so the per-job
-      // API is asked on the board the careers domain names. A 404 there then
-      // reads as removed, as on any mapped Greenhouse board; a guessed board
-      // that does not exist leaves the posting to the browser.
-      if (res.status === 404 && boardHint) {
-        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
-          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
-          redirect: 'error',
-          signal,
-        });
-        await board.body?.cancel().catch(() => {});
-        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
-      }
-      if (res.status !== 301 && res.status !== 302) return null;
-      let target;
-      try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
-      catch { return null; }
-      if (target.protocol !== 'https:' || !/(^|\.)greenhouse\.io$/.test(target.hostname)) return null;
-      const board = target.searchParams.get('for');
-      // The board is one URL path segment. isSafeValue also accepts Workday's
-      // multi-segment paths, so reject a decoded slash here explicitly.
-      if (!isSafeValue(board) || board.includes('/') || target.searchParams.get('token') !== id) return null;
-      return `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
-    },
-  },
   {
     id: 'greenhouse',
     // boards[.eu].greenhouse.io and job-boards[.eu].greenhouse.io: /{board}/jobs/{id} or /embed/job_app?for={board}&token={id}
@@ -416,6 +372,29 @@ const ATS_PROVIDERS = [
       let json;
       try { json = await res.json(); } catch { return null; }
       return classifyHireHivePosting(json, id, res.status);
+    },
+  },
+  {
+    id: 'peopleforce',
+    // <tenant>.peopleforce.io/careers/v/<id>[-<title-slug>][/a/new] reads the
+    // tenant's per-vacancy JSON (/careers/v/<id>.json). It answers 200 with the
+    // vacancy and 404 {"error":"Not found"} once the vacancy is closed, as the
+    // posting page itself does; an unknown tenant redirects to /404, which the
+    // request refuses, so it stays inconclusive. Only that 404 body proves
+    // closure; any other answer is inconclusive.
+    api404Authoritative: false,
+    match(u) {
+      const tenant = peopleForceTenantOf(u.hostname);
+      if (!tenant) return null;
+      const m = u.pathname.match(/^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/);
+      return m ? { tenant, id: m[1] } : null;
+    },
+    api: ({ tenant, id }) => peopleForceDetailUrl(tenant, id),
+    interpretStatuses: [200, 404],
+    async interpret(res, { id }) {
+      let json;
+      try { json = await res.json(); } catch { return null; }
+      return classifyPeopleForceVacancy(json, id, res.status);
     },
   },
   {
@@ -743,6 +722,63 @@ const ATS_PROVIDERS = [
       let json;
       try { json = await res.json(); } catch { return null; }
       return classifyVdabVacancy(json, id, res.status);
+    },
+  },
+  {
+    id: 'greenhouse-embedded',
+    // Last in the list, so a board with its own entry answers for its own links.
+    // Company careers pages can expose only gh_jid, with no Greenhouse board.
+    // The embed redirect supplies the board; a second per-job API request is
+    // still required because even closed jobs can have an embed redirect.
+    // Scanners often record these pages as plain http (http://block.xyz/careers/
+    // jobs/N?gh_jid=N); only the gh_jid matters and both API hosts are fixed, so
+    // the page's scheme is accepted. Without this the posting fell to the browser,
+    // which timed out or saw the id dropped by a redirect and answered uncertain.
+    acceptsHttp: true,
+    match(u) {
+      if (GREENHOUSE_BOARD_HOSTS.has(u.hostname)) {
+        if (u.protocol !== 'https:' || !/^\/embed\/job_app\/?$/.test(u.pathname) || u.searchParams.has('for')) return null;
+        const id = u.searchParams.get('token');
+        return id && /^\d+$/.test(id) ? { id } : null;
+      }
+      if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
+      // On these boards the link's path is the posting; a gh_jid in the query is a leftover.
+      if (OWN_ID_BOARDS.has(atsVendorOf(u.href))) return null;
+      const id = u.searchParams.get('gh_jid');
+      if (!id || !/^\d+$/.test(id)) return null;
+      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
+      // board slug. It is only a guess, so followEmbed uses it only after the
+      // embed endpoint has no public job under this id, and only when that
+      // board exists.
+      const labels = u.hostname.toLowerCase().split('.');
+      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
+      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
+    },
+    api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
+    async followEmbed(res, { id, boardHint }, signal) {
+      // A closed job answers the embed with 404 and no board, so the per-job
+      // API is asked on the board the careers domain names. A 404 there then
+      // reads as removed, as on any mapped Greenhouse board; a guessed board
+      // that does not exist leaves the posting to the browser.
+      if (res.status === 404 && boardHint) {
+        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
+          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
+          redirect: 'error',
+          signal,
+        });
+        await board.body?.cancel().catch(() => {});
+        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
+      }
+      if (res.status !== 301 && res.status !== 302) return null;
+      let target;
+      try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
+      catch { return null; }
+      if (target.protocol !== 'https:' || !/(^|\.)greenhouse\.io$/.test(target.hostname)) return null;
+      const board = target.searchParams.get('for');
+      // The board is one URL path segment. isSafeValue also accepts Workday's
+      // multi-segment paths, so reject a decoded slash here explicitly.
+      if (!isSafeValue(board) || board.includes('/') || target.searchParams.get('token') !== id) return null;
+      return `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
     },
   },
 ];
@@ -1085,6 +1121,24 @@ export function classifyHireHivePosting(json, id, httpStatus = 200) {
 }
 
 /**
+ * Classify one PeopleForce per-vacancy answer (see the `peopleforce` entry).
+ * A 200 counts only when the body is the vacancy the URL names; a 404 only
+ * with PeopleForce's own `{"error":"Not found"}` body.
+ * @param {any} json
+ * @param {string} id - the decimal vacancy id from the posting URL
+ * @param {number} httpStatus
+ */
+export function classifyPeopleForceVacancy(json, id, httpStatus = 200) {
+  if (httpStatus === 404) {
+    return json?.error === 'Not found'
+      ? { result: 'expired', code: 'peopleforce_not_found', reason: 'PeopleForce API 404: vacancy not found (closed)' }
+      : null;
+  }
+  if (httpStatus !== 200 || !json || peopleForceVacancyId(json.id) !== id || typeof json.title !== 'string' || !json.title.trim()) return null;
+  return { result: 'active', code: 'peopleforce_api_ok', reason: 'PeopleForce API returns the vacancy (live)' };
+}
+
+/**
  * Decide liveness for one Zoho Recruit posting from its own page.
  * Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
  *
@@ -1283,7 +1337,8 @@ export function isAtsPosting(url) {
 // description, responsibilities, requirements and benefits.
 // Workable canonical and share links expose description, requirements and benefits
 // on the per-posting v2 API, after the existing guarded account-resolution hop.
-// HireHive, BambooHR and Himalayas expose the description in per-posting APIs.
+// HireHive, PeopleForce, BambooHR and Himalayas expose the description in
+// per-posting APIs.
 // The last two also have JD-specific routes in resolveJdApi().
 // Microsoft and LinkedIn are on ATS_PROVIDERS
 // for liveness only — their public endpoints answer search/status, never body
@@ -1301,6 +1356,7 @@ export const JD_TEXT_API_ATS = new Set([
   'himalayas',
   'hirehive',
   'lever',
+  'peopleforce',
   'smartrecruiters',
   'ultipro',
   'workable',

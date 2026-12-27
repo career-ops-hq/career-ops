@@ -813,6 +813,24 @@ test('scrub and restore cover article-digest.md and data/career-profile.yml', ()
   });
 });
 
+test('scrub and restore cover modes/_brief.md, which triage reads in place of cv.md', () => {
+  withTempDir((dir) => {
+    const brief = '# Jane Placeholder — Triage Brief\n\n## Identity\nSenior engineer.\n';
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'modes/_brief.md': brief,
+    });
+    const scrubbed = runCli(dir, 'scrub');
+    assert.equal(scrubbed.status, 0, scrubbed.stderr);
+    const text = fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8');
+    assert.doesNotMatch(text, /Jane Placeholder/, 'modes/_brief.md still holds the value');
+    assert.match(text, /^# PRIVACY_VALUE_1 — Triage Brief/);
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8'), brief);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
 test('workspace_files adds the user\'s own files and skips paths outside the data root or the map', () => {
   withTempDir((dir) => {
     writeFiles(dir, {
@@ -1053,5 +1071,66 @@ test('a default file that is a link to the token map is skipped, listed or not',
     const restore = runCli(dir, 'restore');
     assert.match(restore.stderr, /"cv\.md" is the token map; skipped/);
     assert.equal(fs.readFileSync(path.join(dir, 'config/profile.yml'), 'utf8'), 'name: Jane Placeholder\n');
+  });
+});
+
+test('a value right before a digit gets a token that restores', () => {
+  const guard = { textValues: new Set(['Jordan Placeholder']) };
+  const map = {};
+  const text = 'Jordan Placeholder and Jordan Placeholder0, Jordan Placeholder12, Jordan Placeholders';
+  const scrubbed = scrub(text, guard, map);
+  assert.equal(scrubbed, 'PRIVACY_VALUE_1 and PRIVACY_VALUE_2_0, PRIVACY_VALUE_2_12, PRIVACY_VALUE_1s');
+  assert.deepEqual(map, { PRIVACY_VALUE_1: 'Jordan Placeholder', PRIVACY_VALUE_2_: 'Jordan Placeholder' });
+  assert.equal(rehydrate(scrubbed, map), text);
+  // Tokens allocated later must not turn the same text into another value.
+  for (let i = 3; i <= 25; i++) map[`PRIVACY_VALUE_${i}`] = `Other ${i}`;
+  assert.equal(rehydrate(scrubbed, map), text);
+  // A second scrub leaves the tokens alone and allocates past them.
+  assert.equal(scrub(scrubbed, guard, map), scrubbed);
+  const unmapped = {};
+  assert.equal(scrub('PRIVACY_VALUE_2_0 Jordan Placeholder', guard, unmapped), 'PRIVACY_VALUE_2_0 PRIVACY_VALUE_3');
+});
+
+test('a map key that ends in a number is not reused right before a digit', () => {
+  const guard = { textValues: new Set(['Jordan Placeholder']) };
+  const map = { CANDIDATE_1: 'Jordan Placeholder', CANDIDATE_17: 'Other Person' };
+  const text = 'Jordan Placeholder7, Jordan Placeholder';
+  const scrubbed = scrub(text, guard, map);
+  assert.equal(scrubbed, 'PRIVACY_VALUE_1_7, CANDIDATE_1');
+  assert.equal(rehydrate(scrubbed, map), text);
+});
+
+test('scrub then restore puts back a value before a digit and removes the map', () => {
+  withTempDir((dir) => {
+    const files = {
+      'cv.md': 'Jordan Placeholder0\nJordan Placeholder\n',
+      'config/privacy.yml': 'protected:\n  names:\n    - Jordan Placeholder\n',
+    };
+    writeFiles(dir, files);
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), /Jordan/);
+    assert.match(runCli(dir, 'status').stdout, /cv\.md: contains tokens/);
+    const res = runCli(dir, 'restore');
+    assert.doesNotMatch(res.stderr, /unresolved|not restored/);
+    assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), files['cv.md']);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
+test('scrubbing a value before a digit or a letter clears its token from map.__restored__', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'cv.md': 'Jordan Placeholder7 and Jordan Placeholders\n',
+      'config/privacy.yml': 'protected:\n  names:\n    - Jordan Placeholder\n',
+      '.pii-token-map.json': JSON.stringify({
+        __restored__: ['PRIVACY_VALUE_1', 'PRIVACY_VALUE_2_', 'OTHER_TOKEN'],
+        PRIVACY_VALUE_1: 'Jordan Placeholder',
+        PRIVACY_VALUE_2_: 'Jordan Placeholder',
+      }),
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'PRIVACY_VALUE_2_7 and PRIVACY_VALUE_1s\n');
+    const map = JSON.parse(fs.readFileSync(path.join(dir, '.pii-token-map.json'), 'utf8'));
+    assert.deepEqual(map.__restored__, ['OTHER_TOKEN']);
   });
 });

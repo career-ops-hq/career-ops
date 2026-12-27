@@ -13,7 +13,7 @@
  * VERSION (apply has no version gate; equal-VERSION content drift is normal).
  *
  * Usage:
- *   node upgrade-tests.mjs --pr-gate     # newest old tag -> HEAD, one leg per
+ *   node upgrade-tests.mjs --pr-gate     # BASELINE_TAG -> HEAD, one leg per
  *                                        # dismiss-marker state (untracked/tracked)
  *   node upgrade-tests.mjs --canary      # planted user-file clobber must go RED
  *   node upgrade-tests.mjs --local-paths # a declared fork-local path survives (#2421)
@@ -63,7 +63,7 @@ export function releaseTags(cwd = ROOT) {
 }
 
 // v1.18.0 is the user-data format boundary (via / Machine Summary / salary).
-// Every leg takes its old tag from newestAncestorTag(), which is past that
+// Every leg takes its old tag from BASELINE_TAG, which is past that
 // boundary, so state-v1.18 is the only fixture any leg seeds. The pre-1.18
 // state-v1.16 was removed (#6707): no leg seeded it, and its files did not
 // match what a v1.16 install holds. An older tag fails loudly here rather
@@ -119,7 +119,7 @@ function hermeticEnv(cfg) {
     // api.github.com and apply upgrades to whatever the live newest release
     // happens to be.
     //
-    // Between releases that tag IS newestAncestorTag(), so the leg becomes a
+    // While BASELINE_TAG is the newest release, that tag IS it, so the leg becomes a
     // no-op ("Update complete: vX → vX"), nothing is written, and the
     // non-vacuity oracle fails while naming whichever SYSTEM_PATHS file the PR
     // touched. The gate then reports a defect in unrelated changes, which is
@@ -372,16 +372,22 @@ export function runLeg({ oldTag, targetSha, label = oldTag, mutateMirror = null,
   }
 }
 
-function newestAncestorTag(targetSha) {
-  const tags = releaseTags().filter((t) => isAncestor(ROOT, t, targetSha));
-  return tags.length ? tags[tags.length - 1] : null;
+// The release every leg upgrades from. Pinned, not "the newest release", so
+// that cutting a release does not change what the gate tests on a PR already
+// open: a PR's leg and its merge-queue leg upgrade from the same install.
+// Move it forward in a PR of its own, which the gate then runs from the new tag.
+export const BASELINE_TAG = 'career-ops-v1.41.0';
+
+function baselineTag(targetSha) {
+  if (!releaseTags().includes(BASELINE_TAG)) throw new Error(`${BASELINE_TAG} is not a local tag: fetch tags first (CI: fetch-depth: 0)`);
+  if (!isAncestor(ROOT, BASELINE_TAG, targetSha)) throw new Error(`${BASELINE_TAG} is not an ancestor of ${targetSha.slice(0, 8)}`);
+  return BASELINE_TAG;
 }
 
 function prGate() {
   const targetSha = git(ROOT, 'rev-parse', 'HEAD');
-  const newestOld = newestAncestorTag(targetSha);
-  if (!newestOld) { console.error('No release tag is an ancestor of HEAD — fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
-  console.log(`PR gate: ${newestOld} -> ${targetSha.slice(0, 8)}`);
+  const oldTag = baselineTag(targetSha);
+  console.log(`PR gate: ${oldTag} -> ${targetSha.slice(0, 8)}`);
   // Two legs, one per dismiss-marker state. apply() branches on trackedness and
   // each branch has its own failure mode, so a single leg leaves the other one
   // ungated — dropping the tracked-marker push is invisible to the untracked
@@ -389,7 +395,7 @@ function prGate() {
   const failures = [];
   let ranAny = false;
   for (const dismissMarker of ['untracked', 'tracked']) {
-    const leg = runLeg({ oldTag: newestOld, targetSha, label: `${newestOld} dismiss=${dismissMarker}`, dismissMarker });
+    const leg = runLeg({ oldTag: oldTag, targetSha, label: `${oldTag} dismiss=${dismissMarker}`, dismissMarker });
     failures.push(...leg.failures);
     if (!leg.skipped) ranAny = true;
   }
@@ -407,10 +413,9 @@ function prGate() {
  *  Proves the gate is capable of failing — a gate never seen red proves nothing. */
 function canary() {
   const targetSha = git(ROOT, 'rev-parse', 'HEAD');
-  const newestOld = newestAncestorTag(targetSha);
-  if (!newestOld) { console.error('No release tag is an ancestor of HEAD'); process.exit(1); }
+  const oldTag = baselineTag(targetSha);
   const { failures, output } = runLeg({
-    oldTag: newestOld, targetSha, label: 'canary',
+    oldTag: oldTag, targetSha, label: 'canary',
     mutateMirror: (mirror, work) => {
       // Poison only the throwaway target updater: after its own safety checks
       // and coherent-install verification have passed, write a sentinel over
@@ -477,8 +482,7 @@ function canary() {
 function localPathsLeg() {
   const FORK_FILE = 'run-nightly.ps1';
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD — fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-localpaths-')));
   const failures = [];
@@ -560,8 +564,7 @@ function userLayerRefusalLeg() {
   const USER_FILE = 'cv.md';
   const ENV_FILE = '.env';
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD — fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-userlayer-')));
   const failures = [];
@@ -688,8 +691,7 @@ function writeNpmStubs(stubDir, { npmFails }) {
  */
 function failedInstallLeg() {
   const targetSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(targetSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD — fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(targetSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-failedinstall-')));
   const failures = [];
@@ -798,8 +800,7 @@ const FORCE_BRANCH = "      if (updateForce) {\n        console.log('--force: ov
 function localEditLeg({ invertForce = false } = {}) {
   const label = invertForce ? 'local-edit-canary' : 'local-edit';
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD — fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-localedit-')));
   const failures = [];
@@ -980,8 +981,7 @@ function fallbackBatchFailureLeg() {
   const KEEP = 'gen-output/generated/.gitkeep';
   const USER_FILE = 'cv.md';
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD - fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-fallbackbatch-')));
   const failures = [];
@@ -1113,8 +1113,7 @@ function fallbackPersistentRewriteBlockerLeg() {
   const REWRITE = 'modes/pdf/hm-audit.md';
   const USER_FILE = 'cv.md';
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD - fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-rewriteblock-')));
   const failures = [];
@@ -1226,8 +1225,7 @@ function fallbackPersistentRewriteBlockerLeg() {
  */
 function fallbackCollisionRefusalLeg() {
   const baseSha = git(ROOT, 'rev-parse', 'HEAD');
-  const oldTag = newestAncestorTag(baseSha);
-  if (!oldTag) { console.error('No release tag is an ancestor of HEAD - fetch tags first (CI: fetch-depth: 0)'); process.exit(1); }
+  const oldTag = baselineTag(baseSha);
 
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-collision-')));
   const failures = [];
