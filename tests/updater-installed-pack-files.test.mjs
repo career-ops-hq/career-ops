@@ -110,6 +110,19 @@ test('a lock that cannot be read stops the update instead of reading as empty', 
   }
 });
 
+test('a symlinked lock is read, and one that leads nowhere stops the update instead of reading as empty', { skip: process.platform === 'win32' }, () => {
+  const root = checkout();
+  install(root, root);
+  const lock = join(root, 'templates.lock');
+  const store = join(mk(), 'packs.json');
+  writeFileSync(store, readFileSync(lock));
+  rmSync(lock);
+  symlinkSync(store, lock);
+  assert.deepEqual(installedPackFiles({ root, dataRoot: root }), [FILE]);
+  rmSync(store);
+  assert.throws(() => installedPackFiles({ root, dataRoot: root }), /templates\.lock could not be read .*Refusing to update/);
+});
+
 // The updater's own checkout, against a target that ships `shipped`, over a
 // checkout where the pack file is installed and gitignored.
 function checkoutOver(shipped) {

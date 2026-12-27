@@ -11,7 +11,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
-import { canonicalLockPath } from '../lib/lock-path.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
 import { backupPaths, runBackup } from '../backup.mjs';
@@ -1236,34 +1235,113 @@ test('a symlinked templates/ in a checkout outside the data root is a warning, a
   }
 });
 
-// The update, the rollback and the backup find the lock through the symlink, so
-// the install must not swap the link for a file while it holds that lock.
-test('an install keeps a symlinked templates.lock, and its lock, until it ends', (t) => {
-  for (const [target, fail] of [['present', false], ['dangling', false], ['dangling', true]]) {
-    const r = root();
-    const store = join(mk('tpl-store-'), 'packs.json');
-    if (target === 'present') writeFileSync(store, lockJson({}));
-    try { symlinkSync(store, join(r, 'templates.lock')); } catch (err) { if (skipNoSymlink(t, err)) return; }
-    const real = fs.copyFileSync;
-    let during = null;
-    fs.copyFileSync = (...a) => {
-      if (during) return real(...a);
-      fs.copyFileSync = real;
-      syncBuiltinESMExports();
-      during = { lock: canonicalLockPath(join(r, 'templates.lock')), backup: runBackup({ dataRoot: r, dest: mk('tpl-bk-') }) };
-      assert.throws(() => removePack(r, 'demo'), /in use by another templates\.mjs command/);
-      if (fail) throw new Error('disk full');
-      return real(...a);
-    };
-    syncBuiltinESMExports();
-    const install = () => installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
-    try { if (fail) assert.throws(install, /disk full/); else install(); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
-    assert.equal(during.lock, join(realpathSync(dirname(store)), 'packs.json'), 'the lock did not move');
-    assert.match(JSON.stringify(during.backup.failed), /in use by another templates\.mjs command/);
-    assert.ok(lstatSync(join(r, 'templates.lock')).isSymbolicLink());
-    assert.deepEqual(Object.keys(readLock(r).packs), fail ? [] : ['demo']);
-    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), !fail);
+// A linked lock would move when it is rewritten, and two checkouts could share one
+// without knowing, so nothing is written through or over a link.
+test('add and remove refuse a symlinked templates.lock and change nothing', (t) => {
+  for (const where of ['data root', 'separate checkout']) {
+    for (const dangling of [false, true]) {
+      const r = root();
+      const data = where === 'data root' ? r : root(false);
+      const opts = { lockRoot: data };
+      installPack(r, { entry: reg(), clone: cloner(() => packDir()), ...opts });
+      const store = join(mk('tpl-store-'), 'packs.json');
+      const link = join(r, 'templates.lock');
+      if (where === 'data root') renameSync(link, store); else writeFileSync(store, lockJson({}));
+      try { symlinkSync(store, link); } catch (err) { if (skipNoSymlink(t, err)) return; }
+      if (dangling) rmSync(store);
+      const before = dangling ? null : readFileSync(store, 'utf-8');
+      const add = (force) => () => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force, ...opts });
+      for (const command of [add(false), add(true), () => removePack(r, 'demo', opts), () => removePack(r, 'demo', { force: true, ...opts })]) {
+        assert.throws(command, /templates\.lock is a symlink[\s\S]*Put the file itself there/);
+      }
+      assert.ok(lstatSync(link).isSymbolicLink());
+      assert.equal(existsSync(store) ? readFileSync(store, 'utf-8') : null, before);
+      assert.equal(readFileSync(join(r, 'templates/demo/cv-template.plain.html'), 'utf-8'), CV);
+      assert.deepEqual(readdirSync(r).filter((name) => name.startsWith('templates.lock')), ['templates.lock'], 'no lock or temp file is left');
+    }
   }
+});
+
+test('add and remove work in a data root and a checkout that are reached through a symlink', { skip: process.platform === 'win32' }, () => {
+  const [r, data, links] = [root(), mk('tpl-data-'), mk('tpl-links-')];
+  symlinkSync(r, join(links, 'code'), 'dir');
+  symlinkSync(data, join(links, 'data'), 'dir');
+  const opts = { lockRoot: join(links, 'data') };
+  installPack(join(links, 'code'), { entry: reg(), clone: cloner(() => packDir()), ...opts });
+  assert.deepEqual(Object.keys(readLock(data, r).packs), ['demo']);
+  removePack(join(links, 'code'), 'demo', opts);
+  assert.deepEqual(readLock(data, r).packs, {});
+});
+
+test('list reads a symlinked templates.lock, and fails on one that leads nowhere', (t) => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const store = join(mk('tpl-store-'), 'packs.json');
+  renameSync(join(r, 'templates.lock'), store);
+  try { symlinkSync(store, join(r, 'templates.lock')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+  assert.deepEqual(installedPacks(r).map((p) => p.id), ['demo']);
+  rmSync(store);
+  assert.throws(() => installedPacks(r), /templates\.lock is unreadable/);
+});
+
+test('a backup fails when templates.lock is a symlink, and still copies the rest', (t) => {
+  for (const dangling of [false, true]) {
+    const r = root();
+    writeFileSync(join(r, 'cv.md'), '# cv\n');
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    const store = join(mk('tpl-store-'), 'packs.json');
+    renameSync(join(r, 'templates.lock'), store);
+    try { symlinkSync(store, join(r, 'templates.lock')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    if (dangling) rmSync(store);
+    const dest = mk('tpl-bk-');
+    const result = runBackup({ dataRoot: r, dest });
+    assert.match(JSON.stringify(result.failed), /templates\.lock is a symlink, so it was not copied/);
+    assert.equal(existsSync(join(dest, 'cv.md')), true);
+    assert.equal(existsSync(join(dest, 'templates.lock')), false);
+  }
+});
+
+test('rewriting templates.lock keeps its permissions, from the first byte', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const lockFile = join(r, 'templates.lock');
+  chmodSync(lockFile, 0o600);
+  const real = fs.writeFileSync;
+  const seen = [];
+  fs.writeFileSync = (file, ...rest) => {
+    if (typeof file === 'number') seen.push(fs.fstatSync(file).mode & 0o777);
+    return real(file, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true });
+    assert.equal(lstatSync(lockFile).mode & 0o777, 0o600);
+    removePack(r, 'demo');
+  } finally { fs.writeFileSync = real; syncBuiltinESMExports(); }
+  assert.equal(lstatSync(lockFile).mode & 0o777, 0o600);
+  assert.deepEqual(seen, [0o600, 0o600, 0o600]);
+});
+
+test('a failed replacement never leaves a private template readable while it is put back', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  chmodSync(file, 0o600);
+  const real = { copy: fs.copyFileSync, write: fs.writeFileSync };
+  const seen = [];
+  fs.copyFileSync = () => { throw new Error('disk full'); };
+  fs.writeFileSync = (target, ...rest) => {
+    real.write(target, ...rest);
+    if (String(target) === file) seen.push(lstatSync(file).mode & 0o777);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /disk full/);
+  } finally { fs.copyFileSync = real.copy; fs.writeFileSync = real.write; syncBuiltinESMExports(); }
+  assert.deepEqual(seen, [0o600]);
+  assert.equal(lstatSync(file).mode & 0o777, 0o600);
 });
 
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
