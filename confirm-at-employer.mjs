@@ -42,7 +42,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkLivenessViaApi, isAtsPosting, resolveAtsApi } from './liveness-api.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { LEGAL_SUFFIXES, normalizeCompany } from './tracker-utils.mjs';
 import { atsVendorOf, KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
@@ -183,7 +183,18 @@ export function boardOfPosting(url) {
 
 // Trailing legal forms and group words that one source writes and another drops ("Acme GmbH" / "Acme").
 const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
-const companyKey = (c) => normalizeCompany(String(c || '').replace(GENDER_TAG, ' ').trim().replace(LEGAL, '')) || '';
+// The shared vocabulary adds "Limited", "PLC", "Corp", "Pvt Ltd" and the rest, each also written with dots
+// ("L.L.C.", "S.p.A."). "Company" and "Co" are often part of the brand ("Pilot" and "Pilot Company" are two
+// employers), so only a "Co" in front of another form ("Co., Ltd.") is dropped.
+const SHARED_FORMS = LEGAL_SUFFIXES.filter((suffix) => suffix !== 'company' && suffix !== 'co')
+  .map((suffix) => `${[...suffix].join('\\.?')}\\.?`).join('|');
+const SHARED_LEGAL = new RegExp(`(?:[\\s,]+(?:(?:&\\s*)?co\\.?[\\s,]+)?(?:${SHARED_FORMS}|Holding|Group))+\\s*$`, 'i');
+// "The Limited" is a name, not another spelling of "The".
+const withoutLegalForm = (name) => {
+  const stem = name.replace(SHARED_LEGAL, '');
+  return /^the$/i.test(stem) ? name : stem;
+};
+const companyKey = (c) => normalizeCompany(withoutLegalForm(String(c || '').replace(GENDER_TAG, ' ').trim())) || '';
 
 /**
  * Boards the user's own data already ties to this company: portals.yml, then scan history.
@@ -216,7 +227,9 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
 export function companySlugs(company) {
   const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
   // A domain-style brand ("Blockchain.com", "Gate.io") may board under the bare name or the full one: probe both.
-  const names = [base, base.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')];
+  // "PLC" or "Corp" can also be part of the board's own slug, so the full name stays a candidate.
+  const names = [...new Set([base, withoutLegalForm(base)])]
+    .flatMap((name) => [name, name.replace(/\.(?:com|io|ai|co|xyz|app|net|org)$/i, '')]);
   return [...new Set(names.flatMap((name) => {
     // deriveSlug keeps ASCII only: fold accents first, so "Café" probes "cafe", not "caf".
     const folded = name.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, '');
