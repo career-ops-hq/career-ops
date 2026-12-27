@@ -574,6 +574,29 @@ test("a board added while the scan runs waits for the next run, so the request b
   }
 });
 
+test("a board added while the run waits for the scan lock also waits for the next run", () => {
+  const temp = tempRoot("career-ops-dayforce-lockwait-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const calls = [];
+    const result = executeJob(temp, job, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: path.join(temp, "scan.lock") },
+      spawnFn: (command, args) => {
+        if (command === "flock") {
+          fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+        } else {
+          calls.push(args[0]);
+        }
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.deepEqual(calls, ["scan.mjs"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("batch input, refresh and archive follow the lane inbox", () => {
   const before = process.env.CAREER_OPS_PIPELINE;
   process.env.CAREER_OPS_PIPELINE = "data/lane.md";
@@ -607,6 +630,11 @@ test("a lane set only in the data root's .env reaches the follow-up steps", () =
       return seen;
     };
     assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]]);
+    // Every form dotenv reads for scan.mjs: a colon assignment, and not a line inside a quoted value.
+    for (const text of ["CAREER_OPS_PIPELINE: data/lane.md\n", 'CAREER_OPS_PIPELINE=data/lane.md\nNOTES="example:\nCAREER_OPS_PIPELINE=data/other.md\n"\n']) {
+      fs.writeFileSync(path.join(temp, ".env"), text, "utf8");
+      assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]], text);
+    }
     // As dotenv does: a variable that is set wins over the file, even when empty.
     assert.deepEqual(run({ CAREER_OPS_PIPELINE: "" }), [["archive-posting.mjs", ""]]);
   } finally {
@@ -694,9 +722,9 @@ test('the lane set in the data-root .env reaches the follow-up steps', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-env-'));
   try {
     fs.writeFileSync(path.join(dir, '.env'), '# lane\nCAREER_OPS_PIPELINE="data/lane.md"\n');
-    assert.equal(laneInbox(dir, {}), 'data/lane.md');
-    assert.equal(laneInbox(dir, { CAREER_OPS_PIPELINE: 'data/mine.md' }), 'data/mine.md');
-    assert.equal(laneInbox(path.join(dir, 'none'), {}), '');
+    assert.equal(laneInbox(dir, fileURLToPath(new URL("../../..", import.meta.url)), {}), 'data/lane.md');
+    assert.equal(laneInbox(dir, fileURLToPath(new URL("../../..", import.meta.url)), { CAREER_OPS_PIPELINE: 'data/mine.md' }), 'data/mine.md');
+    assert.equal(laneInbox(path.join(dir, 'none'), fileURLToPath(new URL("../../..", import.meta.url)), {}), '');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -757,7 +785,7 @@ test("an exported empty CAREER_OPS_PIPELINE keeps the default inbox", () => {
   const temp = tempRoot("career-ops-lane-empty-");
   try {
     fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/lane.md\n");
-    assert.equal(laneInbox(temp, { CAREER_OPS_PIPELINE: "" }), "");
+    assert.equal(laneInbox(temp, fileURLToPath(new URL("../../..", import.meta.url)), { CAREER_OPS_PIPELINE: "" }), "");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -844,9 +872,9 @@ test("a backtick-quoted lane in .env reads as dotenv reads it", () => {
   const temp = tempRoot("career-ops-lane-backtick-");
   try {
     fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=`data/lane.md`\n");
-    assert.equal(laneInbox(temp, {}), "data/lane.md");
+    assert.equal(laneInbox(temp, fileURLToPath(new URL("../../..", import.meta.url)), {}), "data/lane.md");
     fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/`lane`.md\n");
-    assert.equal(laneInbox(temp, {}), "data/`lane`.md");
+    assert.equal(laneInbox(temp, fileURLToPath(new URL("../../..", import.meta.url)), {}), "data/`lane`.md");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

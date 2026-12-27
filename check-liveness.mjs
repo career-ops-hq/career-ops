@@ -380,7 +380,7 @@ async function main() {
     const root = getCareerOpsRoot();
     trackerPath = resolveTrackerPath(root);
     reportsRoot = join(root, 'reports');
-    const hasTracker = existsSync(trackerPath);
+    const hasTracker = !isAbsent(trackerPath);
     if (!hasTracker && !fromPipeline) {
       console.error(`No tracker at ${trackerPath}. Evaluate a role first.`);
       process.exitCode = 1;

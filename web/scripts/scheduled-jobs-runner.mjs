@@ -613,6 +613,12 @@ export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
   const env = options.env || process.env;
   const startedAt = Date.now();
+  // Read once, so a .env edit during the scan cannot move the follow-up steps.
+  const lane = laneInbox(root, CODE_ROOT, env);
+  // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
+  // Steps without a --pipeline flag (archive, scoring) read the variable.
+  const inboxEnv = { CAREER_OPS_PIPELINE: lane };
+  const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
   let lockFd = null;
   try {
     lockFd = acquireScanLock(env, spawnFn);
@@ -621,12 +627,6 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    // Read once, so a .env edit during the scan cannot move the follow-up steps.
-    const lane = laneInbox(root, env);
-    // Planned before the scan, as the request budget is: a board added mid-run waits for the next one.
-    // Steps without a --pipeline flag (archive, scoring) read the variable.
-    const inboxEnv = { CAREER_OPS_PIPELINE: lane };
-    const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
     const scan = runScan(root, job, { ...options, spawnFn, lane });
     if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);

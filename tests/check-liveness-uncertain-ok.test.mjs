@@ -66,6 +66,11 @@ try {
   const trackerOnly = sweep(['--tracker']);
   if (trackerOnly.status === 1 && /No tracker at/.test(trackerOnly.stderr || '')) pass('CLI: a tracker-only sweep with no tracker still exits 1');
   else fail(`CLI --tracker with no tracker exited ${trackerOnly.status}`);
+  // A path below a regular file is a broken setting, not a tracker that is not there yet.
+  env.CAREER_OPS_TRACKER = join(root, 'data', 'pipeline.md', 'applications.md');
+  const broken = sweep(['--tracker', '--pipeline']);
+  if (broken.status === 1 && /ENOTDIR/.test(broken.stderr || '')) pass('CLI: an unreadable tracker path still fails the sweep');
+  else fail(`CLI with a tracker path under a file exited ${broken.status}: ${JSON.stringify(`${broken.stdout}${broken.stderr}`.slice(0, 300))}`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
