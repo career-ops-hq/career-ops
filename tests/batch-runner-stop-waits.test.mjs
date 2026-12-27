@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { getBash, installHeadlessLaunch, ownRootEnv, rmSync, ROOT } from './helpers.mjs';
+import { getBash, ownRootEnv, rmSync, ROOT, installHeadlessLaunch } from './helpers.mjs';
 
 const skip = process.platform === 'win32' && 'signals are not reliable on win32';
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };

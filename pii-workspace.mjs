@@ -23,8 +23,9 @@ import {
 // Every user file that holds profile facts an agent reads. article-digest.md and
 // data/career-profile.yml carry the same employers, schools and project names as
 // cv.md, so leaving them out left those values readable after a scrub (#8317).
-// config/privacy.yml `workspace_files:` adds the user's own files.
-const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'article-digest.md', 'data/career-profile.yml'];
+// modes/_brief.md opens with the candidate's name and location, and triage reads
+// it in place of cv.md. config/privacy.yml `workspace_files:` adds the user's own files.
+const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'modes/_brief.md', 'article-digest.md', 'data/career-profile.yml'];
 const TOKEN_MAP_NAME = '.pii-token-map.json';
 // Status reads only text files this size or smaller when it looks for configured values.
 const STATUS_MAX_BYTES = 2 * 1024 * 1024;

@@ -216,6 +216,7 @@ print_summary
       for (const d of ['reports', 'data']) mkdirSync(join(dir, d), { recursive: true });
       const copy = join(batchDir, 'batch-runner.sh');
       writeFileSync(copy, runner);
+      installHeadlessLaunch(dir);
       chmodSync(copy, 0o755);
       installHeadlessLaunch(dir);
       writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');

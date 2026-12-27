@@ -5,7 +5,9 @@
 // codex takes a one-shot prompt through `codex exec`, and Antigravity installs
 // as `agy`, so `codex -p` and `antigravity -p` never started an evaluation.
 // The argv now comes from lib/headless-launch.mjs; these tests pin what
-// startEvaluation hands to spawn.
+// startEvaluation hands to spawn for a CLI it runs detached.
+// tests/capture-evaluation.test.mjs covers Claude Code and Codex, which run
+// read-only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -34,18 +36,6 @@ const promptFor = (args) => args[args.length - 1];
 // The URL must reach the CLI as one whole token of the prompt.
 const carriesUrl = (prompt) => prompt.split(/\s+/).some((token) => token === JOB_URL);
 
-test('codex is launched as `codex exec <prompt>`, also outside a Git repository', () => {
-  const { result, calls } = launch('codex');
-  assert.equal(result.started, true, JSON.stringify(result));
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].bin, 'codex');
-  // A data root need not be a Git repository; codex exec refuses one without this.
-  // The sandbox is pinned, so a danger-full-access config.toml cannot widen it.
-  assert.deepEqual(calls[0].args, ['exec', '--skip-git-repo-check', '-c', 'sandbox_mode=read-only', promptFor(calls[0].args)]);
-  assert.ok(carriesUrl(promptFor(calls[0].args)));
-  assert.equal(result.command, 'codex exec');
-});
-
 test('Antigravity is launched as `agy -p <prompt>`, its installed binary', () => {
   const { result, calls } = launch('antigravity');
   assert.equal(result.started, true, JSON.stringify(result));
@@ -55,24 +45,20 @@ test('Antigravity is launched as `agy -p <prompt>`, its installed binary', () =>
   assert.ok(carriesUrl(promptFor(calls[0].args)));
 });
 
-test('claude and opencode keep their commands', () => {
-  for (const [cli, first] of [['claude', '-p'], ['opencode', 'run']]) {
-    const { result, calls } = launch(cli);
-    assert.equal(result.started, true, `${cli}: ${JSON.stringify(result)}`);
-    assert.equal(calls[0].bin, cli);
-    assert.deepEqual(calls[0].args, [first, promptFor(calls[0].args)]);
-  }
+test('opencode keeps its command', () => {
+  const { result, calls } = launch('opencode');
+  assert.equal(result.started, true, JSON.stringify(result));
+  assert.equal(calls[0].bin, 'opencode');
+  assert.deepEqual(calls[0].args, ['run', promptFor(calls[0].args)]);
 });
 
-test('no evaluation CLI gets a flag that grants write power', () => {
+test('no detached evaluation CLI gets a flag that grants write power', () => {
   // The web declares its evaluate worker non-writing (#2876), so
   // capture-server's evaluation may not gain write power headless.
-  for (const cli of ['claude', 'codex', 'opencode', 'antigravity', 'copilot', 'gemini', 'grok', 'qwen']) {
+  for (const cli of ['opencode', 'antigravity', 'copilot', 'gemini', 'grok', 'qwen']) {
     const { calls } = launch(cli);
     assert.equal(calls.length, 1, cli);
-    const narrowing = ['--skip-git-repo-check', '-c', 'sandbox_mode=read-only'];
-    const flags = calls[0].args.slice(0, -1).filter((a) => !narrowing.includes(a));
-    assert.equal(flags.length, 1, `${cli}: ${JSON.stringify(calls[0].args)}`);
+    assert.equal(calls[0].args.length, 2, `${cli}: ${JSON.stringify(calls[0].args)}`);
   }
 });
 

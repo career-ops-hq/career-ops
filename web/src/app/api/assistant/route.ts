@@ -4,13 +4,14 @@ import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { readFollowupsEnabled } from "@/lib/followups-server";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { headlessCommand } from "@/lib/core/headless-launch.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 
@@ -104,12 +105,21 @@ export async function POST(req: Request) {
   // (remember → /api/memory, setStatus → /api/status), never the CLI editing
   // files directly. Scope its tools so it can advise (read) but not blind-write.
   const isClaude = cliId === "claude";
+  // allowedTools must be COMMA-separated; disallowedTools is the hard guardrail
+  // so the advisor can read (and WebFetch) but never blind-writes or shells out.
+  // The data root is the cwd below; on a split-root install the code root (modes/,
+  // scripts) is outside it, so Claude is granted that one directory too (#8433),
+  // with its .env files denied.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
+  );
   // The argv is core/headless-launch.mjs's `chat` worker; Claude's tool scope is
   // appended (claudeScopeFlags) so the advisor can read (and WebFetch) but never
   // blind-writes or shells out.
   const argsFor = (p: string) => [
     ...headlessCommand({ worker: "chat", cli: cliId, prompt: p }).args,
-    ...(isClaude ? claudeScopeFlags(ADVISOR_SCOPE) : []),
+    ...(isClaude ? [...claudeScopeFlags(scope), ...addDirArgs(scope.addDir)] : []),
   ];
 
   // The advisor reads and fetches but must never write — the same intent the

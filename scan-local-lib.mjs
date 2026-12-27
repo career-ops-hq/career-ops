@@ -25,6 +25,7 @@ import { createAdmissionGate } from './lib/admission-gate.mjs';
 import { normalizeCompanyName, extractCjkLegalForms } from './invite-match.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
+import { decodeEntities } from './providers/_html-entities.mjs';
 import {
   companyRoleDedupKey,
   loadDedupSnapshot,
@@ -55,16 +56,19 @@ export function slugify(text) {
     .replace(/^-+|-+$/g, '');
 }
 
-/** Decode the handful of HTML entities job cards use, and collapse whitespace. */
+/**
+ * Strip tags, decode HTML entities and collapse whitespace.
+ *
+ * Entities go through the shared decoder (providers/_html-entities.mjs), so
+ * `&nbsp;`, hex references and named letters decode here as they do for every
+ * other scanner, and a reference to a code point that cannot appear in text
+ * (`&#0;`, a lone surrogate) stays as written instead of becoming a control
+ * character in the title.
+ */
 export function decodeHtml(text) {
-  return String(text ?? '')
-    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (m, n) => (Number(n) <= 0x10FFFF ? String.fromCodePoint(Number(n)) : m))
-    .replace(/&amp;/g, '&')
+  const stripped = String(text ?? '')
+    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
+  return decodeEntities(stripped)
     .replace(/\s+/g, ' ')
     .trim();
 }

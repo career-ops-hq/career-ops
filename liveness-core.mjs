@@ -1,6 +1,6 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
@@ -248,7 +248,15 @@ function readsFilledWithDescription(text, match) {
   return filledWithDescribesWork(text, match.index + end);
 }
 
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// "This position is filled by a passionate engineer who ..." describes who does
+// the job. "Was filled by", "has been filled by" and "is now filled by" report a
+// hire, and so does "is filled by" when it goes on to a candidate, applicant or
+// hire, or to someone internal, external, successful or other. A person also
+// counts when the clause after it reports the hire ("the person who accepted our
+// offer", "someone we hired"). "The person who handles payroll" describes work.
+const HIRED_PERSON = String.raw`(?:someone|(?:an?\s+|the\s+)?(?:person|people|individual))\s+(?:(?:who|that)\s+(?:has\s+|have\s+)?(?:accepted|signed)\s+(?:our|the|an?)\s+(?:job\s+)?(?:offer|contract)|(?:(?:whom?|that)\s+)?we\s+(?:have\s+)?(?:hired|selected|chose|chosen|appointed|interviewed))`;
+const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)|${HIRED_PERSON})\b))`;
+const CLOSURE_PREDICATE = String.raw`(?:${IS_FILLED_BY_GUARD}(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
@@ -503,7 +511,7 @@ const HARD_EXPIRED_PATTERNS = [
   // Indeed; applications remain open here" is a channel notice, not a closed
   // posting. "closed/expired on <date>" keep matching: the guard's "on" applies
   // to closed|filled|removed only, so a date reading is never excluded.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  new RegExp(String.raw`\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) ${IS_FILLED_BY_GUARD}(?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)`, 'i'),
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
@@ -670,6 +678,21 @@ const APPLY_PATTERNS = [
   // and only at the start of the label.
   /^(?:ga til|send) s[øo]knad(?:en)?(?![\p{L}\p{M}])/iu,
   /^s[øo]k (?:pa (?:denne |den )?(?:stillingen|jobben)|stillingen|her|na)(?![\p{L}\p{M}])/iu,
+  // Swedish (Varbi, Swedish public-sector and employer career sites): "Sök
+  // jobbet", "Sök tjänsten", "Ansök" / "Ansök nu". Varbi labels its apply
+  // button "Logga in och sök jobbet" even on the posting's English page —
+  // measured 2026-12-26 on vgregion.varbi.com (jobID 995406), where a live
+  // posting read no_apply_control without these. Bare "Sök" is not Apply: it
+  // is also every Swedish site's search button, so only the qualified labels
+  // count. Closed Varbi postings answer 404, so the button never outlives the
+  // posting there. NFD folds ö→o, ä→a and å→a; \b only knows ASCII word
+  // characters, so a trailing edge that must not grow ("ansok" must not match
+  // the noun "ansökan") uses the same lookaround as the Cyrillic/Norwegian
+  // patterns above. "Ansök" is anchored at the start of the label, like
+  // "postularme": a help link such as "Så här ansöker du" is not Apply.
+  /\bsok jobbet(?![\p{L}\p{M}])/iu,
+  /\bsok tjansten(?![\p{L}\p{M}])/iu,
+  /^ansok(?![\p{L}\p{M}])/iu,
 ];
 
 // CareerViet prints the application deadline in the posting's info block as
@@ -822,6 +845,14 @@ const NUMERIC_ID_ONLY = /^\d{5,}$/;
 // board's id kind, so both still read as off the posting. A redirect to a
 // sign-in path under the new id (/careers/12345/login) is the board's sign-in,
 // not the posting, so it keeps the sign_in_required verdict.
+// Only the path, or a hash route (#/login, #!/login), names a sign-in page:
+// a return address in a query (?returnUrl=/login, #/apply?next=/login) does
+// not make the posting one.
+function signInAddress(to) {
+  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
+  return Boolean(firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute));
+}
+
 export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
   if (!jobId || !finalUrl) return false;
   let from;
@@ -832,11 +863,7 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   } catch {
     return false;
   }
-  // Only the path, or a hash route (#/login, #!/login), names a sign-in page:
-  // a return address in a query (?returnUrl=/login, #/apply?next=/login) does
-  // not make the posting one.
-  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
-  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
+  if (signInAddress(to)) return false;
   if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
   // Paths are case-sensitive, so the part before the id is compared as
   // written (/careers/Openings is not /careers/openings); only the id itself,
@@ -849,6 +876,26 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   const reissued = toSegments[at].toLowerCase();
   return (UUID_ONLY.test(jobId) && NUMERIC_ID_ONLY.test(reissued))
     || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
+}
+
+// A job board's own apply link (/jobs/{slug}/apply) exists to send the reader
+// to the employer's page for the job on another site. That page's address
+// never carried the board's id and need not repeat the board's wording of the
+// title, so neither absence says the posting closed (LaraJobs, #8320). Nor
+// does the page vouch for the posting: it stays unconfirmed. A closed ad's
+// link that 404s, or lands back on the board (its www host or another of its
+// subdomains included), is not a handoff.
+export function applicationHandoff(requestedUrl, finalUrl) {
+  try {
+    const from = new URL(requestedUrl);
+    const to = new URL(finalUrl);
+    if (from.pathname.replace(/\/+$/, '').split('/').pop()?.toLowerCase() !== 'apply') return false;
+    const board = from.hostname.toLowerCase().replace(/^www\./, '');
+    const landed = to.hostname.toLowerCase().replace(/^www\./, '');
+    return landed !== board && !landed.endsWith(`.${board}`) && !board.endsWith(`.${landed}`);
+  } catch {
+    return false;
+  }
 }
 
 function firstMatch(patterns, text = '') {
@@ -1146,6 +1193,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // (#8427).
   const jobId = jobIdToken(requestedUrl);
   const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
+  const handoff = applicationHandoff(requestedUrl, finalUrl);
   const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
   // A redirect that left the posting for a sign-in wall lost the id to
   // authentication, not to a closure, so the copy on that page is not this
@@ -1161,10 +1209,13 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // break ("Job" / blank line / "not found.") missed, so the page read as a
   // sign-in wall instead of a closed posting (CodeRabbit on #9675).
   const structuralText = cutAtRelatedRail(bodyLines);
-  if (lostJobId && !reissued && (signInUrl
+  // A handoff is read for a sign-in path or hash route whatever id its link
+  // carries. A return address in its query does not name one.
+  const handoffSignIn = handoff && signInAddress(new URL(finalUrl));
+  if (handoffSignIn || (lostJobId && !reissued && ((signInUrl && !handoff)
     || (signInCopy
       && !firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText.replace(/\n+/g, '\n'))
-      && !firstStandaloneLineNotice(structuralText)))) {
+      && !firstStandaloneLineNotice(structuralText))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -1199,7 +1250,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+    // An application handoff is the exception: the employer's page is where
+    // the link was meant to go, so it stays uncertain, never expired and never
+    // active. A closure stated on that page was already read above.
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)
+      && !handoff) {
       return {
         result: 'expired',
         code: 'redirected_to_landing',
@@ -1582,29 +1637,18 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   return rows;
 }
 
-const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
-
-// Only the first Pending section, up to the next `##` heading: the rows the
-// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// Only the first Pending section (lib/pipeline-md.mjs): the rows the Skip
+// writer (applyInboxSkip) can close, and the ones scan.mjs,
 // sync-batch-input.mjs and the inbox read. A second Pending heading further
 // down is not checked, so the sweep never reports a row it cannot close.
 function pipelinePendingRows(text) {
-  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
-  let inPending = false;
-  const rows = [];
-  for (let i = 0; i < lines.length; i++) {
-    const t = lines[i].trim();
-    if (/^##[ \t]/.test(t)) {
-      if (inPending) break;
-      inPending = sectionKind(t) === 'pending';
-    }
-    if (!inPending) continue;
-    const m = lines[i].match(PIPELINE_CHECKBOX);
-    if (!m || m[2] !== ' ') continue;
-    const url = m[3].split('|')[0].trim();
-    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
-  }
-  return { lines, rows };
+  const raw = String(text ?? '');
+  const section = pipelineSection(raw.split('\n'), 'pending');
+  if (!section) return [];
+  return pipelineEntries(raw)
+    .filter((entry) => entry.index >= section.start && entry.index < section.end && !entry.checked && !entry.expired)
+    .map((entry) => entry.cells[0])
+    .filter((url) => /^https?:\/\/\S+$/i.test(url) && postingUrl(url));
 }
 
 /**
@@ -1615,7 +1659,7 @@ function pipelinePendingRows(text) {
  * @returns {string[]}
  */
 export function pendingPipelineUrls(pipelineText) {
-  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+  return [...new Set(pipelinePendingRows(pipelineText))];
 }
 
 /**
@@ -1634,7 +1678,7 @@ export function planPendingExpiry(pipelineText, closedUrls, day) {
   const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
   let text = String(pipelineText ?? '');
   const hit = [];
-  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+  for (const url of new Set(pipelinePendingRows(text))) {
     if (!closed.has(url)) continue;
     const before = text.split(/\r?\n/);
     const res = applyInboxSkip(text, url, true);

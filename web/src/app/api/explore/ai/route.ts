@@ -4,12 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { assembleDedupContext } from "@/lib/core/discover";
 import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { EXPLORE_CODEX_EXEC_FLAGS, headlessCommand } from "@/lib/core/headless-launch.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
@@ -118,6 +119,13 @@ export async function POST(req: Request) {
     ? path.join(childCwd, "final-response.txt")
     : undefined;
 
+  // Claude runs in the data root (childCwd above); a split-root install also
+  // grants it the code root (#8433), with its .env files denied. Codex keeps its
+  // empty temporary cwd.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), childCwd) : undefined,
+  );
   // core/headless-launch.mjs's `explore` worker: Codex runs isolated and writes
   // its final answer to codexResultFile. Approval policy, the sandbox and web
   // access come from fencing, which applies them to every Codex spawn and
@@ -125,7 +133,7 @@ export async function POST(req: Request) {
   // appended here.
   const buildArgs = (p: string) => [
     ...headlessCommand({ worker: "explore", cli: cliId, prompt: p, outputFile: codexResultFile }).args,
-    ...(isClaude ? claudeScopeFlags(ADVISOR_SCOPE) : []),
+    ...(isClaude ? [...claudeScopeFlags(scope), ...addDirArgs(scope.addDir)] : []),
   ];
 
   // POSIX detached children become process-group leaders. Keeping stdio
