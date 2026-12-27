@@ -379,6 +379,9 @@ async function main() {
   if (fromTracker) {
     const root = getCareerOpsRoot();
     trackerPath = resolveTrackerPath(root);
+    // The resolver falls back to the legacy path when it cannot read the default one; report that error instead.
+    const defaultTracker = join(root, 'data/applications.md');
+    if (isAbsent(trackerPath) && !process.env.CAREER_OPS_TRACKER?.trim() && !isAbsent(defaultTracker)) trackerPath = defaultTracker;
     reportsRoot = join(root, 'reports');
     const hasTracker = !isAbsent(trackerPath);
     if (!hasTracker && !fromPipeline) {
