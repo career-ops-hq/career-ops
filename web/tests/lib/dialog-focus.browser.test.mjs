@@ -80,5 +80,41 @@ test("Modal dialogs take focus, trap Tab, close on Escape and return focus", { s
   });
   await t.test("Report a bug", () =>
     assertModalKeyboard("/", () => page.getByRole("button", { name: "Report a bug", exact: true }), /Report a bug/));
+  // The Report a bug pill sits above the other dialogs' overlays, so it can open
+  // a second dialog on top of one that is still open (#9716).
+  await t.test("A dialog opened over another one owns focus and Escape until it closes", async () => {
+    const errors = [];
+    const onPageError = (error) => errors.push(error.message);
+    page.on("pageerror", onPageError);
+    await page.goto(`${origin.origin}/followups`);
+    const opener = row().getByRole("button", { name: "Log follow-up for Fixture Beta", exact: true });
+    await opener.waitFor();
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const lower = page.getByRole("dialog", { name: /Log follow-up.*Fixture Beta/ });
+    await lower.waitFor();
+    await page.getByRole("button", { name: "Report a bug", exact: true }).click();
+    const upper = page.getByRole("dialog", { name: /Report a bug/ });
+    await upper.waitFor();
+    const holdsFocus = (dialog) => dialog.evaluate((el) => el.contains(document.activeElement));
+    await until(() => holdsFocus(upper), "focus moves into the dialog on top");
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 1; i <= 8; i++) {
+        await page.keyboard.press(key);
+        assert.equal(await holdsFocus(upper), true, `focus is still inside the top dialog after ${key} ${i}`);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await until(async () => (await upper.count()) === 0, "Escape closes the top dialog");
+    assert.equal(await lower.count(), 1, "the same Escape leaves the dialog below open");
+    await until(() => holdsFocus(lower), "focus returns to the dialog below");
+    await page.keyboard.press("Tab");
+    assert.equal(await holdsFocus(lower), true, "the dialog below traps Tab again");
+    await page.keyboard.press("Escape");
+    await until(async () => (await lower.count()) === 0, "a second Escape closes the dialog below");
+    await until(() => focused(opener), "focus returns to the control that opened the first dialog");
+    page.off("pageerror", onPageError);
+    assert.deepEqual(errors, []);
+  });
   assert.deepEqual(unexpected, []);
 });
