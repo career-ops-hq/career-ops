@@ -4465,6 +4465,15 @@ export function collectWebsearchTitleSkips(scanHistoryText) {
   return urls;
 }
 
+/**
+ * Title rejections that may pin their URL. A wording that reached verification
+ * wins: accepted, or set aside unread so that the next scan checks it again.
+ */
+export function titleRejectionsToRecord(rejected, verified, setAside) {
+  const reached = new Set([...verified, ...setAside].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
+  return rejected.filter((o) => !reached.has(seenJobKey(o.url)));
+}
+
 // A WebSearch hit that reaches a title rejection while its URL has a recorded skip
 // is one the filter released; its new rejection must be recorded under its own title.
 function titleRejectedOffer(job, source, snapshot) {
@@ -7405,10 +7414,9 @@ async function main() {
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
     // Two searches can word one posting differently; a wording that survived
     // every later filter wins.
-    const acceptedKeys = new Set(verifiedOffers.flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
+      ['skipped_title', titleRejectionsToRecord(titleFilteredOffers, verifiedOffers, droppedOffers)],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);
