@@ -51,10 +51,12 @@
 {"ats":"lever","region":"us","board":"gomaterials","careers_url":"https://jobs.lever.co/gomaterials","name":"GoMaterials","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"gonetspeed","careers_url":"https://jobs.lever.co/gonetspeed","name":"GoNetspeed","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"goodamerican","careers_url":"https://jobs.lever.co/goodamerican","name":"Good American","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
+{"ats":"lever","region":"us","board":"goodeggs","careers_url":"https://jobs.lever.co/goodeggs","name":"Good Eggs","source":"public-inbox@2026-12-27","contribution":"2026-12-27-santifer.4","added":"2026-12-27"}
 {"ats":"lever","region":"us","board":"goodleap","careers_url":"https://jobs.lever.co/goodleap","name":"GoodLeap","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"gopuff","careers_url":"https://jobs.lever.co/gopuff","name":"Gopuff","source":"web-index:wayback@2026-11-12","contribution":"2026-11-17-santifer","added":"2026-11-17"}
 {"ats":"lever","region":"us","board":"gorh","careers_url":"https://jobs.lever.co/gorh","name":"Go RH","source":"web-index:wayback@2026-11-12","contribution":"2026-11-17-santifer","added":"2026-11-17","retired":true,"retired_reason":"policy"}
 {"ats":"lever","region":"us","board":"gostudion","careers_url":"https://jobs.lever.co/gostudion","name":"Studion","source":"web-index:wayback@2026-11-12","contribution":"2026-11-17-santifer","added":"2026-11-17"}
+{"ats":"lever","region":"us","board":"gosuppli","careers_url":"https://jobs.lever.co/gosuppli","name":"Suppli","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"lever","region":"us","board":"goswift","careers_url":"https://jobs.lever.co/goswift","name":"Swiftly","source":"web-index:wayback@2026-11-12","contribution":"2026-11-18-santifer.3","added":"2026-11-18"}
 {"ats":"lever","region":"us","board":"GoToGroup","careers_url":"https://jobs.lever.co/GoToGroup","name":"GoTo Group","source":"web-index:wayback@2026-11-12","contribution":"2026-11-17-santifer","added":"2026-11-17"}
 {"ats":"lever","region":"us","board":"gouconnect","careers_url":"https://jobs.lever.co/gouconnect","name":"uConnect","source":"web-index:wayback@2026-11-12","contribution":"2026-11-17-santifer","added":"2026-11-17"}
@@ -71,6 +73,7 @@
 {"ats":"lever","region":"us","board":"great-gray-group","careers_url":"https://jobs.lever.co/great-gray-group","name":"Great Gray Group","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"greenlight","careers_url":"https://jobs.lever.co/greenlight","name":"Greenlight Financial Technology","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"Grid","careers_url":"https://jobs.lever.co/Grid","name":"Grid","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
+{"ats":"lever","region":"us","board":"gridline","careers_url":"https://jobs.lever.co/gridline","name":"Gridline","source":"public-inbox@2026-12-27","contribution":"2026-12-27-santifer.4","added":"2026-12-27"}
 {"ats":"lever","region":"us","board":"gridware","careers_url":"https://jobs.lever.co/gridware","name":"Gridware","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"gtifabrication","careers_url":"https://jobs.lever.co/gtifabrication","name":"GTI Fabrication","source":"web-index:wayback@2026-11-12","contribution":"2026-12-13-santifer.53","added":"2026-12-13"}
 {"ats":"lever","region":"us","board":"guardsquare","careers_url":"https://jobs.lever.co/guardsquare","name":"Guardsquare","source":"ats-directory","contribution":"2026-11-19-santifer.2","added":"2026-11-19"}
@@ -78,3 +81,4 @@
 {"ats":"lever","region":"us","board":"GurobiOptimization","careers_url":"https://jobs.lever.co/GurobiOptimization","name":"Gurobi Optimization","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"gursey","careers_url":"https://jobs.lever.co/gursey","name":"Gursey | Schneider LLP","source":"web-index:wayback@2026-11-12","contribution":"2026-11-16-santifer","added":"2026-11-16"}
 {"ats":"lever","region":"us","board":"gushwork","careers_url":"https://jobs.lever.co/gushwork","name":"Gushwork","source":"web-index:wayback@2026-11-12","contribution":"2026-11-14-santifer","added":"2026-11-14"}
+{"ats":"lever","region":"us","board":"gynger","careers_url":"https://jobs.lever.co/gynger","name":"Gynger","source":"public-inbox@2026-12-27","contribution":"2026-12-27-santifer.4","added":"2026-12-27"}
