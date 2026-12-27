@@ -23,6 +23,15 @@ test('dotted and chained forms are read too', () => {
   }
 });
 
+test('a German compound form is read with or without its spaces', () => {
+  for (const name of ['Acme GmbH & Co.KG', 'Acme GmbH&Co. KG', 'Acme GmbH&Co.KG']) assert.ok(known(name), name);
+});
+
+test('a legal form added to a name made of one is still dropped', () => {
+  assert.ok(known('The Limited Inc.', 'The Limited'));
+  assert.ok(known('The Limited', 'The Limited'));
+});
+
 test('a different name stays a different employer', () => {
   for (const name of ['Acme Robotics Limited', 'Acmeplc', 'Acme Solutions', 'Acme Technologies PLC', 'Acme Company', 'Acme & Co.']) assert.ok(!known(name), name);
   assert.ok(!known('The Corporation', 'The Limited'), 'a name made only of a legal form keeps it');

@@ -188,11 +188,11 @@ const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|L
 // employers), so only a "Co" in front of another form ("Co., Ltd.") is dropped.
 const SHARED_FORMS = LEGAL_SUFFIXES.filter((suffix) => suffix !== 'company' && suffix !== 'co')
   .map((suffix) => `${[...suffix].join('\\.?')}\\.?`).join('|');
-const SHARED_LEGAL = new RegExp(`(?:[\\s,]+(?:(?:&\\s*)?co\\.?[\\s,]+)?(?:${SHARED_FORMS}|Holding|Group))+\\s*$`, 'i');
-// "The Limited" is a name, not another spelling of "The".
+const SHARED_LEGAL = new RegExp(`(?:[\\s,]+(?:(?:&\\s*)?co\\.?[\\s,]+)?(?:GmbH\\s*&\\s*Co\\.?\\s*KG|${SHARED_FORMS}|Holding|Group))+\\s*$`, 'i');
+// "The Limited" is a name, not another spelling of "The": the shorter list then drops only what was added to it ("The Limited Inc.").
 const withoutLegalForm = (name) => {
-  const stem = name.replace(SHARED_LEGAL, '');
-  return /^the$/i.test(stem) ? name : stem;
+  const stems = [SHARED_LEGAL, LEGAL].map((forms) => name.replace(forms, ''));
+  return stems.find((stem) => !/^the$/i.test(stem)) ?? name;
 };
 const companyKey = (c) => normalizeCompany(withoutLegalForm(String(c || '').replace(GENDER_TAG, ' ').trim())) || '';
 
