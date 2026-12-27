@@ -52,8 +52,9 @@ The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.
 failed, 0 when at least one was read.
 
 `batch-evaluate-gemini.mjs` reports its outcome the same way. It retries a
-per-minute rate limit (429), a server error (5xx) or a network error, up to five
-attempts with backoff, and fails anything else on the first try. Then it exits:
+timeout (408, or no response), a per-minute rate limit (429), a server error
+(500, 502, 503 or 504) or a network error, up to five attempts with backoff.
+Any other error fails on the first try. Then it exits:
 
 | Exit | Meaning |
 |------|---------|
@@ -61,7 +62,8 @@ attempts with backoff, and fails anything else on the first try. Then it exits:
 | 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
 | 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
 
-A scheduler can treat 75 as expected on the free tier and alert only on 1.
+A scheduler can treat 75 as expected on the free tier and alert on any other
+non-zero exit, so a crash or a run killed by the scheduler is reported too.
 
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
