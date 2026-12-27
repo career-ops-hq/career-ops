@@ -173,10 +173,12 @@ const AGGREGATOR_SUPPLEMENT = [
   'himalayas.app',      // multi-employer remote board, board-controlled URLs; providers/himalayas.mjs
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
+  'jobspresso.co',      // multi-employer remote board, board-controlled URLs; providers/jobspresso.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'cryptocurrencyjobs.co', // multi-employer crypto board, board-controlled URLs; providers/cryptocurrencyjobs.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
@@ -185,6 +187,10 @@ const AGGREGATOR_SUPPLEMENT = [
   'builtincharlotte.com', // board (Built In city site)
   'builtinlondon.uk',     // board (Built In city site)
   'builtinbristol.uk',    // board (Built In city site)
+  'web3.career',          // board (crypto/web3)
+  'cryptojobslist.com',   // board (crypto/web3)
+  'realworkfromanywhere.com', // board (remote)
+  'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
   'dejobs.org',           // board (DirectEmployers network)
@@ -235,6 +241,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.solana.com',      // portfolio board (Solana ecosystem)
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
@@ -399,12 +406,29 @@ const AGGREGATOR_POSTING_ID = {
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobspresso.co/job/{slug}/: a WordPress post slug, unique on the site (a
+  // repeat title gets -2), so the slug names one listing. providers/jobspresso.mjs
+  // emits these permalinks from the board's job feed.
+  'jobspresso.co': (u) => /^\/job\/([^/]+)\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   // wellfound.com/jobs/{id}-{slug}: the leading number is the listing `id`,
   // and the id alone names the posting (one id is served under one slug at a
   // time; any other slug answers 404). /company/{slug}/jobs/{id}-{slug}
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
+  // with the same id answers a redirect to the canonical slug.
+  'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // realworkfromanywhere.com/jobs/{slug}-{id}: the trailing number is the listing id.
+  'realworkfromanywhere.com': (u) => /^\/jobs\/[^/]+-(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobs.solana.com/companies/{company}/jobs/{id}-{slug}: Getro's leading job id.
+  'jobs.solana.com': (u) => /^\/companies\/[^/]+\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // These three carry no number: the job slug is the posting (title-at-company on
+  // cryptojobslist, company-title on cryptocurrencyjobs, title plus a random
+  // suffix on removiet), like Himalayas' job slug.
+  'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**

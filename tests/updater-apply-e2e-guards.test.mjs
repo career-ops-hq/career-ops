@@ -42,7 +42,11 @@ const gitEnv = {
   GIT_CONFIG_GLOBAL: join(base, 'no-global-config'),
   GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com',
   GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com',
-  GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false',
+  GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false',
+  // Committing this whole tree leaves enough loose objects for git to start its
+  // maintenance in the background, which packs and deletes them while the clone
+  // below copies them: "failed to copy file ... No such file or directory".
+  GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false',
 };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const tail = (r) => `${r.stdout}${r.stderr}`.slice(-400);
@@ -160,9 +164,9 @@ cp.execSync = function (command) {
     CO_TEST_MOCK_LOG: mockLog,
     CO_TEST_REF_SHA_FILE: refShaFile,
     NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${JSON.stringify(preload.replace(/\\/g, '/'))}`.trim(),
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_1: `url.${bare}.insteadOf`,
-    GIT_CONFIG_VALUE_1: CANON,
+    GIT_CONFIG_COUNT: '3',
+    GIT_CONFIG_KEY_2: `url.${bare}.insteadOf`,
+    GIT_CONFIG_VALUE_2: CANON,
   };
   const run = (cwd, args, extraEnv = {}) => spawnSync(process.execPath, ['update-system.mjs', ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf-8', timeout: 120000 });
   const apply = (cwd, extraEnv) => run(cwd, ['apply', '--confirm', '--channel', 'main'], extraEnv);
