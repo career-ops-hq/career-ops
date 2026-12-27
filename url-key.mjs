@@ -173,10 +173,12 @@ const AGGREGATOR_SUPPLEMENT = [
   'himalayas.app',      // multi-employer remote board, board-controlled URLs; providers/himalayas.mjs
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
+  'jobspresso.co',      // multi-employer remote board, board-controlled URLs; providers/jobspresso.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'cryptocurrencyjobs.co', // multi-employer crypto board, board-controlled URLs; providers/cryptocurrencyjobs.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
@@ -185,6 +187,10 @@ const AGGREGATOR_SUPPLEMENT = [
   'builtincharlotte.com', // board (Built In city site)
   'builtinlondon.uk',     // board (Built In city site)
   'builtinbristol.uk',    // board (Built In city site)
+  'web3.career',          // board (crypto/web3)
+  'cryptojobslist.com',   // board (crypto/web3)
+  'realworkfromanywhere.com', // board (remote)
+  'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
   'dejobs.org',           // board (DirectEmployers network)
@@ -235,6 +241,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.solana.com',      // portfolio board (Solana ecosystem)
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
@@ -399,12 +406,29 @@ const AGGREGATOR_POSTING_ID = {
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobspresso.co/job/{slug}/: a WordPress post slug, unique on the site (a
+  // repeat title gets -2), so the slug names one listing. providers/jobspresso.mjs
+  // emits these permalinks from the board's job feed.
+  'jobspresso.co': (u) => /^\/job\/([^/]+)\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   // wellfound.com/jobs/{id}-{slug}: the leading number is the listing `id`,
   // and the id alone names the posting (one id is served under one slug at a
   // time; any other slug answers 404). /company/{slug}/jobs/{id}-{slug}
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
+  // with the same id answers a redirect to the canonical slug.
+  'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // realworkfromanywhere.com/jobs/{slug}-{id}: the trailing number is the listing id.
+  'realworkfromanywhere.com': (u) => /^\/jobs\/[^/]+-(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobs.solana.com/companies/{company}/jobs/{id}-{slug}: Getro's leading job id.
+  'jobs.solana.com': (u) => /^\/companies\/[^/]+\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // These three carry no number: the job slug is the posting (title-at-company on
+  // cryptojobslist, company-title on cryptocurrencyjobs, title plus a random
+  // suffix on removiet), like Himalayas' job slug.
+  'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
@@ -931,15 +955,23 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards-api.greenhouse.io',
 ]);
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === 'jobs.smartrecruiters.com' || host === 'api.smartrecruiters.com';
+}
+
 /**
  * Greenhouse's numeric posting id, or null when this URL does not carry one
  * unambiguous id.
  *
  * Board hosts (`boards`, `job-boards`, the EU twins, `boards-api`) contribute
  * the id at the end of `/jobs/{id}`, or as `token` on the `/embed/job_app`
- * form. Any http(s) URL contributes `?gh_jid=`,
- * which is how a company careers page embeds the same posting. The id is
- * global on Greenhouse, so the company slug is not part of the key.
+ * form. Any other http(s) URL contributes `?gh_jid=`, which is how a company
+ * careers page embeds the same posting, unless namesItsOwnPosting() knows the
+ * host. The id is global on Greenhouse, so the company slug is not part of the
+ * key.
  *
  * A path id and a `gh_jid` that disagree are not one posting. Null sends the
  * caller back to the full URL, so the two signals stay distinct.
@@ -955,7 +987,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get('gh_jid');
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get('gh_jid');
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
@@ -1021,6 +1053,22 @@ function personioJobId(url) {
   return match ? `${host[1]}/${match[1]}` : null;
 }
 
+/**
+ * A PeopleForce vacancy as `<tenant>/<id>`, or null when this URL is not a
+ * PeopleForce vacancy page. The id is the vacancy: the title slug, the `/a/new`
+ * application form and the query (`?source=dou`) are spellings of one page.
+ * The tenant stays in the key because ids are per tenant.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === 'app') return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -1056,6 +1104,11 @@ export function canonicalJobKey(raw) {
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
+
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
 
@@ -1075,6 +1128,11 @@ export function canonicalJobKey(raw) {
       u.searchParams.delete(key);
     }
   }
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment (`#/jobs/123?lang=de`) where the
+  // query loop above never looks. normalizeUrl() copies the route's parameters
+  // into the key, which made each language its own posting (#9832).
+  stripFragmentLanguage(u);
   const normalized = normalizeUrl(u.href);
   if (!normalized) return '';
   const out = new URL(normalized);

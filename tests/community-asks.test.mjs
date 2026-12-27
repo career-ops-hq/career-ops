@@ -184,6 +184,26 @@ test('only evaluation reports count', () => {
   assert.equal(countReports(join(root, 'missing')), 0);
 });
 
+test('a reserved report number is not a report', () => {
+  const root = workspace(0);
+  const reserve = (num) => writeFileSync(join(root, 'reports', `${num}-RESERVED.md`), '');
+  reserve('001');
+  reserve('1001');
+  assert.equal(countReports(join(root, 'reports')), 0);
+  assert.equal(run(root).out, '', 'no star ask before the first report');
+  assert.equal(existsSync(marker(root, 'star')), false);
+  // The company name alone does not make a report a reservation.
+  writeFileSync(join(root, 'reports', '002-reserved-2026-11-01.md'), '# Evaluation\n');
+  assert.equal(countReports(join(root, 'reports')), 1);
+});
+
+test('reserved numbers do not bring the manifesto ask forward', () => {
+  const root = workspace(MANIFESTO_MIN_REPORTS - 1);
+  writeFileSync(join(root, 'reports', `${String(MANIFESTO_MIN_REPORTS).padStart(3, '0')}-RESERVED.md`), '');
+  assert.equal(run(root, ['next', '--now', at(0)]).out, `${askOutput('star', { reports: MANIFESTO_MIN_REPORTS - 1 })}\n`);
+  assert.equal(run(root, ['next', '--now', at(60)]).out, '');
+});
+
 test('unattendedReason reads only what it should', () => {
   assert.equal(unattendedReason({}), null);
   assert.equal(unattendedReason({ CI: 'false' }), null);
