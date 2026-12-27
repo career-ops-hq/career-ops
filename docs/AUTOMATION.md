@@ -51,10 +51,11 @@ The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
 failed, 0 when at least one was read.
 
-`batch-evaluate-gemini.mjs` reports its outcome the same way. It retries a
-timeout (408, or no response), a per-minute rate limit (429), a server error
-(500, 502, 503 or 504) or a network error, up to five attempts with backoff.
-Any other error fails on the first try. Then it exits:
+`batch-evaluate-gemini.mjs` reports its outcome the same way. When a Gemini
+call fails, it retries a timeout (408, or no response), a per-minute rate limit
+(429), a server error (500, 502, 503 or 504) or a network error, up to five
+attempts with backoff. Any other Gemini error fails on the first try. Fetching
+the posting page is not covered by these retries. Then it exits:
 
 | Exit | Meaning |
 |------|---------|
