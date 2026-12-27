@@ -3,7 +3,7 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, MartLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
  * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
@@ -133,7 +133,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     Runcrate:    --url https://api.runcrate.ai/v1  --model deepseek-ai/DeepSeek-V4.1-Flash
     CloudGPU:    --url https://cloudgpu.app/v1  --model deepseek-v4.1-flash
     cheapaimodel: --url https://api.cheapaimodel.ai/v1  --model deepseek-v4-1-flash
-    UberLLM:     --url https://api.uberllm.dev/v1  --model deepseek/deepseek-v4-flash
+    MartLLM:     --url https://api.martllm.com/v1   --model deepseek/deepseek-v4-flash
     Standard Compute: --url https://api.stdcmpt.com/v1  --model StandardCompute
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
