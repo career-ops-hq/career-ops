@@ -45,8 +45,7 @@ import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, resolvePipel
 import { lockDirFor } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { releaseOrWarn, tryAcquireDirLockSync } from './lib/dir-lock.mjs';
-import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryPosting, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -293,7 +292,8 @@ const SHORTLIST_START_RE = new RegExp(`^(?:# Shortlist|## ${BUCKET_HEADINGS.wort
 // section, which a scan adds when a lane's inbox points at the shortlist.
 function isShortlist(text) {
   const content = text.replace(/^\uFEFF/, '').trimStart();
-  return SHORTLIST_START_RE.test(content) && !content.split('\n').some(line => sectionKind(line));
+  const lines = content.split('\n');
+  return SHORTLIST_START_RE.test(content) && !pipelineSection(lines, 'pending') && !pipelineSection(lines, 'processed');
 }
 
 // Relative inside the data root, absolute outside it.

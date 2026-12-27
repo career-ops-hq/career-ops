@@ -368,6 +368,7 @@ const shortlistThenInbox = `${shortlist}\n${queue}`;
 for (const [name, text] of [
   ['a shortlist that a scan added an inbox to', shortlistThenInbox],
   ['a shortlist with a localized inbox section', `${shortlist}\n## Pendientes\n\n- [ ] https://x.com/j/9\n`],
+  ['a shortlist with an indented inbox heading', `${shortlist}\n ## Pending\n\n- [ ] https://x.com/j/9\n`],
   ['a note that quotes a shortlist', '# Notes\n\n```\n## Worth a look\n```\n'],
 ]) {
   writeFileSync(foreign, text, 'utf-8');
