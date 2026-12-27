@@ -83,17 +83,18 @@ test("keyword match scores the CV of the row's own report, or cv.md when that re
     "|---|------|---------|------|-------|--------|-----|--------|-------|",
   ];
   const index = ["# report\tpdf\thtml\tformat\tdate"];
-  // Each report asks for all three keywords and each CV has one, so the keyword
-  // found names the CV that was scored. Rows 3 and 4 have the numbers of other
-  // rows' reports. Initech has no tailored CV.
-  for (const [row, report, company, cvKeyword] of [
-    [1, "003", "Acme", "Figma"],
-    [3, "004", "Globex", "Tableau"],
-    [4, "005", "Initech", null],
+  // Each report asks for the three keywords the CVs have, so the keyword found
+  // names the CV that was scored, and for one no CV has, so the missing one names
+  // the report. Rows 3 and 4 have the numbers of other rows' reports. Initech has
+  // no tailored CV.
+  for (const [row, report, company, cvKeyword, reportKeyword] of [
+    [1, "003", "Acme", "Figma", "Kubernetes"],
+    [3, "004", "Globex", "Tableau", "Terraform"],
+    [4, "005", "Initech", null, "Snowflake"],
   ]) {
     const base = `${report}-${company.toLowerCase()}`;
     tracker.push(`| ${row} | 2026-10-01 | ${company} | Analyst | 4.0/5 | Evaluated | | [${report}](../reports/${base}-2026-10-01.md) | |`);
-    writeFileSync(path.join(root, "reports", `${base}-2026-10-01.md`), `## Keywords extracted\n- Figma\n- Tableau\n- Excel\n\n## Next\n`);
+    writeFileSync(path.join(root, "reports", `${base}-2026-10-01.md`), `## Keywords extracted\n- Figma\n- Tableau\n- Excel\n- ${reportKeyword}\n\n## Next\n`);
     if (!cvKeyword) continue;
     const cv = `output/${base}-cv-jane-doe-2026-10-01`;
     writeFileSync(path.join(root, `${cv}.pdf`), "not a real pdf");
@@ -104,10 +105,15 @@ test("keyword match scores the CV of the row's own report, or cv.md when that re
   writeFileSync(path.join(root, "data", "pdf-index.tsv"), `${index.join("\n")}\n`);
 
   const { GET } = await import("../../src/app/api/keyword-match/route.ts");
-  const present = {};
+  const scored = {};
   for (const row of [1, 3, 4]) {
     const res = await GET(new Request(`http://localhost/api/keyword-match?report=${row}`));
-    present[row] = (await res.json()).result?.present;
+    const { present, missing } = (await res.json()).result;
+    scored[row] = { present, missing: missing.filter((keyword) => !["Figma", "Tableau", "Excel"].includes(keyword)) };
   }
-  assert.deepEqual(present, { 1: ["Figma"], 3: ["Tableau"], 4: ["Excel"] });
+  assert.deepEqual(scored, {
+    1: { present: ["Figma"], missing: ["Kubernetes"] },
+    3: { present: ["Tableau"], missing: ["Terraform"] },
+    4: { present: ["Excel"], missing: ["Snowflake"] },
+  });
 });
