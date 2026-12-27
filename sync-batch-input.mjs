@@ -56,6 +56,7 @@ import { isIP } from 'net';
 import { isBlockedAddress } from './providers/_ip-guard.mjs';
 import { tmpdir } from 'os';
 import { createHash } from 'crypto';
+import { unescapeMarkdownField } from './lib/pipeline-sections.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride } from './path-resolver.mjs';
@@ -189,7 +190,9 @@ export function parsePending(text, { includeUnsafe = false } = {}) {
   for (const entry of pipelineEntries(text)) {
     if (entry.index < section.start || entry.index >= section.end) continue;
     if (entry.checked || entry.indented || entry.expired) continue;
-    const [raw, company = '', title = ''] = entry.cells;
+    const [cell, company = '', title = ''] = entry.cells;
+    // The posting's own URL, without the escapes scan.mjs stores in the cell.
+    const raw = unescapeMarkdownField(cell);
     if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
     let url;
     try { url = new URL(raw).href; } catch { continue; }
@@ -401,6 +404,11 @@ if (isMainModule(import.meta.url)) {
     process.exit(1);
   }
   const allPending = parsePending(pipelineText);
+  // A URL copied out of pipeline.md still has the escapes parsePending drops.
+  if (ONLY_URL && !allPending.some((e) => e.url === ONLY_URL)) {
+    const unescaped = tsvUrlKey(unescapeMarkdownField(urlArg));
+    if (allPending.some((e) => e.url === unescaped)) ONLY_URL = unescaped;
+  }
   // The first matching row wins, as it does in planBatchRows.
   const selected = ONLY_URL ? allPending.filter((e) => e.url === ONLY_URL).slice(0, 1) : allPending;
   // An explicit --url is the user's own pick, so it is queued as asked.
