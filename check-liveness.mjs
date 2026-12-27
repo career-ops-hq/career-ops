@@ -389,7 +389,10 @@ async function main() {
     for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
     urls = targets.map((t) => t.url);
   }
-  if (fromPipeline) {
+  // No pipeline exists until a scan finds an offer; the tracker sweep must not wait for it.
+  const skipPipeline = fromPipeline && fromTracker && existsSync(trackerPath) && !existsSync(PIPELINE_PATH);
+  if (skipPipeline) console.log(`No pipeline at ${PIPELINE_PATH} yet: checking the tracker only.`);
+  if (fromPipeline && !skipPipeline) {
     if (!existsSync(PIPELINE_PATH)) {
       console.error(`No pipeline at ${PIPELINE_PATH}.`);
       process.exitCode = 1;
@@ -525,7 +528,7 @@ async function main() {
       for (const url of unreadable) console.log(`  · ${url}`);
     }
     const note = postingClosedNote(localToday());
-    if (fromPipeline) {
+    if (fromPipeline && !skipPipeline) {
       const pipelineMode = applyDiscards ? 'apply' : 'dry-run';
       const wasPending = new Set(pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8')));
       const closing = expiredUrls.filter((u) => wasPending.has(u));

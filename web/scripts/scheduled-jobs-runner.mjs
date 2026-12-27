@@ -23,8 +23,8 @@ import {
   acquireScanLock,
   pipelineMessage,
   pipelineScanArgs,
-  postScanSteps,
   laneInbox,
+  postScanSteps,
   releaseScanLock,
   scanScope,
   STEP_TIMEOUT_MS,
@@ -623,11 +623,12 @@ export function executeJob(root, job, options = {}) {
   try {
     // Read once, so a .env edit during the scan cannot move the follow-up steps.
     const lane = laneInbox(root, env);
-    const scan = runScan(root, job, { ...options, spawnFn, lane });
-    if (scan.state !== "success") return scan;
+    // Planned before the scan, as the request budget is: a board added mid-run waits for the next one.
     // Steps without a --pipeline flag (archive, scoring) read the variable.
     const inboxEnv = { CAREER_OPS_PIPELINE: lane };
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
+    const scan = runScan(root, job, { ...options, spawnFn, lane });
+    if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);
