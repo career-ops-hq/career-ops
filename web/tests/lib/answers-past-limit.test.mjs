@@ -1,5 +1,6 @@
-// The answers panel is cut to 40 questions and 20,000 characters an answer, and
-// its save replaces the whole section. What was cut must not be lost unannounced.
+// The answers panel holds 40 questions, 20,000 characters an answer and 2,000 a
+// question, and its save replaces the whole section. What was cut must not be
+// lost unannounced.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -69,4 +70,11 @@ test("a list exactly at the limits is saved in full", async () => {
   const { freeText, pastLimit } = await load();
   assert.equal(pastLimit, "");
   assert.equal((await save(freeText)).status, 200, "and the reloaded page saves again");
+});
+
+test("the panel turns off Save and Draft when the report holds more than it shows", () => {
+  const src = readFileSync(new URL("../../src/components/answers/application-questions.tsx", import.meta.url), "utf8");
+  assert.match(src, /setPastLimit\(typeof j\.pastLimit === "string" \? j\.pastLimit : ""\)/);
+  assert.equal(src.match(/disabled=\{[^}]*pastLimit !== "" \|\|/g)?.length, 2, "both buttons");
+  assert.match(src, /\{pastLimit && \(/, "and says why");
 });

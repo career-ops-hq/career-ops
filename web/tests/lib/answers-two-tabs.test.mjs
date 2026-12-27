@@ -207,10 +207,10 @@ test("a slow save on one report does not hold up another", async () => {
 });
 
 const BLANK = { question: "What did you build?", answer: "" };
-const draft = (questions, base, during = async () => {}) => {
+const draft = (questions, base, during = async () => {}, value = "Drafted.") => {
   globalThis.__planner = async () => {
     await during();
-    return { q0: { value: "Drafted.", needs_confirmation: false } };
+    return { q0: { value, needs_confirmation: false } };
   };
   return save(questions, base, { draft: true, cliId: "claude" });
 };
@@ -229,6 +229,43 @@ test("answers saved while a draft runs are kept, and the drafts go back to the p
   assert.equal(res.status, 409);
   assert.equal(res.questions[0].answer, "Drafted.");
   assert.deepEqual(await saved(), [["Why us?", "The product."]]);
+});
+
+test("answers the CLI adds past the panel's limits while a draft runs are kept, and the drafts go back", async () => {
+  const many = Array.from({ length: 45 }, (_, i) => ({ question: `Question ${i + 1}`, answer: "Yes." }));
+  for (const withBase of [true, false]) {
+    writeFileSync(report, "# Acme - Engineer\n\nReport body.\n");
+    const { revision } = await load();
+    let kept;
+    const res = await draft([BLANK], withBase ? revision : undefined, () => {
+      cliSaves(many);
+      kept = readFileSync(report, "utf8");
+    });
+    assert.equal(res.status, 409, `base sent: ${withBase}`);
+    assert.equal(res.questions[0].answer, "Drafted.");
+    assert.equal(readFileSync(report, "utf8"), kept);
+  }
+});
+
+test("drafts go back to the page when the core refuses the write", async () => {
+  cliSaves([WHY]);
+  writeFileSync(report, readFileSync(report, "utf8").replace("### Free-text answers", "My own note.\n\n### Free-text answers"));
+  const before = readFileSync(report, "utf8");
+  const res = await draft([WHY, BLANK], (await load()).revision);
+  assert.equal(res.status, 500);
+  assert.match(res.error, /could not save/);
+  assert.equal(res.questions[1].answer, "Drafted.");
+  assert.equal(readFileSync(report, "utf8"), before);
+});
+
+test("a draft longer than the panel holds goes back to the page unsaved", async () => {
+  const before = readFileSync(report, "utf8");
+  const long = "word ".repeat(5_000).trim();
+  const res = await draft([BLANK], (await load()).revision, undefined, long);
+  assert.equal(res.status, 500);
+  assert.match(res.error, /nothing was saved: .*limit is 20000/);
+  assert.equal(res.questions[0].answer, long, "so it can be shortened there");
+  assert.equal(readFileSync(report, "utf8"), before);
 });
 
 test("a draft is not started from answers the report no longer holds", async () => {

@@ -72,7 +72,7 @@ const UNREADABLE_SECTION =
   "this report already has an Application Answers section that could not be read, and saving replaces the whole section. Update application-answers.mjs in your career-ops checkout, then try again.";
 
 const SECTION_CHANGED =
-  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Reload the page, then try again.";
+  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Copy what you want to keep, reload the page, then try again.";
 
 const ANSWERS_CHANGED = {
   error: "The answers saved on this report are not the ones this page last loaded, so nothing was saved. Copy what you want to keep, then reload the page.",
@@ -359,11 +359,15 @@ export async function POST(req: Request) {
   });
   const drafted = drafts.size;
 
+  // A draft past the limit would be saved once and then lock this page out of the report.
+  const draftTooLong = pastLimit(merged);
+  if (draftTooLong) return Response.json({ error: `Drafted, but nothing was saved: ${draftTooLong}.`, questions: merged }, { status: 500 });
+
   const saved = await save(merged);
   // The drafts took minutes, so they go back to the page even though they were not saved.
   if (saved.moved) return Response.json({ ...ANSWERS_CHANGED, questions: merged }, { status: 409 });
-  if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
-  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}` }, { status: 500 });
+  if (saved.conflict) return Response.json({ error: SECTION_CHANGED, questions: merged }, { status: 409 });
+  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}`, questions: merged }, { status: 500 });
   return Response.json({
     ok: true,
     questions: merged.map((q) => ({ ...q, maxWords: wordCapFrom(q.question) })),

@@ -71,7 +71,7 @@ export function wordCapFrom(text) {
  */
 
 /**
- * What sanitizeQuestions would cut from a list, or "" when it keeps all of it.
+ * What the limits in sanitizeQuestions would cut from a list, or "" when it fits.
  *
  * A save replaces the whole stored list, so whatever is cut is deleted. Callers
  * that save check this first and refuse with the limit named.
