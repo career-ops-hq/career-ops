@@ -31,6 +31,7 @@ const HEADINGS = [
   "## Pending", "## Processed",
   "## Pendientes", "## Procesadas",
   "## Pendentes", "## Processadas",
+  "## Väntande", "## Bearbetade",
   "## Offen", "## Verarbeitet",
   "## En attente", "## Traitees", "## Traitées",
   "## In attesa", "## Elaborati",
@@ -71,7 +72,7 @@ test("mirror processedHeadingFor matches the core for every Pending heading", { 
 
 test("mirror recognizes a Pending heading in every shipped language", () => {
   const pendings = [
-    "## Pending", "## Pendientes", "## Pendentes", "## Offen", "## En attente",
+    "## Pending", "## Pendientes", "## Pendentes", "## Väntande", "## Offen", "## En attente",
     "## In attesa", "## In afwachting", "## Afventer", "## Oczekujące",
     "## Bekleyenler", "## Menunggu", "## Ожидающие", "## Очікуючі",
     "## लंबित", "## 대기",
