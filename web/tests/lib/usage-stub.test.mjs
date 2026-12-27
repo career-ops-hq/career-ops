@@ -19,16 +19,22 @@ const base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => server.close());
 
 test("/api/usage is answered as on a machine without Claude, and never reaches the app", async () => {
-  const response = await fetch(`${base}/api/usage`);
-  assert.equal(response.status, 200);
-  assert.ok(response.headers.has("x-usage-stub"));
-  const { computedAt, ...usage } = await response.json();
-  assert.equal(typeof computedAt, "number");
-  assert.deepEqual(usage, { window5h: { tokens: 0, messages: 0 }, window7d: { tokens: 0, messages: 0 }, plan: null });
+  for (const url of ["/api/usage", "/api/usage?refresh=1"]) {
+    const response = await fetch(base + url);
+    assert.equal(response.status, 200);
+    const { computedAt, ...usage } = await response.json();
+    assert.equal(typeof computedAt, "number");
+    assert.deepEqual(usage, { window5h: { tokens: 0, messages: 0 }, window7d: { tokens: 0, messages: 0 }, plan: null });
+  }
   assert.deepEqual(seen, []);
   // The stub has to know the address the meter really asks.
   const meter = fs.readFileSync(new URL("../../src/components/usage-meter.tsx", import.meta.url), "utf8");
   assert.match(meter, /fetch\("\/api\/usage"\)/);
+});
+
+test("the runner can ask whether the stub was loaded", async () => {
+  assert.equal((await fetch(`${base}/__usage-stub`)).status, 200);
+  assert.deepEqual(seen, []);
 });
 
 test("every other request goes through untouched", async () => {

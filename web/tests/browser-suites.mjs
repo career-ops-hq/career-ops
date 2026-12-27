@@ -22,7 +22,6 @@
 //   node tests/browser-suites.mjs inbox-undo      # suites whose name contains it
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -150,12 +149,15 @@ function startServer(root, port, log) {
 
 // server.mjs also starts a PDF helper in a process group of its own. On macOS and
 // Linux stop() does not reach it, and it would wait 30 minutes for work. A socket
-// of its own per server lets stopSharedPdfServer() find that helper and no other: both
-// read the name from this variable. Random, because /tmp is shared on Linux, and
-// short, because a socket path is capped near 104 bytes.
+// of its own per server lets stopSharedPdfServer() find that helper and no other:
+// both read the name from this variable. The socket and its pid file go in a new
+// folder only this user can open, because /tmp is shared on Linux. The names are
+// short, because a socket path is capped near 104 bytes. A Windows pipe is not a
+// file, so there only the folder's name is used. Returns the folder.
 function useOwnPdfSocket() {
-  const name = `co-pdf-${randomUUID().slice(0, 8)}`;
-  process.env.CAREER_OPS_PDF_SOCKET = WINDOWS ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "co-pdf-"));
+  process.env.CAREER_OPS_PDF_SOCKET = WINDOWS ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, "pdf.sock");
+  return dir;
 }
 
 async function waitReady(url, server) {
@@ -240,6 +242,7 @@ async function attempt(name) {
   const file = path.join("tests", "lib", `${name}.browser.test.mjs`);
   let root;
   let server;
+  let pdfDir;
   let logPath;
   let problem = null;
   try {
@@ -248,14 +251,15 @@ async function attempt(name) {
     const url = `http://127.0.0.1:${port}`;
     logPath = path.join(root, "..", `${path.basename(root)}-server.log`);
     const log = fs.openSync(logPath, "w");
-    useOwnPdfSocket();
+    pdfDir = useOwnPdfSocket();
     server = startServer(root, port, log);
     fs.closeSync(log);
     await waitReady(url, server);
     // Asked once, because a stub that no longer loads would go unnoticed: in CI
-    // the real route gives the same answer.
-    const usage = await fetch(`${url}/api/usage`);
-    if (!usage.headers.has("x-usage-stub")) throw new Error("the server did not load tests/helpers/usage-stub.mjs");
+    // the real route gives the same answer. The app has no such page, so without
+    // the stub this is a 404 and not a lookup through the developer's Claude.
+    const stub = await fetch(`${url}/__usage-stub`);
+    if (!stub.ok) throw new Error("the server did not load tests/helpers/usage-stub.mjs");
     // FORCE_COLOR=0: an inherited FORCE_COLOR colors the reporter's summary
     // lines, and count() would then find no tests.
     const env = { ...process.env, [REQUIRE_WEB_SERVER_ENV]: "1", FORCE_COLOR: "0" };
@@ -275,9 +279,12 @@ async function attempt(name) {
   } catch (err) {
     problem = { message: err.message, retryable: true };
   } finally {
-    if (server) {
-      await stop(server);
+    if (server) await stop(server);
+    if (pdfDir) {
       await stopSharedPdfServer();
+      // Except on Windows, a helper that is still starting finds no folder for its
+      // socket and exits.
+      fs.rmSync(pdfDir, { recursive: true, force: true, maxRetries: 5 });
     }
     if (problem && logPath && fs.existsSync(logPath)) {
       console.log(`--- ${name} server log ---\n${fs.readFileSync(logPath, "utf8").slice(-8_000)}`);
