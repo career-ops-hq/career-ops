@@ -120,6 +120,7 @@ console.log('\nwebsearch-queries — headless search_queries executor');
   check(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'WebFetch', 'Task'].every((t) => denied.includes(t)), 'write tools, Bash, WebFetch and Task are denied by name', denied);
   check(args.includes('--strict-mcp-config') && !args.some((a) => a.startsWith('--mcp-config')), 'no MCP server is loaded');
   check(argValue(args, '-p').includes('q') && argValue(args, '--output-format') === 'json', 'prompt carries the query; output is json');
+  check(JSON.parse(argValue(args, '--settings') || '{}').disableAllHooks === true, 'the search runs none of the user hooks');
   check(Number(argValue(args, '--max-turns')) <= 3, 'turns are bounded', argValue(args, '--max-turns'));
   check(argValue(args, '--tools') === 'WebSearch', '--tools removes Read/Glob/Grep, which --allowedTools alone leaves available', argValue(args, '--tools'));
   check(m.parseSearchResult('[{"title":"t","url":"https://www.jooble.org/jdp/1","company":"c"},{"title":"t","url":"https://jobs.lever.co/acme/1"}]',
@@ -271,6 +272,7 @@ tracked_companies: []
           runs: read(marker).split('\n').filter(Boolean).length,
           pipeline: read(join(dir, 'data', 'pipeline.md')),
           health: read(join(dir, 'data', 'portal-health.tsv')),
+          history: read(join(dir, 'data', 'scan-history.tsv')),
         };
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -307,6 +309,28 @@ tracked_companies: []`);
       check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
       check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
       check(/\tsearch: Lever Platform\treachable/.test(on.health), 'portal-health.tsv records the query run', on.health);
+      {
+        const two = runScan(['--search-queries'], '', {}, PORTALS.replace('tracked_companies: []', `  - name: Lever Retitled
+    query: 'site:jobs.lever.co "Platform" retitled'
+    enabled: true
+tracked_companies: []`));
+        const rows = two.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(urlsIn(two.pipeline).has(HIT) && rows.includes('added') && !rows.includes('skipped_title'),
+          'a posting one search words past the filter and another words into it is added with no skipped_title row', two.history || two.out);
+      }
+      {
+        const preload = pathToFileURL(join(ROOT, 'tests', 'fixtures', 'stub-senior-jd-fetch.mjs')).href;
+        const dropped = runScan(['--search-queries'], '', { NODE_OPTIONS: `--import=${preload}` }, PORTALS.replace('tracked_companies: []', `  - name: Lever Retitled
+    query: 'site:jobs.lever.co "Platform" retitled'
+    enabled: true
+tracked_companies: []
+experience_filter:
+  years: 3
+  action: drop`));
+        const rows = dropped.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(!urlsIn(dropped.pipeline).has(HIT) && rows.includes('skipped_experience') && rows.includes('skipped_title'),
+          'a title rejection is still recorded when the other wording is dropped by a later filter', dropped.history || dropped.out);
+      }
       {
         const seeded = runScan(['--search-queries'],
           `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HIT}\t2026-11-04\twebsearch-api\tOld title\tAcme Co\tskipped_title\n`);
