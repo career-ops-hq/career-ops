@@ -1304,9 +1304,10 @@ CAREER_OPS_SCAN_HISTORY=data/scan-history.bridge.tsv \
   node scan.mjs
 ```
 
-`reconcile-pipeline.mjs` reads `CAREER_OPS_PIPELINE` too, so set it for the batch run as well, or the lane you scored keeps its rows pending:
+To score the lane, queue its pending rows first: `batch-runner.sh` reads only `batch/batch-input.tsv`. `sync-batch-input.mjs` and `reconcile-pipeline.mjs` both read `CAREER_OPS_PIPELINE`, so set it for both commands, or the lane you scored keeps its rows pending:
 
 ```bash
+CAREER_OPS_PIPELINE=data/pipeline.bridge.md node sync-batch-input.mjs
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
 ```
 
