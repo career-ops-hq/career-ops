@@ -215,15 +215,17 @@ function knownBoardTies(company, { portalsText = '', historyText = '', historyPa
   const loose = looseKey(company);
   const out = new Map();
   if (!key) return out;
-  const add = (names, boardOf) => {
-    const sure = names.some((name) => companyKey(name) === key);
-    if (!sure && !(loose && names.some((name) => looseKey(name) === loose))) return;
+  const tiesLoosely = (name) => loose !== '' && looseKey(name) === loose;
+  // A normalized name has already lost its suffix, so it proves nothing about a name that differs only by one.
+  const add = (name, boardOf, normalized = '') => {
+    const sure = companyKey(name) === key || (!tiesLoosely(name) && companyKey(normalized) === key);
+    if (!sure && !tiesLoosely(name) && !tiesLoosely(normalized)) return;
     const board = boardOf();
     if (board) out.set(board, sure || out.get(board) === true);
   };
   try {
     for (const e of loadYaml(portalsText)?.tracked_companies || []) {
-      if (e?.careers_url && e.enabled !== false) add([e.name], () => e.careers_url);
+      if (e?.careers_url && e.enabled !== false) add(e.name, () => e.careers_url);
     }
   } catch { /* an unreadable portals.yml only means no hint from it */ }
   const eachLine = historyPath
@@ -232,7 +234,7 @@ function knownBoardTies(company, { portalsText = '', historyText = '', historyPa
   eachLine((line) => {
     if (!line.trim()) return;
     const url = scanHistoryCell(line, 'url');
-    if (url) add([scanHistoryCell(line, 'company'), scanHistoryCell(line, 'normalized_company')], () => boardOfPosting(url));
+    if (url) add(scanHistoryCell(line, 'company'), () => boardOfPosting(url), scanHistoryCell(line, 'normalized_company'));
   });
   return out;
 }
@@ -383,10 +385,13 @@ export async function confirmAtEmployer(posting, deps = {}) {
   if (unknownEmployer(company)) return out({ verdict: 'unidentified', evidence: 'the posting does not name the employer' });
 
   // 4. The employer's boards: known boards first; with none, every probe candidate that answers.
-  // A board known from the user's own data is the employer's; a slug match or a shared legal suffix alone is not proof of that.
+  // A board known from the user's own data is the employer's; a slug match or a shared legal suffix alone is not proof of that,
+  // so a board tied only by a suffix is read when no other is known, together with the probes.
   const lists = new Map();
-  const boards = [...knownBoardTies(company, { portalsText, historyText, historyPath })].map(([url, sure]) => ({ url, source: sure ? 'known' : 'suffix' }));
-  if (!boards.some((b) => b.source === 'known')) {
+  const ties = [...knownBoardTies(company, { portalsText, historyText, historyPath })].map(([url, sure]) => ({ url, source: sure ? 'known' : 'suffix' }));
+  const known = ties.filter((b) => b.source === 'known');
+  const boards = known.length ? known : ties;
+  if (!known.length) {
     const tied = new Set(boards.map((b) => b.url));
     const probed = await Promise.all(candidates(company).filter((c) => !tied.has(c)).map(async (c) => [c, await listBoard(c, company)]));
     for (const [c, jobs] of probed) {
@@ -400,7 +405,7 @@ export async function confirmAtEmployer(posting, deps = {}) {
   // 5. Match the title across the boards.
   const jobs = [];
   const read = [];
-  let complete = boards.some((b) => b.source === 'known');
+  let complete = boards.every((b) => b.source === 'known');
   for (const b of boards) {
     const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company);
     if (!Array.isArray(list)) { complete = false; continue; }

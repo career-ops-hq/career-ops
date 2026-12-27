@@ -75,3 +75,27 @@ test('a board tied only by a shared suffix does not establish that the role is a
   for (const company of ['Acme', 'Acme Ltd']) assert.equal((await ask(company, tracked('Acme'), { [BOARD]: chef })).complete, true, company);
   assert.equal((await ask('Acme CV', tracked('Acme CV'), { [BOARD]: chef })).complete, true, 'the same name on both sides');
 });
+
+test('a board tied by the name itself is not affected by one tied only by a suffix', async () => {
+  const SUFFIX = 'https://jobs.lever.co/acme-cv';
+  const portalsText = `tracked_companies:\n  - name: Acme CV\n    careers_url: ${SUFFIX}\n  - name: Acme\n    careers_url: ${BOARD}\n`;
+  const ask = (boards) => confirmAtEmployer(
+    { url: 'https://uk.indeed.com/viewjob?jk=a1', company: 'Acme', title: 'Senior Data Analyst' },
+    { portalsText, candidates: () => [], listBoard: async (url) => boards[url] ?? null },
+  );
+  const near = await ask({ [BOARD]: [{ title: 'Senior Data Analyst Platform', url: `${BOARD}/1` }], [SUFFIX]: [{ title: 'Senior Data Analyst Finance', url: `${SUFFIX}/1` }] });
+  assert.deepEqual([near.verdict, near.employerUrl], ['found', `${BOARD}/1`]);
+  const absent = await ask({ [BOARD]: [{ title: 'Pastry Chef', url: `${BOARD}/2` }] });
+  assert.deepEqual([absent.verdict, absent.complete], ['board_without_role', true], 'the other board did not answer');
+});
+
+test('a normalized history cell does not turn a suffix tie into a sure one', async () => {
+  const ask = (company, normalized) => confirmAtEmployer(
+    { url: 'https://uk.indeed.com/viewjob?jk=a1', company: 'Acme', title: 'Senior Data Analyst' },
+    { historyText: `${BOARD}/9\t2026-10-01\tashby\tPM\t${company}\tadded\t\t\t\t\t\t${normalized}\n`, candidates: () => [], listBoard: async () => [{ title: 'Pastry Chef', url: `${BOARD}/2` }] },
+  );
+  for (const [company, normalized, complete] of [['Acme CV', 'acme', false], ['Acme', 'acme', true], ['', 'acme', true]]) {
+    const result = await ask(company, normalized);
+    assert.deepEqual([result.verdict, result.complete], ['board_without_role', complete], company);
+  }
+});
