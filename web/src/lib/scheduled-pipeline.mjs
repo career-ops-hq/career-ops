@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { loadYaml } from "./core/yaml-document.mjs";
 
@@ -87,13 +88,13 @@ function commutePluginEnabled(dataRoot) {
  * The lane inbox scan.mjs writes: the environment's, else the one in the
  * data-root .env, which scan.mjs loads and this process does not.
  */
-export function laneInbox(root, env = process.env) {
+export function laneInbox(root, codeRoot, env = process.env) {
   // As dotenv does: a set variable wins, even when empty.
   if (env.CAREER_OPS_PIPELINE !== undefined || !root) return env.CAREER_OPS_PIPELINE?.trim() || "";
   try {
-    const lines = fs.readFileSync(path.join(root, ".env"), "utf8").matchAll(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/gm);
-    const value = ([...lines].at(-1)?.[1] ?? "").trim();
-    return (value.match(/^(["'`])(.*?)\1/)?.[2] ?? value.replace(/#.*$/, "")).trim();
+    // scan.mjs's own parser. Without it, scan.mjs loads no .env either.
+    const { parse } = createRequire(path.join(codeRoot, "package.json"))("dotenv");
+    return parse(fs.readFileSync(path.join(root, ".env"), "utf8")).CAREER_OPS_PIPELINE?.trim() || "";
   } catch {
     return "";
   }
@@ -109,7 +110,7 @@ export function laneInbox(root, env = process.env) {
  * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
  * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number } }[]}
  */
-export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
+export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRoot)) {
   const pipeline = job.pipeline;
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
