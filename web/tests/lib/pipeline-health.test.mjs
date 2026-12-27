@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   parseScanRuns,
   lastScanRun,
@@ -450,4 +451,9 @@ test('a finished browser evaluation leaves the waiting counts, and a browser hol
   const adjusted = countsWithBrowser(counts, byUrl, urls, browser);
   assert.deepEqual([adjusted.unscored, adjusted.held], [0, 1]);
   assert.deepEqual(rowScoreState(browser.get(urls[2]), byUrl[urls[2]]), { state: 'held', detail: 'Is the Berlin office an option?' });
+});
+
+test('a score state that changes during polling is announced', () => {
+  const row = readFileSync(new URL('../../src/components/inbox/triage-row.tsx', import.meta.url), 'utf8');
+  assert.match(row, /<span role="status" className="contents">\s*<ScoreStateChip /);
 });
