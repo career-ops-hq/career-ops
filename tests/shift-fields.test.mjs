@@ -719,8 +719,8 @@ test('a comment after a replaced value stays, and a # line inside a multi-line v
   const md = '# R\n\n## Machine Summary\n\n```yaml\ncompany: "Acme"\nshift_class: day\n  # checked by hand\nshift_raw: "Days\n  # 7a-3p"\nshift_weekend: none\n  # ask the recruiter\nshift_employment: |\n  # part of the value\nscore: 4\n```\n';
   const fields = parseShiftFields('Night shift');
   const out = writeShiftFields(md, fields);
-  assert.match(out, /\n  # checked by hand\n/);
-  assert.match(out, /\n  # ask the recruiter\n/);
+  assert.match(out, /\n# checked by hand\n/);
+  assert.match(out, /\n# ask the recruiter\n/);
   assert.doesNotMatch(out, /7a-3p|part of the value/);
   assert.equal(loadMachineSummary(out)?.score, 4);
   assert.deepEqual(readShiftFields(out), fields);
@@ -773,8 +773,33 @@ test('a comment after a replaced multiline quoted value is kept', () => {
   for (const q of ['"', "'"]) {
     const md = `## Machine Summary\n\n\`\`\`yaml\nshift_raw: ${q}Night\n  # not a comment\n  shift${q}\n  # ask the recruiter\nscore: 4\n\`\`\`\n`;
     const out = writeShiftFields(md, parseShiftFields('Night shift.'));
-    assert.match(out, /^ {2}# ask the recruiter$/m, q);
+    assert.match(out, /^# ask the recruiter$/m, q);
     assert.doesNotMatch(out, /not a comment/, q);
     assert.equal(loadMachineSummary(out)?.score, 4, q);
+  }
+});
+
+test('every shift synonym counts as part of a list of past experience', () => {
+  const r = parseShiftFields('Prior day shift and overnight shift experience preferred.');
+  assert.equal(r.shift_class, parseShiftFields('').shift_class);
+});
+
+test('a long wording of experience to be gained keeps the offered shift', () => {
+  assert.equal(parseShiftFields('You will gain up to two years of night shift experience.').shift_class, 'night');
+});
+
+test('a qualification after "get hired" is not the offered shift', () => {
+  const none = parseShiftFields('').shift_class;
+  for (const text of ['To get hired you need night shift experience.', 'Must have gained night shift experience.']) {
+    assert.equal(parseShiftFields(text).shift_class, none, text);
+  }
+});
+
+test('a kept comment does not become part of the block value before it', () => {
+  for (const q of ['"', "'"]) {
+    const md = `## Machine Summary\n\n\`\`\`yaml\nadvertised_comp: |\n  $100K\nshift_raw: ${q}Night\n  shift${q}\n  # ask the recruiter\nscore: 4\n\`\`\`\n`;
+    const out = writeShiftFields(md, parseShiftFields('Night shift.'));
+    assert.equal(loadMachineSummary(out)?.advertised_comp.trim(), '$100K', q);
+    assert.match(out, /^# ask the recruiter$/m, q);
   }
 });
