@@ -18,6 +18,8 @@
 // recent slice. result_limit is fixed at 100 (the API's hard per-page max;
 // larger values return an empty `jobs`), and we page via `offset`.
 
+import { postedDateMs } from './_posted-date.mjs';
+
 const PAGE_SIZE = 100; // amazon.jobs caps result_limit at 100
 const MAX_PAGES = 20; // cap while the total is unknown — 2000 postings
 const HARD_MAX_PAGES = 100; // absolute ceiling for a hits-bounded walk — 10,000 postings
@@ -48,14 +50,12 @@ function buildQuery(entry, offset) {
   return `${ORIGIN}/en/search.json?${params.toString()}`;
 }
 
-// amazon.jobs posted_date reads "July  3, 2026" (note the padded day);
-// Date.parse handles it once whitespace is collapsed. (updated_time is a
+// amazon.jobs posted_date reads "July  3, 2026" (note the padded day), a day
+// with no zone; it parses once whitespace is collapsed. (updated_time is a
 // relative string like "10 minutes" / "about 1 hour" — unparseable, skip it.)
 function toEpochMs(job) {
   const raw = job.posted_date;
-  if (!raw || typeof raw !== 'string') return undefined;
-  const parsed = Date.parse(raw.replace(/\s+/g, ' ').trim());
-  return Number.isNaN(parsed) ? undefined : parsed;
+  return typeof raw === 'string' ? postedDateMs(raw.replace(/\s+/g, ' ')) : undefined;
 }
 
 // A multi-city req names only its primary city in normalized_location /

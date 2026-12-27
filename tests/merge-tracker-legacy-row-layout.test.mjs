@@ -154,6 +154,22 @@ test('an indented table above the tracker keeps its separator, so the tracker is
   }
 });
 
+test('sorting a merged tracker leaves a preamble table untouched', () => {
+  const additions = { '006-umbrella.tsv': '6\t2026-12-14\tUmbrella\tSRE\tEvaluated\t4.1/5\t❌\t[6](reports/006-umbrella-2026-12-14.md)\tnew' };
+  const { dir, apps } = workspace({ rows: [ROW1, ROW4], additions });
+  try {
+    const preamble = ['## Targets', '', '| Priority | Goal |', '|---|---|', '| 3 | Land a staff role |', '| 1 | Keep weekly cadence |', '', ''].join('\n');
+    writeFileSync(apps, preamble + readFileSync(apps, 'utf-8'));
+    merge(dir);
+    const text = readFileSync(apps, 'utf-8');
+    assert.equal(text.slice(0, text.indexOf('# Applications Tracker')), preamble);
+    const nums = dataRows(text.slice(text.indexOf('# Applications Tracker'))).map(l => parseInt(l.split('|')[1], 10));
+    assert.deepEqual(nums, [1, 4, 6]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('verify-pipeline reads an indented row: no orphan report for it', () => {
   const { dir } = workspace({ rows: [ROW1, INDENTED_ROW2], additions: {} });
   try {
