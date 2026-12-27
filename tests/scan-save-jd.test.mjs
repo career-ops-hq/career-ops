@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIN_SCAN_JD_CHARS, captureLockPath, saveScanJds, saveScanJdsLocked } from '../scan.mjs';
@@ -182,4 +183,39 @@ test('many unclosed tag openers do not stall the HTML check', (t) => {
   const started = Date.now();
   saveScanJds([o], DATE, jdsDir);
   assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+});
+
+// Replaces fs functions, also for the named imports scan.mjs holds, until the test ends.
+function stubFs(t, stubs) {
+  const real = Object.fromEntries(Object.keys(stubs).map((name) => [name, fs[name]]));
+  for (const [name, stub] of Object.entries(stubs)) fs[name] = stub(real[name]);
+  const restore = () => { Object.assign(fs, real); syncBuiltinESMExports(); };
+  syncBuiltinESMExports();
+  t.after(restore);
+  return restore;
+}
+
+test('a fallback write that fails part way leaves no partial capture', (t) => {
+  const jdsDir = tempJds(t);
+  const finalFds = new Set();
+  const restore = stubFs(t, {
+    linkSync: () => () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }); },
+    openSync: (open) => (path, ...rest) => {
+      const fd = open(path, ...rest);
+      if (String(path).endsWith('.md')) finalFds.add(fd);
+      else finalFds.delete(fd);
+      return fd;
+    },
+    writeFileSync: (write) => (target, data, options) => {
+      if (finalFds.has(target) || (typeof target === 'string' && target.endsWith('.md') && options?.flag === 'wx')) {
+        write(target, 'partial', options);
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      return write(target, data, options);
+    },
+  });
+  const counts = saveScanJds([offer()], DATE, jdsDir);
+  restore();
+  assert.deepEqual(counts, { saved: 0, kept: 0, failed: 1 });
+  assert.deepEqual(readdirSync(jdsDir), []);
 });

@@ -4930,12 +4930,22 @@ function createCapture(file, body) {
   } catch (err) {
     if (err.code === 'EEXIST') return false;
     // No hard links on this filesystem.
+    let fd;
     try {
-      writeFileSync(file, body, { flag: 'wx' });
+      fd = openSync(file, 'wx');
     } catch (direct) {
       if (direct.code === 'EEXIST') return false;
       throw direct;
     }
+    // A partial file would be kept by every later URL lookup.
+    try {
+      writeFileSync(fd, body);
+    } catch (direct) {
+      closeSync(fd);
+      unlinkSync(file);
+      throw direct;
+    }
+    closeSync(fd);
   } finally {
     unlinkSync(staged);
   }
