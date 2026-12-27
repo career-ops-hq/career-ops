@@ -332,6 +332,7 @@ test("a status key pressed during another save says on the row that it was not s
   letGo();
   await until(() => statusOf(10) === "Offer" && statusOf(11) === "Offer", "both saves end as Offer");
   assert.deepEqual(posts, ["10 Offer", "11 Offer"]);
+  await until(async () => (await row(11).locator('[aria-busy="true"]').count()) === 0, "#11's picker is done");
 
   // Archiving is another save. A key pressed meanwhile says so too, and an
   // archive that fails keeps that message.
