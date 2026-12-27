@@ -534,7 +534,7 @@ export function executeJob(root, job, options = {}) {
   try {
     // Planned before the scan, as the request budget is: a board added mid-run waits for the next one.
     // Steps without a --pipeline flag (archive, scoring) read the variable.
-    const lane = laneInbox(root, env);
+    const lane = laneInbox(root, CODE_ROOT, env);
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;

@@ -333,6 +333,11 @@ test("a lane set only in the data root's .env reaches the follow-up steps", () =
       return seen;
     };
     assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]]);
+    // Every form dotenv reads for scan.mjs: a colon assignment, and not a line inside a quoted value.
+    for (const text of ["CAREER_OPS_PIPELINE: data/lane.md\n", 'CAREER_OPS_PIPELINE=data/lane.md\nNOTES="example:\nCAREER_OPS_PIPELINE=data/other.md\n"\n']) {
+      fs.writeFileSync(path.join(temp, ".env"), text, "utf8");
+      assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]], text);
+    }
     // As dotenv does: a variable that is set wins over the file, even when empty.
     assert.deepEqual(run({ CAREER_OPS_PIPELINE: "" }), [["archive-posting.mjs", ""]]);
   } finally {
