@@ -499,10 +499,12 @@ function killedInstall(r, { at, pack, version = '0.1.0', force = false }) {
     let copies = 0;
     fs.copyFileSync = (...a) => { if (++copies === ${at}) { fs.writeSync(1, 'killed at copy ' + copies); process.kill(process.pid, 'SIGKILL'); } return real(...a); };
     syncBuiltinESMExports();
-    const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
-    installPack(${JSON.stringify(r)}, { entry: ${JSON.stringify(reg({ version }))}, clone: () => ${JSON.stringify(pack)}, force: ${force} });
+    const [, module, r, entry, pack] = process.argv;
+    const { installPack } = await import(module);
+    installPack(r, { entry: JSON.parse(entry), clone: () => pack, force: ${force} });
     fs.writeSync(1, ' and went on');`;
-  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8' });
+  const args = [pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href, r, JSON.stringify(reg({ version })), pack];
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script, ...args], { encoding: 'utf-8' });
   assert.equal(res.stdout, `killed at copy ${at}`, res.stderr);
 }
 
