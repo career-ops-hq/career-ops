@@ -14,6 +14,9 @@
  *     - [ ] <stamp> — <request>          (pending)
  *     - [x] <stamp> — <request> → result: <one line>   (resolved)
  *
+ * A request may itself contain "→ result:". On a resolved line the last one
+ * starts the result; in a pending item it is all request.
+ *
  * Fully local-first and human-in-the-loop: nothing here auto-submits. Queued
  * items are *intents* for the agent to action and the user to review. Markdown
  * checklist, no database, no server, no dependencies — edit it by hand or via
@@ -179,6 +182,22 @@ function requestOf(text) {
   return text.replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — /, '');
 }
 
+// Where each "→ result:" in `text` starts, with the space before it.
+function resultMarks(text) {
+  return [...text.matchAll(/\s*→\s*result:/gi)].map((m) => m.index);
+}
+
+// Tick a pending line and record its result. The result is always added, and
+// can hold no "→ result:" of its own, so the last one on the line is always the
+// real one: a request that contains the text gets one even when none was given.
+function tickLine(line, result) {
+  // The line's CR belongs after the result, not before it.
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const ticked = line.replace(/\r$/, '').replace('[ ]', '[x]');
+  const note = result.replace(/→(?=\s*result:)/gi, '->') || (resultMarks(ticked).length ? 'no result given' : '');
+  return ticked + (note && ` → result: ${note}`) + cr;
+}
+
 function opt(name, def = '') {
   const [first] = optAll(name);
   return first || def;
@@ -297,11 +316,7 @@ async function add() {
       if (matches.length) {
         const lines = readFileSync(PATH, 'utf8').split('\n');
         for (const it of matches) {
-          // The line's CR belongs after the result, not before it (as in resolve).
-          const cr = lines[it.line].endsWith('\r') ? '\r' : '';
-          let updated = lines[it.line].replace(/\r$/, '').replace('[ ]', '[x]');
-          if (!/→ result:/.test(updated)) updated += ' → result: superseded by a newer item';
-          lines[it.line] = updated + cr;
+          lines[it.line] = tickLine(lines[it.line], 'superseded by a newer item');
           superseded.push(it);
         }
         // The last element is what follows the final newline: '' when the file
@@ -339,17 +354,18 @@ function list() {
 /**
  * Extract the displayed timestamp and request text from a parsed checklist item
  * by stripping any completion result suffix and splitting the local timestamp.
+ * A resolved item gives two requests, up to its last "→ result:" and up to its
+ * first: they differ only when the request contains the text, and the web inbox
+ * page (web/src/lib/agent-inbox-parse.mjs) reads it up to the first.
  */
 function extractItemIdentity(target) {
-  let req = target.text;
-  if (target.done) {
-    const resultSplit = req.split(/\s*→\s*result:\s*/i);
-    if (resultSplit.length > 1) req = resultSplit[0];
-  }
-  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(req);
-  return stampMatch
-    ? { timestamp: stampMatch[1], request: stampMatch[2] }
-    : { timestamp: '', request: req };
+  const marks = target.done ? resultMarks(target.text) : [];
+  const texts = marks.length ? [marks.at(-1), marks[0]].map((at) => target.text.slice(0, at)) : [target.text];
+  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*/.exec(texts[0]);
+  return {
+    timestamp: stampMatch ? stampMatch[1] : '',
+    requests: texts.map((text) => text.slice(stampMatch ? stampMatch[0].length : 0)),
+  };
 }
 
 /**
@@ -378,7 +394,7 @@ async function mutateItem(cmdName, handler) {
     const exactExpects = optAll('expect-exact');
     if (exactExpects.includes('')) return { error: '--expect-exact needs the exact expected request text' };
     const actualIdentity = extractItemIdentity(target);
-    const mismatch = exactExpects.find((expected) => actualIdentity.request !== expected);
+    const mismatch = exactExpects.find((expected) => !actualIdentity.requests.includes(expected));
     if (mismatch !== undefined) {
       return { error: `item #${n} does not match --expect-exact ${JSON.stringify(mismatch)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
     }
@@ -425,12 +441,7 @@ async function resolve() {
   });
   const outcome = await mutateItem('resolve', ({ n: num, target, lines }) => {
     if (target.done) return { error: `item #${num} is already resolved — refusing to overwrite it:\n  #${num}: ${target.text}` };
-    const result = oneLine(opt('result'));
-    // The line's CR belongs after the result, not before it.
-    const cr = lines[target.line].endsWith('\r') ? '\r' : '';
-    let updated = lines[target.line].replace(/\r$/, '').replace('[ ]', '[x]');
-    if (result && !/→ result:/.test(updated)) updated += ` → result: ${result}`;
-    lines[target.line] = updated + cr;
+    lines[target.line] = tickLine(lines[target.line], oneLine(opt('result')));
     return {};
   });
   if (outcome) process.stdout.write(`Resolved #${outcome.n}: ${outcome.target.text}\n`);
@@ -455,9 +466,8 @@ async function reopen() {
     const cr = lines[target.line].endsWith('\r') ? '\r' : '';
     const body = lines[target.line]
       .replace(/\r$/, '')
-      .replace(/^(\s*-\s*)\[[xX]\]\s*/, '$1[ ] ')
-      .replace(/\s*→\s*result:.*$/i, '');
-    lines[target.line] = body + cr;
+      .replace(/^(\s*-\s*)\[[xX]\]\s*/, '$1[ ] ');
+    lines[target.line] = body.slice(0, resultMarks(body).at(-1)) + cr;
     return {};
   });
   if (outcome) process.stdout.write(`Reopened #${outcome.n}: ${outcome.target.text}\n`);
