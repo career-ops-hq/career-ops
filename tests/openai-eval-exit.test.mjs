@@ -85,6 +85,8 @@ for (const [name, chunks] of [
     MULTILINE_EVENT[1] + '\r\n',
     '\n' + MULTILINE_EVENT[3] + '\n\r',
   ]],
+  ['an empty chunk inside each split CRLF', MULTILINE_EVENT.join('\r\n').split(/(?<=\r)/).flatMap((chunk) => [chunk, ''])],
+  ['a single CR at its end', [MULTILINE_EVENT.slice(0, -1).join('\r')]],
 ]) {
   test(`a stream with ${name} completes the evaluation`, () => {
     const result = runEval({ preloadBody: `${SSE}

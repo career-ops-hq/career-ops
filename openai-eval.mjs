@@ -519,8 +519,8 @@ try {
   // Bound each decoded line and joined event to 1 Mi UTF-16 code units, not the
   // transport chunk or total reply: a chunk may contain many small events.
   const recordLimit = 1024 * 1024;
-  let sseBuf = '';
   let previousChunkEndedWithCR = false;
+  let sseBuf = '';
   let thinkOpen = false;
   let streamDone = false;
   let finishReason = null;
