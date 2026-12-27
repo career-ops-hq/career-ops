@@ -28,6 +28,7 @@ import { isIP } from 'node:net';
 import { DEFAULT_USER_AGENT } from '../user-agent.mjs';
 import { decodeEntities } from '../providers/_html-entities.mjs';
 import { isBlockedAddress, blockedAddressError } from '../providers/_ip-guard.mjs';
+import { asciiFold } from '../lib/ascii-fold.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -154,7 +155,7 @@ export function parseYCPayload(payload) {
 
     // Prefer explicit slug; derive from name as fallback.
     const rawSlug = typeof item.slug === 'string' ? item.slug.trim()
-      : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      : deriveSeedSlug(name);
     if (!rawSlug || !SLUG_RE.test(rawSlug)) continue;
 
     // Deduplicate by slug.
@@ -273,6 +274,20 @@ function a16zCompanyUrl(item) {
 }
 
 /**
+ * Derive a URL-safe slug from a company name, folding accents to ASCII and
+ * stripping trademark/copyright symbols before NFKD expansion.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function deriveSeedSlug(name) {
+  const cleaned = String(name || '').replace(/[™℠®©]/g, '');
+  return asciiFold(cleaned)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+/**
  * Slug for an a16z company name. About 15 names in the list are legal names
  * ("Groupon, Inc.", "Yuga Labs (BAYC)"), and a board slug never carries the
  * suffix, so a trailing parenthetical and a trailing Inc/LLC/Ltd/Corp are
@@ -285,7 +300,7 @@ function a16zSlug(name) {
   const base = name
     .replace(/\s*\([^)]*\)\s*$/, '')
     .replace(/,?\s+(?:inc|incorporated|llc|ltd|corp)\.?$/i, '');
-  return (base || name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return deriveSeedSlug(base || name);
 }
 
 /**

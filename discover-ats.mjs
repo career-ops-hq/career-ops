@@ -58,6 +58,7 @@ import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/s
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
 import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
+import { asciiFold } from './lib/ascii-fold.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -182,8 +183,11 @@ Input YAML shape:
  * @returns {string}
  */
 export function deriveSlug(name) {
-  return String(name || '')
-    .toLowerCase()
+  // Strip trademark/service/registered/copyright symbols before NFKD folding:
+  // NFKD expands ™ -> TM and ℠ -> SM, which would otherwise stick to the word
+  // ("Acme™" -> "acmetm").
+  const cleaned = String(name || '').replace(/[™℠®©]/g, '');
+  return asciiFold(cleaned)
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 }

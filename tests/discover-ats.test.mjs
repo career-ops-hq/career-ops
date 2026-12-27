@@ -73,6 +73,10 @@ eq('collapses runs of punctuation', deriveSlug('Foo & Bar, Inc.'), 'foo-bar-inc'
 eq('empty name → empty', deriveSlug(''), '');
 eq('null → empty', deriveSlug(null), '');
 eq('already-slug unchanged', deriveSlug('mistral'), 'mistral');
+eq('folds umlauts', deriveSlug('Zürich Insurance'), 'zurich-insurance');
+eq('folds accents', deriveSlug('Société Générale'), 'societe-generale');
+eq('folds non-decomposing Latin (ß, ø)', deriveSlug('Straße Øresund'), 'strasse-oresund');
+eq('strips ™ before NFKD', deriveSlug('Acme™'), 'acme');
 
 // ============================================================================
 // 2. parseCompanyInput
