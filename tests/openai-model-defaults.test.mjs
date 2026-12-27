@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -42,7 +42,8 @@ test('leaves the Luna estimate unavailable when rounded worker totals obscure th
 test('batch totals show an unavailable cost if a worker’s rate is unknown', (t) => {
   const work = mkdtempSync(join(tmpdir(), 'career-ops-luna-batch-'));
   t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 10 }));
-  for (const file of ['batch/aggregate-tokens.mjs', 'lib/is-main-module.mjs', 'utils/token-tracker.mjs']) {
+  cpSync(join(root, 'lib'), join(work, 'lib'), { recursive: true });
+  for (const file of ['batch/aggregate-tokens.mjs', 'utils/token-tracker.mjs']) {
     const target = join(work, file);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(root, file), target);
