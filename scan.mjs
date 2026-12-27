@@ -6101,7 +6101,8 @@ async function main() {
       ? { ...shared, file: resolveUserPath(shared.file, DATA_ROOT) } : undefined;
     const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches, cache, writeCache: !dryRun });
     for (const t of searchQueryTargets(config)) {
-      if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
+      // A query label need not name an employer, so --company runs every query
+      // and keeps the matching results.
       companyFilterMatched = true;
       if (searchesOnlySkippedSites(t.query, skipUrl)) {
         console.log(`websearch "${t.searchName}": not run, because it searches only job boards whose hits are dropped`);
