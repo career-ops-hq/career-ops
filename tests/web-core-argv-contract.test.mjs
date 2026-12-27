@@ -232,6 +232,21 @@ const CALL_SITES = [
     args: ['--pipeline'],
     probe: 'none',
   },
+  {
+    // The archive op. --help stands in for the run, which would fetch postings;
+    // flag validation rejects an unknown flag before it reaches --help.
+    source: 'web/src/app/api/pipeline-op/route.ts',
+    script: 'archive-posting.mjs',
+    args: ['--pipeline'],
+    probe: 'flags-only',
+  },
+  {
+    // The cv-ats op passes a generated CV's path; a local scan, no network.
+    source: 'web/src/app/api/pipeline-op/route.ts',
+    script: 'verify-ats.mjs',
+    args: ['{{cv-html}}'],
+    probe: 'run',
+  },
 ];
 
 /**
@@ -350,6 +365,17 @@ export function runWebCoreArgvContract() {
       'utf-8',
     );
 
+    const cvHtml = join(sandbox, 'cv-fixture.html');
+    writeFileSync(
+      cvHtml,
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><h1>Alex Example</h1><p>alex@example.com</p>' +
+        '<h2>Professional Summary</h2><p>Backend engineer who builds and runs data services, with a focus on reliable APIs, ' +
+        'clear operational dashboards, careful schema changes and documentation that the next person can follow.</p>' +
+        '<h2>Work Experience</h2><h3>Engineer, Acme Example</h3><p>2020 - 2024</p><ul><li>Built services in Go.</li></ul>' +
+        '<h2>Education</h2><p>BSc Computer Science, 2019</p><h2>Skills</h2><p>Go, PostgreSQL</p></body></html>\n',
+      'utf-8',
+    );
+
     const env = {
       ...process.env,
       CAREER_OPS_ROOT: sandbox,
@@ -370,6 +396,7 @@ export function runWebCoreArgvContract() {
     const fixtures = new Map([
       ['{{report}}', reportFile],
       ['{{cv}}', join(sandbox, 'cv.md')],
+      ['{{cv-html}}', cvHtml],
       ['{{tracker-identity}}', trackerRowIdentity(row)],
     ]);
 
