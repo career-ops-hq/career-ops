@@ -748,3 +748,33 @@ test('a shift named as past experience is not the offered shift', () => {
   assert.equal(parseShiftFields('Schedule: Night shift\nExperience: 2 years').shift_class, 'night');
   assert.equal(parseShiftFields('Night shift. Experience preferred.').shift_class, 'night');
 });
+
+test('a shift named as experience to be gained is the offered shift', () => {
+  for (const [text, cls] of [
+    ['You will gain experience working night shift.', 'night'],
+    ['You will gain valuable night shift experience.', 'night'],
+    ['Build experience with rotating shifts.', 'rotating'],
+  ]) {
+    assert.equal(parseShiftFields(text).shift_class, cls, text);
+  }
+});
+
+test('a time range named as past experience is not the offered schedule', () => {
+  for (const text of ['Prior experience working 11pm-7am shifts.', 'Prior experience working 2300-0700 shifts.', '11pm-7am shift experience preferred.']) {
+    const r = parseShiftFields(`Status: Full-time.\n${text}`);
+    assert.equal(r.shift_start, null, text);
+    assert.equal(r.shift_class, 'not stated', text);
+  }
+  const r = parseShiftFields('You will gain experience working 11pm-7am shifts.');
+  assert.deepEqual([r.shift_start, r.shift_end, r.shift_class], ['23:00', '07:00', 'night']);
+});
+
+test('a comment after a replaced multiline quoted value is kept', () => {
+  for (const q of ['"', "'"]) {
+    const md = `## Machine Summary\n\n\`\`\`yaml\nshift_raw: ${q}Night\n  # not a comment\n  shift${q}\n  # ask the recruiter\nscore: 4\n\`\`\`\n`;
+    const out = writeShiftFields(md, parseShiftFields('Night shift.'));
+    assert.match(out, /^ {2}# ask the recruiter$/m, q);
+    assert.doesNotMatch(out, /not a comment/, q);
+    assert.equal(loadMachineSummary(out)?.score, 4, q);
+  }
+});
