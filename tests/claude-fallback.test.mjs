@@ -145,7 +145,7 @@ test('batch-runner starts claude through the wrapper only when a fallback token 
   const dir = mkdtempSync(join(tmpdir(), 'claude-fallback-batch-'));
   try {
     for (const d of ['batch', 'scripts', 'lib', 'bin', 'reports', 'data']) mkdirSync(join(dir, d));
-    for (const f of ['batch/batch-runner.sh', 'scripts/claude-fallback.mjs', 'lib/claude-fallback.mjs']) copyFileSync(join(ROOT, f), join(dir, f));
+    for (const f of ['batch/batch-runner.sh', 'scripts/claude-fallback.mjs', 'lib/claude-fallback.mjs', 'lib/rename-retry.mjs']) copyFileSync(join(ROOT, f), join(dir, f));
     writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Fixture prompt for {{URL}}\n');
     writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/1\tfixture\t-\n');
     writeFileSync(join(dir, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('001');\n");
