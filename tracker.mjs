@@ -712,6 +712,10 @@ function collectStructure(lines, consumed) {
   return { prologue: lines.slice(0, first), epilogue: lines.slice(last + 1), interior };
 }
 
+// Digits without leading zeros, as a string: Number() can read two different
+// long numbers as the same one.
+const plainDigits = (value) => (/^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, '') : null);
+
 // The number in a trimmed table row's # cell, or null for a header, a separator
 // or a cell that is not all digits (`42abc` is not #42). A pipe typed in Notes
 // is folded first: with Notes left of #, the raw split has the number in the
@@ -719,7 +723,7 @@ function collectStructure(lines, consumed) {
 function rowNumber(t, colmap) {
   const cells = trackerRowCells(t, colmap) ?? t.split('|').map((c) => c.trim());
   const cell = cells[colmap.num] ?? '';
-  return /^\d+$/.test(cell) ? Number(cell) : null;
+  return plainDigits(cell);
 }
 
 // Remove the one table row whose `#` cell equals `num`, preserving the rest of
@@ -737,7 +741,7 @@ function rowNumber(t, colmap) {
 // `expectRow` filter, `identity` is the removed row's hash, and `report` is the removed row's Report cell so callers
 // can surface the now-orphaned report file.
 export function removeRowByNum(content, num, { expectRow = null } = {}) {
-  const target = String(num).trim();
+  const target = plainDigits(String(num).trim());
   const lines = content.split('\n');
   // Header-aware report-column lookup (#954) — fixed index 7 read the wrong
   // cell on customized layouts (e.g. with a Location column).
@@ -750,7 +754,7 @@ export function removeRowByNum(content, num, { expectRow = null } = {}) {
   lines.forEach((line, lineIdx) => {
     const t = line.trim();
     if (!t.startsWith('|')) return; // non-table line
-    if (rowNumber(t, colmap) !== Number(target)) return;
+    if (target === null || rowNumber(t, colmap) !== target) return;
     const row = parseTrackerRow(t, colmap);
     matches.push({
       lineIdx,
@@ -1626,7 +1630,7 @@ function trackerRowNums(content) {
     const t = line.trim();
     if (!t.startsWith('|')) continue;
     const num = rowNumber(t, colmap);
-    if (num !== null) nums.add(num);
+    if (num !== null) nums.add(Number(num));
   }
   return nums;
 }

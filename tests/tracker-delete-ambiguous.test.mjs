@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { removeRowByNum } from '../tracker.mjs';
 import { resolveColumns, parseTrackerRow, trackerRowIdentity } from '../tracker-parse.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -49,12 +50,12 @@ function sandbox(fn) {
   try { return fn({ tracker, cli }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-ok('delete --num on a duplicated # exits 3, removes nothing, writes no .bak', () => sandbox(({ tracker, cli }) => {
+ok('delete --num on a duplicated # exits 3, removes nothing, writes no backup', () => sandbox(({ tracker, cli }) => {
   const r = cli('--num', '42');
   assert.equal(r.status, 3, describeSpawn(r));
   assert.match(r.all, /Application #42 is on 2 rows in .*; nothing was removed\./);
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER, 'the tracker was modified');
-  assert.ok(!existsSync(`${tracker}.bak`), 'a .bak was written although nothing was deleted');
+  assert.ok(!existsSync(`${tracker}.pre-delete.bak`), 'a backup was written although nothing was deleted');
 }));
 
 ok('the refusal lists each row with the --expect-row hash that selects it', () => sandbox(({ cli }) => {
@@ -154,6 +155,14 @@ ok('a malformed --expect-row is a usage error', () => sandbox(({ tracker, cli })
   assert.match(r.all, /--expect-row expects a lowercase SHA-256 hash/);
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER);
 }));
+
+ok('a number too long for Number() deletes only its own row', () => {
+  const long = GAMMA.replace('| 44 |', '| 9007199254740992 |');
+  const content = [...HEADER, long, ''].join('\n');
+  assert.equal(removeRowByNum(content, '9007199254740993').removed, false);
+  assert.equal(removeRowByNum(content, '9007199254740992').removed, true);
+  assert.equal(removeRowByNum([...HEADER, GAMMA, ''].join('\n'), '044').removed, true);
+});
 
 ok('a unique # still deletes without --expect-row', () => sandbox(({ tracker, cli }) => {
   const r = cli('--num', '44');
