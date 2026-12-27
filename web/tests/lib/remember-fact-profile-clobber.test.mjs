@@ -206,6 +206,17 @@ test("the user's own text that mentions the markers is not taken for the notes",
   assert.ok(after.endsWith(NOTES("prefer remote work")), "and the fact is in the notes");
 });
 
+test("the user's own section after a broken notes block does not count as saved notes", () => {
+  // The end marker shares its line, so the first save starts a new block below.
+  const broken = NOTES("likes jam").replace("\n<!-- co-web-notes:end -->", " <!-- co-web-notes:end -->");
+  const own = `${REAL_PROFILE}${broken}\n## Mine\n- prefer remote work\n`;
+  const first = rememberOver(own, "likes tea");
+  const second = rememberOver(first.after, "prefer remote work");
+  assert.equal(second.result, "ok");
+  assert.ok(second.after.startsWith(own), "the user's own lines are unchanged");
+  assert.ok(second.after.endsWith(NOTES("likes tea", "prefer remote work")), second.after);
+});
+
 test("a marker with spaces around it still counts", () => {
   const spaced = (profile) => profile.replaceAll("<!-- co-web-notes", "  <!-- co-web-notes").replaceAll(" -->", " -->  ");
   for (const lineEnd of ["\n", "\r\n"]) {
