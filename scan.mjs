@@ -6097,7 +6097,8 @@ async function main() {
     const skipUrl = (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url);
     const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches });
     for (const t of searchQueryTargets(config)) {
-      if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
+      // A query label need not name an employer, so --company runs every query
+      // and keeps the matching results.
       companyFilterMatched = true;
       if (searchesOnlySkippedSites(t.query, skipUrl)) {
         console.log(`websearch "${t.searchName}": not run, because it searches only job boards whose hits are dropped`);
