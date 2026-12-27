@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { getBash, linkNodeModules, ROOT, toBashPath } from './helpers.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { batchInputLockTarget, seedLegacyBatchInput } from '../sync-batch-input.mjs';
 import { acquirePipelineLock } from '../pipeline-lock.mjs';
 import { releaseOrWarn } from '../lib/dir-lock.mjs';
@@ -731,6 +731,6 @@ test('batch-runner.sh refuses split-root startup while a legacy checkout lock ho
   write(join(f.code, 'batch', 'batch-runner.lock'), `${process.pid}\n`);
 
   const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
-  assert.notEqual(r.status, 0, 'runner should refuse when legacy checkout lock names a live PID');
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'runner should refuse when legacy checkout lock names a live PID:\n'));
   assert.match(r.stdout + r.stderr, /legacy checkout lock/i);
 });

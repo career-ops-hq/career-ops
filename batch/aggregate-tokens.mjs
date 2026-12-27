@@ -4,15 +4,25 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { estimateCost, formatK } from '../utils/token-tracker.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveBatchRuntimeReadPath } from '../path-resolver.mjs';
 
-const DATA_ROOT = getCareerOpsRoot();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CHECKOUT_ROOT = path.resolve(__dirname, '..');
+const resolverPath = path.join(CHECKOUT_ROOT, 'path-resolver.mjs');
+const resolver = fs.existsSync(resolverPath)
+  ? await import(pathToFileURL(resolverPath).href)
+  : null;
+
+const DATA_ROOT = resolver ? resolver.getCareerOpsRoot() : CHECKOUT_ROOT;
+const resolveRuntime = (rel) => (
+  resolver ? resolver.resolveBatchRuntimeReadPath(DATA_ROOT, rel) : path.join(DATA_ROOT, 'batch', rel)
+);
 const STATE_FILE = process.env.CAREER_OPS_BATCH_STATE
   ? path.resolve(process.env.CAREER_OPS_BATCH_STATE)
-  : resolveBatchRuntimeReadPath(DATA_ROOT, 'batch-state.tsv');
-const LOGS_DIR = resolveBatchRuntimeReadPath(DATA_ROOT, 'logs');
+  : resolveRuntime('batch-state.tsv');
+const LOGS_DIR = resolveRuntime('logs');
 const REPORTS_DIR = path.join(DATA_ROOT, 'reports');
 
 export function parseTokenVal(str) {
