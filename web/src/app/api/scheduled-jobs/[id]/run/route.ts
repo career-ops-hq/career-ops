@@ -7,7 +7,7 @@ import { isSafeScheduledId } from "@/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { runNowTimeoutMs } from "@/lib/scheduled-pipeline.mjs";
+import { runNowPlan } from "@/lib/scheduled-pipeline.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +18,7 @@ const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string, timeoutMs: number) {
+function runJob(runner: string, id: string, { timeoutMs, runnerArgs }: { timeoutMs: number; runnerArgs: string[] }) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -37,7 +37,7 @@ function runJob(runner: string, id: string, timeoutMs: number) {
 
     let child;
     try {
-      child = spawn(process.execPath, [runner, "--job", id], {
+      child = spawn(process.execPath, [runner, "--job", id, ...runnerArgs], {
         cwd: resolveCodeRoot(process.cwd(), process.env),
         env: process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -88,7 +88,7 @@ export async function POST(_req: Request, { params }: RouteContext) {
   }
 
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  const result = await runJob(runner, id, runNowTimeoutMs(SCAN_BUDGET_MS, job, codeRoot, careerOpsRoot()));
+  const result = await runJob(runner, id, runNowPlan(SCAN_BUDGET_MS, job, codeRoot, careerOpsRoot()));
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }

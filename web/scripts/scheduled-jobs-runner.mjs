@@ -547,7 +547,8 @@ export function executeJob(root, job, options = {}) {
   // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
   // Steps without a --pipeline flag (archive, scoring) read the variable.
   const inboxEnv = { CAREER_OPS_PIPELINE: lane };
-  const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
+  const planned = options.plannedSteps;
+  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: inboxEnv }));
   let lockFd = null;
   try {
     lockFd = acquireScanLock(env, spawnFn);
@@ -649,6 +650,12 @@ function requestedJobId(args) {
   return index >= 0 ? args[index + 1] || null : null;
 }
 
+/** The step names a "Run now" request budgeted for, or null when the runner was started without them. */
+export function requestedSteps(args) {
+  const index = args.indexOf("--steps");
+  return index >= 0 ? (args[index + 1] || "").split(",").filter(Boolean) : null;
+}
+
 /**
  * Stamp `<store>.tick`, the last-check time the Scheduled scans page shows.
  * The install scripts' cron and launchd lines touch it too; a scheduler that
@@ -710,7 +717,7 @@ async function main() {
 
         if (!claim) return { status: "idle" };
 
-        const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
+        const result = executeJob(root, claim.job, manualJobId ? { plannedSteps: requestedSteps(args) } : { trigger: "schedule" });
         await recordCompletion(storePath, claim, result);
         return completionOutput(claim, result);
       },
