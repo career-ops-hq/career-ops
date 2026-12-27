@@ -35,7 +35,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,11 +61,11 @@ function sandbox(t, prefix, files = {}) {
   return dir;
 }
 
-/** Every file under `dir`, relative, sorted. */
+/** Every top-level entry (so an empty directory or a link shows) and every file under `dir`, relative, sorted. */
 function listing(dir) {
-  return listTree(dir, { allowNestedCheckouts: true })
-    .map((file) => file.slice(dir.length + 1).split('\\').join('/'))
-    .sort();
+  const files = listTree(dir, { allowNestedCheckouts: true })
+    .map((file) => file.slice(dir.length + 1).split('\\').join('/'));
+  return [...new Set([...readdirSync(dir), ...files])].sort();
 }
 
 // Any career-ops or model variable the developer has exported would pick a file
@@ -175,8 +175,8 @@ const SCRIPTS = [
     cli('application-artifacts.mjs', { args: ['--report', '42', '--company', 'Fictional', '--role', 'Engineer', '--init'] }),
     (r) => assert.equal(JSON.parse(r.stdout).root, join(r.data, 'output', '042-fictional-engineer'))],
   ['calibrate: the tracker',
-    cli('calibrate.mjs', { files: ANALYSIS, status: null }),
-    (r) => assert.doesNotMatch(r.out, /No tracker found/i, r.out.slice(0, 400))],
+    cli('calibrate.mjs', { files: ANALYSIS }),
+    (r) => assert.match(r.stdout, /in flight \(not counted\): [1-9]|Resolved outcomes: [1-9]/, r.out.slice(0, 400))],
   ['batch-evaluate-gemini: its PATHS table',
     probe(`report((await import(${mod('batch-evaluate-gemini.mjs')})).PATHS);`),
     (r) => {
@@ -251,8 +251,8 @@ const SCRIPTS = [
     cli('match-star.mjs', { args: ['--list'], files: STORIES }),
     (r) => { assert.doesNotMatch(r.out, /not found/i); assert.match(r.out, /Cut deploy time/); }],
   ['mark-pdf-ready: the tracker',
-    cli('mark-pdf-ready.mjs', { args: ['1'], files: { 'data/applications.md': tracker(ACME()) }, status: null }),
-    (r) => assert.doesNotMatch(r.out, /No tracker found|not found at/i)],
+    cli('mark-pdf-ready.mjs', { args: ['1'], files: { 'data/applications.md': tracker(ACME()) } }),
+    (r) => { assert.match(r.stdout, /#1 Acme/); assert.match(r.read('data/applications.md'), /✅/); }],
   ['negotiation-roi: the story bank and cv.md its safety gate compares',
     cli('negotiation-roi.mjs', { args: ['--summary', '--wage', '120000', '--frequency', 'annually'], files: STORIES }),
     (r) => { assert.match(r.out, /Stories scanned:\s*1/); assert.doesNotMatch(r.out, /story-bank\.md not found/i); }],
@@ -553,4 +553,15 @@ test('no script resolves a user file off the data root, or a system file on it',
     for (const line of misrootedPaths(readFileSync(abs, 'utf-8'))) offenders.push(`${rel}: ${line.trim().slice(0, 100)}`);
   }
   assert.deepEqual(offenders, [], `user file off the data root, or system file on it:\n${offenders.join('\n')}`);
+});
+
+/** Constants bound to a bare relative user path, which a script then opens against the cwd. */
+const bareRelativePaths = (src) => [...src.matchAll(/^(?:export )?const\s+\w+\s*=\s*'(?:(?:data|output)\/[^']*|portals\.yml)'/gm)].map((m) => m[0]);
+
+test('no scanner binds a path constant to a bare relative user path', () => {
+  assert.equal(bareRelativePaths("const CHECKPOINT_FILE = 'data/cache/ats-full-checkpoint.json';").length, 1);
+  assert.equal(bareRelativePaths("export const PORTALS_PATH = 'portals.yml';").length, 1);
+  const scanners = trackedFiles(ROOT, (rel) => /^scan[\w-]*\.mjs$/.test(rel));
+  assert.ok(scanners.length > 1, `scanner discovery found only ${scanners.length} files`);
+  assert.deepEqual(scanners.flatMap((abs) => bareRelativePaths(readFileSync(abs, 'utf-8'))), []);
 });
