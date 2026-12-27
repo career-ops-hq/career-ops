@@ -22,11 +22,13 @@
 //   node tests/browser-suites.mjs inbox-undo      # suites whose name contains it
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stopSharedPdfServer } from "../../lib/pdf-server.mjs";
 import { REQUIRE_WEB_SERVER_ENV } from "./helpers/live-server.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,6 +36,7 @@ const LIB = path.join(WEB, "tests", "lib");
 const FIXTURES = path.join(WEB, "tests", "fixtures");
 const READY_TIMEOUT_MS = 90_000;
 const FAVICON_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "favicon-stub.mjs")).href;
+const USAGE_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "usage-stub.mjs")).href;
 
 // The suites refuse a data root outside os.tmpdir(), comparing it with the
 // root's realpath. On macOS TMPDIR is a /var symlink into /private/var, so the
@@ -134,14 +137,25 @@ function startServer(root, port, log) {
   env.CAREER_OPS_ALLOWED_ORIGINS = "";
   env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
   // Company logos get a fixed answer instead of a lookup at Google, so no suite
-  // depends on the internet for them. NODE_OPTIONS also reaches the next
+  // depends on the internet for them, and the usage meter gets one instead of
+  // asking the developer's own Claude. NODE_OPTIONS also reaches the next
   // process, which server.mjs spawns.
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB}`.trim();
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB} --import ${USAGE_STUB}`.trim();
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited };
+}
+
+// server.mjs also starts a PDF helper in a process group of its own. On macOS and
+// Linux stop() does not reach it, and it would wait 30 minutes for work. A socket
+// of its own per server lets stopSharedPdfServer() find that helper and no other: both
+// read the name from this variable. Random, because /tmp is shared on Linux, and
+// short, because a socket path is capped near 104 bytes.
+function useOwnPdfSocket() {
+  const name = `co-pdf-${randomUUID().slice(0, 8)}`;
+  process.env.CAREER_OPS_PDF_SOCKET = WINDOWS ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
 }
 
 async function waitReady(url, server) {
@@ -234,9 +248,14 @@ async function attempt(name) {
     const url = `http://127.0.0.1:${port}`;
     logPath = path.join(root, "..", `${path.basename(root)}-server.log`);
     const log = fs.openSync(logPath, "w");
+    useOwnPdfSocket();
     server = startServer(root, port, log);
     fs.closeSync(log);
     await waitReady(url, server);
+    // Asked once, because a stub that no longer loads would go unnoticed: in CI
+    // the real route gives the same answer.
+    const usage = await fetch(`${url}/api/usage`);
+    if (!usage.headers.has("x-usage-stub")) throw new Error("the server did not load tests/helpers/usage-stub.mjs");
     // FORCE_COLOR=0: an inherited FORCE_COLOR colors the reporter's summary
     // lines, and count() would then find no tests.
     const env = { ...process.env, [REQUIRE_WEB_SERVER_ENV]: "1", FORCE_COLOR: "0" };
@@ -256,7 +275,10 @@ async function attempt(name) {
   } catch (err) {
     problem = { message: err.message, retryable: true };
   } finally {
-    if (server) await stop(server);
+    if (server) {
+      await stop(server);
+      await stopSharedPdfServer();
+    }
     if (problem && logPath && fs.existsSync(logPath)) {
       console.log(`--- ${name} server log ---\n${fs.readFileSync(logPath, "utf8").slice(-8_000)}`);
     }
