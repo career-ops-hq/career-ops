@@ -153,8 +153,60 @@ test('retry loop records actual waits, enforces retry budget, and ignores stale 
   assert.match(exhausted, /END:1:0:false:1/);
 }));
 
+// A session pause stops the whole batch and keeps the retry count. If a
+// failure that only mentions a limit counted, every --resume-paused would
+// pause on it again. Only Claude Code's own limits count.
+test('only a Claude Code session or usage limit counts as a session limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['Claude AI usage limit reached|1767225600', true],
+    ['5-hour limit reached ∙ resets 3pm', true],
+    ["You've hit your session limit · resets 12:30pm (Asia/Taipei)", true],
+    ["You've hit your usage limit", true],
+    // Current Claude Code starts the line with "You've hit your" or "You've
+    // reached your" and the limit's name, which changes with plan and model.
+    ["You've hit your weekly limit · resets Dec 29, 9am (America/New_York)", true],
+    ["You've hit your Sonnet limit · resets Dec 29, 9am (America/New_York) · progress saved", true],
+    ["You've reached your Fable limit. Switch to another model", true],
+    ["You've hit your org's monthly spend limit · ask your admin to raise it", true],
+    ["You've hit your channel's monthly spend limit.", true],
+    ["You've hit your team's shared budget. /model to switch models.", true],
+    ["You're out of usage credits. Switch to another model", true],
+    ["You're out of extra usage", true],
+    ['Your org is out of usage', true],
+    ['Fable 5 requires usage credits.', true],
+    ['Opus 5.5 requires usage credits.', true],
+    ['Opus 5. Fast mode requires usage credits.', false],
+    ['Fable limit reached · continuing on Opus uses usage credits, and the prompt to confirm went unanswered', true],
+    ['You’ve hit your limit · resets Dec 29, 9am (Europe/Berlin) · progress saved', true],
+    ['Error: tool crashed\r\nYou\'ve hit your Opus limit · resets Dec 29, 9am (Asia/Tokyo)\r\n', true],
+    ["The posting says: when you've hit your credit limit, call support.", false],
+    ['Context limit reached · /compact or /clear to continue', false],
+    ['API Error: 429 {"type":"error","error":{"type":"billing_error","message":"spend limit reached (daily; resets 2026-08-08 00:00 UTC)"}}', true],
+    ["Error: the role owns disputes when a customer's credit limit reached zero", false],
+    ['Error: context limit reached', false],
+    ['Error: rate limit reached for the posting page, retrying with the API', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_session_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only mentions a limit does not pause the batch', () => fixture(ctx => {
+  for (const log of ['Error: context limit reached', 'The posting says: before the credit limit reached notice.\nError: tool crashed']) {
+    const out = runLoop(ctx, { log });
+    assert.doesNotMatch(out, /paused_rate_limit|SLEEP:/, log);
+    assert.match(out, /END:1:0:false:1/, log);
+  }
+}));
+
 test('zero, over-cap and session pauses preserve retries and use the existing pause marker', () => fixture(ctx => {
-  for (const options of [{ cap: 0 }, { log: '429\nRetry-After: 301' }, { log: 'session limit' }]) {
+  for (const options of [{ cap: 0 }, { log: '429\nRetry-After: 301' }, { log: 'session limit' }, { log: "You've hit your weekly limit · resets Dec 29, 9am (America/New_York)" }]) {
     const out = runLoop(ctx, { ...options, retries: 1 });
     assert.doesNotMatch(out, /SLEEP:/);
     assert.match(out, /STATE:paused_rate_limit:.*:1/);
@@ -301,4 +353,40 @@ quarantine_attempt_artifacts rate-retry`);
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-001-role.md'), 'utf8'), 'report\n');
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-7.tsv'), 'utf8'), 'row\n');
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-001-acme.tsv'), 'utf8'), 'match\n');
+}));
+
+// A 429 inside a longer number or an id (a request number, a request id, a
+// posting id) is not a rate limit. Counted as one, the offer slept and
+// retried instead of failing, and at --rate-limit-sleep 0 it paused the batch.
+test('a 429 inside a longer number or id is not a rate limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['429', true],
+    ['API Error: Request rejected (429) · this may be a temporary capacity issue.', true],
+    ['Error: 429 status code (no body)', true],
+    ['HTTP/2 429\nRetry-After: 30', true],
+    ['status=429, retrying', true],
+    ['HTTP_429', true],
+    ['Error: tool crashed on request #14291', false],
+    ['Error: posting 4290 could not be read', false],
+    ['Error: expected salary 1429000 did not parse', false],
+    ['Error: request failed, "request_id":"req_011CV8a429bQ"', false],
+    ['Error: posting 3f2a429c-1d0e could not be read', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_rate_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only contains 429 inside a longer number neither retries nor pauses', () => fixture(ctx => {
+  for (const cap of [300, 0]) {
+    const out = runLoop(ctx, { cap, log: 'Error: tool crashed on request #14291' });
+    assert.doesNotMatch(out, /rate_limited|paused_rate_limit|SLEEP:/, `cap ${cap}`);
+    assert.match(out, /END:1:0:false:1/, `cap ${cap}`);
+  }
 }));

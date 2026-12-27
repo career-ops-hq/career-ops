@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT } from './helpers.mjs';
 import { envWithPathFirst, writeFakeCli } from './helpers/fake-cli.mjs';
-import { RANK_EXIT, pendingSection, selectByUrl } from '../rank-pipeline.mjs';
+import { RANK_EXIT, parsePendingEntries, pendingSection, selectByUrl } from '../rank-pipeline.mjs';
 
 const ROWS = [
   '# Pipeline',
@@ -184,4 +184,21 @@ test('without --url the run still ranks every unranked row', t => {
   const result = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal((readFileSync(pipeline, 'utf8').match(/rank: 4\.2\/5/g) ?? []).length, 2);
+});
+
+test('a struck-out row is never queued, so --url reaches the live row with its URL', () => {
+  const rows = parsePendingEntries([
+    '- [ ] ~~https://x.test/1 | Acme | Engineer~~',
+    '- [ ] https://x.test/1 | Acme | Engineer',
+  ].join('\n'));
+  assert.deepEqual(rows.map((r) => r.index), [1]);
+  assert.deepEqual(selectByUrl(rows, 'https://x.test/1').map((r) => r.index), [1]);
+});
+
+test('a struck-out row ranked after its closing ~~ is not queued again', () => {
+  const rows = parsePendingEntries([
+    '- [ ] ~~https://x.test/1 | Acme | Engineer~~ | rank: 4.0/5 — fit',
+    '- [ ] https://x.test/2 | Beta | Designer',
+  ].join('\n'));
+  assert.deepEqual(rows.map((r) => r.url), ['https://x.test/2']);
 });
