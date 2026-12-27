@@ -709,6 +709,22 @@ export function withUsStateComma(hint) {
 const withoutWorkModeWords = (part) => stripWorkMode(fold(part)).replace(/[()[\]|/-]+/g, ' ').trim();
 
 /**
+ * The comma parts of one place without the work mode at its end: "Madrid, MD,
+ * Spain, Remote" and "Madrid, MD, Spain (Remote)" both end in "spain". A last
+ * part with no work mode is returned as written.
+ * @param {string[]} parts - the parts of one place, in lower case
+ * @returns {string[]}
+ */
+export function withoutEndingWorkMode(parts) {
+  const kept = parts.slice();
+  while (kept.length > 1 && !withoutWorkModeWords(kept.at(-1))) kept.pop();
+  const last = kept.at(-1).trim();
+  const bare = stripWorkMode(last);
+  if (bare !== last) kept[kept.length - 1] = bare.replace(/[\s()[\]\u2013\u2014-]+$/u, '');
+  return kept;
+}
+
+/**
  * The country code that ends one place, and the text before it. Several ISO
  * codes are also USPS codes, so "Bengaluru, Karnataka, IN" must not read as
  * Indiana nor "Toronto, ON, CA" as California. A two-letter last part with two
