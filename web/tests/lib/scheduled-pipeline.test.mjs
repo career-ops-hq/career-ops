@@ -485,6 +485,18 @@ test("the commute step runs only when the job asks for it and the commute plugin
   }
 });
 
+test("an unreadable plugins.yml keeps the commute step, so the run names it", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-pipeline-code-"));
+  const dataRoot = commuteRoot(true);
+  fs.writeFileSync(path.join(dataRoot, "config", "plugins.yml"), "plugins: [unclosed\n", "utf8");
+  try {
+    const pipeline = cleanPipeline({ commute: true });
+    assert.equal(postScanSteps({ pipeline }, codeRoot, dataRoot).some((step) => step.name === "commute"), true);
+  } finally {
+    for (const dir of [codeRoot, dataRoot]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the commute step runs again while the plugin reports rows left, up to its pass cap", () => {
   const temp = commuteRoot(true);
   fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");

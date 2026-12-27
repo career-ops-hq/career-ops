@@ -113,8 +113,9 @@ function commutePluginEnabled(dataRoot) {
   try {
     const config = loadYaml(fs.readFileSync(path.join(dataRoot, "config", "plugins.yml"), "utf8"));
     return config?.plugins?.commute?.enabled === true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Only a missing file means "off"; any other fault keeps the step, so the run names it.
+    return error?.code !== "ENOENT";
   }
 }
 
