@@ -748,3 +748,13 @@ test('a shift named as past experience is not the offered shift', () => {
   assert.equal(parseShiftFields('Schedule: Night shift\nExperience: 2 years').shift_class, 'night');
   assert.equal(parseShiftFields('Night shift. Experience preferred.').shift_class, 'night');
 });
+
+test('a shift named as experience to be gained is the offered shift', () => {
+  for (const [text, cls] of [
+    ['You will gain experience working night shift.', 'night'],
+    ['You will gain valuable night shift experience.', 'night'],
+    ['Build experience with rotating shifts.', 'rotating'],
+  ]) {
+    assert.equal(parseShiftFields(text).shift_class, cls, text);
+  }
+});
