@@ -190,11 +190,11 @@ export function extractAtarashiftSourceUrls(html) {
     const nextIdx = normalized.indexOf('"created_at"', match.index);
     const end = nextIdx > match.index ? nextIdx : Math.min(normalized.length, match.index + 8000);
     const chunk = normalized.slice(match.index, end);
-    const extMatch = chunk.match(/"is_internal":false\s*,\s*"source_url":"(https?:\/\/[^"]+)"/);
+    const extMatch = chunk.match(/"is_internal":false\s*,\s*"source_url":"(https:\/\/[^"]+)"/);
     if (!extMatch) continue;
     try {
       const parsed = new URL(extMatch[1]);
-      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
         map.set(uuid, parsed.toString());
       }
     } catch {

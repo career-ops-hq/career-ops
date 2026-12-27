@@ -205,14 +205,17 @@ try {
     fail(`detect() mismatch: https=${!!detHttps}, 443=${!!det443}, http=${!!detHttp}, 8080=${!!det8080}`);
   }
 
-  // External listing uses source_url while internal Direct Track keeps AtaraShift page URL
+  // External listing uses https source_url while http source_url and Direct Track keep AtaraShift URL
   const extUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const httpUuid = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
   const intUuid = '11111111-2222-3333-4444-555555555555';
   const extSourceUrl = 'https://careers.example-employer.com/jobs/42';
+  const httpSourceUrl = 'http://careers.example-employer.com/jobs/99';
   const mixedHtml = `
     <a href="/jobs/${extUuid}"><h3>External Role</h3><span>Employer Corp</span><span>01/12/2026</span><span>Tokyo</span></a>
+    <a href="/jobs/${httpUuid}"><h3>Http External Role</h3><span>Http Corp</span><span>01/12/2026</span><span>Tokyo</span></a>
     <a href="/jobs/${intUuid}"><h3>Internal Role</h3><span>Direct Corp</span><span>02/12/2026</span><span>Osaka</span></a>
-    <script>self.__next_f.push([1,"{\\"id\\":\\"${extUuid}\\",\\"is_internal\\":false,\\"source_url\\":\\"${extSourceUrl}\\",\\"created_at\\":\\"2026-12-01\\"},{\\"id\\":\\"${intUuid}\\",\\"is_internal\\":true,\\"source_url\\":null,\\"created_at\\":\\"2026-12-02\\"}"])</script>
+    <script>self.__next_f.push([1,"{\\"id\\":\\"${extUuid}\\",\\"is_internal\\":false,\\"source_url\\":\\"${extSourceUrl}\\",\\"created_at\\":\\"2026-12-01\\"},{\\"id\\":\\"${httpUuid}\\",\\"is_internal\\":false,\\"source_url\\":\\"${httpSourceUrl}\\",\\"created_at\\":\\"2026-12-01\\"},{\\"id\\":\\"${intUuid}\\",\\"is_internal\\":true,\\"source_url\\":null,\\"created_at\\":\\"2026-12-02\\"}"])</script>
   `;
   const mixedJobs = await atarashift.fetch(
     { careers_url: 'https://atarashift.com/jobs' },
@@ -222,14 +225,16 @@ try {
     },
   );
   const extJob = mixedJobs.find((j) => j.title === 'External Role');
+  const httpJob = mixedJobs.find((j) => j.title === 'Http External Role');
   const intJob = mixedJobs.find((j) => j.title === 'Internal Role');
   if (
     extJob?.url === extSourceUrl &&
+    httpJob?.url === `https://atarashift.com/jobs/${httpUuid}` &&
     intJob?.url === `https://atarashift.com/jobs/${intUuid}`
   ) {
-    pass('fetch() uses source_url for external listings and keeps AtaraShift URL for Direct Track listings');
+    pass('fetch() uses https source_url for external listings and falls back to AtaraShift URL for http or Direct Track');
   } else {
-    fail(`external/internal URL mismatch: ext=${extJob?.url}, int=${intJob?.url}`);
+    fail(`external/internal URL mismatch: ext=${extJob?.url}, http=${httpJob?.url}, int=${intJob?.url}`);
   }
 
   // Root URL normalizes to /jobs, epoch 0 postedAt is preserved, and sleep runs after failed detail fetch
