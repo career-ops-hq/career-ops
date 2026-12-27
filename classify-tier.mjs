@@ -67,6 +67,9 @@ export function classifyTier(title) {
     { pattern: DISTINGUISHED_ROLE_RE, tier: 'senior', weight: 4 },
     { pattern: /\bsr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\./i, tier: 'senior', weight: 4 },
+    // British and Australian postings abbreviate Senior as "Snr" (and Junior
+    // as "Jnr" below), as prescore.mjs already reads them.
+    { pattern: /\bsnr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
     { pattern: /\b[a-z]{2,}[\s-](iii|iv|v)\b/i, tier: 'senior', weight: 4 },
 
@@ -87,6 +90,7 @@ export function classifyTier(title) {
     { pattern: /\bassociate\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bjunior\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bjr\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bjnr\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bj[uú]nior\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bfreshers?\b/i, tier: 'entry', weight: 2 },
     // "New Grad", "New Graduate" and "Early Career" are explicit. A bare
@@ -152,7 +156,7 @@ export function classifyTier(title) {
     // deanship — the same doctrine the position loop below applies to
     // "Summer Intern, Director of Product". Without this the guard returns
     // early and inverts the very harm #3178 is about, on the same board.
-    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i);
+    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|(?:jr|jnr)\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i);
     if (juniorAt < 0 || juniorAt > associateAt) {
       const afterAssociate = cleanTitle.slice(associateAt + 'associate'.length);
       // WHITESPACE only, and at most two words of gap. Both bounds carry
@@ -182,7 +186,7 @@ export function classifyTier(title) {
   // lift it, because a "Pleno Program Director" is a mid-level title rather
   // than a director's (#8990 review). It stays out of this list for that
   // reason, and the position rule below reads it as mid.
-  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|(?:jr|jnr)\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
   const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
   // Programme Director") is the role's level and stays; the guard then does not
@@ -219,7 +223,7 @@ export function classifyTier(title) {
     // "Coordinator - Generation Director" still splits (#8990 review).
     const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
     }
   }
