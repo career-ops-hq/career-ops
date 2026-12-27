@@ -1664,7 +1664,7 @@ quarantine_attempt_artifacts() {
 
 # True when more than one state row holds this report number.
 report_num_shared() {
-  awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
+  effective_state_rows | awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }'
 }
 
 # True when the tracker links to a report with this number, or cannot be read.
@@ -1769,7 +1769,7 @@ process_offer() {
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
     local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    report_num=$(effective_state_rows 2>/dev/null | awk -F'\t' -v id="$id" '$1 "" == id "" { print $6 }') || report_num=""
     [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
     quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
@@ -1788,7 +1788,7 @@ process_offer() {
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
   local report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  last_num=$(effective_state_rows 2>/dev/null | awk -F'\t' -v id="$id" '$1 "" == id "" { print $6 }') || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
     report_num="$last_num"
     if report_num_shared "$last_num"; then
@@ -2817,7 +2817,7 @@ merge_tracker() {
       if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
         held+="$mid"$'\t'"$mnum"$'\n'
       fi
-    done < "$STATE_FILE"
+    done < <(effective_state_rows)
   fi
   echo ""
   echo "=== Merging tracker additions ==="

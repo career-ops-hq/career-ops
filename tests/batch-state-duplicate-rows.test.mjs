@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
@@ -42,6 +42,7 @@ function run(t, state, args, files = {}) {
   assert.ifError(result.error);
   assert.equal(result.status, 0, describeSpawn(result, '\n'));
   return {
+    root,
     out: `${result.stdout}${result.stderr}`,
     rows: readFileSync(join(batch, 'batch-state.tsv'), 'utf8').split('\n').slice(1, -1),
   };
@@ -101,4 +102,14 @@ test('the status table lists an offer recorded twice once', (t) => {
 test('ids written 1 and 01 are looked up as two offers', (t) => {
   const { out } = run(t, row(1, 'completed', 0) + row('01', 'failed', 2), ['--dry-run']);
   assert.match(out, /No offers to process/);
+});
+
+test('a retry of an offer recorded twice moves the earlier attempt aside', (t) => {
+  const failed = row(1, 'failed', 0).replace(/\t-\t-\t-\t0\n$/, '\t005\t-\t-\t0\n');
+  const { root } = run(t, failed + failed, ['--retry-failed'], {
+    '../reports/005-acme-2026-09-01.md': '# old attempt\n',
+    'tracker-additions/005-acme.tsv': 'x\n',
+  });
+  assert.equal(existsSync(join(root, 'reports', '005-acme-2026-09-01.md')), false);
+  assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '005-acme.tsv')), false);
 });
