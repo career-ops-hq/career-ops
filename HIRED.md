@@ -15,6 +15,9 @@ nothing leaves your machine until you press Submit yourself).
 
 <!-- ENTRIES -->
 
+<!-- hire n=30 level=count role="SRE" weeks=2 link="https://github.com/career-ops-hq/career-ops/issues/10098" -->
+**Hire #30** — counted, story kept private by choice.
+
 <!-- hire n=29 level=handle handle=trayharrington role="Web Developer" sector="Healthcare / aesthetics (in-house web te" geo="Omaha, NE (on-site)" weeks=12 link="https://github.com/career-ops-hq/career-ops/issues/9973" -->
 ### Hire #29
 
