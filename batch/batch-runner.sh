@@ -1934,6 +1934,7 @@ process_offer() {
   local jd_rescue_closed_note=""
   local jd_raw_file=""
   local curl_status=0
+  local jd_http_status=""   # set when the site answered with an HTTP error
   if command -v curl >/dev/null 2>&1; then
     # Reject loopback, link-local, private-network and cloud-metadata
     # destinations before curl connects, on every redirect hop.
@@ -1967,6 +1968,7 @@ process_offer() {
         # page instead of the JD. Empty for every other host.
         _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
+        jd_http_status=""
         curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
           --fail --compressed \
@@ -1981,6 +1983,10 @@ process_offer() {
         redirect_location=""
         if [[ "$curl_status" -eq 47 ]]; then
           redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+        elif [[ "$curl_status" -eq 22 ]]; then
+          # The last status line: a proxy's CONNECT reply or a 103 can come before it.
+          # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
+          jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
         if [[ "$curl_status" -eq 47 && -n "$redirect_location" ]]; then
@@ -2195,6 +2201,17 @@ process_offer() {
         6|7|28|35|52|55|56)
           [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          ;;
+      esac
+      # 429 and 5xx: the site is rate limiting or failing, which says nothing
+      # about the posting. Any other HTTP error stays terminal. A failure that
+      # browser-extract named after it (be_code) keeps its own outcome.
+      case "$jd_http_status" in
+        429|5[0-9][0-9])
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch got HTTP $jd_http_status — retryable"
+          fi
           ;;
       esac
       [[ -n "$jd_thin_note" ]] || jd_thin_note="no usable JD text (--thin-action $THIN_ACTION) — needs-playwright"
