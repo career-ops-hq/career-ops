@@ -436,6 +436,8 @@ function runScan(root, job, options) {
             // Passed even when empty, so a .env edit during the run cannot add a lane.
             ...(options.lane !== undefined ? { CAREER_OPS_PIPELINE: options.lane } : {}),
             ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
+            // The lane the follow-up steps were planned with, whatever .env says by now.
+            ...(options.lane === undefined ? {} : { CAREER_OPS_PIPELINE: options.lane }),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
