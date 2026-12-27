@@ -478,17 +478,26 @@ function doctypeBefore(text) {
 }
 
 /**
- * A broken start can leave a comment or a style open. It then ends at the first
- * comment or style of the page behind it, so that page's start is inside. One
- * that only quotes a page ends at its own tag.
- * @param {{whole?: string, name?: string}} groups
+ * A broken start can leave a comment or a style open. It then runs into the page
+ * behind it and stops at an end tag inside that page. So the text behind a doctype
+ * in there is read as a page: when one of that page's own tags, comments or
+ * elements reaches the end or passes it, the page is hidden. A quoted page is over
+ * before the end.
+ * @param {string} reply
+ * @param {string} [whole] - The comment or element, when the match was one.
+ * @param {number} end - Where it ends in the reply.
  * @returns {boolean}
  */
-function hidesPage({ whole = '', name }) {
+function hidesPage(reply, whole = '', end) {
   const start = PAGE_START.exec(whole);
   if (!start) return false;
-  const opener = name ? new RegExp(`<${name}${NAME_END}`, 'i') : /<!--/;
-  return opener.test(whole.slice(start.index + start[0].length));
+  for (let at = end - whole.length + start.index; ;) {
+    INSIDE_PAGE.lastIndex = at;
+    const match = INSIDE_PAGE.exec(reply);
+    if (!match || match.index >= end) return false;
+    at = INSIDE_PAGE.lastIndex;
+    if (at >= end) return true;
+  }
 }
 
 /**
@@ -524,7 +533,7 @@ function onlyPage(reply) {
       }
       start = -1;
       hasBody = false;
-    } else if (hidesPage(groups)) {
+    } else if (hidesPage(reply, groups.whole, at)) {
       return null;
     }
   }

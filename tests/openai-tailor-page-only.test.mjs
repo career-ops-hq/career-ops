@@ -58,6 +58,7 @@ const quoted = PAGE.replace('</head>', '<!-- <!DOCTYPE html><html> --><style>/* 
   .replace('</body>', '<script>const old = "<!DOCTYPE html><html><body>CV</body></html>";</script><textarea><!DOCTYPE html><html></textarea></body>');
 // The names of its elements only start like the one that quotes it.
 const lookalike = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><body><scripture>CV</scripture><script-x></script-x></body></html>";</script></body>');
+const commentQuoted = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><!-- <script> --><body>CV</body></html>";</script></body>');
 const twice = PAGE.replace('\n<html', '\n<!-- outer <!-- inner --><!-- <!DOCTYPE html><html> --!> <!-->\n<html');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
@@ -81,6 +82,7 @@ for (const [name, reply, page = PAGE] of [
   ['the same, with a sentence in front that leaves a comment open', `I kept the <!-- marker.\n\`${twice}\``, twice],
   ['a page that quotes another page in a comment, a style, a script and a textarea', quoted, quoted],
   ['a page whose script quotes one with a <scripture> element', lookalike, lookalike],
+  ['a page whose script quotes one that names <script> in a comment', commentQuoted, commentQuoted],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
@@ -105,6 +107,10 @@ for (const [name, reply] of [
   ['a broken start that leaves a comment open', `<!DOCTYPE html>\n<html>\n<head>\n<!-- CV\nLet me start again.\n${commented}`],
   ['a broken start that leaves a script open', `<!DOCTYPE html>\n<html>\n<head>\n<script>const a =\nLet me start again.\n${quoted}`],
   ['a broken start that leaves a comment open before a page that quotes one', `<!DOCTYPE html>\n<html>\n<head>\n<!-- CV\nLet me start again.\n${quoted}`],
+  // The open element ends at an end tag that the page behind it only names.
+  ['an open script before a page with </script> in a comment', `<html><script>broken\n${PAGE.replace('</head>', '<scripture></scripture><!-- </script> --></head>')}`],
+  ['an open style before a page with </style> in an attribute', `<html>\n<body>\n<style>h1 {\n${PAGE.replace('<h1>', '<h1 title="</style>">')}`],
+  ['an open comment before a page with "-->" in a script', `<html><!-- CV\n${PAGE.replace('</head>', '<script>const end = "-->";</script></head>')}`],
   ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],
 ]) {
   test(`saves nothing: ${name}`, () => {
