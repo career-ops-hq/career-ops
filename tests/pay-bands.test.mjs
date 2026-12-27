@@ -249,3 +249,9 @@ check(pickPayBand(parsePayBands('Texas and Northern California: $150,000 - $170,
   'a part-of-a-state word applies to its own place only');
 check(pickPayBand(parsePayBands('$150 000 - $170,000 (Springfield, IL); $180,000 - $205,000 (New York, NY) USD'), SPRINGFIELD) === null,
   'a lower figure grouped with a space is not cut short');
+
+for (const places of ['Northern California and Texas', 'Texas and Northern California']) {
+  const bands = parsePayBands(`${places}: $150,000 - $170,000; All other locations: $130,000 - $140,000 USD`);
+  check(pickPayBand(bands, AUSTIN)?.min === 150000, `"${places}" lists Texas in either order`);
+  check(pickPayBand(bands, homePlace('Los Angeles, CA')) === null, `"${places}" settles nothing for California`);
+}
