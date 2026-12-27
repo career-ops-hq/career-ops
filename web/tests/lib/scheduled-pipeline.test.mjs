@@ -300,6 +300,29 @@ test("a board added while the scan runs waits for the next run, so the request b
   }
 });
 
+test("a board added while the run waits for the scan lock also waits for the next run", () => {
+  const temp = tempRoot("career-ops-dayforce-lockwait-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const calls = [];
+    const result = executeJob(temp, job, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: path.join(temp, "scan.lock") },
+      spawnFn: (command, args) => {
+        if (command === "flock") {
+          fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+        } else {
+          calls.push(args[0]);
+        }
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.deepEqual(calls, ["scan.mjs"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("batch input, refresh and archive follow the lane inbox", () => {
   const before = process.env.CAREER_OPS_PIPELINE;
   process.env.CAREER_OPS_PIPELINE = "data/lane.md";
