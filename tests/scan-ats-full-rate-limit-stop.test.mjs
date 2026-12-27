@@ -470,6 +470,8 @@ test('a retired board skipped before the first 429 answers is not counted when i
 test('a non-429 failure in the replayed range is not counted as unreachable', () => {
   const { summary } = replaySweep({ slugs: SLOW_THEN_THROTTLED, slow: { slug: 'board-1', status: 404 } });
   assert.equal(summary.unreachableBoards, 0, JSON.stringify(summary));
+  assert.equal(summary.retiringBoards, 0, JSON.stringify(summary));
+  assert.deepEqual(summary.unreachableByCause, {}, JSON.stringify(summary));
 });
 
 test('a successful board in the replayed range gives back its dropped-posting counts', () => {
@@ -599,7 +601,9 @@ globalThis.fetch = async (url) => {
     assert.equal(summary.stoppedEarly, true, JSON.stringify(summary));
     assert.equal(summary.companiesScanned, 0, JSON.stringify(summary));
     assert.equal(summary.rateLimitedBoards, 0, JSON.stringify(summary));
+    assert.deepEqual(summary.unreachableByCause, {}, JSON.stringify(summary));
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.deepEqual(checkpoint.counters.unreachableByCause, {}, JSON.stringify(checkpoint.counters));
     assert.equal(checkpoint.current?.resumeAt, 0, JSON.stringify(checkpoint.current));
     assert.equal(checkpoint.counters.totalCompaniesScanned, 0, JSON.stringify(checkpoint.counters));
     assert.equal(checkpoint.counters.totalRateLimitedBoards, 0, JSON.stringify(checkpoint.counters));

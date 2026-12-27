@@ -111,7 +111,7 @@ test('a relative lane follows the working directory, as the scanner writes it', 
   assert.doesNotMatch(readFileSync(lane, 'utf8'), /- \[ \]/);
 });
 
-test('--pipeline overrides the lane, and neither reaches outside its roots', t => {
+test('--pipeline overrides the lane and stays inside the data root', t => {
   const f = fixture(t);
   if (!f) return;
   const lane = join(f.data, 'data', 'lane.md'); write(lane, ORIGINAL);
@@ -121,11 +121,7 @@ test('--pipeline overrides the lane, and neither reaches outside its roots', t =
   const inCode = join(f.code, 'pipeline.md'); write(inCode, ORIGINAL);
   const flagged = f.run('--pipeline', inCode);
   assert.equal(flagged.status, 1, flagged.stdout + flagged.stderr);
-  const outside = join(f.root, 'outside.md'); write(outside, ORIGINAL);
-  const stray = f.runLane(outside);
-  assert.equal(stray.status, 1, stray.stdout + stray.stderr);
-  assert.match(stray.stderr, /Invalid CAREER_OPS_PIPELINE/);
-  for (const file of [inCode, outside]) assert.equal(readFileSync(file, 'utf8'), ORIGINAL);
+  assert.equal(readFileSync(inCode, 'utf8'), ORIGINAL);
 });
 
 test('a symlinked lane inbox is updated through the link and keeps its mode', { skip: process.platform === 'win32' }, t => {

@@ -29,6 +29,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
+import { entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
 import { captureSlug, reportPrefix } from './jd-capture.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { cloudflareInterstitial } from './liveness-core.mjs';
@@ -41,7 +42,6 @@ import { browserLaunchOptions } from './lib/browser-launch.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const JDS_DIR = join(DATA_ROOT, 'jds');
-// Honors CAREER_OPS_PIPELINE, so --pipeline reads the inbox the scan wrote.
 const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 const KNOWN_FLAGS = ['--company', '--role', '--report', '--pipeline', '--dry-run', '--failures-ok', '--help', '-h'];
@@ -364,23 +364,12 @@ async function extractPipelineEntries() {
   }
 
   const content = await readFile(PIPELINE_PATH, 'utf-8');
-  const entries = [];
-
-  for (const line of content.split('\n')) {
-    if (!line.startsWith('- [ ]')) continue;
-
-    const urlMatch = line.match(/https?:\/\/[^\s|)]+/);
-    if (!urlMatch) continue;
-
-    const url = urlMatch[0];
-    const parts = line.split('|').map(s => s.trim());
-    const company = parts[1] || null;
-    const role = parts[2] || null;
-
-    entries.push({ url, company, role });
-  }
-
-  return entries;
+  return pipelineEntries(content)
+    .filter(entry => !entry.finished && entryPosting(entry) && entryUrl(entry))
+    .map(entry => {
+      const { company, role } = entryPosting(entry);
+      return { url: entryUrl(entry), company: company || null, role: role || null };
+    });
 }
 
 // ── Core archive function ────────────────────────────────────────────────────
