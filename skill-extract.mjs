@@ -268,7 +268,10 @@ const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 // that closes "e.g." or "i.e.", in any letter case, ends no sentence ("e.g. Go
 // to build services"); after another abbreviation, such as "U.S.", it can.
 // GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
-const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
+// A blank line is no start of its own: the next line with text has one. Trying
+// each blank line read the rest of the run every time, so 40,000 of them in a
+// row took about 9 seconds.
+const SENTENCE_START = String.raw`(?:^(?![^\S\r\n\u2028\u2029]*[\r\n\u2028\u2029])(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
 
 // At the start of a sentence or a list item, grammar capitalizes the verb too.
 // There "Go" followed by a word the verb takes reads as the verb: "Go above

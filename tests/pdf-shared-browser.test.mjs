@@ -17,6 +17,13 @@ function testSocket(dir) {
   return join(dir, 'pdf.sock');
 }
 
+// renderHtmlToPdf prints lines that start with an emoji. When such a line reaches the
+// `node --test` parent in the same read as a test report, Node 22 takes its bytes for the
+// next report's length and fails the whole file (nodejs/node#65934).
+function muteLog(t) {
+  t.mock.method(console, 'log', () => {});
+}
+
 function runNode(args, env) {
   return spawnSync(NODE, args, {
     cwd: ROOT,
@@ -80,7 +87,8 @@ test('one shared browser paints two documents', async () => {
   }
 });
 
-test('renderHtmlToPdf uses the shared browser when the batch asks it to', async () => {
+test('renderHtmlToPdf uses the shared browser when the batch asks it to', async (t) => {
+  muteLog(t);
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
   const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-delegate-'));
@@ -189,7 +197,8 @@ test('a painter that drops the request reads as unavailable, and a render error 
   }
 });
 
-test('the shared path repeats the page-budget warning the painter cannot print', async () => {
+test('the shared path repeats the page-budget warning the painter cannot print', async (t) => {
+  muteLog(t);
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
   const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-budget-'));

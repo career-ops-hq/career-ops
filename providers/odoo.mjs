@@ -28,6 +28,7 @@
 
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { isPublicNamedHost } from './_public-host.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const TENANT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.odoo\.com$/;
@@ -51,12 +52,6 @@ function hostOf(raw, ignorePort = false) {
   } catch {
     return null;
   }
-}
-
-/** @param {string} h */
-function isPublicNamedHost(h) {
-  return h.includes('.') && !h.startsWith('[') && !/^\d+(?:\.\d+){0,3}$/.test(h) && !/^0x[0-9a-f]+$/i.test(h)
-    && !/(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(h);
 }
 
 /** Tenant host of an auto-detected entry (`*.odoo.com` only). @param {any} entry */

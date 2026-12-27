@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
 import { loadYaml } from "./core/yaml-document.mjs";
@@ -197,23 +198,78 @@ export function patchPortalFiltersText(source, roles, locations) {
  */
 
 /**
- * The companies in tracked_companies, scanned ones first, so the Portals page
- * can list them before any health check runs.
+ * The entries in tracked_companies and job_boards, scanned ones first, so the
+ * Portals page can list everything a scan reads before any health check runs.
+ *
+ * Both sections feed scan.mjs and the verify-portals.mjs sweep, so listing only
+ * tracked_companies hid every job_boards entry (Remotive, Platsbanken, The Hub)
+ * until "Check portal health" replaced the list, and it reset on the next visit
+ * (#9751). `host` is the board's URL host when the entry has one, otherwise the
+ * provider id a job_boards entry names, so a provider board is not a blank cell.
  *
  * @param {Record<string, unknown>} doc
  * @returns {WatchedCompany[]}
  */
 export function watchedCompanies(doc) {
-  const list = Array.isArray(doc.tracked_companies) ? doc.tracked_companies : [];
-  const hostOf = (url) => {
-    try {
-      return new URL(String(url)).host;
-    } catch {
-      return "";
+  const list = [
+    ...(Array.isArray(doc.tracked_companies) ? doc.tracked_companies : []),
+    ...(Array.isArray(doc.job_boards) ? doc.job_boards : []),
+  ];
+  /**
+   * @param {Record<string, unknown>} entry
+   * @returns {string}
+   */
+  const hostOf = (entry) => {
+    for (const url of [entry.careers_url, entry.api, entry.url]) {
+      try {
+        const host = new URL(String(url)).host;
+        if (host) return host;
+      } catch {
+        // Not a URL: try the next field, then the provider id.
+      }
     }
+    return typeof entry.provider === "string" ? entry.provider.trim() : "";
   };
   return list
     .filter((c) => isMapping(c) && typeof c.name === "string" && c.name.trim())
-    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c.careers_url ?? c.api) }))
+    .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c) }))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
+}
+
+/**
+ * Save the web-owned filters: read portals.yml, patch them in, write it back.
+ * With `lockModule` (the core's pipeline-lock.mjs) all three run under the
+ * lock `employers-pick --write` and `discover-ats --write` hold on
+ * portals.yml, so a board one of them adds between this read and this write
+ * is not lost. Without it (a code root with no pipeline-lock.mjs, where no
+ * core writer can run), the save runs unlocked, as before.
+ *
+ * @param {string} file portals.yml
+ * @param {string} templateFile the template seeded when portals.yml is absent
+ * @param {string[]} roles
+ * @param {string[] | undefined} locations
+ * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number }} options
+ * @returns {Promise<{ ok: true } | { ok: false, error: "busy" }>} Throws what
+ *   loadPortalsDocument() throws, and the write's own error.
+ */
+export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs } = {}) {
+  const save = () => {
+    const { doc, source } = loadPortalsDocument(file, templateFile);
+    const text = patchPortalFiltersText(source, roles, locations)
+      ?? yaml.dump(mergePortalFilters(doc, roles, locations), { lineWidth: 100, noRefs: true });
+    write(file, text);
+    return /** @type {{ ok: true }} */ ({ ok: true });
+  };
+  if (!lockModule) return save();
+  const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);
+  if (typeof mod.withPipelineLock !== "function") throw new Error("pipeline-lock.mjs has no withPipelineLock");
+  try {
+    return await mod.withPipelineLock(file, save, {
+      timeoutMs: timeoutMs ?? (Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000),
+      retryMs: 50,
+    });
+  } catch (error) {
+    if (error && error.name === "LockTimeoutError") return { ok: false, error: "busy" };
+    throw error;
+  }
 }
