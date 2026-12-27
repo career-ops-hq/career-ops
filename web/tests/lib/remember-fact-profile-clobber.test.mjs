@@ -26,8 +26,9 @@
 // which reproduces as a non-root user on every platform the suite runs on,
 // unlike chmod 000. web/tests/lib/whats-new-read-failure.test.mjs does the same.
 //
-// The tests at the end cover the opposite mistake: answering "already saved"
-// for a fact that is not.
+// The tests after those cover the opposite mistake: answering "already saved"
+// for a fact that is not. The last ones cover text that quotes a marker, and
+// spaces around one.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -177,6 +178,42 @@ test("a stray end marker above the notes does not make every save add the note a
   const second = rememberOver(first.after, "prefer remote work");
   assert.equal(second.result, "deduped");
   assert.equal(second.after, first.after);
+});
+
+test("a note that quotes a marker stays whole when the next one is saved", () => {
+  for (const marker of ["<!-- co-web-notes:start -->", "<!-- co-web-notes:end -->"]) {
+    for (const quoting of [`use ${marker} here`, marker]) {
+      // Over a profile with no notes yet, so the first save makes the block.
+      let profile = REAL_PROFILE;
+      for (const fact of [quoting, "likes jam"]) {
+        const { result, after } = rememberOver(profile, fact);
+        assert.equal(result, "ok", fact);
+        profile = after;
+      }
+      assert.ok(profile.endsWith(NOTES(quoting, "likes jam")), profile);
+      const again = rememberOver(profile, quoting);
+      assert.equal(again.result, "deduped", quoting);
+      assert.equal(again.after, profile);
+    }
+  }
+});
+
+test("the user's own text that mentions the markers is not taken for the notes", () => {
+  const own = `${REAL_PROFILE}Notes go between <!-- co-web-notes:start --> and <!-- co-web-notes:end --> below.\n`;
+  const { result, after } = rememberOver(own, "prefer remote work");
+  assert.equal(result, "ok");
+  assert.ok(after.startsWith(own), "the user's own lines are unchanged");
+  assert.ok(after.endsWith(NOTES("prefer remote work")), "and the fact is in the notes");
+});
+
+test("a marker with spaces around it still counts", () => {
+  const spaced = (profile) => profile.replaceAll("<!-- co-web-notes", "  <!-- co-web-notes").replaceAll(" -->", " -->  ");
+  for (const lineEnd of ["\n", "\r\n"]) {
+    const profile = spaced(REAL_PROFILE + NOTES("likes jam")).replaceAll("\n", lineEnd);
+    const { result, after } = rememberOver(profile, "prefer remote work");
+    assert.equal(result, "ok");
+    assert.equal(after.replaceAll("\r\n", "\n"), spaced(REAL_PROFILE + NOTES("likes jam", "prefer remote work")));
+  }
 });
 
 process.on("exit", () => {

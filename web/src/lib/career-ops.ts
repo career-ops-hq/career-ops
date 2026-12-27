@@ -35,7 +35,7 @@ import { pdfIndexEntriesByReport, readyReportNumbers } from "@/lib/apply/cv-sele
 // The managed-block markers and the profile read live together in one plain
 // module, so rememberFact() (the block's only WRITER) and readMemory() (its
 // reader) cannot drift apart, and so the read rule is testable from web/tests.
-import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
+import { NOTES_START, NOTES_END, findNotesBlock, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 
 /**
@@ -939,13 +939,11 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
       // is not ENOENT refuses the write.
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return "error";
     }
-    const i = md.indexOf(NOTES_START);
-    // From the start marker on: a stray end marker above it is not the block's.
-    const j = md.indexOf(NOTES_END, i);
-    if (i !== -1 && j !== -1) {
+    const block = findNotesBlock(md);
+    if (block) {
       // Trimmed on both sides: a CRLF file or an editor may change line ends.
-      if (md.slice(i, j).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
-      atomicWrite(p, md.slice(0, j) + `${note}\n` + md.slice(j));
+      if (md.slice(block.start, block.end).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
+      atomicWrite(p, md.slice(0, block.end) + `${note}\n` + md.slice(block.end));
       return "ok";
     }
     const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n${note}\n${NOTES_END}\n`;
