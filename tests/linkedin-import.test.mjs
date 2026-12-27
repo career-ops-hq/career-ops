@@ -148,6 +148,13 @@ for (const badge of [
   '1,234 school alumni',
   '$180K-$210K / year',
   '$95,000 - $120,000 / year',
+  'Solicitar con perfil y CV',
+  'Esta empresa busca personal activamente',
+  '1 contacto',
+  '1.234 contactos',
+  '1 antiguo empleado',
+  '1 persona estudió en la misma institución educativa que tú',
+  '205 personas estudiaron en la misma institución educativa que tú',
 ]) {
   test(`the badge "${badge}" above the link does not become the title`, () => {
     const text = [
@@ -237,6 +244,24 @@ for (const [label, heading, link] of [
     assert.equal(offer.location, 'Dallas, TX');
   });
 }
+
+test('the sentence that opens a Spanish alert is not taken as the title of its first job (#8732)', () => {
+  const text = [
+    'Hola, Alex:',
+    'Example Corp está contratando para un puesto de Diseñador/a. Te lo enviamos a partir de tu alerta de «Diseñador».',
+    'Diseñador/a',
+    'Example Corp',
+    'Remote, ES',
+    '',
+    'Esta empresa busca personal activamente',
+    'Solicitar con perfil y CV',
+    'Ver anuncio de empleo: https://www.linkedin.com/comm/jobs/view/4000000021/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Diseñador/a');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Remote, ES');
+});
 
 test('a title that only starts like the alert heading stays the title', () => {
   const text = [
