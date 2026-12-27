@@ -19,6 +19,7 @@ const hits = [
 // A query naming "retitled" reports the Lever posting under a title the
 // filter rejects, as a second search wording the same page differently would.
 if (process.argv.some((a) => a.includes('retitled'))) hits[0] = { ...hits[0], title: 'Director, Engineering' };
+if (process.env.CO_TEST_CLAUDE_URL) hits[0] = { ...hits[0], url: process.env.CO_TEST_CLAUDE_URL };
 process.stdout.write(JSON.stringify({
   type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01,
   result: JSON.stringify(hits),
