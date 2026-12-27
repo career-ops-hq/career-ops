@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
+import { canonicalLockPath } from '../lib/lock-path.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
 import { backupPaths, runBackup } from '../backup.mjs';
@@ -1192,6 +1193,36 @@ test('a symlinked templates/ in a checkout outside the data root is a warning, a
     const result = runBackup({ dataRoot: data, dest: mk('tpl-bk-') });
     assert.equal(result.failed.length, inside ? 2 : 0, JSON.stringify(result.failed));
     assert.equal(result.warnings.filter((w) => /outside the data root/.test(w)).length, inside ? 0 : 1);
+  }
+});
+
+// The update, the rollback and the backup find the lock through the symlink, so
+// the install must not swap the link for a file while it holds that lock.
+test('an install keeps a symlinked templates.lock, and its lock, until it ends', (t) => {
+  for (const [target, fail] of [['present', false], ['dangling', false], ['dangling', true]]) {
+    const r = root();
+    const store = join(mk('tpl-store-'), 'packs.json');
+    if (target === 'present') writeFileSync(store, lockJson({}));
+    try { symlinkSync(store, join(r, 'templates.lock')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    const real = fs.copyFileSync;
+    let during = null;
+    fs.copyFileSync = (...a) => {
+      if (during) return real(...a);
+      fs.copyFileSync = real;
+      syncBuiltinESMExports();
+      during = { lock: canonicalLockPath(join(r, 'templates.lock')), backup: runBackup({ dataRoot: r, dest: mk('tpl-bk-') }) };
+      assert.throws(() => removePack(r, 'demo'), /in use by another templates\.mjs command/);
+      if (fail) throw new Error('disk full');
+      return real(...a);
+    };
+    syncBuiltinESMExports();
+    const install = () => installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    try { if (fail) assert.throws(install, /disk full/); else install(); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+    assert.equal(during.lock, join(realpathSync(dirname(store)), 'packs.json'), 'the lock did not move');
+    assert.match(JSON.stringify(during.backup.failed), /in use by another templates\.mjs command/);
+    assert.ok(lstatSync(join(r, 'templates.lock')).isSymbolicLink());
+    assert.deepEqual(Object.keys(readLock(r).packs), fail ? [] : ['demo']);
+    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), !fail);
   }
 });
 
