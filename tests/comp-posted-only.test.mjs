@@ -79,6 +79,10 @@ test('a top equal to the floor has a score', () => {
   assert.ok(read('modes/_shared.md').includes('is at or above the floor'), 'is at or above the floor');
 });
 
+test('the comparison mode counts a top equal to the floor', () => {
+  assert.match(read('modes/ofertas.md'), /3=top of the posted range is at or above the floor/);
+});
+
 test('a one-sided posted figure has a score', () => {
   assert.ok(read('modes/_shared.md').includes('"from X"'), '"from X"');
   assert.ok(read('modes/_shared.md').includes('"up to X"'), '"up to X"');
