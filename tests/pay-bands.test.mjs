@@ -255,3 +255,9 @@ for (const places of ['Northern California and Texas', 'Texas and Northern Calif
   check(pickPayBand(bands, AUSTIN)?.min === 150000, `"${places}" lists Texas in either order`);
   check(pickPayBand(bands, homePlace('Los Angeles, CA')) === null, `"${places}" settles nothing for California`);
 }
+
+{
+  const bands = parsePayBands('Southern San Diego, CA: $150,000 - $170,000; All other locations: $130,000 - $140,000 USD');
+  check(pickPayBand(bands, homePlace('San Diego, CA')) === null, 'a part-of-a-city band settles nothing for that city');
+  check(pickPayBand(bands, homePlace('Sacramento, CA'))?.min === 130000, 'a part-of-a-city band does not block another city');
+}
