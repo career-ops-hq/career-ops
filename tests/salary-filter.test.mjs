@@ -524,6 +524,25 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
   assert(stringFilter({ min: 50000, max: 80000, currency: 'USD' }) === true,
     '"100k" string min → filter disabled (no-op)');
 
+  // A currency that is not text used to throw, and that ended the whole scan.
+  for (const currency of [['USD', 'EUR'], 840]) {
+    const label = JSON.stringify(currency);
+    warnings = [];
+    let filter = null;
+    try {
+      filter = buildSalaryFilter({ min: 100000, currency });
+    } catch { /* reported by the assertion below */ }
+    assert(filter?.({ min: 1, max: 2, currency: 'USD' }) === true,
+      `currency ${label} → filter disabled (no-op)`);
+    assert(warnings.length === 1 && warnings[0].includes('min_by_currency'),
+      `currency ${label} → one warning that names min_by_currency`);
+  }
+
+  warnings = [];
+  const blankCurrency = buildSalaryFilter({ min: 100000, currency: '' });
+  assert(blankCurrency({ min: 1, max: 2, currency: 'USD' }) === false && warnings.length === 0,
+    'empty currency → still filters on the amounts, no warning');
+
   // Restore console.error
   console.error = originalError;
 }

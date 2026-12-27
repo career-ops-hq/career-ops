@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
@@ -673,4 +673,64 @@ printf 'legacy_empty_url_rc=%s\\n' "$rc"
   assert.doesNotMatch(r.stdout, /MERGED:1:https:\/\/example\.com\/stale/);
   assert.match(r.stdout, /legacy_empty_url_rc=0/);
   assert.match(r.stdout, /MERGED:1:/);
+});
+
+test('seedLegacyBatchInput preserves owner-only mode when seeding legacy queue', async (t) => {
+  if (process.platform === 'win32') return;
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'batch-seed-mode-')));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const legacy = join(base, 'legacy-input.tsv');
+  const dest = join(base, 'data', 'batch', 'batch-input.tsv');
+  write(legacy, 'id\turl\tsource\tnotes\n1\thttps://example.com/private\tpipeline\t-\n');
+  chmodSync(legacy, 0o600);
+  const { seedLegacyBatchInput } = await import('../sync-batch-input.mjs');
+  const seeded = await seedLegacyBatchInput(dest, legacy);
+  assert.equal(seeded, true);
+  assert.equal(statSync(dest).mode & 0o777, 0o600);
+});
+
+test('batch-runner.sh preserves failed report veto on ID collision during migration and keeps previous URL artifacts on ID reuse', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  // Legacy checkout state has failed report 007 on ID 1 for /old; data-root queue reuses ID 1 for /new.
+  write(join(data, 'batch', 'batch-input.tsv'),
+    'id\turl\tsource\tnotes\n1\thttps://example.com/new\tpipeline\t-\n');
+  write(join(f.code, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/old\tfailed\t-\t-\t007\t-\tbad\t1\n');
+  write(join(f.binDir, 'claude'), '#!/usr/bin/env bash\nprintf \'{"status":"failed","error":"transient"}\\n\'\n');
+  chmodSync(join(f.binDir, 'claude'), 0o755);
+
+  const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data }, ['--max-retries', '1']);
+  assert.equal(r.status, 0, describeSpawn(r, 'runner failed:\n'));
+  const state = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+  assert.match(state, /^legacy-1-\d+\thttps:\/\/example\.com\/old\tfailed\t[^\n]*\t007\t/m,
+    `failed report 007 veto was dropped on migration:\n${state}`);
+  assert.match(state, /^1\thttps:\/\/example\.com\/new\tfailed\t/m);
+
+  // Now simulate ID 1 completed for /url-a with unmerged report 010 and tracker addition,
+  // then queue reuses ID 1 for /url-b: /url-a's report and tracker addition must not be quarantined.
+  const data2 = join(f.base, 'user-data-2');
+  write(join(data2, 'batch', 'batch-input.tsv'),
+    'id\turl\tsource\tnotes\n1\thttps://example.com/url-b\tpipeline\t-\n');
+  write(join(data2, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/url-a\tcompleted\t-\t-\t010\t4.5\t-\t0\n');
+  write(join(data2, 'reports', '010-url-a.md'), '# Report 010\n');
+  write(join(data2, 'batch', 'tracker-additions', '010-url-a.tsv'), 'Date\tCompany\tRole\tScore\tStatus\tPDF\tReport\tNotes\n2026-12-26\tA\tEng\t4.5/5\tEvaluated\t-\t[010](../reports/010-url-a.md)\t-\n');
+
+  const r2 = runRunner(f, data2, { CAREER_OPS_DATA_DIR: data2 }, ['--max-retries', '1']);
+  assert.equal(r2.status, 0, describeSpawn(r2, 'runner failed on ID reuse:\n'));
+  assert.equal(existsSync(join(data2, 'reports', '010-url-a.md')), true, 'previous URL completed report must not be quarantined');
+  assert.equal(existsSync(join(data2, 'batch', 'tracker-additions', '010-url-a.tsv')), true, 'previous URL tracker addition must not be quarantined');
+});
+
+test('batch-runner.sh refuses split-root startup while a legacy checkout lock holds a live PID', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  write(join(data, 'batch', 'batch-input.tsv'),
+    'id\turl\tsource\tnotes\n1\thttps://example.com/new\tpipeline\t-\n');
+  write(join(f.code, 'batch', 'batch-runner.lock'), `${process.pid}\n`);
+
+  const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
+  assert.notEqual(r.status, 0, 'runner should refuse when legacy checkout lock names a live PID');
+  assert.match(r.stdout + r.stderr, /legacy checkout lock/i);
 });

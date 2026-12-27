@@ -52,6 +52,14 @@ Verified direct company board with transparent company information.
 
 ## Verdict
 Apply: strong match on the core stack.
+
+---SCORE_SUMMARY---
+COMPANY: Acme
+ROLE: Senior Backend Engineer
+SCORE: 4.2
+ARCHETYPE: Backend
+LEGITIMACY: High Confidence
+---END_SUMMARY---
 `;
 
 // The same reply, stopped mid-sentence in Block G the way one cut at
@@ -59,7 +67,10 @@ Apply: strong match on the core stack.
 const CUT_OFF = EVALUATION.slice(0, EVALUATION.indexOf('transparent company'));
 
 const JD = 'Acme is hiring a Senior Backend Engineer to build and run its payments APIs in Go and Node.js. '.repeat(3);
-const CTX = { cv: '# Test Candidate', profile: '', shared: '', evaluation: '', profileMode: '' };
+const CTX = {
+  cv: '# Test Candidate', profile: '', shared: '', evaluation: '', profileMode: '',
+  custom: '', languageInstruction: 'Write all human-facing output in en.',
+};
 
 /** A fetch that answers each chat request with the next scripted choice for its model. */
 function replyFetch(models, replies) {

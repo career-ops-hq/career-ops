@@ -231,3 +231,31 @@ func TestParseApplicationsFallsBackToDataRootBatchFilesTheCheckoutLacks(t *testi
 
 	assertBatchTierURLs(t, dataRoot)
 }
+
+func TestParseApplicationsHandlesBlankStateURLAndRejectsReusedDirectBatchID(t *testing.T) {
+	t.Setenv("CAREER_OPS_TRACKER", "")
+
+	checkout := t.TempDir()
+	writeTestFile(t, filepath.Join(checkout, repoRootMarker), "// marker\n")
+	// Legacy state: report 001 had Batch ID 7 for old URL; report 002 has blank legacy URL for ID 8.
+	writeTestFile(t, filepath.Join(checkout, "batch", "batch-state.tsv"),
+		"id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"+
+			"7\thttps://old.example.com/listing/7\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t001\t4.0\t-\t0\n"+
+			"8\t\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t002\t4.1\t-\t0\n")
+	dataRoot := t.TempDir()
+	writeBatchDataRoot(t, dataRoot)
+	// Data-root queue reuses ID 7 for a brand-new job, while ID 8 keeps Globex.
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
+		"id\turl\tsource\tnotes\n"+
+			"7\thttps://new.example.com/listing/7\tmanual\tOther Role @ OtherCorp | 90% | https://new.example.com/other\n"+
+			"8\thttps://jobs.example.com/listing/8\tmanual\tData Engineer @ Globex | 85% | https://jobs.example.com/globex-data\n")
+	chdirForTest(t, checkout)
+
+	apps := mustParseApplications(t, dataRoot)
+	if got := apps[0].JobURL; got != "" {
+		t.Errorf("row 1 (reused Batch ID 7 pointing to another URL): JobURL = %q, want empty", got)
+	}
+	if got := apps[1].JobURL; got != "https://jobs.example.com/globex-data" {
+		t.Errorf("row 2 (legacy blank state URL for ID 8): JobURL = %q, want %q", got, "https://jobs.example.com/globex-data")
+	}
+}

@@ -19,7 +19,7 @@ console.log('\nsync-batch-input — pipeline "Pending" -> batch-input.tsv');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'sync-batch-input.mjs')).href);
-  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, lineUrl, lineCompany, extractLabels, isSafePublicHttpUrl, dropAggregatorDuplicates, pruneBatchInput, hasPendingSection } = mod;
+  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, isSafePublicHttpUrl, dropAggregatorDuplicates, pruneBatchInput, hasPendingSection } = mod;
   const check = (label, cond) => (cond ? pass(label) : fail(label));
 
   // ── section-header matching (lib/pipeline-sections.mjs, shared with reconcile-pipeline) ──
@@ -30,15 +30,7 @@ try {
   check('French header is recognised', pendingUnder('## En attente'));
   check('a non-pending header is not matched', !pendingUnder('## Processed'));
 
-  // ── url / company / label extraction ──
-  check('bare URL parses', lineUrl('https://example.com/1') === 'https://example.com/1');
-  check('url stops at the first pipe', lineUrl('https://example.com/2 | Acme | Role') === 'https://example.com/2');
-  check('company is the second positional cell', lineCompany('https://example.com/3 | Acme | Role') === 'Acme');
-  check('a bare row has no company', lineCompany('https://example.com/4') === '');
-  const labels = extractLabels('https://example.com/5 | Acme | Role | note: curated | trust: 80 missing_apply_url');
-  check('note label extracts', labels.note === 'curated');
-  check('trust label extracts with flags', labels.trust === '80 missing_apply_url');
-  check('unlabelled rows yield no labels', Object.keys(extractLabels('https://example.com/6 | Acme | Role')).length === 0);
+  // ── notes ──
   check(
     'notes are labelled segments joined by pipes',
     buildNotes({ note: 'curated', trust: '80 missing_apply_url' }) === 'note: curated | trust: 80 missing_apply_url',

@@ -49,17 +49,17 @@
  * Run: node sync-batch-input.mjs [--dry-run] [--prune] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]
  */
 
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, realpathSync, lstatSync } from 'fs';
-import { join, dirname, resolve, relative, isAbsolute } from 'path';
+import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, realpathSync, lstatSync, statSync, chmodSync, linkSync, unlinkSync, renameSync } from 'fs';
+import { join, dirname, basename, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { isIP } from 'net';
 import { isBlockedAddress } from './providers/_ip-guard.mjs';
 import { tmpdir } from 'os';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot, resolveBatchRuntimeReadPath } from './path-resolver.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolveBatchRuntimeReadPath } from './path-resolver.mjs';
+import { entryLabels, isLabeledCell, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
@@ -91,9 +91,19 @@ export function batchInputLockTarget(inputPath) {
 }
 
 /**
+ * Derive destination permissions from a legacy source file: keep owner rw so
+ * subsequent appends succeed, without widening group/other bits past source.
+ */
+function seededFileMode(sourcePath) {
+  return (statSync(sourcePath).mode & 0o777) | 0o600;
+}
+
+/**
  * Atomically seed a missing data-root batch-input.tsv from a legacy checkout
- * copy under the same queue-writer lock that sync-batch-input.mjs uses, without
- * overwriting a file created concurrently.
+ * copy under the same queue-writer lock that sync-batch-input.mjs uses.
+ * Stages the full copy in a same-directory temporary file before publishing
+ * via hard link (no-clobber), so a partial write never leaves a truncated
+ * destination and a concurrently created queue is never overwritten.
  * @param {string} inputPath
  * @param {string} legacyPath
  * @returns {Promise<boolean>} true if seeded, false if inputPath already existed or legacyPath was absent
@@ -106,32 +116,32 @@ export async function seedLegacyBatchInput(inputPath, legacyPath) {
   try {
     if (existsSync(inputPath) || !existsSync(legacyPath)) return false;
     mkdirSync(dirname(inputPath), { recursive: true });
+    const mode = seededFileMode(legacyPath);
+    const data = readFileSync(legacyPath);
+    const tmpPath = join(dirname(inputPath), `.${basename(inputPath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
     try {
-      writeFileSync(inputPath, readFileSync(legacyPath), { flag: 'wx' });
-      return true;
-    } catch (err) {
-      if (err && err.code === 'EEXIST') return false;
-      throw err;
+      writeFileSync(tmpPath, data, { mode, flush: true });
+      chmodSync(tmpPath, mode);
+      try {
+        linkSync(tmpPath, inputPath);
+        return true;
+      } catch (err) {
+        if (err && err.code === 'EEXIST') return false;
+        if (err && (err.code === 'EPERM' || err.code === 'ENOTSUP' || err.code === 'EXDEV')) {
+          if (existsSync(inputPath)) return false;
+          renameSync(tmpPath, inputPath);
+          return true;
+        }
+        throw err;
+      }
+    } finally {
+      try { unlinkSync(tmpPath); } catch {}
     }
   } finally {
     release();
     process.off('exit', release);
   }
 }
-
-const SECTION_RE = /^##\s+/;
-const PENDING_ITEM_RE = /^- \[ \]\s+/;
-
-/**
- * Extract URL from a pipeline row body (first positional cell before " |").
- * @param {string} body - Raw pipeline row body after stripping the checkbox prefix.
- * @returns {string}
- */
-export function lineUrl(body) {
-  const i = body.indexOf(' |');
-  return (i >= 0 ? body.slice(0, i) : body).trim();
-}
-
 function parseIpv4Part(part) {
   if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part.slice(2), 16);
   if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
@@ -193,54 +203,16 @@ export function isSafePublicHttpUrl(raw) {
 }
 
 /**
- * Extract labeled segments from a pipeline row body ("| label: value").
- * @param {string} body - Raw pipeline row body.
- * @returns {{note?: string, trust?: string, yrs?: string, rank?: string, posted?: string}}
- */
-export function extractLabels(body) {
-  const labels = {};
-  const labelRe = /\|\s*(posted|trust|yrs|note|rank):\s*([^|]+)/g;
-  let m;
-  while ((m = labelRe.exec(body)) !== null) {
-    labels[m[1]] = m[2].trim();
-  }
-  return labels;
-}
-
-// A labeled segment (see extractLabels) is never a positional company or title cell.
-const LABEL_CELL_RE = /^(?:posted|trust|yrs|note|rank):/;
-
 /**
- * Extract the company name (positional 2nd cell) from a pipeline row body.
- * @param {string} body - Raw pipeline row body.
+ * The compensation (positional 5th cell, after location) that scan.mjs writes
+ * from a provider's structured salary, such as `120000-160000 USD`. '' when
+ * the row has none or the cell holds no figure.
+ * @param {{cells: string[]}} entry - A pipelineEntries / parsePipelineEntry entry.
  * @returns {string}
  */
-export function lineCompany(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  return parts.length > 1 && !LABEL_CELL_RE.test(parts[1]) ? parts[1] : '';
-}
-
-/**
- * Extract the job title (positional 3rd cell) from a pipeline row body.
- * @param {string} body - Raw pipeline row body.
- * @returns {string}
- */
-export function lineTitle(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  return parts.length > 2 && !LABEL_CELL_RE.test(parts[2]) ? parts[2] : '';
-}
-
-/**
- * Extract the compensation (positional 5th cell, after location) that scan.mjs
- * writes from a provider's structured salary, such as `120000-160000 USD`.
- * '' when the row has none or the cell holds no figure.
- * @param {string} body - Raw pipeline row body.
- * @returns {string}
- */
-export function lineCompensation(body) {
-  const parts = body.split('|').map((s) => s.trim());
-  const comp = parts.length > 4 && !LABEL_CELL_RE.test(parts[4]) ? parts[4] : '';
-  return /\d/.test(comp) ? comp : '';
+export function entryCompensation(entry) {
+  const comp = entry.cells[4] ?? '';
+  return !isLabeledCell(comp) && /\d/.test(comp) ? comp : '';
 }
 
 /**
@@ -253,7 +225,8 @@ export function buildNotes(labels) {
 }
 
 /**
- * Parse pending entries out of raw pipeline.md text (mirrors reconcile-pipeline.mjs).
+ * Parse pending entries out of raw pipeline.md text: the open, live rows of the
+ * first Pending section whose first cell is the URL, as reconcile-pipeline.mjs reads them.
  * @param {string} text - Raw pipeline.md contents.
  * @param {{includeUnsafe?: boolean}} [options] - `includeUnsafe` keeps every
  *   parseable URL, including those the public-URL safety filter rejects; the
@@ -261,32 +234,26 @@ export function buildNotes(labels) {
  * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
 export function parsePending(text, { includeUnsafe = false } = {}) {
-  // A BOM on the first line would hide a `## Pending` heading placed there.
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  let pendStart = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (sectionKind(lines[i]) === 'pending') { pendStart = i; break; }
-  }
-  if (pendStart < 0) return [];
-
-  let pendEnd = lines.length;
-  for (let i = pendStart + 1; i < lines.length; i++) {
-    if (SECTION_RE.test(lines[i])) { pendEnd = i; break; }
-  }
+  const section = pipelineSection(text.split(/\r?\n/), 'pending');
+  if (!section) return [];
 
   const out = [];
-  for (let i = pendStart + 1; i < pendEnd; i++) {
-    if (!PENDING_ITEM_RE.test(lines[i])) continue;
-    const body = lines[i].replace(PENDING_ITEM_RE, '');
-    const raw = lineUrl(body);
+  for (const entry of pipelineEntries(text)) {
+    if (entry.index < section.start || entry.index >= section.end) continue;
+    if (entry.checked || entry.indented || entry.expired) continue;
+    const [raw, company = '', title = ''] = entry.cells;
     if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
     let url;
     try { url = new URL(raw).href; } catch { continue; }
     // The ATS salary rides in the notes as `ats_comp=<cell>`; batch-runner.sh
     // writes it into the report when the posting text states no pay.
-    const comp = lineCompensation(body);
-    const notes = [buildNotes(extractLabels(body)), comp && `ats_comp=${comp}`].filter(Boolean).join(' | ');
-    out.push({ url, company: lineCompany(body), title: lineTitle(body), notes });
+    const comp = entryCompensation(entry);
+    out.push({
+      url,
+      company: isLabeledCell(company) ? '' : company,
+      title: isLabeledCell(title) ? '' : title,
+      notes: [buildNotes(entryLabels(entry)), comp && `ats_comp=${comp}`].filter(Boolean).join(' | '),
+    });
   }
   return out;
 }
@@ -356,7 +323,7 @@ export function dropAggregatorDuplicates(pending) {
  * @returns {boolean}
  */
 export function hasPendingSection(text) {
-  return text.replace(/^\uFEFF/, '').split(/\r?\n/).some((line) => sectionKind(line) === 'pending');
+  return pipelineSection(text.split(/\r?\n/), 'pending') !== null;
 }
 
 /**
@@ -447,10 +414,8 @@ if (isMainModule(import.meta.url)) {
     return abs;
   }
 
-  const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
-    ? join(CAREER_OPS, 'data/pipeline.md')
-    : join(CAREER_OPS, 'pipeline.md');
-  const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline'), defaultPipeline, '--pipeline');
+  // CAREER_OPS_PIPELINE is an explicit path too: a lane inbox may sit outside the root.
+  const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline') ?? pipelineOverride(), defaultPipelinePath(CAREER_OPS), '--pipeline');
   // On a split-root install, batch-input.tsv lives under the data root so
   // batch-runner.sh reads the same queue and the code checkout is never
   // written to. batch-state.tsv prefers the data root and falls back to the
@@ -555,7 +520,8 @@ if (isMainModule(import.meta.url)) {
         seedInputText = pruned.text;
         if (!DRY_RUN) {
           mkdirSync(dirname(INPUT_FILE), { recursive: true });
-          writeFileAtomic(INPUT_FILE, pruned.text);
+          const mode = (!existsSync(INPUT_FILE) && seedInputPath) ? seededFileMode(seedInputPath) : undefined;
+          writeFileAtomic(INPUT_FILE, pruned.text, mode !== undefined ? { mode } : undefined);
         }
       }
     }
@@ -596,9 +562,10 @@ if (isMainModule(import.meta.url)) {
     if (!existsSync(INPUT_FILE)) {
       mkdirSync(dirname(INPUT_FILE), { recursive: true });
       if (seedInputText !== null) {
-        writeFileSync(INPUT_FILE, seedInputText);
+        const mode = seedInputPath ? seededFileMode(seedInputPath) : undefined;
+        writeFileAtomic(INPUT_FILE, seedInputText, mode !== undefined ? { mode } : undefined);
       } else {
-        writeFileSync(INPUT_FILE, `# batch-input.tsv — generated by sync-batch-input.mjs\n# id<tab>url<tab>source<tab>notes\n`);
+        writeFileAtomic(INPUT_FILE, `# batch-input.tsv — generated by sync-batch-input.mjs\n# id<tab>url<tab>source<tab>notes\n`);
       }
     }
 

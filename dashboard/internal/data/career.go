@@ -352,7 +352,8 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	// 5. company name fallback from batch-input.tsv
 	inputPath := batchFilePath(careerOpsPath, "batch-input.tsv")
 	statePath := batchFilePath(careerOpsPath, "batch-state.tsv")
-	batchURLs := loadBatchInputURLs(inputPath)
+	batchEntries := loadBatchInputEntries(inputPath)
+	batchStateRows := loadBatchStateRows(statePath)
 	reportNumURLs := loadJobURLs(inputPath, statePath)
 
 	for i := range apps {
@@ -380,9 +381,11 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		}
 
 		// Strategy 2: **Batch ID:** -> batch-input.tsv
+		// Verify the Batch ID hasn't been reassigned to another report or URL
+		// in batch-state.tsv before trusting a direct ID lookup across roots.
 		if m := reBatchID.FindStringSubmatch(header); m != nil {
-			if url, ok := batchURLs[m[1]]; ok {
-				apps[i].JobURL = url
+			if entry, ok := batchEntries[m[1]]; ok && batchIDMatchesReport(entry, apps[i].ReportNumber, batchStateRows) {
+				apps[i].JobURL = entry.url
 				continue
 			}
 		}
@@ -472,6 +475,9 @@ type batchEntry struct {
 }
 
 func batchURLsMatch(stateURL, inputURL, resolvedURL string) bool {
+	if strings.TrimSpace(stateURL) == "" {
+		return true
+	}
 	stateKey := pendingURLKey(stateURL)
 	if stateKey == "" {
 		return false
@@ -483,6 +489,85 @@ func batchURLsMatch(stateURL, inputURL, resolvedURL string) bool {
 		return true
 	}
 	return false
+}
+
+type batchStateRow struct {
+	id        string
+	url       string
+	reportNum string
+}
+
+func loadBatchStateRows(statePath string) []batchStateRow {
+	stateData, err := os.ReadFile(statePath)
+	if err != nil {
+		return nil
+	}
+	var rows []batchStateRow
+	for _, line := range strings.Split(string(stateData), "\n") {
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
+		if len(fields) < 6 || fields[0] == "id" {
+			continue
+		}
+		rows = append(rows, batchStateRow{
+			id:        strings.TrimSpace(fields[0]),
+			url:       strings.TrimSpace(fields[1]),
+			reportNum: strings.TrimSpace(fields[5]),
+		})
+	}
+	return rows
+}
+
+func loadBatchInputEntries(inputPath string) map[string]batchEntry {
+	inputData, err := os.ReadFile(inputPath)
+	if err != nil {
+		return nil
+	}
+	entries := make(map[string]batchEntry)
+	for _, line := range strings.Split(string(inputData), "\n") {
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
+		if len(fields) < 4 || fields[0] == "id" {
+			continue
+		}
+		e := batchEntry{id: fields[0], inputURL: strings.TrimSpace(fields[1])}
+		notes := fields[3]
+		if idx := strings.LastIndex(notes, "| "); idx >= 0 {
+			u := strings.TrimSpace(notes[idx+2:])
+			if strings.HasPrefix(u, "http") {
+				e.url = u
+			}
+		}
+		if e.url == "" && strings.HasPrefix(fields[1], "http") {
+			e.url = fields[1]
+		}
+		if e.url != "" {
+			entries[e.id] = e
+		}
+	}
+	return entries
+}
+
+// batchIDMatchesReport rejects a direct Batch ID -> URL lookup when
+// batch-state.tsv shows that either the report number or the Batch ID belongs
+// to a different job (e.g. a data-root queue reused an ID from a legacy run).
+func batchIDMatchesReport(entry batchEntry, reportNum string, rows []batchStateRow) bool {
+	normReport := strings.TrimLeft(strings.TrimSpace(reportNum), "0")
+	for _, row := range rows {
+		normRowReport := strings.TrimLeft(row.reportNum, "0")
+		if row.id == entry.id {
+			if row.reportNum != "" && row.reportNum != "-" && normReport != "" && normRowReport != normReport {
+				return false
+			}
+			if !batchURLsMatch(row.url, entry.inputURL, entry.url) {
+				return false
+			}
+		}
+		if normReport != "" && row.reportNum != "" && row.reportNum != "-" && normRowReport == normReport {
+			if row.id != entry.id || !batchURLsMatch(row.url, entry.inputURL, entry.url) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // loadJobURLs reads batch TSV files and returns a map of report_num -> job URL.
@@ -1094,10 +1179,10 @@ var trackerHeaderAliases = map[string]string{
 	"date": "date", "fecha": "date", "datum": "date", "data": "date",
 	"dato": "date", "tanggal": "date", "tarih": "date",
 	"company": "company", "empresa": "company",
-	"firma": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
+	"firma": "company", "företag": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
 	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
-	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"rolle": "role", "roll": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
 	"location": "location", "ort": "location",
 	"score": "score", "punteggio": "score", "puan": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
@@ -1127,7 +1212,7 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			if name, ok := trackerHeaderAliases[norm.NFC.String(strings.ToLower(c))]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two

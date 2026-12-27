@@ -52,6 +52,7 @@ var pendingSectionPairs = [][2]string{
 	{"Pending", "Processed"},
 	{"Pendientes", "Procesadas"},
 	{"Pendentes", "Processadas"},
+	{"Väntande", "Bearbetade"},
 	{"Offen", "Verarbeitet"},
 	{"En attente", "Traitees"},
 	{"In attesa", "Elaborati"},
