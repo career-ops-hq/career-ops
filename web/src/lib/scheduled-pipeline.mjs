@@ -74,9 +74,6 @@ export function postScanSteps(job, codeRoot, root) {
   // The scan writes to a lane inbox when this is set; the later steps must read it.
   const lane = process.env.CAREER_OPS_PIPELINE?.trim();
   const inbox = lane ? ["--pipeline", lane] : [];
-  // reconcile-pipeline.mjs writes only inside the checkout or the data root. A
-  // lane elsewhere is still scanned and scored; it is just not tidied.
-  const reconcilable = !lane || [codeRoot, root].filter(Boolean).some((dir) => isInside(dir, path.resolve(codeRoot, lane)));
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
@@ -107,25 +104,13 @@ export function postScanSteps(job, codeRoot, root) {
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
     const scripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript);
-    for (const script of scripts.filter((name) => reconcilable || name !== "reconcile-pipeline.mjs")) {
+    for (const script of scripts) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       // reconcile-pipeline.mjs reads the lane from the environment itself.
       steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
     }
   }
   return steps;
-}
-
-function isInside(dir, file) {
-  const real = (target) => {
-    try {
-      return fs.realpathSync(target);
-    } catch {
-      return target;
-    }
-  };
-  const relative = path.relative(real(dir), real(file));
-  return !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 // Mirrors MAX_ATTEMPTS in scripts/scheduled-jobs-runner.mjs.
