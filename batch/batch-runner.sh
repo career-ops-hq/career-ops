@@ -827,7 +827,7 @@ get_status() {
     return
   fi
   local status
-  status=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $3 }')
+  status=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 "" == id "" { print $3 }')
   echo "${status:-none}"
 }
 
@@ -839,7 +839,7 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $9 }')
+  retries=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 "" == id "" { print $9 }')
   retries="${retries%$'\r'}"
   # Callers use this in (( )), which stops the run on text and reads 08 as octal.
   if [[ -n "$retries" && ! "$retries" =~ ^[0-9]+$ ]]; then

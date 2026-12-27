@@ -97,3 +97,8 @@ test('the status table lists an offer recorded twice once', (t) => {
   const { out } = run(t, row(1, 'completed', 0) + row(1, 'completed', 0), ['--status']);
   assert.equal(out.split('\n').filter((l) => /^1\s+\| completed/.test(l)).length, 1, out);
 });
+
+test('ids written 1 and 01 are looked up as two offers', (t) => {
+  const { out } = run(t, row(1, 'completed', 0) + row('01', 'failed', 2), ['--dry-run']);
+  assert.match(out, /No offers to process/);
+});
