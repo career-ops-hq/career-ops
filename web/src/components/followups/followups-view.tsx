@@ -166,6 +166,19 @@ function sortVal(e: CadenceEntry, key: SortKey): string | number | null {
   }
 }
 
+/** A key per row that is its own even when the tracker repeats a number: the
+ *  number, company and role, and which one of those rows it is. Built from the
+ *  whole list, so a row keeps its key while a search or tab hides the others. */
+function rowKeys(rows: CadenceEntry[]): Map<CadenceEntry, string> {
+  const seen = new Map<string, number>();
+  return new Map(rows.map((e) => {
+    const row = `${e.num}-${e.company}-${e.role}`;
+    const nth = seen.get(row) ?? 0;
+    seen.set(row, nth + 1);
+    return [e, `${row}-${nth}`];
+  }));
+}
+
 type CadenceResponse = {
   available: boolean;
   metadata: CadenceMetadata | null;
@@ -183,7 +196,7 @@ export function FollowupsView() {
   const [isPending, startTransition] = useTransition();
 
   const [data, setData] = useState<CadenceResponse | null>(null);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dialogFor, setDialogFor] = useState<CadenceEntry | null>(null);
   const [pinFor, setPinFor] = useState<CadenceEntry | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -235,6 +248,8 @@ export function FollowupsView() {
     if (Array.isArray(data.upcoming)) return data.upcoming;
     return selectUpcomingFollowups(data.entries);
   }, [data]);
+  const entryKeys = useMemo(() => rowKeys(entries), [entries]);
+  const upcomingKeys = useMemo(() => rowKeys(upcoming), [upcoming]);
   const meta = data?.available ? data.metadata : null;
 
   const filtering = tab !== "ALL" || q.trim().length > 0;
@@ -278,11 +293,11 @@ export function FollowupsView() {
     refetch();
   };
 
-  const toggleExpand = (num: number) =>
+  const toggleExpand = (key: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(num)) next.delete(num);
-      else next.add(num);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
@@ -408,18 +423,21 @@ export function FollowupsView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border" aria-busy={!data || isPending}>
-              {!data || isPending ? <FollowupsTableRowsSkeleton /> : filtered.map((e) => (
-                <FollowupRow
-                  key={e.num}
-                  entry={e}
-                  expanded={expanded.has(e.num)}
-                  onToggle={() => toggleExpand(e.num)}
-                  onLog={() => setDialogFor(e)}
-                  onPin={() => setPinFor(e)}
-                  onStatusSaved={refetch}
-                  onRemove={removeLogged}
-                />
-              ))}
+              {!data || isPending ? <FollowupsTableRowsSkeleton /> : filtered.map((e) => {
+                const key = entryKeys.get(e)!;
+                return (
+                  <FollowupRow
+                    key={key}
+                    entry={e}
+                    expanded={expanded.has(key)}
+                    onToggle={() => toggleExpand(key)}
+                    onLog={() => setDialogFor(e)}
+                    onPin={() => setPinFor(e)}
+                    onStatusSaved={refetch}
+                    onRemove={removeLogged}
+                  />
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -431,7 +449,7 @@ export function FollowupsView() {
           <p className="mt-1 text-xs text-faint">{t("These have a next date and are not due yet.")}</p>
           <ul className="mt-3 divide-y divide-border rounded-2xl border border-border">
             {upcoming.map((entry) => (
-              <li key={entry.num} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-sm">
+              <li key={upcomingKeys.get(entry)} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-sm">
                 <Link href={`/pipeline/${entry.num}`} className="font-medium text-foreground hover:text-brand-text">
                   {entry.company}
                   {entry.role ? <span className="font-normal text-muted"> · {entry.role}</span> : null}
