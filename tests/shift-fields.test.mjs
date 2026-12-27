@@ -738,3 +738,13 @@ test('a sequence written at its key\'s indent is removed with the replaced key',
     assert.equal(loadMachineSummary(out)?.score, 4);
   }
 });
+
+test('a shift named as past experience is not the offered shift', () => {
+  for (const extra of ['Prior night shift experience preferred.', 'Night or evening experience is a plus.', '1+ years experience working night shift.', 'Rotating shifts experience preferred.']) {
+    const r = parseShiftFields(`Schedule: Day shift.\n${extra}`);
+    assert.equal(r.shift_class, 'day', extra);
+    assert.equal(gateNote(['1st shift only'], r).includes('is broken'), false, extra);
+  }
+  assert.equal(parseShiftFields('Schedule: Night shift\nExperience: 2 years').shift_class, 'night');
+  assert.equal(parseShiftFields('Night shift. Experience preferred.').shift_class, 'night');
+});
