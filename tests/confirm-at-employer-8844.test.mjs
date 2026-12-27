@@ -56,7 +56,7 @@ test('#8844: an aggregator origin cannot bypass discovery, but a real employer o
  assert.equal(allowed.verdict,'found');assert.equal(allowed.match,'origin');assert.equal(allowed.employerUrl,origin);
 });
 
-test('#8844: configured hosts match exactly and only Getro entries add dynamic domains',async()=>{
+test('#8844: configured hosts match exactly and a job_boards entry on an employer ATS adds no domain',async()=>{
  const portalsText='job_boards:\n  - name: VC\n    provider: getro\n    careers_url: https://jobs.pointnine.com/jobs\n  - name: Employer\n    provider: ashby\n    careers_url: https://jobs.ashbyhq.com/example\n';
  for(const url of ['https://jobs.pointnine.com.evil.example/jobs/123','https://example.com/jobs/123?redirect=https://jobs.pointnine.com']){
   const r=await confirmAtEmployer(posting(url),{...noNetwork,portalsText});

@@ -17,6 +17,12 @@ export type Shape = {
   capabilities?: { scanJson?: boolean; trackerDelete?: boolean };
 };
 
+/** Each diagnostic fetch is best-effort and already sits in a try with a fallback.
+ *  A timeout keeps a stalled request from holding collect() — and the disabled
+ *  Report a bug pill that awaits it — open until the browser gives up on it. */
+const DIAG_FETCH_TIMEOUT_MS = 4000;
+const diagFetch = (url: string) => fetch(url, { signal: AbortSignal.timeout(DIAG_FETCH_TIMEOUT_MS) });
+
 export type Diag = {
   version: string;
   coreVersion: string;
@@ -40,7 +46,7 @@ export async function collect(): Promise<Diag> {
   let channel = "stable";
   let sha = "";
   try {
-    const d = await (await fetch("/api/version")).json();
+    const d = await (await diagFetch("/api/version")).json();
     version = d.version || "";
     coreVersion = d.coreVersion || "";
     channel = d.channel || "stable";
@@ -50,13 +56,13 @@ export async function collect(): Promise<Diag> {
   }
   let shape: Shape | null = null;
   try {
-    shape = (await (await fetch("/api/report/shape")).json()) as Shape;
+    shape = (await (await diagFetch("/api/report/shape")).json()) as Shape;
   } catch {
     /* structural snapshot is best-effort */
   }
   let followupsAvailable: boolean | null = null;
   try {
-    followupsAvailable = Boolean((await (await fetch("/api/followups")).json()).available);
+    followupsAvailable = Boolean((await (await diagFetch("/api/followups")).json()).available);
   } catch {
     /* best-effort */
   }
