@@ -595,7 +595,8 @@ ok('no key, no lossiness', () => {
 });
 
 ok('the Built In .com city host carries the same posting id as the .org host', () => {
-  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.com', id: '123' });
+  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.org', id: '123' });
+  assert.equal(aggregatorDomain('https://builtinchicago.com/job/engineer/123'), 'builtinchicago.org', 'both hosts are one board');
 });
 
 ok('a hash-route posting is one posting in every language', () => {
