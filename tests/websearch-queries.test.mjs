@@ -348,7 +348,8 @@ experience_filter:
         check(retitled.length === 2, 'a location row between two title rows does not hide a returning title rejection', again.history || again.out);
       }
       const failed = runScan(['--search-queries'], '', { CO_TEST_CLAUDE_FAIL: 'ECONNREFUSED' });
-      check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
+      const failedRow = failed.health.split('\n').map((l) => l.split('\t')).find((c) => c[1] === 'search: Lever Platform');
+      check(failed.runs === 1 && failedRow?.[2] === 'unknown', 'a failed claude run is recorded as unknown and never relaunched by the transient retry pass', failed);
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
       check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
       check(urlsIn(on.pipeline).has('https://careers.other.example/jobs/platform-fixture'), 'a search hit on an employer site is still queued beside the dropped aggregator hits', on.pipeline);
