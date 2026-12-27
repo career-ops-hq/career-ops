@@ -502,7 +502,7 @@ The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-
 > OPENAI_API_KEY=your_haryai_key \
 > node openai-eval.mjs --file ./jds/job.txt
 > ```
-> As with other hosted providers, this sends your CV and job description to the configured endpoint. HaryAI forwards each request to the model's provider; how it handles request content is described at `https://haryai.com/en/legal/privacy`.
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. HaryAI, run by JustOG, Inc., receives them and forwards each request to the provider that serves the model. Terms: `https://haryai.com/en/legal/terms`; privacy policy: `https://haryai.com/en/legal/privacy`.
 >
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
