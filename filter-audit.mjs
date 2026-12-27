@@ -72,14 +72,16 @@ by definition they match no positive keyword.`;
  * order its title would land in `portal`, so a three-cell row takes its title
  * from there and has no company or status.
  *
- * `stats.titleRejected` counts the `skipped_title` rows, so a caller can tell a
- * scan whose title filter rejected every title from no scan at all.
+ * `stats.titleRejected` counts the postings with a `skipped_title` row, deduped
+ * on the same key, so a caller can tell a scan whose title filter rejected
+ * every title from no scan at all.
  */
 export function readHistory(tsv, stats = {}) {
   stats.titleRejected = 0;
   const lines = String(tsv ?? '').replace(/^\uFEFF/, '').split('\n');
   if (lines[0]?.startsWith('url\t')) lines.shift();
   const seen = new Set();
+  const rejected = new Set();
   const rows = [];
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -89,9 +91,13 @@ export function readHistory(tsv, stats = {}) {
     const title = legacy ? parsed.portal : parsed.title;
     const company = legacy ? '' : parsed.company;
     const status = legacy ? '' : parsed.status;
-    if (status === 'skipped_title') { stats.titleRejected++; continue; }
-    if (!title) continue;
     const key = url ? seenJobKey(url) : `title:${title}`;
+    if (status === 'skipped_title') {
+      rejected.add(key);
+      stats.titleRejected = rejected.size;
+      continue;
+    }
+    if (!title) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     rows.push({ url, title, company });
@@ -278,7 +284,9 @@ function printSummary(result) {
     console.log(`    ${result.duplicates.join(', ')}\n`);
   }
   if (result.offers === 0 && result.titleRejected) {
-    console.log(`  The title filter rejected all ${result.titleRejected} titles in the scan history.\n`);
+    console.log(result.titleRejected === 1
+      ? '  The title filter rejected the one title in the scan history.\n'
+      : `  The title filter rejected all ${result.titleRejected} titles in the scan history.\n`);
   } else if (result.offers === 0) {
     console.log('  No offer in the scan history has passed the title filter yet, so no keyword can be judged.');
     console.log('  Run a scan first, then audit again.');
@@ -288,6 +296,9 @@ function printSummary(result) {
     console.log(`  NEVER MATCHED (${result.dead.length}) — too narrow, misspelled, or the market does not use the word:`);
     console.log(`    ${result.dead.join(', ')}\n`);
   }
+  // No offer passed the filter, so every section below would be a heading
+  // with nothing under it.
+  if (result.offers === 0) return;
   if (result.noisy.length) {
     console.log('  NOISY — admits volume, and what it admits scores badly:');
     for (const r of result.noisy) {

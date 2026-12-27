@@ -167,7 +167,51 @@ test('with no scan data, no keyword is called dead', () => {
     assert.deepEqual(json.dead, ['Inference', 'Quantization']);
     const text = run(rejected, '--summary');
     assert.match(text, /NEVER MATCHED \(2\)/);
+    assert.match(text, /rejected the one title/);
     assert.doesNotMatch(text, /Run a scan first/);
+    // With no offer through the filter, the sections after NEVER MATCHED
+    // would only print headings with nothing under them.
+    assert.doesNotMatch(text, /CARRYING THE SEARCH/);
+    assert.doesNotMatch(text, /`unique` is the number/);
+
+    // A posting rejected on two scans is one title, not two.
+    const twice = `${HEADER}\n`
+      + 'https://x.example/1\t2026-10-01\tgh\tSales Lead\tA\tskipped_title\n'
+      + 'https://x.example/1\t2026-10-08\tgh\tSales Lead\tA\tskipped_title\n'
+      + 'https://x.example/2\t2026-10-08\tgh\tAccount Executive\tB\tskipped_title\n';
+    assert.equal(JSON.parse(run(twice)).titleRejected, 2);
+    assert.match(run(twice, '--summary'), /rejected all 2 titles/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a history with offers and skipped_title rows is audited as before', () => {
+  // The no-evidence branch must not leak into the normal path: one passing
+  // offer is enough for a zero-hit keyword to be dead again.
+  const tsv = `${HEADER}\n`
+    + 'https://x.example/1\t2026-10-01\tgh\tInference Engineer\tA\tadded\n'
+    + 'https://x.example/2\t2026-10-01\tgh\tSales Lead\tB\tskipped_title\n';
+  const stats = {};
+  const rows = readHistory(tsv, stats);
+  assert.equal(rows.length, 1);
+  assert.equal(stats.titleRejected, 1);
+  const r = audit({ positive: ['Inference', 'Quantization'] }, rows, new Map(), new Map(), stats);
+  assert.equal(r.offers, 1);
+  assert.deepEqual(r.dead, ['Quantization']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'filter-audit-mixed-'));
+  try {
+    mkdirSync(join(dir, 'data'));
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - Inference\n    - Quantization\n');
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), tsv);
+    const env = { ...process.env, CAREER_OPS_ROOT: dir };
+    for (const k of Object.keys(env)) if (k.startsWith('CAREER_OPS_') && k !== 'CAREER_OPS_ROOT') delete env[k];
+    const text = execFileSync(process.execPath, [SCRIPT, '--summary'], { env, encoding: 'utf-8', timeout: 20000 });
+    assert.match(text, /NEVER MATCHED \(1\)/);
+    assert.doesNotMatch(text, /rejected (all|the one)/);
+    assert.doesNotMatch(text, /no keyword can be judged/);
+    assert.match(text, /CARRYING THE SEARCH/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
