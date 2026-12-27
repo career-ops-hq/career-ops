@@ -43,6 +43,8 @@ try {
       [CV, 'Go、Rust', ['rust']],
       [CV, 'Go和Rust', ['rust']],
       ['使用Golang开发', 'Go', ['go']],
+      ['使用3D建模与5G通信', '3D、5G', []],
+      ['使用.NET与C#开发', '.NET、C#', []],
     ], (source, list) => check(source, skills(list)));
     assert.deepStrictEqual(skillToolClaims(skills('Vue3 与 React')).map(({ value }) => value), ['vue3', 'react']);
   });
@@ -61,16 +63,20 @@ try {
     ], (source, [degree, org]) => check(source, school(degree, org)));
   });
 
-  ok('part of another name is not that school', () => {
+  ok('part of another name or a preparatory course is not that school or degree', () => {
     table([
-      ['就读于示例大学附属中学', '示例大学', ['示例大学']],
-      ['毕业于新示例大学', '示例大学', ['示例大学']],
-      ['参观示例大学城', '示例大学', ['示例大学']],
-    ], (source, org) => check(source, school('', org)));
+      ['就读于示例大学附属中学', ['', '示例大学'], ['示例大学']],
+      ['就读于示例大学第二附属中学', ['', '示例大学'], ['示例大学']],
+      ['毕业于示例大学堂', ['', '示例大学'], ['示例大学']],
+      ['毕业于新示例大学', ['', '示例大学'], ['示例大学']],
+      ['参观示例大学城', ['', '示例大学'], ['示例大学']],
+      ['示例大学计算机科学与技术硕士预科', ['计算机科学与技术硕士', '示例大学'], ['计算机科学与技术硕士', '示例大学']],
+    ], (source, [degree, org]) => check(source, school(degree, org)));
   });
 
   ok('only a school, degree or employer is looked up inside a sentence', () => {
     assert.deepStrictEqual(check('就职于示例科技公司后端组', '<span class="job-company">示例科技公司</span>'), []);
+    assert.deepStrictEqual(check('就职于示例科技有限公司', '<span class="job-company">示例科技</span>'), ['示例科技']);
     assert.deepStrictEqual(check('获得示例创新大奖提名', '<div class="award-title">示例创新大奖</div>'), ['示例创新大奖']);
   });
 
@@ -78,7 +84,12 @@ try {
     table([
       ['营收500万元', '营收¥500万', []],
       ['营收500萬元', '营收¥500万', []],
+      ['营收RMB500万元', '营收¥500万', []],
+      ['营收USD500万元', '营收$500万', []],
+      ['营收USD500万元', '营收¥500万', ['¥500万']],
       ['营收人民币1.5亿', '营收CNY 1.5亿', []],
+      ['营收人民币5万亿', '营收¥5万亿', []],
+      ['营收人民币5万亿', '营收¥5万', ['¥5万', '5万']],
       ['营收$500万', '营收USD 500万', []],
       ['营收500万美元', '营收$500万', []],
       ['营收500万元', '营收$500万', ['$500万']],
@@ -98,20 +109,54 @@ try {
 
   ok('a Chinese CV is checked against an English cv.md, and the other way round', () => {
     const english = '8 years of experience, led 30 engineers. 3 million requests a day, 2x faster, shipped in 6 months.';
-    const chinese = '拥有8年经验，带领30人团队，速度提升2倍，6个月上线。';
+    const chinese = '拥有8年经验，带领30人团队，服务300万用户，日均300万次请求，服务30万用户，速度提升2倍，6个月上线。';
     table([
       [english, '拥有8年经验，带领30人团队，日均300万次请求，速度提升2倍，6个月上线。', []],
       [english, '拥有9年经验，带领40人团队，日均500万次请求，速度提升3倍，8个月上线。', ['9年', '40人', '500万', '3倍', '8个月']],
-      [chinese, '8 years of experience leading 30 people, 2x faster, shipped in 6 months.', []],
+      [chinese, '8 years of experience leading 30 people, served 3 million users, 3 million requests a day, served 300k users, 2x faster, shipped in 6 months.', []],
       [chinese, 'Led 30 engineers for 9 years.', ['30 engineers', '9 years']],
+      ['Served 3 million users', '服务300万用户', []],
+      ['Served 3 million users', '营收300万', ['300万']],
+      ['Served 3 million users', '日均300万次请求', ['300万']],
+      ['Served 3 million customers', '处理300万次请求', ['300万']],
+      ['Served 123450000 users', '累计服务12345万用户', []],
+      ['Served 999999999 users', '累计服务10亿用户', ['10亿']],
+      ['服务300万用户', '3 million requests a day', ['3m requests']],
+      ['营收300万', 'Served 3 million users', ['3m users']],
     ], (source, text) => auditClaims(text, source).invented);
   });
 
-  ok('a count right after a Chinese comma is read, and a grouped figure stays whole', () => {
+  ok('a count right after a Chinese comma is read, and a leading decimal point is not dropped', () => {
     assert.deepStrictEqual(auditClaims('6个月上线', '速度提升2倍，6个月上线').invented, []);
     assert.deepStrictEqual(auditClaims('速度提升2倍，8个月上线', '速度提升2倍，6个月上线').invented, ['8个月']);
+    assert.deepStrictEqual(auditClaims('拥有5年经验', '.5年经验').invented, ['5年']);
     assert.deepStrictEqual([...metricClaims('服务1,200家')], ['1200家']);
-    assert.deepStrictEqual([...metricClaims('积累3.5年')], ['3.5年']);
+    assert.deepStrictEqual([...metricClaims('积累0.5年，共3.5年')], ['0.5年', '3.5年']);
+  });
+
+  ok('evidence cites source lines for newly accepted Chinese equivalents, not allow_metrics', () => {
+    writeFileSync(src, [
+      '# 张三',
+      'Led 30 engineers and served 3 million users.',
+      '营收500万元',
+      '## 教育经历',
+      '2012-2016 示例大学计算机科学与技术学士',
+    ].join('\n'));
+    const allowCfg = join(work, 'allow-cfg.json');
+    writeFileSync(allowCfg, JSON.stringify({ allow_metrics: ['99年'] }));
+    const res = verifyFacts(
+      `<html><body><p>带领30人团队，服务300万用户，营收¥500万，拥有99年经验。</p>${school('计算机科学与技术学士', '示例大学')}</body></html>`,
+      { sourcePaths: [src], configPath: allowCfg, evidence: true },
+    );
+    assert.deepStrictEqual(res.invented, []);
+    assert.deepStrictEqual(res.unsupportedFacts, []);
+    const byVal = Object.fromEntries(res.evidence.map(e => [`${e.kind}:${e.value}`, e.line]));
+    assert.strictEqual(byVal['metric:30人'], 2);
+    assert.strictEqual(byVal['metric:300万'], 2);
+    assert.strictEqual(byVal['metric:¥500万'], 3);
+    assert.strictEqual(byVal['education:示例大学'], 5);
+    assert.strictEqual(byVal['education:计算机科学与技术学士'], 5);
+    assert.strictEqual(byVal['metric:99年'], undefined);
   });
 
   ok('a customer count does not become a team', () => {

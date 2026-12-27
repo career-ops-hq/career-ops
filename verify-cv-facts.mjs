@@ -472,7 +472,7 @@ const NOUN_SYNONYMS = new Map([
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
 // A Chinese magnitude belongs to the figure too: read without it, "¥500万" was
 // the claim "¥500", which no source written "500万元" contains.
-const ZH_MAGNITUDE_ALT = '百万|百萬|千万|千萬|[万萬亿億]';
+const ZH_MAGNITUDE_ALT = '万亿|萬億|百万|百萬|千万|千萬|[万萬亿億]';
 const MAGNITUDE_ALT = String.raw`(?:\s?(?:${ZH_MAGNITUDE_ALT})|\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
 // ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
 // crore" produced no claim, so a salary or budget in any other currency was
@@ -538,7 +538,7 @@ function canonicalMetric(raw) {
   const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
-  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude.replace('萬', '万').replace('億', '亿')) : '';
+  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude.replace(/萬/g, '万').replace(/億/g, '亿')) : '';
   return `${CURRENCY_SYMBOLS.get(symbol)}${number}${suffix}`;
 }
 
@@ -3863,10 +3863,14 @@ function compactMagnitude(raw) {
 // "personal".
 const ZH_PEOPLE_COUNTER = `个人(?![${CJK_COUNTER_EXCLUSIONS.人}项信简账帐作网])`;
 const ZH_MEASURES = `年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|位(?!数)|${ZH_PEOPLE_COUNTER}|个|次(?![方元])|倍|家|项(?!目)`;
-// A comma or stop before the number is part of a figure only after a digit. A
+// A comma before the number is part of a figure only after a digit. A
 // full-width ， reaches this as ",", so "，8个月上线" was never read at all.
+// A leading decimal point (".5年") still blocks so ".5" is never read as "5",
+// while an unspaced currency prefix ("RMB500万元", "USD500万元") still yields
+// the count key that "¥500万" / "$500万" compares against.
+const ZH_CURRENCY_PREFIX_ALT = `RMB|${CURRENCY_CODE_ALT}`;
 const ZH_COUNT_RE = new RegExp(
-  String.raw`(?<![A-Za-z0-9_/#+\-–—－~～第])(?<!\d[.,])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
+  String.raw`(?:(?<![A-Za-z0-9_/#+\-–—－~～第.])|(?<=(?<![A-Za-z])(?:${ZH_CURRENCY_PREFIX_ALT})))(?<!\d,)(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(万亿|百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
   'gu',
 );
 // "五年", "十余人", "二十名", "两倍": a spelled number before the measure words
@@ -3910,8 +3914,16 @@ function isZhPlanHorizon(text, index) {
 const ZH_TRAD_TO_SIMP = new Map([
   ['個', '个'], ['項', '项'], ['萬', '万'], ['億', '亿'],
   ['餘', '余'], ['兩', '两'], ['幾', '几'], ['級', '级'],
+  ['戶', '户'], ['請', '请'], ['業', '业'], ['員', '员'],
+  ['學', '学'], ['設', '设'], ['備', '备'], ['終', '终'],
+  ['檔', '档'], ['訂', '订'], ['閱', '阅'], ['會', '会'],
+  ['話', '话'], ['師', '师'], ['開', '开'], ['發', '发'],
+  ['研', '研'], ['載', '载'], ['碼', '码'], ['調', '调'],
+  ['查', '查'], ['詢', '询'], ['訪', '访'], ['問', '问'],
+  ['買', '买'], ['註', '注'], ['冊', '册'], ['躍', '跃'],
+  ['付', '付'], ['費', '费'], ['單', '单'], ['經', '经'],
 ]);
-const ZH_TRAD_TO_SIMP_RE = /[個項萬億餘兩幾級]/gu;
+const ZH_TRAD_TO_SIMP_RE = new RegExp(`[${[...ZH_TRAD_TO_SIMP.keys()].join('')}]`, 'gu');
 
 function zhCountClaims(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
   const hasKana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(clean);
@@ -4447,23 +4459,114 @@ const HEADCOUNT_NOUNS = new Set([
   'researchers', 'volunteers', 'crew', 'interns', 'mentees', 'apprentices', 'hires', 'managers', 'directors', 'specialists',
   'analysts', 'coordinators', 'supervisors', 'administrators', 'designers', 'architects', 'associates', 'representatives',
 ]);
-const MAGNITUDE_VALUES = { k: 1e3, m: 1e6, b: 1e9 };
+const ZH_MAGNITUDE_VALUES = { 万: 1e4, 百万: 1e6, 千万: 1e7, 亿: 1e8, 万亿: 1e12 };
 
-/** 3000000 -> "300万", or null when Chinese would not round-trip it in two decimals. */
-function zhMagnitude(value) {
-  for (const [size, unit] of [[1e8, '亿'], [1e4, '万']]) {
+// Chinese nouns paired with 万/亿 counts, folded onto the canonical English
+// METRIC_NOUNS entry so cross-language comparisons stay noun-to-noun in both
+// directions ("3M users" <-> "300万用户", never "3M users" -> "营收300万" or
+// "300万次请求").
+const ZH_LARGE_NOUNS = new Map([
+  ['活跃用户', 'users'], ['注册用户', 'users'], ['日活用户', 'users'], ['月活用户', 'users'],
+  ['付费用户', 'users'], ['用户', 'users'], ['日活', 'users'], ['月活', 'users'],
+  ['企业客户', 'customers'], ['付费客户', 'customers'], ['客户', 'customers'], ['买家', 'customers'], ['商户', 'customers'], ['商家', 'customers'],
+  ['接口调用', 'requests'], ['请求', 'requests'], ['调用', 'requests'], ['查询', 'requests'], ['访问', 'requests'],
+  ['工程师', 'engineers'], ['开发人员', 'engineers'], ['研发人员', 'engineers'],
+  ['员工', 'employees'],
+  ['企业', 'companies'], ['公司', 'companies'],
+  ['文档', 'documents'], ['文件', 'documents'],
+  ['下载', 'downloads'],
+  ['行代码', 'lines'], ['行', 'lines'],
+  ['设备', 'devices'], ['终端', 'devices'],
+  ['工单', 'tickets'],
+  ['订阅用户', 'subscribers'], ['订阅者', 'subscribers'], ['粉丝', 'subscribers'],
+  ['学生', 'students'], ['学员', 'students'],
+  ['会话', 'sessions'],
+  ['人次', 'people'], ['人员', 'people'], ['人', 'people'],
+]);
+const ZH_LARGE_NOUN_ALT = [...ZH_LARGE_NOUNS.keys()].sort((a, b) => b.length - a.length).join('|');
+const ZH_LARGE_CURRENCY_TAIL_RE = /^\s*(?:元|美元|美金|人民币|港币|港元|欧元|英镑|日元|台币|新台币)/u;
+const ZH_LARGE_AFTER_RE = new RegExp(String.raw`^\s*(?:的)?(${ZH_LARGE_NOUN_ALT})`, 'u');
+const ZH_LARGE_BEFORE_RE = new RegExp(String.raw`(${ZH_LARGE_NOUN_ALT})(?:量|数)?(?:达|达到|超过|超|约|近|为|至|有|破|突破)?\s*$`, 'u');
+
+/** Exact English number tokens ("3000000", "3m", "3000k") equal to `value`. */
+function exactEnNumbers(value) {
+  if (!Number.isFinite(value) || value <= 0) return [];
+  const out = new Set();
+  if (Number.isInteger(value)) out.add(String(value));
+  for (const [size, suffix] of [[1e9, 'b'], [1e6, 'm'], [1e3, 'k']]) {
     if (value < size) continue;
-    const scaled = Math.round((value / size) * 100) / 100;
-    return Math.abs(scaled * size - value) < 1e-6 * value ? `${scaled}${unit}` : null;
+    const scaledHundredths = Math.round((value / size) * 100);
+    if (Math.abs(scaledHundredths * (size / 100) - value) <= 1e-9) {
+      out.add(`${scaledHundredths / 100}${suffix}`);
+    }
   }
-  return null;
+  return [...out];
+}
+
+/**
+ * Chinese large-count occurrences ("300万用户", "日均300万次请求") with their
+ * exact English count keys, keeping the counted noun attached.
+ *
+ * @returns {Map<string, Array<{ value: number, enNoun: string|null, enNumbers: string[] }>>}
+ */
+function zhLargeCountSpecs(text, { zhOwned } = {}) {
+  const clean = metricText(text);
+  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
+  const specs = new Map();
+  if (!resolvedZhOwned) return specs;
+  const normalized = clean.replace(ZH_TRAD_TO_SIMP_RE, ch => ZH_TRAD_TO_SIMP.get(ch));
+  const prepared = normalized.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
+  for (const match of prepared.matchAll(ZH_COUNT_RE)) {
+    const [whole, rawNumber, magnitude, measure] = match;
+    if (!magnitude) continue;
+    const number = rawNumber.replace(/,/g, '');
+    const key = `${number}${magnitude}`;
+    const value = Number(number) * ZH_MAGNITUDE_VALUES[magnitude];
+    const matchEnd = match.index + whole.length;
+    const tail = prepared.slice(matchEnd, matchEnd + 16);
+    let enNoun = null;
+    if (!ZH_LARGE_CURRENCY_TAIL_RE.test(tail)) {
+      const after = ZH_LARGE_AFTER_RE.exec(tail);
+      if (after) enNoun = ZH_LARGE_NOUNS.get(after[1]);
+      else if (measure && /^(?:个?人|名|位)$/.test(measure)) enNoun = 'people';
+      else if (measure === '家') enNoun = 'companies';
+      else {
+        const lead = prepared.slice(Math.max(0, match.index - 20), match.index).split(/[,，。；！？\n]/).at(-1);
+        const before = ZH_LARGE_BEFORE_RE.exec(lead);
+        if (before) enNoun = ZH_LARGE_NOUNS.get(before[1]);
+      }
+    }
+    if (!specs.has(key)) specs.set(key, []);
+    specs.get(key).push({ value, enNoun, enNumbers: exactEnNumbers(value) });
+  }
+  return specs;
+}
+
+/**
+ * Whether every occurrence of a Chinese large-count key ("300万") in the target
+ * has a matching noun-preserving English count in `allowed`.
+ */
+function largeCountBackedBy(claim, targetLargeSpecs, allowed) {
+  const entries = targetLargeSpecs?.get(claim);
+  if (!entries?.length) return false;
+  return entries.every(({ enNoun, enNumbers }) => {
+    if (!enNoun) return false;
+    const nouns = enNoun === 'people' ? HEADCOUNT_NOUNS : [enNoun];
+    for (const num of enNumbers) {
+      for (const noun of nouns) {
+        if (allowed.has(`${num} ${noun}`)) return true;
+      }
+    }
+    return false;
+  });
 }
 
 /**
  * The other language's key for a count, when a CV and cv.md are in different
  * ones. Chinese text is read into keys of its own ("8年", "30人"), so without
- * this "8 years" never backed a truthful "8年". A Chinese figure with 万 or 亿
- * already carries no noun, so it is not turned into an English claim, which does.
+ * this "8 years" never backed a truthful "8年". Large counts with 万 or 亿
+ * are matched noun-to-noun through zhLargeCountSpecs instead of adding bare
+ * magnitude keys, so "3 million users" never backs "营收300万" or "300万次请求".
  */
 function translatedCounts(claim) {
   const multiplier = /^(\d+(?:\.\d+)?)(x|倍)$/.exec(claim);
@@ -4475,34 +4578,56 @@ function translatedCounts(claim) {
   const [, number, suffix, noun] = en;
   if (!suffix && noun === 'years') return [`${number}年`];
   if (!suffix && noun === 'months') return [`${number}个月`];
-  const keys = [];
-  if (!suffix && HEADCOUNT_NOUNS.has(noun)) keys.push(`${number}人`);
-  const large = zhMagnitude(Number(number) * (MAGNITUDE_VALUES[suffix] ?? 1));
-  if (large && !TIME_NOUNS.has(noun)) keys.push(large);
-  return keys;
+  if (!suffix && HEADCOUNT_NOUNS.has(noun)) return [`${number}人`];
+  return [];
 }
 
 // "500万元" and "500万美元" name their currency after the figure. Read from the
-// sources only, so that they back "¥500万" or "$500万" in the CV.
-const ZH_CURRENCY_RE = new RegExp(String.raw`(人民币|人民幣|RMB\s?)?(\d[\d,.]*)\s?(${ZH_MAGNITUDE_ALT})\s?(元|人民币|人民幣|美元|美金)?`, 'gu');
+// sources only, so that they back "¥500万" or "$500万" in the CV. Foreign
+// prefixes before a trailing "元" ("USD500万元") stay in their own currency.
+const FOREIGN_CURRENCY_PREFIX_RE = new RegExp(
+  String.raw`(?:[$€£₹]|(?<![A-Za-z])(?:${CURRENCY_CODES.filter(c => c !== 'CNY').join('|')}))\s*$`,
+);
+const ZH_CURRENCY_RE = new RegExp(
+  String.raw`(?<![\d.,])(人民币|人民幣|RMB\s?)?(\d[\d,.]*)\s?(${ZH_MAGNITUDE_ALT})(?!\s?[万萬亿億])\s?(元|人民币|人民幣|美元|美金)?`,
+  'gu',
+);
 function zhCurrencyClaims(text) {
+  const clean = stripMarkup(text);
   const claims = [];
-  for (const [, lead, number, magnitude, trail] of stripMarkup(text).matchAll(ZH_CURRENCY_RE)) {
+  for (const match of clean.matchAll(ZH_CURRENCY_RE)) {
+    const [, lead, number, magnitude, trail] = match;
     if (!lead && !trail) continue;
+    if (!lead && FOREIGN_CURRENCY_PREFIX_RE.test(clean.slice(Math.max(0, match.index - 8), match.index))) continue;
     const symbols = /^美/.test(trail ?? '') ? ['$'] : ['¥', 'CNY '];
     for (const symbol of symbols) claims.push(canonicalMetric(`${symbol}${number}${magnitude}`));
   }
   return claims;
 }
 
-function allowedMetricSet(sourceText, allowMetrics, options) {
+/** Metric claims supported by source text alone (without allow_metrics). */
+function sourceOnlyMetrics(sourceText, options) {
   const allowed = sourceMetricClaims(sourceText, options);
-  for (const entry of allowMetrics || []) {
-    allowed.add(normalizeClaim(entry));
-    for (const canonical of sourceMetricClaims(String(entry), options)) allowed.add(canonical);
+  for (const claim of zhCurrencyClaims(sourceText)) allowed.add(claim);
+  if (options?.zhOwned) {
+    for (const claim of [...allowed]) for (const key of translatedCounts(claim)) allowed.add(key);
+    for (const entries of zhLargeCountSpecs(sourceText, options).values()) {
+      for (const { enNoun, enNumbers } of entries) {
+        if (!enNoun) continue;
+        for (const num of enNumbers) allowed.add(`${num} ${enNoun}`);
+      }
+    }
   }
-  for (const text of [sourceText, ...(allowMetrics || []).map(String)]) for (const claim of zhCurrencyClaims(text)) allowed.add(claim);
-  if (options?.zhOwned) for (const claim of [...allowed]) for (const key of translatedCounts(claim)) allowed.add(key);
+  return allowed;
+}
+
+function allowedMetricSet(sourceText, allowMetrics, options) {
+  const allowed = sourceOnlyMetrics(sourceText, options);
+  for (const entry of allowMetrics || []) {
+    const entryText = String(entry);
+    allowed.add(normalizeClaim(entryText));
+    for (const canonical of sourceOnlyMetrics(entryText, options)) allowed.add(canonical);
+  }
   return allowed;
 }
 
@@ -4540,7 +4665,9 @@ export function sourceMetricClaims(text, options) {
 export function auditClaims(targetText, sourceText, config = {}) {
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
-  const invented = [...metricClaims(targetText, metricOptions)].filter(claim => !allowed.has(claim));
+  const targetLargeSpecs = metricOptions.zhOwned ? zhLargeCountSpecs(targetText, metricOptions) : null;
+  const invented = [...metricClaims(targetText, metricOptions)]
+    .filter(claim => !allowed.has(claim) && !largeCountBackedBy(claim, targetLargeSpecs, allowed));
   // Hoisted: stripMarkup re-ran the whole markup pass once per configured
   // phrase (CodeRabbit, reviewing #2175). Same result, one pass.
   const targetPlain = stripMarkup(targetText).toLowerCase();
@@ -4905,10 +5032,11 @@ function sourceSpellsFact(sourceText, value) {
     .replace(/\s+/g, '\\s+')
     .replace(/-/g, `[-${FOLDED_DASH}]`);
   // Chinese, Japanese and Korean are written flush against a Latin name
-  // ("使用Go搭建"), and their characters are letters. Where the script changes,
-  // the name has ended all the same.
-  const before = /^[a-z]/i.test(normVal) ? `|(?<=${CJK_CHAR})` : '';
-  const after = /^[a-z].*[a-z0-9+#]$/is.test(normVal) ? `|${CJK_CHAR}` : '';
+  // ("使用Go搭建", "使用3D建模", "使用.NET开发"), and their characters are
+  // letters. Where the script changes, the name has ended all the same.
+  const hasLatin = /[a-z]/i.test(normVal);
+  const before = hasLatin && /^[a-z0-9.]/i.test(normVal) ? `|(?<=${CJK_CHAR})` : '';
+  const after = hasLatin && /[a-z0-9+#]$/i.test(normVal) ? `|${CJK_CHAR}` : '';
   return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]${before})${escaped}(?=$|[^\\p{L}\\p{N}+#/-]${after})`, 'iu').test(normSrc);
 }
 
@@ -4922,12 +5050,30 @@ const CJK_CHAR = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana
  * Narrow on purpose, since a substring can be a different name. Only a name of
  * four or more Han characters counts. It has to start where a name can start: at
  * a token boundary, after a word that introduces one ("毕业于"), or right after a
- * school. And it must not run on into another institution ("南京大学附属中学").
+ * school. And what follows must be a supported continuation (boundary, degree or
+ * department for a school; boundary or 学位/毕业 for a degree; boundary, team or
+ * role verb for an employer), never an unlisted suffix that forms a different
+ * institution ("示例大学堂", "示例大学第二附属中学") or a preparatory course
+ * ("计算机科学与技术硕士预科").
  */
 const ZH_EMBEDDED_KINDS = new Set(['education', 'employer']);
+const ZH_DEGREE_HEAD_RE = /(?:学士|學士|硕士|碩士|博士|本科|专科|專科|大专|大專|研究生|双学位|雙學位|学位|學位)$/u;
+const ZH_SCHOOL_HEAD_RE = /(?:大学|大學|学院|學院|研究院|研究所|学校|學校)$/u;
+const ZH_SCHOOL_CONT = String.raw`(?:(?=$|[^\p{L}\p{N}])|(?!(?:附属|附屬|附中|附小|分校|第[一二三四五六七八九十\d]))(?:(?:[\p{Script=Han}]{1,20}(?:(?:学士|學士|硕士|碩士|博士|本科|专科|專科|研究生|学位|學位)(?!预科|預科|班|课程|課程|备考|備考)(?=$|[^\p{L}\p{N}]|学位|學位|毕业|畢業|在读|在讀)|(?:专业|專業|系|学院|學院|学部|學部)(?=$|[^\p{L}\p{N}])))|毕业|畢業|就读|就讀|攻读|攻讀|获|獲|取得|获得|獲得|主修|学习|學習|工作|任教|的))`;
+const ZH_DEGREE_CONT = String.raw`(?=$|[^\p{L}\p{N}]|学位|學位|毕业|畢業)`;
+const ZH_EMPLOYER_CONT = String.raw`(?:(?=$|[^\p{L}\p{N}])|(?!(?:集团|集團|有限|股份|控股|投资|投資|资本|資本|基金|银行|銀行|证券|證券|分部|分公司|子公司|附属|附屬))(?:[\p{Script=Han}A-Za-z0-9]{0,12}(?:部|部门|部門|组|組|团队|團隊|中心|事业部|事業部|事业群|事業群|实验室|實驗室|研究院|研发|研發|平台|业务|業務|产品线|產品線|架构|架構|工程)(?=$|[^\p{L}\p{N}])|担任|擔任|任|负责|負責|从事|從事|工作|任职|任職|实习|實習|期间|期間|离职|離職|的))`;
+
 function sourceEmbedsZhName(sourceText, { kind, value }) {
   if (!ZH_EMBEDDED_KINDS.has(kind) || !/^\p{Script=Han}{4,60}$/u.test(value)) return false;
-  return new RegExp(`(?:^|[^\\p{L}\\p{N}]|(?<=[于於在从從自入读讀职職]|大学|大學|学院|學院))${value}(?!附属|附屬|附中|附小|分校|医院|醫院|出版|科技园|科技園|城)`, 'u').test(sourceText);
+  const start = `(?:^|[^\\p{L}\\p{N}]|(?<=[于於在从從自入读讀职職]|大学|大學|学院|學院))`;
+  const cont = kind === 'employer'
+    ? ZH_EMPLOYER_CONT
+    : ZH_DEGREE_HEAD_RE.test(value)
+      ? ZH_DEGREE_CONT
+      : ZH_SCHOOL_HEAD_RE.test(value)
+        ? ZH_SCHOOL_CONT
+        : `(?=$|[^\\p{L}\\p{N}])`;
+  return new RegExp(`${start}${value}${cont}`, 'u').test(sourceText);
 }
 
 /**
@@ -5385,6 +5531,7 @@ export function verifyFacts(targetText, {
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
   const targetClaims = metricClaims(targetText, metricOptions);
+  const targetLargeSpecs = metricOptions.zhOwned ? zhLargeCountSpecs(targetText, metricOptions) : null;
   const planned = plannedClaims(targetText, planTexts, metricOptions);
   // The language is read on text that keeps its line breaks: a heading, a
   // paragraph or a list item is a boundary, so a capitalised French function
@@ -5451,7 +5598,7 @@ export function verifyFacts(targetText, {
     .map(span => span.claim)
     .filter(claim => !allowed.has(claim) && !planned.has(claim));
   const invented = [
-    ...[...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim)),
+    ...[...targetClaims].filter(claim => !allowed.has(claim) && !largeCountBackedBy(claim, targetLargeSpecs, allowed) && !planned.has(claim)),
     ...unreadInvented,
   ];
   // A markdown link keeps its target in the stripped source: "[Fabrikam](https://…) (Director)"
@@ -5556,13 +5703,15 @@ export function verifyFacts(targetText, {
     : priorCoverage;
   const blocked = invented.length || unsupportedFacts.length || forbidden.length;
   // Only on request: the PDF generators and the text report never read it.
-  const sourceMetrics = evidence ? sourceMetricClaims(sourceText) : null;
+  const sourceMetrics = evidence ? sourceOnlyMetrics(sourceText, metricOptions) : null;
   const evidenceFields = evidence ? {
     evidence: claimEvidence(
       [
-        ...[...targetClaims].filter(claim => sourceMetrics.has(claim)).map(value => ({ kind: 'metric', value })),
+        ...[...targetClaims]
+          .filter(claim => sourceMetrics.has(claim) || largeCountBackedBy(claim, targetLargeSpecs, sourceMetrics))
+          .map(value => ({ kind: 'metric', value })),
         ...[...namedCandidates, ...structuredFieldClaims(targetText), ...skillClaims.filter(claim => !claim.blocking)]
-          .filter(({ value }) => sourceContainsFact(sourceLookup, value)),
+          .filter(claim => sourceContainsFact(sourceLookup, claim.value) || sourceEmbedsZhName(sourceLookup, claim)),
         // factClaims leaves out the Chinese-list tools the sources name, which
         // are exactly the ones with a source line.
         ...zhToolClaims(stripMarkup(targetText))
@@ -5570,6 +5719,7 @@ export function verifyFacts(targetText, {
           .map(value => ({ kind: 'tool', value, zhList: true })),
       ],
       sourcePaths.map((path, index) => ({ path, text: rawSources[index] })),
+      { metricOptions, targetLargeSpecs },
     ),
   } : {};
   return {
@@ -5602,18 +5752,19 @@ export function verifyFacts(targetText, {
  * @param {{path: string, text: string}[]} files the raw source files, in order
  * @returns {{kind: string, value: string, source: string|null, line: number|null, text: string|null}[]}
  */
-function claimEvidence(claims, files) {
+function claimEvidence(claims, files, { metricOptions, targetLargeSpecs } = {}) {
   const lines = files.flatMap(({ path, text }) => sourceFileLines(path, text));
   for (const entry of lines) {
-    entry.metrics = sourceMetricClaims(entry.text);
+    entry.metrics = sourceOnlyMetrics(entry.text, metricOptions);
     entry.lookup = normalizeFact(stripMarkup(entry.text));
   }
   const seen = new Set();
   const found = [];
-  const supports = (entry, { kind, value, zhList }) => (
-    kind === 'metric' ? entry.metrics.has(value)
-      : zhList ? sourceNamesZhTool(entry.lookup, value)
-        : sourceContainsFact(entry.lookup, value));
+  const supports = (entry, claim) => (
+    claim.kind === 'metric'
+      ? (entry.metrics.has(claim.value) || largeCountBackedBy(claim.value, targetLargeSpecs, entry.metrics))
+      : claim.zhList ? sourceNamesZhTool(entry.lookup, claim.value)
+        : (sourceContainsFact(entry.lookup, claim.value) || sourceEmbedsZhName(entry.lookup, claim)));
   for (const claim of claims) {
     const { kind, value } = claim;
     const key = `${kind}\n${value}`;
