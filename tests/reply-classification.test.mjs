@@ -124,10 +124,23 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
   for (const body of [
     'If we are unable to extend an offer, we will let you know. We cannot make you an offer.',
     'You should know that we cannot make you an offer.',
+    'We cannot send you an offer letter by email, and we will not be extending you an offer.',
+    'We will not be extending you an offer, but if you reapply we will consider you.',
+    'We cannot make you an offer, please let us know if you have questions.',
+    'If you have questions, reply here. Unfortunately, you were not selected for this position.',
   ]) {
     const refused = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(refused.type, 'Rejected', body);
   }
+
+  const trailing = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: 'We cannot extend an offer if your references do not check out.' });
+  assert.equal(trailing.suggestedTrackerUpdate, 'Needs Review');
+  const onFile = classifyReply({
+    from: 'careers@acme.com',
+    subject: 'Your application to Acme',
+    body_snippet: 'Thank you for applying. If you are not selected for this position, we will keep your resume on file.',
+  });
+  assert.equal(onFile.type, 'Auto-confirmation');
 
   // An upstream offer signal is explicit and still wins.
   assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');

@@ -1198,7 +1198,7 @@ export function classifyReply(cand) {
   // A limit on how or when it is sent ("by email", "until Monday") is not a
   // refusal, so that wording goes to review below. "By" needs a channel or a
   // date after it: "no offer, as decided by our committee" is still a refusal.
-  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
+  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/g;
   const offerLimit = new RegExp('\\b(?:until|unless|before|without|via)\\b'
     + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular|next|this|coming)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
     + '|today|tonight|tomorrow|end|week|month|\\d+(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
@@ -1209,6 +1209,13 @@ export function classifyReply(cand) {
   // condition only before its subject: "you should know that we cannot make you
   // an offer" is a refusal.
   const offerCondition = /\b(?:if|unless|in case|whether|should (?:we|i|it|they|the|our))\b/;
+  // After the refusal, only its own clause counts: "we cannot extend an offer if
+  // your references do not check out" is conditional, "we cannot make you an
+  // offer, but if you reapply we will consider you" is not.
+  const refusalClause = (rest) => rest.split(/;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/)[0];
+  // The same goes for classifyEmail's phrases: "If you are not selected for this
+  // position, we will keep your resume on file" rejects nobody.
+  const conditionalClause = /\b(?:if|unless|in case|whether|should (?:you|we|i|it|they|the|our))\b[^,;.!?]*/gi;
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -1254,13 +1261,14 @@ export function classifyReply(cand) {
     || checkFrench(FRENCH_OFFER, negated);
   const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
   const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
-  const refusals = sentences.map(sentence => sentence.match(negatedOffer)).filter(Boolean);
+  const refusals = sentences.flatMap(sentence => [...sentence.matchAll(negatedOffer)]);
   // One plain refusal decides it, even beside a limited or conditional one.
   const plainRefusal = refusals.find(match => !offerCondition.test(match.input.slice(0, match.index))
+    && !offerCondition.test(refusalClause(match.input.slice(match.index + match[0].length)))
     && !offerLimit.test(match.input.slice(match.index + match[0].length)));
   const refusesOffer = Boolean(plainRefusal);
   if (refusesOffer) evidence.push(plainRefusal[0]);
-  const rejectionPhrases = classifyEmail(`${subject} ${body}`);
+  const rejectionPhrases = classifyEmail(`${subject} ${body}`.replace(conditionalClause, '|'));
   const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
     && rejectionPhrases.classification === 'rejection';
   if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
