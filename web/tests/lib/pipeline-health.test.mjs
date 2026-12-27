@@ -455,5 +455,7 @@ test('a finished browser evaluation leaves the waiting counts, and a browser hol
 
 test('a score state that changes during polling is announced', () => {
   const row = readFileSync(new URL('../../src/components/inbox/triage-row.tsx', import.meta.url), 'utf8');
-  assert.match(row, /<span role="status" className="contents">\s*<ScoreStateChip /);
+  // The region outlives `evaluated`: one mounted with its message may not be read out.
+  assert.match(row, /<span role="status" className="contents">\s*\{!evaluated && <ScoreStateChip /);
+  assert.doesNotMatch(row, /!evaluated && \(\s*<span role="status"/);
 });

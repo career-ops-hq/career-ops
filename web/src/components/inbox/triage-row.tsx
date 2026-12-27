@@ -160,11 +160,9 @@ export function TriageRow({
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
           {/* The wrapper stays mounted while polling swaps the chip, so the change is announced. */}
-          {!evaluated && (
-            <span role="status" className="contents">
-              <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />
-            </span>
-          )}
+          <span role="status" className="contents">
+            {!evaluated && <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />}
+          </span>
         </p>
       </div>
 
