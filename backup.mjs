@@ -218,7 +218,12 @@ function installedPackFiles(dataRoot, warnings, failed) {
   }
   for (const { checkout, abs } of recorded.files) {
     const rel = relative(recorded.base, abs);
-    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) outside.add(checkout);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) { outside.add(checkout); continue; }
+    // Listing a folder would copy everything in it. A symlink is skipped later, with
+    // a warning, and a file that cannot be looked up is reported when it is listed.
+    let st;
+    try { st = lstatSync(abs); } catch { /* listEntry() reports it */ }
+    if (st && !st.isFile() && !st.isSymbolicLink()) failed.push({ path: rel.split(sep).join('/'), error: 'templates.lock records this as a pack file, but it is not a regular file; it was not copied' });
     else found.push(rel.split(sep).join('/'));
   }
   for (const checkout of outside) warnings.push(`template packs installed in ${checkout} are outside the data root and are not copied. Back that folder's templates/ up separately.`);

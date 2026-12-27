@@ -1379,6 +1379,39 @@ test('a private template is not readable while it is put back over a copied file
   assert.equal(lstatSync(file).mode & 0o777, 0o600);
 });
 
+test('a backup does not copy a folder that took the place of a recorded pack file', () => {
+  const r = root();
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  rmSync(file);
+  mkdirSync(file);
+  writeFileSync(join(file, 'notes.txt'), 'private');
+  const dest = mk('tpl-bk-');
+  const result = runBackup({ dataRoot: r, dest });
+  assert.equal(existsSync(join(dest, 'templates/demo/cv-template.plain.html')), false);
+  assert.deepEqual(result.failed.map((f) => f.path), ['templates/demo/cv-template.plain.html']);
+  assert.match(result.failed[0].error, /not a regular file/);
+  for (const copied of ['cv.md', 'templates.lock', 'templates/demo/cover-letter-template.plain.html']) assert.ok(existsSync(join(dest, copied)), copied);
+});
+
+test('a pack folder that cannot be read is a failure in the backup, not a crash, and one outside the data root a warning', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  for (const inside of [true, false]) {
+    const checkout = root();
+    const data = inside ? checkout : root(false);
+    writeFileSync(join(data, 'cv.md'), '# cv\n');
+    installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+    const dest = mk('tpl-bk-');
+    chmodSync(join(checkout, 'templates/demo'), 0o000);
+    let result;
+    try { result = runBackup({ dataRoot: data, dest }); } finally { chmodSync(join(checkout, 'templates/demo'), 0o755); }
+    assert.ok(existsSync(join(dest, 'cv.md')));
+    assert.equal(result.failed.some((f) => f.path.startsWith('templates/demo')), inside, JSON.stringify(result.failed));
+    assert.equal(result.warnings.some((w) => /outside the data root/.test(w)), !inside);
+  }
+});
+
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
   if (noChmod()) return t.skip('chmod does not stop writes here');
   const checkout = root();
