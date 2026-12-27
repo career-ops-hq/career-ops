@@ -113,10 +113,17 @@ export async function postingPdfText(bytes, { expectedText = '', title = '', com
 /**
  * A scheduled run treats a bot-block or closed page as a posting that cannot
  * be archived, not as a fault in the step. With the flag a per-URL failure
- * exits 0; a crash still exits 1.
+ * exits 0; a crash or a failed write still exits 1.
  */
-export function archiveExitCode(failed, { failuresOk = false } = {}) {
-  return failed > 0 && !failuresOk ? 1 : 0;
+export function archiveExitCode(failed, { failuresOk = false, storageFailed = 0 } = {}) {
+  return storageFailed > 0 || (failed > 0 && !failuresOk) ? 1 : 0;
+}
+
+const STORAGE_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENAMETOOLONG']);
+
+/** A filesystem fault, which --failures-ok must not hide. */
+export function isStorageError(err) {
+  return STORAGE_ERROR_CODES.has(err?.code);
 }
 
 // ── CLI parsing ──────────────────────────────────────────────────────────────
@@ -583,6 +590,7 @@ async function main() {
 
   const results = [];
   let failed = 0;
+  let storageFailed = 0;
 
   if (dryRun) {
     // Dry-run: no browser needed — use URL-based detection only
@@ -615,6 +623,7 @@ async function main() {
           console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
           results.push({ url, error: err.message });
           failed++;
+          if (isStorageError(err)) storageFailed++;
         }
       }
     } finally {
@@ -642,7 +651,7 @@ async function main() {
   }
   console.log('─'.repeat(62) + '\n');
 
-  if (archiveExitCode(failed, { failuresOk })) process.exit(1);
+  if (archiveExitCode(failed, { failuresOk, storageFailed })) process.exit(1);
 }
 
 if (isMainModule(import.meta.url)) {
