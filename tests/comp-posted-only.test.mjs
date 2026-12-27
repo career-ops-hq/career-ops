@@ -99,4 +99,5 @@ test('an unknown comp weight is divided out', () => {
 
 test('the China market notes do not score pay against the market', () => {
   assert.doesNotMatch(read('modes/zh/_shared.md'), /评分 Comp[^|]*市场竞争力/);
+  assert.doesNotMatch(read('modes/zh/_shared.md'), /职位公开的税前薪资/, 'no tax qualifier the shared rule lacks');
 });
