@@ -165,11 +165,14 @@ function fileIdentity(file) {
  * file after the offer id, and ids repeat with a new batch-input.tsv.
  */
 function archivePathFor(mergedDir, file, content, reportCell) {
-  const report = (text) => /\]\(<?(?:[^)]*\/)?reports\/([^)>\s]+)/.exec(reportCell(text) ?? '')?.[1] ?? null;
+  // The shared link parser: a report name may hold balanced parentheses.
+  const report = (text) => parseMarkdownLinks(reportCell(text) ?? '')
+    .map((link) => /(?:^|\/)reports\/(.+)$/.exec(String(link.target).replace(/^<|>$/g, ''))?.[1]).find(Boolean) ?? null;
   const incoming = report(content);
   const taken = (path) => {
-    // A link, or a file with no report to compare, is replaced as before.
-    if (!incoming || !existsSync(path) || fileIdentity(path).isLink) return false;
+    // A link, or an archived file with no report, is replaced as before. An
+    // addition with no report (a SKIP row) does not replace one that has one.
+    if (!existsSync(path) || fileIdentity(path).isLink) return false;
     const held = report(readFileSync(path, 'utf-8'));
     return held !== null && held !== incoming;
   };

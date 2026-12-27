@@ -92,3 +92,20 @@ test('a headerless archived addition is not replaced by a headed one for another
   ws.merge(addition(2, 'Globex'));
   assert.deepEqual(ws.archive(), { '1.2.tsv': addition(2, 'Globex'), '1.tsv': headerless });
 });
+
+test('an addition with no report link does not replace an archived report', (t) => {
+  const ws = workspace(t);
+  const skip = 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n'
+    + '2\t2026-10-01\tGlobex\tPlatform Engineer\tSKIP\tN/A\t❌\t—\tdealbreaker\n';
+  ws.merge(addition(1, 'Acme'));
+  ws.merge(skip);
+  assert.deepEqual(ws.archive(), { '1.2.tsv': skip, '1.tsv': addition(1, 'Acme') });
+});
+
+test('report names that differ after a parenthesis are different reports', (t) => {
+  const ws = workspace(t);
+  const remote = (num, company, v) => addition(num, company).replace(/reports\/[^)]*/, `reports/001-acme-(remote)-${v}.md`);
+  ws.merge(remote(1, 'Acme', 'a'));
+  ws.merge(remote(2, 'Globex', 'b'));
+  assert.deepEqual(ws.archive(), { '1.2.tsv': remote(2, 'Globex', 'b'), '1.tsv': remote(1, 'Acme', 'a') });
+});
