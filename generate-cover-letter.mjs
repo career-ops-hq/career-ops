@@ -33,7 +33,7 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
 import { getCareerOpsRoot } from "./path-resolver.mjs";
-import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
+import { buildOutputName, nameSlug, slugFromReport, truncateUtf8 } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -731,13 +731,23 @@ export function defaultCoverName(payload, report) {
       }
     }
   }
-  // kebab() is what the standard name above uses: asciiFold (so Ørsted folds
-  // to orsted, Telefónica to telefonica) plus single dashes, no edge dashes.
-  // A name that folds to nothing (a CJK company) falls back, so two such
-  // letters no longer share the path `--{role}-cover.pdf` (#9546).
-  const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
-  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "").slice(0, 30).replace(/-+$/, "") || "role";
-  return `${company}-${role}-cover.pdf`;
+  // nameSlug() folds the way the standard name above does (Ørsted to orsted,
+  // Telefónica to telefonica), with single dashes and no edge dashes (#9546).
+  // A company or role with no Latin letter keeps its own script: a shared
+  // fallback word would write one Chinese company's letter over another's.
+  const company = nameSlug(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
+  const rawRole = nameSlug(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "");
+  // Slice by Unicode code points (not UTF-16 code units) so astral characters
+  // like 𠮷 are never split into a lone surrogate, and stay within the 185-byte
+  // atomic-write filename budget when either segment is non-ASCII.
+  let role = [...rawRole].slice(0, 30).join("").replace(/-+$/, "") || "role";
+  const suffix = "-cover.pdf";
+  const maxAtomicBytes = 185;
+  if (/[^\x00-\x7f]/.test(`${company}${role}`) && Buffer.byteLength(`${company}-${role}${suffix}`) > maxAtomicBytes) {
+    const budget = maxAtomicBytes - Buffer.byteLength(`${company}-${suffix}`);
+    if (budget > 0) role = truncateUtf8(role, budget) || "role";
+  }
+  return `${company}-${role}${suffix}`;
 }
 
 const USAGE = `
