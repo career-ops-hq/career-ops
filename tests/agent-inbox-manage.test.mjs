@@ -163,7 +163,7 @@ test('a request containing "→ result:" survives a resolve that gives no result
       assert.equal(run('add', text).status, 0);
       const pending = readLines()[0];
       assert.equal(run('resolve', '1').status, 0);
-      assert.equal(request(readLines()[0]), `${text} → result: no result given`);
+      assert.equal(request(readLines()[0]), `${text} → result: done`);
       assert.equal(run('reopen', '1').status, 0);
       assert.equal(readLines()[0], pending);
     });
@@ -221,12 +221,14 @@ test('a line resolved by hand or by an earlier version still reopens to its requ
       '- [x] 2026-12-05 06:00 — draft follow-up → result: sent',
       '- [X] no stamp →result:done',
       '- [x] 2026-12-05 06:10 — no result',
+      '- [x] 2026-12-05 06:15 — a CRLF line → result: sent\r',
     ].join('\n') + '\n');
-    for (const n of ['1', '2', '3']) assert.equal(run('reopen', n).status, 0);
+    for (const n of ['1', '2', '3', '4']) assert.equal(run('reopen', n).status, 0);
     assert.deepEqual(readLines(), [
       '- [ ] 2026-12-05 06:00 — draft follow-up',
       '- [ ] no stamp',
       '- [ ] 2026-12-05 06:10 — no result',
+      '- [ ] 2026-12-05 06:15 — a CRLF line\r',
     ]);
   });
 });

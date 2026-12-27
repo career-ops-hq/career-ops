@@ -187,14 +187,14 @@ function resultMarks(text) {
   return [...text.matchAll(/\s*→\s*result:/gi)].map((m) => m.index);
 }
 
-// Tick a pending line and record its result. The result is always added, and
-// can hold no "→ result:" of its own, so the last one on the line is always the
-// real one: a request that contains the text gets one even when none was given.
+// Tick a pending line and record its result. A given result is always added, and
+// can hold no "→ result:" of its own. A request that contains the text gets
+// "done" when none was given, so the last one on the line is always the real one.
 function tickLine(line, result) {
   // The line's CR belongs after the result, not before it.
   const cr = line.endsWith('\r') ? '\r' : '';
   const ticked = line.replace(/\r$/, '').replace('[ ]', '[x]');
-  const note = result.replace(/→(?=\s*result:)/gi, '->') || (resultMarks(ticked).length ? 'no result given' : '');
+  const note = result.replace(/→(?=\s*result:)/gi, '->') || (resultMarks(ticked).length ? 'done' : '');
   return ticked + (note && ` → result: ${note}`) + cr;
 }
 
@@ -346,7 +346,7 @@ function list() {
   // Explain the gaps rather than let them read as a display bug.
   if (items.length < parsed.length) {
     process.stdout.write(
-      `\n(${parsed.length - items.length} resolved item(s) hidden — numbers are stable file positions, so gaps are expected. \`list --all\` shows everything.)\n`,
+      `\n(${parsed.length - items.length} resolved item(s) hidden — numbers are file positions, so gaps are expected; \`delete\` and \`clear-resolved\` renumber later items. \`list --all\` shows everything.)\n`,
     );
   }
 }
@@ -355,8 +355,8 @@ function list() {
  * Extract the displayed timestamp and request text from a parsed checklist item
  * by stripping any completion result suffix and splitting the local timestamp.
  * A resolved item gives two requests, up to its last "→ result:" and up to its
- * first: they differ only when the request contains the text, and the web inbox
- * page (web/src/lib/agent-inbox-parse.mjs) reads it up to the first.
+ * first. They differ only when the request contains the text, and the web inbox
+ * page (web/src/lib/agent-inbox-parse.mjs) sends the request up to the first.
  */
 function extractItemIdentity(target) {
   const marks = target.done ? resultMarks(target.text) : [];
