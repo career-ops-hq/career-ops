@@ -14,7 +14,7 @@ const BLANK = row("not stated", "not stated", "not stated");
 test("the filters offer the values of issue #8451", () => {
   assert.deepEqual(SHIFT_FILTERS.map(({ param, values }) => [param, values]), [
     ["shift", ["day", "evening", "night", "rotating", "not stated"]],
-    ["weekend", ["none", "required", "every other", "every 3rd", "not stated"]],
+    ["weekend", ["none", "required", "every other", "every 3rd", "every 4th", "every 5th", "every 6th", "every 7th", "every 8th", "every 9th", "not stated"]],
     ["employment", ["FT", "PT", "per diem"]],
   ]);
 });
