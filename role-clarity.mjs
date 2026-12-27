@@ -352,17 +352,25 @@ function detectSoftVerbs(segmentsByMode, packs, extraSoftVerbs) {
       }
     }
   };
-  for (const pack of packs) {
-    if (Array.isArray(pack.softVerbs) && pack.softVerbs.length) {
-      const segments = pack.preserveNumberedPrefix ? segmentsByMode.preserved : segmentsByMode.default;
-      scanPatterns(segments, pack.softVerbs);
-    }
-  }
   const extras = [];
   for (const extra of Array.isArray(extraSoftVerbs) ? extraSoftVerbs : []) {
     if (extra && typeof extra.label === 'string' && extra.pattern instanceof RegExp) extras.push(extra);
   }
-  if (extras.length) scanPatterns(segmentsByMode.default, extras);
+  const defaultPatterns = [];
+  const preservedPatterns = [];
+  for (const pack of packs) {
+    if (!Array.isArray(pack.softVerbs) || !pack.softVerbs.length) continue;
+    if (pack.preserveNumberedPrefix) preservedPatterns.push(...pack.softVerbs);
+    else defaultPatterns.push(...pack.softVerbs);
+  }
+  // Scan default-mode built-in patterns and caller extras within each segment so
+  // English-only hit ordering matches the prior single-pass scan.
+  if (defaultPatterns.length || extras.length) {
+    scanPatterns(segmentsByMode.default, [...defaultPatterns, ...extras]);
+  }
+  if (preservedPatterns.length) {
+    scanPatterns(segmentsByMode.preserved, preservedPatterns);
+  }
   return {
     count: hits.length,
     heavy: hits.length >= SOFT_VERB_HEAVY_THRESHOLD,

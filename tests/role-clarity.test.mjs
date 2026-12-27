@@ -644,4 +644,14 @@ test('French review follow-ups: masculine plural, unit prepositions, numbered bu
   assert.equal(pluralSoft.softVerbs.count, 3);
   assert.equal(pluralSoft.softVerbs.heavy, true);
   assert.equal(analyzeRoleClarity('Assister lentement.').softVerbs.count, 0);
+
+  // 7. English-only extraSoftVerbs preserve per-segment hit ordering.
+  const orderedExtra = analyzeRoleClarity('Mentor colleagues.\nYou will support the team.', {
+    languages: ['en'],
+    extraSoftVerbs: [{ label: 'mentor', pattern: /\bmentor\b/i }],
+  });
+  assert.deepEqual(
+    orderedExtra.softVerbs.hits.map((h) => h.label),
+    ['mentor', 'support'],
+  );
 });
