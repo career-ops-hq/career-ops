@@ -4940,14 +4940,14 @@ function createCapture(file, body) {
       throw direct;
     }
     // A partial file would be kept by every later URL lookup.
-    try {
-      writeFileSync(fd, body);
-    } catch (direct) {
-      closeSync(fd);
-      unlinkSync(file);
-      throw direct;
+    let failure = null;
+    try { writeFileSync(fd, body); } catch (direct) { failure = direct; }
+    // close can report a delayed write error.
+    try { closeSync(fd); } catch (closing) { failure ??= closing; }
+    if (failure) {
+      try { unlinkSync(file); } catch { /* report the write error, not this one */ }
+      throw failure;
     }
-    closeSync(fd);
   } finally {
     // Best effort: the link or write above decides the result.
     try { unlinkSync(staged); } catch { /* the leftover name is not a capture */ }
