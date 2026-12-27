@@ -459,3 +459,13 @@ test('a score state that changes during polling is announced', () => {
   assert.match(row, /<span role="status" className="contents">\s*\{!evaluated && <ScoreStateChip /);
   assert.doesNotMatch(row, /!evaluated && \(\s*<span role="status"/);
 });
+
+test('a failed browser evaluation reads as failed, with its reason, unless a newer batch attempt exists', () => {
+  const at = Date.parse('2026-12-02T00:00:00Z');
+  const job = { kind: 'evaluate', input: 'u', status: 'error', startedAt: at, steps: [{ kind: 'status', label: 'Starting…' }, { kind: 'status', label: 'CLI exited 2' }] };
+  const browser = browserEvaluations([job]).get('u');
+  assert.deepEqual(rowScoreState(browser, undefined), { state: 'failed', detail: 'CLI exited 2' });
+  assert.deepEqual(rowScoreState(browser, { state: 'held', detail: 'q', startedAt: '2026-12-01T00:00:00Z' }), { state: 'failed', detail: 'CLI exited 2' });
+  assert.deepEqual(rowScoreState(browser, { state: 'scoring', startedAt: '2026-12-03T00:00:00Z' }), { state: 'scoring', detail: '' });
+  assert.equal(countsWithBrowser({ unscored: 1, failed: 0 }, {}, ['u'], new Map([['u', browser]])).failed, 1);
+});
