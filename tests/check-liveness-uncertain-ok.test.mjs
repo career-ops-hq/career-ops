@@ -123,6 +123,21 @@ syncBuiltinESMExports();
     const dangling = sweep(['--tracker', '--pipeline']);
     if (dangling.status === 1 && /ENOENT/.test(dangling.stderr || '')) pass('CLI: a dangling tracker symlink fails the sweep');
     else fail(`CLI with a dangling tracker symlink exited ${dangling.status}: ${JSON.stringify(`${dangling.stdout}${dangling.stderr}`.slice(0, 300))}`);
+
+    // A folder that is a dangling link hides the file the same way.
+    const linkedDir = join(root, 'linked-data');
+    symlinkSync(join(root, 'gone-dir'), linkedDir);
+    env.CAREER_OPS_TRACKER = join(linkedDir, 'applications.md');
+    const below = sweep(['--tracker', '--pipeline']);
+    if (below.status === 1 && /ENOENT/.test(below.stderr || '')) pass('CLI: a tracker below a dangling folder symlink fails the sweep');
+    else fail(`CLI with a tracker below a dangling folder symlink exited ${below.status}: ${JSON.stringify(`${below.stdout}${below.stderr}`.slice(0, 300))}`);
+
+    delete env.CAREER_OPS_TRACKER;
+    writeFileSync(join(root, 'data', 'applications.md'), '# Applications\n');
+    env.CAREER_OPS_PIPELINE = join(linkedDir, 'pipeline.md');
+    const lost = sweep(['--tracker', '--pipeline']);
+    if (lost.status === 1 && /No pipeline at/.test(lost.stderr || '')) pass('CLI: a pipeline below a dangling folder symlink fails the sweep');
+    else fail(`CLI with a pipeline below a dangling folder symlink exited ${lost.status}: ${JSON.stringify(`${lost.stdout}${lost.stderr}`.slice(0, 300))}`);
   }
 } finally {
   rmSync(root, { recursive: true, force: true });

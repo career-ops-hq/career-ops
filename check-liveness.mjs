@@ -306,7 +306,11 @@ function isAbsent(path) {
   for (let entry = path; ; entry = dirname(entry)) {
     try {
       lstatSync(entry);
-      return entry !== path && statSync(entry).isDirectory();
+      try {
+        return entry !== path && statSync(entry).isDirectory();
+      } catch {
+        return false; // the entry is there and its target is not
+      }
     } catch (error) {
       if (error.code !== 'ENOENT') return false;
       if (dirname(entry) === entry) return true;
