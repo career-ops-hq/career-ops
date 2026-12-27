@@ -219,3 +219,17 @@ test('a fallback write that fails part way leaves no partial capture', (t) => {
   assert.deepEqual(counts, { saved: 0, kept: 0, failed: 1 });
   assert.deepEqual(readdirSync(jdsDir), []);
 });
+
+test('a staged file that cannot be removed does not fail a saved capture', (t) => {
+  const jdsDir = tempJds(t);
+  const restore = stubFs(t, {
+    unlinkSync: (unlink) => (path) => {
+      if (String(path).includes('.tmp-')) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+      return unlink(path);
+    },
+  });
+  const counts = saveScanJds([offer()], DATE, jdsDir);
+  restore();
+  assert.deepEqual(counts, { saved: 1, kept: 0, failed: 0 });
+  assert.ok(findCaptureForUrl(jdsDir, offer().url));
+});

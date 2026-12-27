@@ -4947,7 +4947,8 @@ function createCapture(file, body) {
     }
     closeSync(fd);
   } finally {
-    unlinkSync(staged);
+    // Best effort: the link or write above decides the result.
+    try { unlinkSync(staged); } catch { /* the leftover name is not a capture */ }
   }
   return true;
 }
