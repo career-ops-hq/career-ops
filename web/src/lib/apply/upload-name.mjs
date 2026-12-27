@@ -26,13 +26,16 @@ import fs from 'node:fs';
  * With recaseCaps (the candidate's name), an all-caps word of 2+ letters is a
  * surname typed in capitals and is recased: "Jane DOE" -> "Jane-Doe". Without
  * it (the role), words keep their casing, so acronyms such as BI, HRIS or
- * COBOL stay as written.
+ * COBOL stay as written. "C++" and "C#" become "Cpp" and "CSharp", so they do
+ * not read as "C".
  * @param {string} s
  * @param {{ recaseCaps?: boolean }} [opts]
  * @returns {string}
  */
 export function fileWords(s, { recaseCaps = false } = {}) {
   return String(s ?? '')
+    .replace(/\+\+/g, 'pp')
+    .replace(/\b([CF])#/gi, '$1Sharp')
     .normalize('NFD')
     .replace(/(\p{Script=Latin})[\u0300-\u036f]+/gu, '$1')
     .normalize('NFC')

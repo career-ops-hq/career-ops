@@ -42,6 +42,12 @@ test("a short all-caps surname is recased in the name, a role acronym is not", (
   assert.equal(fileWords("COBOL Developer"), "COBOL-Developer");
 });
 
+test("C++ and C# do not turn into C", () => {
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "Senior C++ Developer" }), "Jane-Doe-Senior-Cpp-Developer-CV.pdf");
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C# / F# Engineer" }), "Jane-Doe-CSharp-FSharp-Engineer-CV.pdf");
+  assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C Developer #2" }), "Jane-Doe-C-Developer-2-CV.pdf");
+});
+
 test("names in non-Latin scripts keep their letters", () => {
   assert.equal(cvUploadName({ fullName: "Иван ПЕТРОВ", role: "Data Engineer" }), "Иван-Петров-Data-Engineer-CV.pdf");
   assert.equal(cvUploadName({ fullName: "张伟", role: "Data Engineer" }), "张伟-Data-Engineer-CV.pdf");
