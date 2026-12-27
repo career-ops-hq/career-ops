@@ -1304,7 +1304,11 @@ CAREER_OPS_SCAN_HISTORY=data/scan-history.bridge.tsv \
   node scan.mjs
 ```
 
-`reconcile-pipeline.mjs` reads `CAREER_OPS_PIPELINE` too, so a batch run tidies the lane it was scoring.
+`reconcile-pipeline.mjs` reads `CAREER_OPS_PIPELINE` too, so set it for the batch run as well, or the lane you scored keeps its rows pending:
+
+```bash
+CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
+```
 
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
