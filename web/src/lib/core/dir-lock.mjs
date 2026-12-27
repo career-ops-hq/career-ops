@@ -156,6 +156,13 @@ export function readLockOwner(lockDir) {
   }
 }
 
+// The owner stamp as one comparable string, or null when it could not be read.
+/** @param {string} lockDir */
+function ownerStamp(lockDir) {
+  const { inspected, owner } = readLockOwner(lockDir);
+  return inspected ? JSON.stringify(owner) : null;
+}
+
 // stat, or null when the path is gone or unreadable. Callers that are deciding
 // whether to DELETE something need "I could not establish this" and "it is not
 // there" to arrive as the same cautious answer.
@@ -632,9 +639,15 @@ function attemptDirLock(lockDir, state, options) {
         // So the identity of the judged directory is carried to the rm and
         // rechecked. A path that changed underneath us is left alone; we go
         // back and compete for it normally.
+        //
+        // Identity alone is not enough: ext4 can hand a removed lock's inode to
+        // the next one. So the owner stamp is read before the verdict and must
+        // read the same after it. A new holder carries a new token.
         const judged = statOrNull(lockDir);
+        const stamp = ownerStamp(lockDir);
         if (judged && lockRecoveryVerdict(lockDir, staleMs) === RECOVER_STALE
-          && sameLockDirectory(judged, statOrNull(lockDir) ?? {})) {
+          && sameLockDirectory(judged, statOrNull(lockDir) ?? {})
+          && stamp !== null && ownerStamp(lockDir) === stamp) {
           if (rmLockArtifactSync(lockDir)) {
             state.staleRecovered = true;
             return PASS_RECLAIMED; // retry acquisition immediately, still holding the guard's decision

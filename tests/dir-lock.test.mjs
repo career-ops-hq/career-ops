@@ -405,3 +405,26 @@ test('a release releaseOrWarn gives up on does not pin the leftover lock live', 
   }
   assert.equal(lockRecoveryVerdict(lockDir, 1), RECOVER_STALE, 'abandoned: the old leftover ages out');
 });
+
+test('a lock that takes over the judged directory during the reclaim is left alone', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dir-lock-reuse-')));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  const lockDir = join(root, 'data.lock');
+  const stamp = join(lockDir, 'owner.json');
+  const deadPid = 2 ** 30;
+  mkdirSync(lockDir);
+  fs.writeFileSync(stamp, JSON.stringify({ pid: deadPid, token: 'holder' }));
+
+  // ext4 can give a new lock the inode of the one just removed, so the identity
+  // check passes. Rewriting the stamp in the same directory is that case. It
+  // happens at the liveness check: after the holder's pid was read.
+  const next = JSON.stringify({ pid: process.ppid, token: 'next' });
+  const realKill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === deadPid) fs.writeFileSync(stamp, next);
+    return realKill(pid, signal);
+  });
+
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null, 'the new holder keeps the lock');
+  assert.equal(readFileSync(stamp, 'utf-8'), next);
+});
