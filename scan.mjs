@@ -59,7 +59,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { atomicWrite as atomicCaptureWrite, captureName } from './capture-jd.mjs';
 import { findCaptureForUrl } from './jd-capture.mjs';
-import { htmlToText } from './providers/_html-to-text.mjs';
+import { HTML_TAG_RE, htmlToText } from './providers/_html-to-text.mjs';
 import { guardPosting } from './posting-guard.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
@@ -4919,7 +4919,7 @@ export function saveScanJds(offers, date, jdsDir) {
     // The guard drops hidden elements while the markup that marks them is still here.
     // Its own HTML check reads only the start of the text, so look at all of it here.
     const raw = typeof offer.description === 'string' ? offer.description : '';
-    const visible = guardPosting(raw, /<\/?[a-z][^<>]*>/i.test(raw) ? 'html' : 'text').clean;
+    const visible = guardPosting(raw, raw.search(HTML_TAG_RE) === -1 ? 'text' : 'html').clean;
     const text = htmlToText(visible).trim();
     if (text.length < MIN_SCAN_JD_CHARS) continue;
     try {

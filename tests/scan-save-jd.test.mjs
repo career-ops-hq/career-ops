@@ -70,6 +70,14 @@ test('hidden text late in a long description is not saved', (t) => {
   assert.ok(!text.includes('Hidden note') && text.includes('Last line.'), text.slice(-200));
 });
 
+test('a literal < in a quoted attribute does not hide the markup from the guard', (t) => {
+  const jdsDir = tempJds(t);
+  const o = offer({ description: `${'Visible duties. '.repeat(30)}<p title="a < b" hidden>Hidden note` });
+  saveScanJds([o], DATE, jdsDir);
+  const text = readFileSync(findCaptureForUrl(jdsDir, o.url).path, 'utf8');
+  assert.ok(!text.includes('Hidden note') && text.includes('Visible duties.'), text.slice(-200));
+});
+
 test('a URL that already has a capture keeps it', (t) => {
   const jdsDir = tempJds(t);
   saveScanJds([offer()], DATE, jdsDir);
