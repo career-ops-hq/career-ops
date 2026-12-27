@@ -47,15 +47,22 @@ const strict = run(['--no-record', url]);
 if (strict.status === 1 && /uncertain/.test(strict.stdout || '')) pass('CLI: an uncertain-only run exits 1 without --uncertain-ok');
 else fail(`CLI without --uncertain-ok exited ${strict.status}: ${JSON.stringify(`${strict.stdout}${strict.stderr}`.slice(0, 300))}`);
 
-const lenient = run(['--no-record', '--uncertain-ok', url]);
+// A private host is reported uncertain before any request or browser launch.
+const unreadable = 'http://127.0.0.1/closed/job-1';
+const lenient = run(['--no-record', '--uncertain-ok', unreadable]);
 if (lenient.status === 0 && /1 uncertain/.test(lenient.stdout || '')) pass('CLI: an uncertain-only run exits 0 with --uncertain-ok');
 else fail(`CLI with --uncertain-ok exited ${lenient.status}: ${JSON.stringify(`${lenient.stdout}${lenient.stderr}`.slice(0, 300))}`);
+
+// No browser at all is a broken install, not an unreadable posting.
+const noBrowser = run(['--no-record', '--uncertain-ok', url]);
+if (noBrowser.status === 1 && /browser unavailable/.test(noBrowser.stdout || '')) pass('CLI: a browser that will not launch exits 1 even with --uncertain-ok');
+else fail(`CLI with no browser exited ${noBrowser.status}: ${JSON.stringify(`${noBrowser.stdout}${noBrowser.stderr}`.slice(0, 300))}`);
 
 // A new install has a pipeline before it has a tracker.
 const root = mkdtempSync(join(tmpdir(), 'career-liveness-no-tracker-'));
 try {
   mkdirSync(join(root, 'data'));
-  writeFileSync(join(root, 'data', 'pipeline.md'), `## Pending\n\n- [ ] ${url} | Acme Example | Data Engineer\n`);
+  writeFileSync(join(root, 'data', 'pipeline.md'), `## Pending\n\n- [ ] ${unreadable} | Acme Example | Data Engineer\n`);
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md') };
   delete env.CAREER_OPS_DATA_DIR;
   delete env.CAREER_OPS_TRACKER;
