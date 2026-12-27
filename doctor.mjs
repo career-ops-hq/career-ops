@@ -42,7 +42,7 @@ function checkFakeIpOptIn(root) {
   if (!isFakeIpEffective(root)) return null;
   return {
     warn: true,
-    label: `${FAKE_IP_ENV}=1 is enabled — 198.18.0.0/15 is allowed for Fake-IP TUN proxies (Clash, Mihomo, sing-box); all other private ranges remain blocked`,
+    label: `${FAKE_IP_ENV}=1 is enabled — 198.18.0.0/15 is allowed for Fake-IP TUN proxies (Clash, Mihomo, sing-box). Only enable this when the proxy itself blocks private, loopback and metadata addresses; career-ops cannot verify the real destination behind Fake-IP`,
     fix: `Unset ${FAKE_IP_ENV} (or remove it from .env) when not using a Fake-IP TUN proxy`,
   };
 }

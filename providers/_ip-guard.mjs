@@ -59,15 +59,6 @@ export function isTrustedProxyLookup(hostname) {
   return Boolean(host && proxyHost && host === proxyHost && host !== targetHost);
 }
 
-/**
- * IPv4 ranges that must never be dialled by a provider.
- *
- * 169.254.0.0/16 is the one with teeth: 169.254.169.254 is the cloud instance
- * metadata endpoint on AWS/GCP/Azure, so it is the address an SSRF is usually
- * aimed at. The rest are the ordinary private/loopback/reserved space.
- *
- * @type {[number, number][]} [network, prefixLength]
- */
 const FAKE_IP_V4_NET = 0xC6120000;
 const FAKE_IP_V4_BITS = 15;
 
@@ -83,6 +74,15 @@ export function isFakeIpAllowed() {
   return process.env[FAKE_IP_ENV] === '1';
 }
 
+/**
+ * IPv4 ranges that must never be dialled by a provider.
+ *
+ * 169.254.0.0/16 is the one with teeth: 169.254.169.254 is the cloud instance
+ * metadata endpoint on AWS/GCP/Azure, so it is the address an SSRF is usually
+ * aimed at. The rest are the ordinary private/loopback/reserved space.
+ *
+ * @type {[number, number][]} [network, prefixLength]
+ */
 const V4_BLOCKED = [
   [0x00000000, 8],   // 0.0.0.0/8      "this network"
   [0x0A000000, 8],   // 10.0.0.0/8     RFC1918

@@ -5687,7 +5687,7 @@ async function main() {
   // CAREER_OPS_HOST_PACING=0 turns pacing off (tests, a one-board debug run).
   if (isFakeIpAllowed()) {
     process.stderr.write(
-      `scan: ${FAKE_IP_ENV}=1 is enabled — allowing 198.18.0.0/15 (Fake-IP TUN proxies). All other private ranges remain blocked.\n`,
+      `scan: ${FAKE_IP_ENV}=1 is enabled — allowing 198.18.0.0/15 (Fake-IP TUN proxies). Only use this when the proxy itself blocks private, loopback and metadata addresses; career-ops cannot verify the real destination behind Fake-IP.\n`,
     );
   }
   if (process.env.CAREER_OPS_HOST_PACING !== '0') {
