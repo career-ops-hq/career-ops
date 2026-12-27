@@ -261,3 +261,8 @@ for (const places of ['Northern California and Texas', 'Texas and Northern Calif
   check(pickPayBand(bands, homePlace('San Diego, CA')) === null, 'a part-of-a-city band settles nothing for that city');
   check(pickPayBand(bands, homePlace('Sacramento, CA'))?.min === 130000, 'a part-of-a-city band does not block another city');
 }
+
+{
+  const got = pickPayBand(parsePayBands('$150\u2009000 - $170,000 (Springfield, IL); $180,000 - $205,000 (New York, NY) USD'), SPRINGFIELD);
+  check(got === null, `a lower figure grouped with a thin space is not cut short (got ${show(got)})`);
+}
