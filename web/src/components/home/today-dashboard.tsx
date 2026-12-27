@@ -334,6 +334,12 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          {staleConfigError && (
+            <p role="alert" data-testid="stale-config-error" className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-400">
+              {t("Stale badges use 60 days because {problem}.", { problem: staleConfigError })}{" "}
+              <Link href="/portals" className="underline">{t("Fix portals.yml")}</Link>
+            </p>
+          )}
           <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
             <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
             {scoreLegend().map((band, index) => (

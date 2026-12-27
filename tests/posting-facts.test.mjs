@@ -170,6 +170,23 @@ test('liveness log: CRLF rows keep their verdict', () => {
   assert.ok(merged.includes(`${raw}\t2026-11-23T10:00:00\texpired`), `raw URL must survive the merge: ${merged}`);
 });
 
+test('liveness log: a URL with a tab or line break is not written, so it cannot forge a verdict', () => {
+  const merged = mergeLivenessLog('', [
+    { url: 'https://a.example.com/j/1\t2026-11-22\tactive', result: 'expired', code: 'closed' },
+    { url: 'https://a.example.com/j/2\nhttps://a.example.com/j/3\t2026-11-22\tactive', result: 'uncertain', code: 'blocked' },
+    { url: 'https://a.example.com/j/4\r', result: 'uncertain', code: 'blocked' },
+  ], '2026-11-23');
+  const log = parseLivenessLog(merged);
+  assert.equal(log.has('https://a.example.com/j/1'), false);
+  assert.equal(log.has('https://a.example.com/j/2'), false);
+  assert.equal(log.has('https://a.example.com/j/3'), false);
+  // A trailing line break is trimmed like any other edge whitespace.
+  assert.deepEqual(log.get('https://a.example.com/j/4'), {
+    result: 'uncertain', day: '2026-11-23', at: '2026-11-23', code: 'blocked',
+  });
+  assert.equal(merged.split('\n').filter(Boolean).length, 2);
+});
+
 test('mergeLivenessLog selects the URL from a conclusive row, not a newer uncertain one', () => {
   const log = [
     'url\tchecked_at\tresult',
