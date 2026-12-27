@@ -134,6 +134,11 @@ test('"is filled by" describes who does the job, not a closure', () => {
     'This vacancy is filled by a nurse who works nights.',
     'The role is filled by a person who enjoys working with partners.',
     'This position is filled by the person responsible for payroll.',
+    // A "who" clause about the work is not a hire (review on #10174).
+    'The role is filled by the person who handles payroll for our team.',
+    'The role is filled by the person who owns our design reviews.',
+    'This role is filled by a person who accepted responsibility early in a career.',
+    'This role is filled by people who joined us straight from university.',
   ]) {
     assert.equal(classify(body), 'active', body);
   }
@@ -144,6 +149,11 @@ test('"is filled by" describes who does the job, not a closure', () => {
     'This position is filled by the candidate who accepted our offer.',
     'This vacancy is filled by the applicant we interviewed first.',
     'This position is filled by the person who accepted our offer.',
+    'This position is filled by a person who accepted our offer.',
+    'This position is filled by the people who accepted our offer.',
+    'The position is filled by the person that has accepted the offer.',
+    'The position is filled by the individual who signed our contract.',
+    'The role is filled by someone we hired last week.',
     'This opening is filled by the person whom we interviewed first.',
     'This opening is filled by an internal candidate.',
     'The role is filled by an internal transfer.',

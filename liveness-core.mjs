@@ -251,9 +251,11 @@ function readsFilledWithDescription(text, match) {
 // "This position is filled by a passionate engineer who ..." describes who does
 // the job. "Was filled by", "has been filled by" and "is now filled by" report a
 // hire, and so does "is filled by" when it goes on to a candidate, applicant or
-// hire, to someone internal, external, successful or other, or to "the person
-// who ...".
-const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)|the\s+person\s+whom?)\b))`;
+// hire, or to someone internal, external, successful or other. A person also
+// counts when the clause after it reports the hire ("the person who accepted our
+// offer", "someone we hired"). "The person who handles payroll" describes work.
+const HIRED_PERSON = String.raw`(?:someone|(?:an?\s+|the\s+)?(?:person|people|individual))\s+(?:(?:who|that)\s+(?:has\s+|have\s+)?(?:accepted|signed)\s+(?:our|the|an?)\s+(?:job\s+)?(?:offer|contract)|(?:(?:whom?|that)\s+)?we\s+(?:have\s+)?(?:hired|selected|chose|chosen|appointed|interviewed))`;
+const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)|${HIRED_PERSON})\b))`;
 const CLOSURE_PREDICATE = String.raw`(?:${IS_FILLED_BY_GUARD}(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
