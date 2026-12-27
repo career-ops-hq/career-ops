@@ -119,12 +119,13 @@ function discardSandbox(t, rows, reportUrls) {
     `  ? new Response('', { status: 404 })`,
     `  : new Response('{"id":2}', { status: 200, headers: { 'content-type': 'application/json' } });`,
   ].join('\n'));
-  const run = (...flags) => spawnSync(
+  const run = (...flags) => runWith({}, ...flags);
+  const runWith = (env, ...flags) => spawnSync(
     process.execPath,
     ['--import', pathToFileURL(stub).href, join(ROOT, 'check-liveness.mjs'), '--tracker', '--discard-expired', '--no-record', '--no-fallback', ...flags],
-    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data, CAREER_OPS_PIPELINE: '' }, encoding: 'utf8', timeout: 60_000 },
+    { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: data, CAREER_OPS_PIPELINE: '', ...env }, encoding: 'utf8', timeout: 60_000 },
   );
-  return { trackerPath, reportsDir, run };
+  return { trackerPath, reportsDir, run, runWith };
 }
 
 test('--tracker --discard-expired dry-runs set-status and leaves the tracker unchanged', (t) => {
@@ -186,4 +187,14 @@ test('--tracker --pipeline checks the tracker when no pipeline file exists yet',
   assert.match(result.stdout, /Discard expired \(dry-run\): 1 Evaluated row/, result.stdout + result.stderr);
   assert.match(result.stdout, /checking the tracker only/);
   assert.doesNotMatch(result.stderr, /No pipeline at/);
+});
+
+test('--tracker --pipeline fails on a pipeline it cannot inspect', (t) => {
+  const { trackerPath, runWith } = discardSandbox(t, [
+    '| 1 | 2026-09-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](../reports/001-acme.md) | |',
+  ], { '001-acme.md': EXPIRED_URL });
+  // A path under a file fails with ENOTDIR, which is not "no pipeline yet".
+  const result = runWith({ CAREER_OPS_PIPELINE: join(trackerPath, 'pipeline.md') }, '--pipeline');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /checking the tracker only/);
 });
