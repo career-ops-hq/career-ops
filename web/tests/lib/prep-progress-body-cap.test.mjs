@@ -191,8 +191,10 @@ test("a saved file that exists but can't be read, such as a symlink loop, is ref
 });
 
 // The size limit sits on top of the revision check: a save from another tab's
-// older state is a 409 with the newer progress, whatever its size, and the
-// file stays as the newer save left it.
+// older state is a 409 with the newer progress, whatever the size of the state
+// it carries, as long as the body fits under the upload cap (over that it is a
+// 413, read before the revision). Either way the file stays as the newer save
+// left it.
 test("a stale revision is a 409 before the size limit applies, and nothing is written", async t => {
   const root = useRoot(t);
   seed(root, fullLists(1));
