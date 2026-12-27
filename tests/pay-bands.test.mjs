@@ -225,3 +225,18 @@ check(parsePayBands('In Thousand Oaks, CA: $150,000 - $170,000; New York, NY: $1
 }
 
 check(parsePayBands('New York, NY: $150 - $170; Ohio: $140 - $160 (in thousands)').length === 0, 'an "in thousands" note still leaves the bands unread');
+
+// Cases where a band was picked although the posting does not say it applies.
+for (const [text, home, why] of [
+  ['Springfield, IL: $150 - $170; New York, NY: $180 - $205 USD (in k)', SPRINGFIELD, 'an "(in k)" note leaves the bands unread'],
+  ['Vancouver, WA: $150,000 - $170,000; Remote Canada: $100,000 - $120,000 USD', homePlace('Seattle, WA'), 'a remote band for another country is not the open tier'],
+  ['Northern California: $180,000 - $200,000; All other locations: $150,000 - $170,000 USD', homePlace('Los Angeles, CA'), 'a part-of-a-state band settles nothing for that state'],
+  ['Springfield, IL: $150,000 - $170 000; New York, NY: $180,000 - $205,000 USD', SPRINGFIELD, 'a figure grouped with a space is not cut short'],
+]) {
+  const got = pickPayBand(parsePayBands(text), home);
+  check(got === null, `${why} (got ${show(got)})`);
+}
+check(pickPayBand(parsePayBands('Springfield, IL: $150,000 - $170,000; Remote (US): $130,000 - $140,000 USD'), AUSTIN)?.min === 130000,
+  'a remote US band is still the open tier');
+check(pickPayBand(parsePayBands('Northern California: $180,000 - $200,000; All other locations: $150,000 - $170,000 USD'), AUSTIN)?.min === 150000,
+  'a part-of-a-state band does not block another state');
