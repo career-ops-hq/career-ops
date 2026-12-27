@@ -42,11 +42,13 @@
  *
  * `--confirm` rewrites each candidate row inside ONE tracker transaction (the
  * same lock and atomic replace dedup-tracker.mjs uses): the Status cell becomes
- * the target state, the fixed tag `no response (auto-closed YYYY-MM-DD, Nd)` is
- * appended to Notes, and one `source=close-stale` line per row is appended to
- * data/status-log.tsv. The tag is how these rows are told apart from real
- * rejections and found again if a reply arrives later. Re-running changes
- * nothing: closed rows are no longer Applied. When the status-log lines cannot
+ * the target state (a dated cell such as `Applied 2026-08-03` moves to Notes
+ * whole, so the apply date survives), the fixed tag
+ * `no response (auto-closed YYYY-MM-DD, Nd)` is appended to Notes, and one
+ * `source=close-stale` line per row is appended to data/status-log.tsv. The
+ * tag is how these rows are told apart from real rejections and found again
+ * if a reply arrives later. Re-running changes nothing: closed rows are no
+ * longer Applied. When the status-log lines cannot
  * be written, the command fails and tries to put the tracker back, so nothing
  * is closed when the log is unchanged and the restore works. If the restore
  * fails, the rows stay closed with no ledger line. If the failed write may have
@@ -73,7 +75,7 @@ import {
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
-  companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, statusTextAfterDate, prependNote,
+  companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
@@ -296,12 +298,19 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
     const separator = trackerRowSeparator(rawLine);
     const parts = splitTrackerCells(rawLine);
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
-    // Text after a dated status (`Applied 2026-08-03 via referral`) is no part
-    // of the state: move it to Notes, as set-status.mjs does, before the cell
-    // is replaced.
-    const moved = statusTextAfterDate(parts[colmap.status]);
+    // A dated Status cell (`Applied 2026-08-03`, `Applied 2026-08-03 via
+    // referral`) is often the only record of when the row was applied to, so
+    // the whole cell moves to Notes before it is replaced, as
+    // normalize-statuses.mjs does. It goes first, unless Notes already hold an
+    // apply date: parseAppliedDate() takes the first one, and the date the
+    // user wrote in Notes outranks one copied from the Status cell.
+    const rawStatus = (parts[colmap.status] ?? '').trim();
+    const moved = statusDateInCell(rawStatus) ? rawStatus : '';
     replaceCellValue(parts, colmap.status, targetStatus);
-    if (moved) replaceCellValue(parts, colmap.notes, prependNote(parts[colmap.notes], moved));
+    const notes = (parts[colmap.notes] ?? '').trim();
+    if (moved && !hasNoteEntry(notes, moved)) {
+      replaceCellValue(parts, colmap.notes, parseAppliedDate(notes) ? `${notes}; ${moved}` : prependNote(notes, moved));
+    }
     const existing = (parts[colmap.notes] ?? '').trim();
     if (!existing.includes(tag)) {
       replaceCellValue(parts, colmap.notes, existing && existing !== '—' && existing !== '-' ? `${existing}; ${tag}` : tag);
