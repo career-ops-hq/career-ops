@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { testBrowserChannel } from "../helpers/browser-channel.mjs";
 
 const url = process.env.INBOX_SORT_PREF_TEST_URL;
 const KEY = "career-ops:inbox-sort";
@@ -18,7 +19,7 @@ test("Make default saves the sort; picking a sort alone does not; bad values fal
   const logo = await fetch(`${origin.origin}/api/logo?company=zzfixturenologo`);
   assert.equal(logo.status, 200, "the server looked up a logo on the internet: start it through tests/browser-suites.mjs");
   const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const browser = await chromium.launch({ channel: testBrowserChannel(), headless: true });
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
