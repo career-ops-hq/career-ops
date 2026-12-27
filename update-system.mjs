@@ -6092,15 +6092,17 @@ function gitShowRaw(spec) {
  * doing it silently. Mirrors discover-ats.mjs and followup-seed.mjs.
  *
  * Lazy-imports `renameSyncWithRetry` (see the top-of-file self-loading note —
- * a static import of tracker-utils.mjs here would crash a pre-#1245 client's
- * old→new re-exec the same way a static scaffolder/ import would, #1706).
+ * a static import here would crash a pre-#1245 client's old→new re-exec the
+ * same way a static scaffolder/ import would, #1706). It comes from
+ * lib/rename-retry.mjs, not the tracker-utils.mjs re-export: apply() runs this
+ * before refreshDependencies(), and tracker-utils.mjs needs js-yaml.
  *
  * @param {string} filePath - Absolute path to write.
  * @param {string} content - Full file content.
  * @returns {Promise<void>}
  */
 async function writeGitignoreAtomic(filePath, content) {
-  const { renameSyncWithRetry } = await import('./tracker-utils.mjs');
+  const { renameSyncWithRetry } = await import('./lib/rename-retry.mjs');
   const tmpPath = `${filePath}.tmp-${process.pid}`;
   try {
     writeFileSync(tmpPath, content);
@@ -7281,8 +7283,8 @@ async function apply() {
     // converted to its checkout form only now, under the attributes the
     // checkout just installed, and written only over a regular file.
     try {
-      // Lazy, like the .gitignore write: see the top-of-file self-loading note.
-      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./tracker-utils.mjs') : {};
+      // Lazy and package-free, like the .gitignore write: see writeGitignoreAtomic().
+      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./lib/rename-retry.mjs') : {};
       for (const { file, content, copy } of overlayMerges) {
         writeOverlayFile(file, overlayCheckoutForm(file, content), { rename: renameSyncWithRetry });
         console.log(`Merged your overlay into the new upstream version: ${file} (your version before the merge: ${copy})`);
