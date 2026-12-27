@@ -63,8 +63,13 @@ for (const { label, identity, valid, blocked } of [
     run(['--input-type=module', '--eval', fixture]);
     if (blocked) {
       assert.equal(readFileSync(pipeline, 'utf8'), pending, 'a failed save must leave the posting pending');
-      assert.deepEqual(readdirSync(join(root, 'reports')).filter(name => !name.endsWith('-RESERVED.md')), [],
-        'a failed tracker addition must leave no visible evaluation report');
+      assert.deepEqual(readdirSync(join(root, 'reports')), [],
+        'a failed tracker addition must leave no report and release its number');
+      // The retry takes the number the failed save gave back, not the next one.
+      rmSync(join(root, 'batch', 'tracker-additions', '002-example-corp.tsv'), { recursive: true });
+      run(['--input-type=module', '--eval', fixture]);
+      assert.deepEqual(readdirSync(join(root, 'reports')).map(name => name.replace(/-\d{4}-\d{2}-\d{2}\.md$/, '')),
+        ['002-example-corp'], 'the retry reuses 002 and leaves no reservation behind');
       return;
     }
     run([merge]);
@@ -75,7 +80,7 @@ for (const { label, identity, valid, blocked } of [
     if (valid) {
       assert.match(saved, /Example Corp \| Senior Platform Engineer \| 4\.8\/5 \| Applied/);
       assert.match(readFileSync(pipeline, 'utf8'), /^- \[x\]/);
-      assert.equal(reports.filter((name) => !name.endsWith('-RESERVED.md')).length, 1);
+      assert.equal(reports.length, 1, `one report and no reservation sentinel: ${reports.join(', ')}`);
     } else {
       assert.ok(saved.includes(originalRow), `incomplete summary rewrote the applied row:\n${saved}`);
       assert.equal(readFileSync(pipeline, 'utf8'), pending, 'the posting must remain available to retry');
