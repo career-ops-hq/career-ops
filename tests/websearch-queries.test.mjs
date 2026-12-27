@@ -339,6 +339,14 @@ experience_filter:
         check(title === 1 && fetched === source + title + location + age + other + seen + added,
           'a historical title skip lands in the title column, so the source row balances', seeded.out);
       }
+      {
+        const row = (day, title, status) => `${HIT}\t2026-11-0${day}\twebsearch-api\t${title}\tAcme Co\t${status}\n`;
+        const again = runScan(['--search-queries'],
+          `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${row(1, 'Director, Engineering', 'skipped_title')}${row(2, 'Other', 'skipped_location')}${row(3, 'Director, Platform Engineering', 'skipped_title')}`,
+          {}, PORTALS.replace("\"Platform\"'", "\"Platform\" retitled'"));
+        const retitled = again.history.split('\n').filter((l) => l.startsWith(`${HIT}\t`) && l.includes('\tDirector, Engineering\t'));
+        check(retitled.length === 2, 'a location row between two title rows does not hide a returning title rejection', again.history || again.out);
+      }
       const failed = runScan(['--search-queries'], '', { CO_TEST_CLAUDE_FAIL: 'ECONNREFUSED' });
       check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
