@@ -5,7 +5,7 @@ import { loadYaml } from "./core/yaml-document.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
-// close expired postings, score the new rows, archive the scored postings, and
+// close expired postings, archive the pending postings, score the new rows, and
 // rebuild the ranked list. A job without `pipeline` scans only, as before.
 
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
@@ -139,6 +139,10 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
       repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES },
     });
   }
+  // Before scoring: it checks scored rows off, and --pipeline archives only pending ones.
+  if (pipeline.archivePostings) {
+    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
+  }
   if (pipeline.score) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;
     // An install with its own batch-input builder keeps using it.
@@ -156,9 +160,6 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
     steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
     // A default run skips rows paused by a spend or session limit.
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
-  }
-  if (pipeline.archivePostings) {
-    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
