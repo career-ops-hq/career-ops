@@ -442,8 +442,8 @@ try {
 // A page can name these tags as well, so inside one a browser's rules hold: a comment, a quoted
 // attribute and an element that holds plain text are stepped over whole, and such an element ends at
 // its own end tag. One that is left open takes the rest of the reply with it, so there is no whole page.
-// Outside a page only its first and last tags count. A single backtick can mark a tag
-// mention, but inside a page it does not stop an element from opening a text block.
+// Outside a page only its first and last tags count. One right behind a single backtick is only
+// named, inside a page too. A browser reads a backtick as text, so nothing else is skipped for one.
 const NAME_END = String.raw`(?=[\s\/>])`;
 const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
 const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*(?:<|$))`;
@@ -452,8 +452,9 @@ const NOT_TAG_MENTION = String.raw`(?<!(?<!\x60)\x60)`;
 const tagPattern = (...tags) => `${NOT_TAG_MENTION}(?:${tags.join('|')})`;
 const OUTSIDE_PAGE = new RegExp(tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|--!?>)[\s\S])*--!?>`), 'gi');
 const INSIDE_PAGE = new RegExp([
-  String.raw`(?<whole>${NOT_TAG_MENTION}<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
-  tagPattern(FIRST_TAG, LAST_TAG, String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`, String.raw`<[a-z]${ATTRIBUTES}>`),
+  String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
+  tagPattern(FIRST_TAG, LAST_TAG, String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`),
+  String.raw`<[a-z]${ATTRIBUTES}>`,
 ].join('|'), 'gi');
 // A page's doctype right in front of a tag. A comment or a script that only names it has no tag there.
 const PAGE_START = /<!doctype\s+html[^<>]*>(?=\s*<)/i;

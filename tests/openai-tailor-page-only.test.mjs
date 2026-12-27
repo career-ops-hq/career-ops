@@ -60,6 +60,10 @@ const quoted = PAGE.replace('</head>', '<!-- <!DOCTYPE html><html> --><style>/* 
 const lookalike = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><body><scripture>CV</scripture><script-x></script-x></body></html>";</script></body>');
 const commentQuoted = PAGE.replace('</body>', '<script>const old = "<!DOCTYPE html><html><!-- <script> --><body>CV</body></html>";</script></body>');
 const twice = PAGE.replace('\n<html', '\n<!-- outer <!-- inner --><!-- <!DOCTYPE html><html> --!> <!-->\n<html');
+// A backtick is text to a browser, so the comment and the attribute behind one still count.
+const tickComment = PAGE.replace('<h1>', '`<!-- </html> --><h1>');
+const tickAttribute = PAGE.replace('<h1>', '`<h1 title="</html>">');
+const tickEnd = (page) => page.replace('\n</html>', '`</html>');
 const closingMention = PAGE.replace('</body>', '<p>The tag is `</html>`.</p></body>');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
@@ -85,6 +89,8 @@ for (const [name, reply, page = PAGE] of [
   ['a page whose script quotes one with a <scripture> element', lookalike, lookalike],
   ['a page whose script quotes one that names <script> in a comment', commentQuoted, commentQuoted],
   ['a backticked closing-tag mention in the page', closingMention, closingMention],
+  ['a page with a backtick before a comment that names </html>', tickComment, tickComment],
+  ['a page with a backtick before a tag that names </html> in an attribute', tickAttribute, tickAttribute],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
@@ -115,6 +121,9 @@ for (const [name, reply] of [
   ['a page whose end is only in a comment', PAGE.replace('</body>\n</html>', '<!-- </body></html> -->')],
   ['a page with a backtick before both the script opener and the page closer',
     '<!DOCTYPE html><html><body>`<script>const tag="</html>";</script><h1>CV</h1></body>`</html>'],
+  ['a page with a backtick before both a comment and the page closer', tickEnd(tickComment)],
+  ['a page with a backtick before both an attribute and the page closer', tickEnd(tickAttribute)],
+  ['a page that names "<!--" in backticks, which opens a comment', PAGE.replace('Test Candidate</h1>', 'Writes `<!--` by hand</h1>')],
   ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
   ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
   ['a page with the first tag of a second one behind it', `${PAGE}\n<html>`],
