@@ -80,3 +80,16 @@ test("the Pipeline applies the filter to its rows and resets the window on a cha
   assert.match(source, /if \(!shiftPasses\(shifts\[r\.n\], shiftFilter\)\) return false;/);
   assert.match(source, /const filterKey = `[^`]*\$\{shiftKey\}/);
 });
+
+test("a search that misses the tab names the shift filter and offers to clear it", () => {
+  const facts = { tabLabel: "Applied", query: "nurse", minScore: null, shiftFiltered: true };
+  for (const [state, first] of [
+    [{ kind: "elsewhere", count: 2 }, { id: "show-all", label: "Show 2 in All" }],
+    [{ kind: "hidden-elsewhere", count: 1 }, { id: "show-hidden", label: "Show 1 hidden in All" }],
+  ]) {
+    assert.deepEqual(trackerEmptyPresentation(state, facts), {
+      heading: "No matches for “nurse” in Applied with the shift filter",
+      actions: [first, { id: "clear-search", label: "Clear search" }, { id: "clear-shift", label: "Clear shift filter" }],
+    });
+  }
+});

@@ -44,13 +44,13 @@ export function trackerEmptyPresentation(state, { tabLabel, query, minScore, max
       return { heading: tabLabel ? `No ${tabLabel} applications yet` : "No applications yet", actions: [] };
     case "elsewhere":
       return {
-        heading: `No matches for “${query}” in ${tabLabel}`,
-        actions: [{ id: "show-all", label: `Show ${state.count} in All` }, clearSearch],
+        heading: `No matches for “${query}” in ${tabLabel}${withShift}`,
+        actions: [{ id: "show-all", label: `Show ${state.count} in All` }, clearSearch, ...shiftUndo],
       };
     case "hidden-elsewhere":
       return {
-        heading: `No matches for “${query}” in ${tabLabel}`,
-        actions: [{ id: "show-hidden", label: `Show ${state.count} hidden in All` }, clearSearch],
+        heading: `No matches for “${query}” in ${tabLabel}${withShift}`,
+        actions: [{ id: "show-hidden", label: `Show ${state.count} hidden in All` }, clearSearch, ...shiftUndo],
       };
     case "no-match":
       if (minScore != null) {
