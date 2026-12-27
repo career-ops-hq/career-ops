@@ -220,6 +220,19 @@ eq('a C, R or R&D target matches its own postings',
   [level('C Developer', 'Senior C Developer'), level('R Developer', 'R Developer'), level('R&D Engineer', 'R & D Engineer')],
   ['strong', 'strong', 'strong']);
 
+// Folding QA/UX/UI must not lose what the spelled-out titles share.
+for (const [target, title, expected] of [
+  ['User Experience Designer', 'UX Designer', 'strong'],
+  ['UX Designer', 'User Experience Designer', 'strong'],
+  ['Quality Assurance Engineer', 'QA Engineer', 'strong'],
+  ['UI Engineer', 'User Interface Engineer', 'strong'],
+  ['Experience Designer', 'User Experience Designer', 'strong'],
+  ['User Experience Designer', 'Experience Designer', 'partial'],
+  ['Quality Assurance Engineer', 'Quality Engineer', 'partial'],
+  ['User Interface Engineer', 'Interface Engineer', 'partial'],
+  ['User Experience Designer', 'User Interface Designer', 'partial'],
+]) eq(`"${title}" against "${target}" is ${expected}`, level(target, title), expected);
+
 // ── assessLocation ──────────────────────────────────────────────────────────
 
 const needles = loadLocationNeedles(PROFILE_FIXTURE);

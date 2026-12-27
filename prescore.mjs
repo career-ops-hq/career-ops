@@ -177,9 +177,6 @@ const TITLE_ALIASES = Object.freeze([
   ['machine learning', 'ml'],
   // After the two above, so "machine learning ops" has already become "ml ops".
   ['ml ops', 'mlops'],
-  ['quality assurance', 'qa'],
-  ['user experience', 'ux'],
-  ['user interface', 'ui'],
   ['back end', 'backend'],
   ['front end', 'frontend'],
   ['full stack', 'fullstack'],
@@ -196,6 +193,15 @@ const TITLE_ALIASES = Object.freeze([
   ['eng', 'engineer'],
   ['full time', 'fulltime'],
   ['part time', 'parttime'],
+]);
+
+// Kept out of TITLE_ALIASES because folding also loses matches: "Experience
+// Designer" is a phrase inside "User Experience Designer" but not inside "UX
+// Designer". Callers compare titles both ways and keep the better result.
+const TITLE_ACRONYMS = Object.freeze([
+  ['quality assurance', 'qa'],
+  ['user experience', 'ux'],
+  ['user interface', 'ui'],
 ]);
 
 // Level markers ("Engineer II", "Analyst III") say how senior a role is, not
@@ -246,17 +252,19 @@ export function foldForCompare(value) {
  * as-is: see `GENERIC_TITLE_NOUNS`, near `scoreTitle`.
  *
  * @param {string} title
+ * @param {{foldAcronyms?: boolean}} [options] `foldAcronyms` also contracts the
+ *   phrases in `TITLE_ACRONYMS`.
  * @returns {{text: string, tokens: string[]}} `text` is padded with single
  *   spaces; `tokens` excludes stopwords and function words.
  */
-export function normalizeRoleTitle(title) {
+export function normalizeRoleTitle(title, { foldAcronyms = false } = {}) {
   let text = foldForCompare(title);
   if (!text) return { text: '', tokens: [] };
   // A plural occupation noun compares as its singular ("Platform Engineers" is
   // the "Platform Engineer" target; "SWEs"/"SREs" match "SWE"/"SRE"). Display text is never rewritten.
   text = text.replace(/\b(engineer|developer|programmer|architect|scientist|analyst|designer|manager|director|specialist|consultant|coordinator|administrator|technician|researcher|recruiter|sre|swe)s\b/g, '$1');
 
-  for (const [from, to] of TITLE_ALIASES) {
+  for (const [from, to] of foldAcronyms ? [...TITLE_ALIASES, ...TITLE_ACRONYMS] : TITLE_ALIASES) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
 
@@ -676,27 +684,33 @@ export function scoreTitle(title, targets) {
     };
   }
 
-  const jd = normalizeRoleTitle(title);
+  // As written first, then with QA/UX/UI folded.
+  const forms = [false, true].map((foldAcronyms) => ({
+    jd: normalizeRoleTitle(title, { foldAcronyms }),
+    normalize: (role) => normalizeRoleTitle(role, { foldAcronyms }),
+  }));
+  const matchesAsPhrase = (role) => forms.some(({ jd, normalize }) => titlesOverlapAsPhrase(jd, normalize(role)));
 
   for (const role of primary) {
-    if (titlesOverlapAsPhrase(jd, normalizeRoleTitle(role))) {
+    if (matchesAsPhrase(role)) {
       return { score: 5, evidence: `matches target role "${role}"`, unknown: false };
     }
   }
   for (const role of archetypes) {
-    if (titlesOverlapAsPhrase(jd, normalizeRoleTitle(role))) {
+    if (matchesAsPhrase(role)) {
       return { score: 4, evidence: `matches archetype "${role}"`, unknown: false };
     }
   }
 
-  const jdTokens = new Set(jd.tokens);
-  const shared = new Set();
-  for (const role of named) {
-    for (const token of normalizeRoleTitle(role).tokens) {
-      if (jdTokens.has(token) && !GENERIC_TITLE_NOUNS.has(token)) shared.add(token);
+  for (const { jd, normalize } of forms) {
+    const jdTokens = new Set(jd.tokens);
+    const shared = new Set();
+    for (const role of named) {
+      for (const token of normalize(role).tokens) {
+        if (jdTokens.has(token) && !GENERIC_TITLE_NOUNS.has(token)) shared.add(token);
+      }
     }
-  }
-  if (shared.size > 0) {
+    if (shared.size === 0) continue;
     return {
       score: 3,
       evidence: `partial overlap with target roles on ${[...shared].map((t) => `"${t}"`).join(', ')}`,
