@@ -71,6 +71,16 @@ try {
   const broken = sweep(['--tracker', '--pipeline']);
   if (broken.status === 1 && /ENOTDIR/.test(broken.stderr || '')) pass('CLI: an unreadable tracker path still fails the sweep');
   else fail(`CLI with a tracker path under a file exited ${broken.status}: ${JSON.stringify(`${broken.stdout}${broken.stderr}`.slice(0, 300))}`);
+
+  // The default tracker path under a regular `data` file cannot be read; that is not "no tracker yet".
+  const flat = join(root, 'flat');
+  mkdirSync(flat);
+  writeFileSync(join(flat, 'data'), '');
+  delete env.CAREER_OPS_TRACKER;
+  env.CAREER_OPS_ROOT = flat;
+  const blocked = sweep(['--tracker', '--pipeline']);
+  if (blocked.status === 1 && /ENOTDIR|ENOENT/.test(blocked.stderr || '')) pass('CLI: an unreadable default tracker path fails the sweep');
+  else fail(`CLI with data as a file exited ${blocked.status}: ${JSON.stringify(`${blocked.stdout}${blocked.stderr}`.slice(0, 300))}`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
