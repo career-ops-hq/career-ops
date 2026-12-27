@@ -69,6 +69,9 @@ test('a market file that points at the shared pay section uses its current name'
 });
 
 test('every pay period and a stated payment count convert to a year', () => {
+  for (const factor of ['hourly figure x 2080', 'weekly x 52', 'monthly x 12 (a stated number of payments a year, such as 14, replaces 12)']) {
+    assert.ok(read('modes/_shared.md').includes(factor), factor);
+  }
   assert.ok(read('modes/_shared.md').includes('daily x 260'), 'daily x 260');
   assert.ok(read('modes/_shared.md').includes('fortnightly x 26'), 'fortnightly x 26');
   assert.ok(read('modes/_shared.md').includes('semimonthly x 24'), 'semimonthly x 24');
