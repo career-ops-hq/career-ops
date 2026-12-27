@@ -1344,6 +1344,74 @@ test('a failed replacement never leaves a private template readable while it is 
   assert.equal(lstatSync(file).mode & 0o777, 0o600);
 });
 
+// The folder loses its write permission during the copy, so the undo cannot delete
+// the new file and writes the old, private contents over it.
+test('a private template is not readable while it is put back over a copied file', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  writeFileSync(file, 'my private edit');
+  chmodSync(file, 0o600);
+  const real = { copy: fs.copyFileSync, write: fs.writeFileSync };
+  const seen = [];
+  fs.copyFileSync = (from, to, ...rest) => {
+    if (String(to) !== file) { chmodSync(dirname(file), 0o555); throw new Error('disk full'); }
+    return real.copy(from, to, ...rest);
+  };
+  fs.writeFileSync = (target, ...rest) => {
+    if (String(target) !== file) return real.write(target, ...rest);
+    assert.ok(existsSync(file), 'the copied file was still there');
+    real.write(target, ...rest);
+    seen.push(lstatSync(file).mode & 0o777);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /disk full/);
+  } finally {
+    fs.copyFileSync = real.copy;
+    fs.writeFileSync = real.write;
+    syncBuiltinESMExports();
+    chmodSync(dirname(file), 0o755);
+  }
+  assert.deepEqual(seen, [0o600]);
+  assert.equal(readFileSync(file, 'utf-8'), 'my private edit');
+  assert.equal(lstatSync(file).mode & 0o777, 0o600);
+});
+
+test('a backup does not copy a folder that took the place of a recorded pack file', () => {
+  const r = root();
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  rmSync(file);
+  mkdirSync(file);
+  writeFileSync(join(file, 'notes.txt'), 'private');
+  const dest = mk('tpl-bk-');
+  const result = runBackup({ dataRoot: r, dest });
+  assert.equal(existsSync(join(dest, 'templates/demo/cv-template.plain.html')), false);
+  assert.deepEqual(result.failed.map((f) => f.path), ['templates/demo/cv-template.plain.html']);
+  assert.match(result.failed[0].error, /not a regular file/);
+  for (const copied of ['cv.md', 'templates.lock', 'templates/demo/cover-letter-template.plain.html']) assert.ok(existsSync(join(dest, copied)), copied);
+});
+
+test('a pack folder that cannot be read is a failure in the backup, not a crash, and one outside the data root a warning', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  for (const inside of [true, false]) {
+    const checkout = root();
+    const data = inside ? checkout : root(false);
+    writeFileSync(join(data, 'cv.md'), '# cv\n');
+    installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+    const dest = mk('tpl-bk-');
+    chmodSync(join(checkout, 'templates/demo'), 0o000);
+    let result;
+    try { result = runBackup({ dataRoot: data, dest }); } finally { chmodSync(join(checkout, 'templates/demo'), 0o755); }
+    assert.ok(existsSync(join(dest, 'cv.md')));
+    assert.equal(result.failed.some((f) => f.path.startsWith('templates/demo')), inside, JSON.stringify(result.failed));
+    assert.equal(result.warnings.some((w) => /outside the data root/.test(w)), !inside);
+  }
+});
+
 test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
   if (noChmod()) return t.skip('chmod does not stop writes here');
   const checkout = root();

@@ -166,7 +166,10 @@ fs.mkdirSync = (dir, ...rest) => { if (String(dir).endsWith('008-northwind-2026-
     assert.match(readFileSync(freeCopy, 'utf-8'), EDITS.cache);
     assert.deepEqual(said.skipped.map((s) => s.reason), Array(2).fill('another command is changing the report; run it again'));
     // The first busy report used up the time: the second one is not waited for.
-    assert.ok(readFileSync(join(ws.root, 'tries'), 'utf-8').length <= 2);
+    // With no time left the lock is still tried up to three times, depending on
+    // when a 0 ms sleep wakes. A full wait tries it about 200 times.
+    const tries = readFileSync(join(ws.root, 'tries'), 'utf-8').length;
+    assert.ok(tries <= 10, `the second busy report was tried ${tries} times`);
     assert.equal(readFileSync(busyCopy, 'utf-8'), before);
     assert.equal(ws.text(), before);
     assert.doesNotMatch(readFileSync(join(ws.root, 'data', 'applications.md'), 'utf-8'), /Dealbreaker/);
