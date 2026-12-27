@@ -609,13 +609,37 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (!body) return null;
 
   const meta = [];
-  if (str(json?.categories?.location)) meta.push(`Location: ${str(json.categories.location)}`);
+  // `location` holds one city, and can be empty; every city of a multi-location
+  // req is in `allLocations`, which repeats the primary.
+  const all = Array.isArray(json?.categories?.allLocations) ? json.categories.allLocations : [];
+  const places = new Map();
+  for (const place of [json?.categories?.location, ...all].map(str)) {
+    if (place && !places.has(place.toLowerCase())) places.set(place.toLowerCase(), place);
+  }
+  const [primary, ...extra] = places.values();
+  if (primary) meta.push(`Location: ${primary}`);
+  // Capped: dozens of offices would count toward the thin-posting word and
+  // character floors, and use up the text cap meant for the description.
+  if (extra.length > 5) extra.splice(5, Infinity, `+${extra.length - 5} more`);
+  if (extra.length) meta.push(`Additional locations: ${extra.join(' | ')}`);
   if (str(json?.categories?.team)) meta.push(`Team: ${str(json.categories.team)}`);
+  const workplaceType = str(json.workplaceType);
+  if (workplaceType && workplaceType.toLowerCase() !== 'unspecified') meta.push(`Work model: ${workplaceType}`);
+
+  // The added lines must never be what pushes a posting over the cap: a cut text
+  // is refused as a partial JD, so near the cap only Location and Team are written.
+  const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
+  // By length: a description that itself ends in `…` can equal its own cut text.
+  const fits = (text) => compactText(text, Number.MAX_SAFE_INTEGER).length <= textCap;
+  const short = meta.filter((line) => /^(Location|Team): /.test(line));
+  // Last resort: no Location taken from `allLocations` either.
+  const own = str(json?.categories?.location) ? short : short.filter((line) => line.startsWith('Team: '));
+  const text = [meta, short].map(compose).find(fits) ?? compose(own);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    text: compactText(text, textCap),
   };
 }
 

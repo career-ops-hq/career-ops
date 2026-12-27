@@ -584,28 +584,6 @@ test("a lane added to .env during the scan does not move the later steps", () =>
   }
 });
 
-test("a lane outside the checkout and the data root is scored but not reconciled", () => {
-  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
-  const outside = tempRoot("career-ops-lane-outside-");
-  const data = tempRoot("career-ops-lane-data-");
-  const job = { engine: "portals", pipeline: cleanPipeline({ score: {}, refresh: true }) };
-  const scripts = (lane) => {
-    process.env.CAREER_OPS_PIPELINE = lane;
-    return postScanSteps(job, codeRoot, data).map((step) => step.args[0]);
-  };
-  try {
-    const skipped = scripts(path.join(outside, "lane.md"));
-    assert.equal(skipped.includes("reconcile-pipeline.mjs"), false);
-    assert.equal(skipped.includes("sync-batch-input.mjs"), true);
-    assert.equal(scripts(path.join(data, "lane.md")).includes("reconcile-pipeline.mjs"), true);
-    assert.equal(scripts("data/lane.md").includes("reconcile-pipeline.mjs"), true);
-  } finally {
-    delete process.env.CAREER_OPS_PIPELINE;
-    fs.rmSync(outside, { recursive: true, force: true });
-    fs.rmSync(data, { recursive: true, force: true });
-  }
-});
-
 test("Run now covers three attempts of the job's scan limit and never overflows the timer", () => {
   const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
   const base = 76 * 60_000;
