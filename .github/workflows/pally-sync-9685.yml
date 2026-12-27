@@ -1,0 +1,23 @@
+name: pally-sync-9685
+on:
+  workflow_dispatch:
+  push:
+    branches: [pally-sync-9685]
+permissions:
+  contents: write
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: rebase push and test
+        run: |
+          set -euo pipefail
+          git config user.name "Tummala Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git fetch --depth=1 https://github.com/career-ops-hq/career-ops.git d1f4a0f2591039f636388ecf036a91d0840885e1
+          git fetch origin adopt-pdf-facts-5666:refs/remotes/origin/adopt-pdf-facts-5666
+          git checkout -B pally-rebased d1f4a0f2591039f636388ecf036a91d0840885e1
+          python3 .github/pally-rebase.py
