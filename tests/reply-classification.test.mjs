@@ -108,6 +108,27 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     assert.equal(limited.suggestedTrackerUpdate, 'Needs Review', body);
   }
 
+  // A refusal under a condition has not happened, so a person decides.
+  for (const body of [
+    'If we are unable to extend an offer, we will let you know.',
+    'Should we be unable to extend an offer, you will hear from us.',
+    'If we are not able to make you an offer, we will keep your details.',
+    'Thank you for applying. If we cannot extend an offer, we will keep your application on file.',
+  ]) {
+    const conditional = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(conditional.type, 'Unknown', body);
+    assert.equal(conditional.suggestedTrackerUpdate, 'Needs Review', body);
+  }
+
+  // A plain refusal still decides it, beside a conditional one or after "should".
+  for (const body of [
+    'If we are unable to extend an offer, we will let you know. We cannot make you an offer.',
+    'You should know that we cannot make you an offer.',
+  ]) {
+    const refused = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(refused.type, 'Rejected', body);
+  }
+
   // An upstream offer signal is explicit and still wins.
   assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');
 });
