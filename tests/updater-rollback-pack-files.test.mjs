@@ -304,3 +304,15 @@ test('a folder the lock cannot be made in is reported as that', { skip: process.
     chmodSync(dir, 0o755);
   }
 });
+
+test('rollback leaves alone the pack files a symlinked templates.lock records, and stops when the link leads nowhere', posixOnly, () => {
+  const { dir } = seed({ backup: { [FILE]: 'shipped\n' }, target: { [FILE]: MINE } });
+  const store = join(mk(), 'packs.json');
+  symlinkSync(store, join(dir, 'templates.lock'));
+  const r = rollback(dir, ['--force']);
+  untouched(dir, r);
+  assert.match(r.output, /templates\.lock could not be read/);
+  writeFileSync(store, lockText());
+  rolledBack(dir, rollback(dir, ['--force']));
+  assert.equal(read(dir, FILE), MINE);
+});

@@ -692,7 +692,11 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
         files = listEntry(dataRoot, entry, {
           include,
           onError: fail,
-          onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
+          onSkip: (p) => {
+            // Pack files without their record would come back as folders no command owns.
+            if (p === 'templates.lock') result.failed.push({ path: p, error: 'templates.lock is a symlink, so it was not copied; put the file itself there and run the backup again' });
+            else result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`);
+          },
         });
       } catch (error) {
         fail(entry, error);

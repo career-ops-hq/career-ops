@@ -3067,7 +3067,8 @@ export function installedPackFiles({ root = ROOT, dataRoot = root, refusal = UPD
   try {
     lock = JSON.parse(readFileSync(join(dataRoot, 'templates.lock'), 'utf8'));
   } catch (err) {
-    if (err?.code === 'ENOENT') return [];
+    // A symlink that leads nowhere is a record out of reach, not a missing one.
+    if (err?.code === 'ENOENT' && !lstatSync(join(dataRoot, 'templates.lock'), { throwIfNoEntry: false })?.isSymbolicLink()) return [];
     throw refuse(`could not be read (${err.message})`, err);
   }
   if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
