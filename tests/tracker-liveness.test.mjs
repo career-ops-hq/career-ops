@@ -177,3 +177,13 @@ test('--apply leaves a row that moved out of Evaluated after the check', (t) => 
   }]);
   assert.equal(readFileSync(trackerPath, 'utf8'), before);
 });
+
+test('--tracker --pipeline checks the tracker when no pipeline file exists yet', (t) => {
+  const { run } = discardSandbox(t, [
+    '| 1 | 2026-09-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](../reports/001-acme.md) | |',
+  ], { '001-acme.md': EXPIRED_URL });
+  const result = run('--pipeline');
+  assert.match(result.stdout, /Discard expired \(dry-run\): 1 Evaluated row/, result.stdout + result.stderr);
+  assert.match(result.stdout, /checking the tracker only/);
+  assert.doesNotMatch(result.stderr, /No pipeline at/);
+});
