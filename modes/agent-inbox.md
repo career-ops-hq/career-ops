@@ -80,6 +80,8 @@ like the rest of `data/`: `CAREER_OPS_ROOT` / `CAREER_OPS_DATA_DIR`, the
    or with `node agent-inbox.mjs resolve <n> --expect "<distinctive words from
    the item>" --result "..."`. Pass `--expect` every time: this is a provenance
    log, and a result stamped onto the wrong item is worse than no result.
+   The result starts at the last `→ result:` on the line, so when you mark an
+   item by hand, always append one, with no second `→ result:` inside it.
 4. Items that need **live user input** (a mock interview, a pasted transcript, a
    decision, anything that would submit an application) → do **not** run them;
    ask the user to start them instead. The inbox never bypasses human review.
