@@ -317,6 +317,90 @@ test('tryAcquireDirLockSync answers busy for a live holder and reclaims a crashe
   assert.equal(existsSync(lockDir), false);
 });
 
+// A directory's inode number is no proof that it is the same directory: ext4
+// gives a freed number to the next directory at once. A waiter that judged a
+// lock whose holder had just released and exited could then delete the lock the
+// next process had taken since, and both were inside. Here the directory is
+// replaced while the waiter is judging it, under the same number and with the
+// same birth time, which a filesystem may record too coarsely to help.
+/**
+ * Report one inode number and birth time for every directory at `lockDir`, and
+ * run `afterLook(n)` once the lock has been looked at for the n-th time.
+ */
+function reuseInode(t, lockDir, afterLook = () => {}) {
+  const realStat = fs.statSync;
+  let looks = 0;
+  fs.statSync = (path, options) => {
+    const stats = realStat(path, options);
+    if (String(path) !== lockDir) return stats;
+    Object.assign(stats, { ino: 4242, birthtimeMs: 1 });
+    afterLook(++looks);
+    return stats;
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.statSync = realStat; syncBuiltinESMExports(); });
+}
+
+function plantCrashedLock(lockDir) {
+  const { pid } = spawnSync(process.execPath, ['-e', '']);
+  mkdirSync(lockDir);
+  fs.writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid, token: 'gone', started_at: new Date().toISOString() }));
+  return pid;
+}
+
+test('a lock taken while its predecessor is judged stale is left alone, even under the same inode number', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  const gonePid = plantCrashedLock(lockDir);
+  // A whole second, so the replacement can be given exactly the same mtime and
+  // only its token tells the two apart.
+  const mtime = new Date(Math.floor(Date.now() / 1000) * 1000);
+  utimesSync(lockDir, mtime, mtime);
+  livePeerPid();
+  reuseInode(t, lockDir);
+  // The holder's liveness is asked after its stamp was read: the gap the
+  // release and the next acquisition fell into.
+  const realKill = process.kill;
+  let replaced = false;
+  process.kill = (pid, signal) => {
+    if (pid === gonePid && !replaced) {
+      replaced = true;
+      rmSync(lockDir, { recursive: true, force: true });
+      plantPeerLock(fs.writeFileSync, lockDir);
+      utimesSync(lockDir, mtime, mtime);
+    }
+    return realKill.call(process, pid, signal);
+  };
+  t.after(() => { process.kill = realKill; });
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null, 'busy, not a second holder');
+  assert.ok(replaced, 'the lock changed hands while it was judged');
+  assert.equal(ownerToken(lockDir), 'peer', 'the new holder keeps its lock');
+});
+
+test('an old ownerless lock replaced by a fresh one while it is judged is left alone', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  mkdirSync(lockDir);
+  const dayAgo = new Date(Date.now() - 86_400_000);
+  utimesSync(lockDir, dayAgo, dayAgo);
+  // The second look is the one that reads the age.
+  reuseInode(t, lockDir, (look) => {
+    if (look !== 2) return;
+    rmSync(lockDir, { recursive: true, force: true });
+    mkdirSync(lockDir);
+  });
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
+  assert.ok(existsSync(lockDir), 'the directory another caller just made, about to be stamped, is still there');
+});
+
+test('a crashed lock nobody replaced is still reclaimed, whatever its inode number', (t) => {
+  const lockDir = join(scratch(t, 'dir-lock-inode-'), 'x.lock');
+  plantCrashedLock(lockDir);
+  reuseInode(t, lockDir);
+  const lock = tryAcquireDirLockSync(lockDir, { staleMs: 60_000 });
+  assert.ok(lock);
+  assert.equal(lock.staleRecovered, true);
+  lock.release();
+});
+
 // A plain FILE at the lock path is never a live lock under this protocol; it is
 // a leftover from a caller that locked with an O_EXCL file at that name before
 // moving here (the web's chat store did). Reading owner.json through it fails
