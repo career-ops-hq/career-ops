@@ -263,7 +263,7 @@ export function parseAmount(raw) {
   // (or a no-break / thin space) followed by exactly three digits and no fourth
   // is grouping, so "80 - 90k" and other spaced ranges keep their meaning.
   s = s
-    .replace(/(^|[\s–—~〜-])(?:([Kk][Rr]\.?)|([Rr][Ss]\.?)|(zł\.?)|([Kk]č\.?)|([Ff][Tt]\.?)|([A-Z]{3}))\s*(?=\d)/g, (token, lead, kr, rs, zl, kc, ft, code) => (kr || rs || zl || kc || ft || canonicalCurrencyCode(code) ? lead : token))
+    .replace(/(^|[\s–—~〜-])(?:([Kk][Rr]\.?)|([Rr][Ss]\.?)|(zł\.?)|([Kk]č\.?)|([Ff][Tt]\.?)|([A-Z]{3}))\s*(?=[€$£¥₹₩₺฿₪₫₱₽₴₦]?\s*\d)/g, (token, lead, kr, rs, zl, kc, ft, code) => (kr || rs || zl || kc || ft || canonicalCurrencyCode(code) ? lead : token))
     .replace(/(\d)[ \u00a0\u2009\u202f](?=\d{3}(?!\d))/g, '$1')
     // Swiss grouping: 120'000 or 120’000 (apostrophe, same three-digit rule)
     .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
