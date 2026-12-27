@@ -141,7 +141,7 @@ A worker that was already saving its result when the stop came tries to finish t
 
 If the result cannot be saved in `batch-state.tsv`, or the worker is killed first, the offer keeps its earlier status there, and `--status` shows that one. When a save fails, the runner's warning says whether the result was kept for the next run. A normal run first tries to recover the results that were kept. An offer whose result is recovered goes by its new status, as listed above; any other goes by its earlier status.
 
-`paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
+`paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. A spend cap, a team budget or used-up usage credits pauses the batch the same way, but it does not reset on a timer: add credits or ask your admin to raise the cap first. Resume those rows explicitly after the limit resets:
 
 ```bash
 ./batch/batch-runner.sh --resume-paused
