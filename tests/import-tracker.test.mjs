@@ -400,6 +400,28 @@ test('a long date with its weekday and an ordinal day keeps its date', () => {
   });
 });
 
+test('a written-out date with a time of day keeps its date', () => {
+  // The time made the date unreadable, so the row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"November 3, 2026 9:15 AM"',
+    'Globex Example,Engineer,"Tue, 22 Dec 2026 14:30:00"',
+    'Initech Example,Developer,"Dec 1st, 2026, at 2:00 PM"',
+    'Hooli Example,Designer,"November 31, 2026 9:15 AM"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-11-03');
+    assert.doesNotMatch(rowFor(text, 'Acme Example')[9], /no date in source/);
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-12-01');
+    // A day the calendar does not have stays unreadable, time or not.
+    assert.match(rowFor(text, 'Hooli Example')[9], /no date in source/);
+  });
+});
+
 test('a Huntr-style export reads its list and created date', () => {
   const csv = 'Job Title,Company,Created At,List,Source\nAnalyst,Initech Example,2026-09-14T15:04:05.000Z,Interview,LinkedIn\nEngineer,Hooli Example,2026-09-15T09:00:00.000Z,Wishlist,Indeed\n';
   withRoot({ csv }, (fx) => {
