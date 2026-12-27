@@ -5365,6 +5365,9 @@ if (
 console.log('\n9. Local parser contract');
 
 const scanScript = readFile('scan.mjs');
+// The do-not-apply list's two names and the two flag spellings live in one
+// helper since #8638, so the wiring guards below follow the call there.
+const blocklistPathScript = readFile('lib/blocklist-path.mjs');
 if (
   scanScript.includes('typeof entry.name !== \'string\'') &&
   scanScript.includes('entry.name.trim()') &&
@@ -5713,7 +5716,9 @@ try {
 // Blacklist wiring: skips are counted and reported (never silent), persisted to
 // scan-runs.tsv by header name, and --include-blacklisted bypasses the filter.
 if (
-  scanScript.includes("args.includes('--include-blacklisted')") &&
+  (scanScript.includes("args.includes('--include-blacklisted')") || scanScript.includes('includeBlocklisted(args)')) &&
+  blocklistPathScript.includes("'--include-blacklisted'") &&
+  blocklistPathScript.includes("'--include-blocklisted'") &&
   scanScript.includes('findBlacklistEntry(blacklist') &&
   scanScript.includes('totalFilteredBlacklist') &&
   scanScript.includes('skipped (blacklist)') &&
@@ -5731,14 +5736,17 @@ if (
   const ofertaGate = readFile('modes/oferta.md');
   const autoGate = readFile('modes/auto-pipeline.md');
   const applyGate = readFile('modes/apply.md');
+  // Both names since #8638: a gate that names only the legacy file does not run
+  // for a user who renamed the list, which is the gap this guard exists for.
+  const gateNames = (src) => src.includes('data/blacklist.md') && src.includes('data/blocklist.md');
   if (
-    ofertaGate.includes('## Blacklist gate') && ofertaGate.includes('data/blacklist.md') &&
-    autoGate.includes('Blacklist gate') && autoGate.includes('data/blacklist.md') &&
-    applyGate.includes('Blacklist check') && applyGate.includes('data/blacklist.md')
+    ofertaGate.includes('## Blacklist gate') && gateNames(ofertaGate) &&
+    autoGate.includes('Blacklist gate') && gateNames(autoGate) &&
+    applyGate.includes('Blacklist check') && gateNames(applyGate)
   ) {
-    pass('modes gate on data/blacklist.md before evaluation and form filling (#1742)');
+    pass('modes gate on the do-not-apply list (blocklist.md or blacklist.md) before evaluation and form filling (#1742, #8638)');
   } else {
-    fail('modes missing the data/blacklist.md gate (oferta/auto-pipeline/apply)');
+    fail('modes missing the do-not-apply list gate (oferta/auto-pipeline/apply), or naming only one of its files');
   }
 }
 
@@ -7379,13 +7387,13 @@ for (const f of cliWrappers) {
   }
 }
 if (!fileExists('GEMINI.md')) {
-  fail('Missing legacy Gemini context guard: GEMINI.md');
+  fail('Missing Gemini CLI context file: GEMINI.md');
 } else {
   const geminiContext = readFile('GEMINI.md');
   if (/^@(?:\.\/)?AGENTS\.md/m.test(geminiContext)) {
     fail('GEMINI.md imports AGENTS.md and duplicates Antigravity context');
   } else {
-    pass('GEMINI.md is a no-op context guard for Antigravity');
+    pass('GEMINI.md does not import AGENTS.md');
   }
 }
 
@@ -15175,6 +15183,7 @@ const baseTex = (sectionTitle) => `\\documentclass{article}
 \\resumeSubheading
 \\resumeItem
 \\resumeProjectHeading
+\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}
 \\end{document}
 `;
 
@@ -15241,7 +15250,7 @@ try {
   }
   // Same required commands/placeholders as the base template — it must stay
   // a drop-in variant, not a divergent structure.
-  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
+  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '\\resumeAwardHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
   const missingTokens = requiredTokens.filter((t) => !cjkTemplateSrc.includes(t));
   if (cjkTemplateSrc && missingTokens.length === 0) {
     pass('cv-template.cjk.tex keeps the same required commands/placeholders as the base template');
@@ -15259,10 +15268,12 @@ try {
     .replace(/\{\{LINKEDIN_DISPLAY\}\}/g, 'linkedin.com/in/test')
     .replace(/\{\{GITHUB_URL\}\}/g, 'https://github.com/test')
     .replace(/\{\{GITHUB_DISPLAY\}\}/g, 'github.com/test')
+    .replace(/\{\{PORTFOLIO_BLOCK\}\}/g, ' ~ \\href{https://zhangwei.example.com}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{zhangwei.example.com}}')
+    .replace(/\{\{SUMMARY\}\}/g, '五年前端工程师，专注于交互性能与设计系统')
     .replace(/\{\{EDUCATION\}\}/g, '    \\resumeSubheading\n      {示例大学}{Toronto, ON}\n      {计算机科学硕士学位}{2023 - 2025}')
     .replace(/\{\{EXPERIENCE\}\}/g, '    \\resumeSubheading\n      {示例公司}{2022 - Present}\n      {软件工程师}{Remote}\n      \\resumeItemListStart\n            \\resumeItem{设计并交付了多个内部工具}\n      \\resumeItemListEnd')
     .replace(/\{\{PROJECTS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{示例项目}}{2024}\n      \\resumeItemListStart\n            \\resumeItem{构建了一个交互式数据分析平台}\n      \\resumeItemListEnd')
-    .replace(/\{\{AWARDS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
+    .replace(/\{\{AWARDS\}\}/g, '    \\resumeAwardHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
     .replace(/\{\{SKILLS\}\}/g, '        \\textbf{语言}{: 中文，英语} \\\\');
 
   // A CJK-filled cv-template.cjk.tex, resolved to tectonic, must NOT be
@@ -19777,7 +19788,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');

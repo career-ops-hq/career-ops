@@ -389,6 +389,17 @@ function assertMerged(rows, why) {
     `${why}: merged row must carry the addition's report link 2-acme.md, got ${cells[8]}`);
 }
 
+ok('two Jobspresso listings stay TWO rows; one listing stays ONE row', () => {
+  // A Jobspresso listing is /job/{slug}/. Two listings at one title differ only
+  // in the slug, so without that identity a fuzzy title match folds them.
+  assert.equal(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme/',
+    'https://jobspresso.co/job/director-of-marketing-acme-2/').length, 2, 'two slugs are two listings');
+  assertMerged(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme-2/',
+    'https://www.jobspresso.co/job/director-of-marketing-acme-2'), 'same slug');
+});
+
 ok('aggregator vs aggregator: one requisition, two boards, stays ONE row', () => {
   const rows = mergeTwoWithUrls(
     'https://www.linkedin.com/jobs/view/4001',

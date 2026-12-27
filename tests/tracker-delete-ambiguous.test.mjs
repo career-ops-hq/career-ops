@@ -109,7 +109,7 @@ ok('--expect-row deletes only the row it names', () => sandbox(({ tracker, cli }
   const r = cli('--num', '42', '--expect-row', identityOf(BETA));
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(readFileSync(tracker, 'utf-8'), [...HEADER, ACME, GAMMA, ''].join('\n'));
-  assert.equal(readFileSync(`${tracker}.bak`, 'utf-8'), TRACKER, 'the .bak is not the pre-delete tracker');
+  assert.equal(readFileSync(`${tracker}.pre-delete.bak`, 'utf-8'), TRACKER, 'the backup is not the pre-delete tracker');
   assert.match(r.all, /report file may now be orphaned — \[43\]\(reports\/043-beta-2026-09-02\.md\)/);
 }));
 
