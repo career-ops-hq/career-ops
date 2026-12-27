@@ -54,10 +54,11 @@ Two loud failures protect the write: resolving an item that is already `[x]`
 aborts rather than overwriting its result, and `--expect "<substring>"` aborts
 unless the target item contains that substring (case-insensitive). That turns
 "right command, wrong row" into an error instead of a plausible-looking wrong
-result line. When two items are alike, `--expect-exact "<request>"` compares the
-whole request and `--expect-stamp "<YYYY-MM-DD HH:MM>"` the time it was queued.
-After an abort, find the item's current number with `list --all`; if it is gone
-or already `[x]`, leave it.
+result line. Another item with the same words still passes; to tell those apart,
+`--expect-exact "<request>"` compares the whole request and
+`--expect-stamp "<YYYY-MM-DD HH:MM>"` the time it was queued. After an abort,
+look the item up with `list --all` and retry with its current number, unless it
+is gone or already as you wanted it (`[x]` for `resolve`, `[ ]` for `reopen`).
 
 `data/agent-inbox.md` is user-layer (gitignored) and lives under the data root,
 like the rest of `data/`: `CAREER_OPS_ROOT` / `CAREER_OPS_DATA_DIR`, the
