@@ -248,6 +248,30 @@ test("batch input, refresh and archive follow the lane inbox", () => {
   }
 });
 
+test("a lane set only in the data root's .env reaches the follow-up steps", () => {
+  const temp = tempRoot("career-ops-lane-dotenv-");
+  try {
+    fs.writeFileSync(path.join(temp, ".env"), 'CAREER_OPS_PIPELINE="data/lane.md" # own inbox\n', "utf8");
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const run = (env) => {
+      const seen = [];
+      executeJob(temp, job, {
+        env,
+        spawnFn: (_command, args, options) => {
+          if (args[0] !== "scan.mjs") seen.push([args[0], options.env.CAREER_OPS_PIPELINE]);
+          return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+        },
+      });
+      return seen;
+    };
+    assert.deepEqual(run({}), [["archive-posting.mjs", "data/lane.md"]]);
+    // As dotenv does: a variable that is set wins over the file, even when empty.
+    assert.deepEqual(run({ CAREER_OPS_PIPELINE: "" }), [["archive-posting.mjs", ""]]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("Run now waits for the follow-up steps and the scan lock, not only the scan", () => {
   const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
   const base = 76 * 60_000;
