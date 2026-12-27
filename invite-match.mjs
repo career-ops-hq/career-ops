@@ -1433,7 +1433,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
-    else if (classification === 'invite' && evidence.receipt) classification = 'unknown';
+    else if (classification === 'invite' && (evidence.receipt || evidence.calledOff)) classification = 'unknown';
   }
   // Additive (#5732): top-level so every existing key keeps its shape. Read after
   // the evidence pass, so a promoted invite still gets length-not-stated.
