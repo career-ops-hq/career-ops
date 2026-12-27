@@ -76,7 +76,7 @@ test('every pay period and a stated payment count convert to a year', () => {
 });
 
 test('a top equal to the floor has a score', () => {
-  assert.ok(read('modes/_shared.md').includes('is at or above the floor'), 'is at or above the floor');
+  assert.ok(read('modes/_shared.md').includes('- 3 = otherwise, the top of the posted range is at or above the floor.'), 'range rule');
 });
 
 test('the comparison mode counts a top equal to the floor', () => {
@@ -84,8 +84,8 @@ test('the comparison mode counts a top equal to the floor', () => {
 });
 
 test('a one-sided posted figure has a score', () => {
-  assert.ok(read('modes/_shared.md').includes('"from X"'), '"from X"');
-  assert.ok(read('modes/_shared.md').includes('"up to X"'), '"up to X"');
+  assert.ok(read('modes/_shared.md').includes('"from X" is 5 when X is at or above the target line, 3 when at or above the floor, else unknown.'), '"from X"');
+  assert.ok(read('modes/_shared.md').includes('"up to X" is 3 when X is at or above the floor, else 1.'), '"up to X"');
 });
 
 test('a single fixed figure has a score', () => {
