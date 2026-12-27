@@ -751,14 +751,16 @@ for (const [company, companyEntries] of groups) {
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
       // Rejected/Timeout/Offline outrank Evaluated (equal rank) and must not be
-      // rolled back to Applied on a same-report merge.
+      // rolled back to Applied on a same-report merge in either row order.
       const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
       const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
       const candidateIsTerminal = isRejectedStatus(cluster[k].status);
       const bestIsTerminal = isRejectedStatus(bestStatus);
+      const isTimeoutOrOffline = (id) => id === 'timeout' || id === 'offline';
       const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
-      const terminalBeatsApplied = (candidateId === 'timeout' || candidateId === 'offline') && bestId === 'applied';
-      if (rank > bestStatusRank || rejectionWins || terminalBeatsApplied) {
+      const terminalBeatsApplied = isTimeoutOrOffline(candidateId) && bestId === 'applied';
+      const appliedBlockedByTerminal = candidateId === 'applied' && isTimeoutOrOffline(bestId);
+      if ((rank > bestStatusRank && !appliedBlockedByTerminal) || rejectionWins || terminalBeatsApplied) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }

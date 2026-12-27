@@ -275,6 +275,8 @@ func getStatusPairs(currentNormalized string) []StatusPair {
 		{i18n.Current.StatusOffer, "Offer"},
 		{i18n.Current.StatusHired, "Hired"},
 		{i18n.Current.StatusRejected, "Rejected"},
+		{"Timeout", "Timeout"},
+		{"Offline", "Offline"},
 		{i18n.Current.StatusDiscarded, "Discarded"},
 		{i18n.Current.StatusSkip, "Skip"},
 	}

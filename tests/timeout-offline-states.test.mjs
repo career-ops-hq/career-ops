@@ -6,7 +6,9 @@
 //   - computeTrackerStats counts both as canonical statuses and pursued statuses (avgScoreApplied)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,6 +24,9 @@ const { computeFunnel, computeFunnelWithHistory, computeTrackerStats } = await i
 );
 const { classifyOutcome, withOutcomeRates } = await import(
   pathToFileURL(join(ROOT, 'analyze-patterns.mjs')).href
+);
+const { computeResponsiveness } = await import(
+  pathToFileURL(join(ROOT, 'company-history.mjs')).href
 );
 const hasWeb = existsSync(join(ROOT, 'web', 'src'));
 const { classifyLeaf } = hasWeb
@@ -144,4 +149,56 @@ test('pipeline-sankey classifies Timeout and Offline under submitted outcomes an
     classifyLeaf({ n: 3, status: 'Timeout' }, [{ num: 3, from: 'Interview', to: 'Timeout' }]),
     'rejectedInterview',
   );
+});
+
+test('company-history keeps Timeout rows as silence', () => {
+  const rows = [
+    { num: 1, date: '2026-01-01', company: 'SilentCo', role: 'Backend', status: 'Timeout', notes: '' },
+  ];
+  const resp = computeResponsiveness(rows, new Map(), { now: '2026-04-01' });
+  assert.equal(resp.label, 'silent-on-you');
+  assert.equal(resp.facts.length, 1);
+  assert.equal(resp.facts[0].num, 1);
+  assert.equal(resp.facts[0].status, 'Timeout');
+  assert.ok(resp.facts[0].silentDays >= 60);
+});
+
+test('dedup-tracker preserves Timeout and Offline against Applied in both row orders', () => {
+  const runDedup = (rows) => {
+    const dir = mkdtempSync(join(tmpdir(), 'co-dedup-to-'));
+    try {
+      const tracker = join(dir, 'applications.md');
+      const md = [
+        '# Applications Tracker',
+        '',
+        '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+        '|---|---|---|---|---|---|---|---|---|',
+        ...rows,
+      ].join('\n');
+      writeFileSync(tracker, md, 'utf-8');
+      execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
+        env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ROOT: dir },
+        encoding: 'utf-8',
+      });
+      return readFileSync(tracker, 'utf-8');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  for (const terminal of ['Timeout', 'Offline']) {
+    // Kept row is higher-scored terminal, duplicate is Applied
+    const keptTerminal = runDedup([
+      `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
+      `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | Applied | ❌ | [1](reports/001-acme.md) | a |`,
+    ]);
+    assert.match(keptTerminal, new RegExp(`\\| ${terminal} \\|`), `${terminal} kept over Applied duplicate`);
+
+    // Kept row is higher-scored Applied, duplicate is terminal
+    const keptApplied = runDedup([
+      `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | Applied | ❌ | [1](reports/001-acme.md) | a |`,
+      `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
+    ]);
+    assert.match(keptApplied, new RegExp(`\\| ${terminal} \\|`), `${terminal} beats Applied keeper`);
+  }
 });

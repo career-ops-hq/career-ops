@@ -394,7 +394,7 @@ export function computeResponsiveness(rows, followupCountsByAppNum, opts = {}) {
     if (!row || typeof row !== 'object') continue;
     const normalized = normalizeStatus(String(row.status || ''));
 
-    if (normalized === 'applied') {
+    if (normalized === 'applied' || normalized === 'timeout') {
       const { dateStr, dateBasis } = resolveAppliedDate(row, statusLogAppliedByNum);
       const appliedDate = parseDate(dateStr);
       if (!appliedDate) continue; // unusable date — no fact, no crash
