@@ -768,3 +768,13 @@ test('a time range named as past experience is not the offered schedule', () => 
   const r = parseShiftFields('You will gain experience working 11pm-7am shifts.');
   assert.deepEqual([r.shift_start, r.shift_end, r.shift_class], ['23:00', '07:00', 'night']);
 });
+
+test('a comment after a replaced multiline quoted value is kept', () => {
+  for (const q of ['"', "'"]) {
+    const md = `## Machine Summary\n\n\`\`\`yaml\nshift_raw: ${q}Night\n  # not a comment\n  shift${q}\n  # ask the recruiter\nscore: 4\n\`\`\`\n`;
+    const out = writeShiftFields(md, parseShiftFields('Night shift.'));
+    assert.match(out, /^ {2}# ask the recruiter$/m, q);
+    assert.doesNotMatch(out, /not a comment/, q);
+    assert.equal(loadMachineSummary(out)?.score, 4, q);
+  }
+});
