@@ -11,6 +11,9 @@ type Snapshot = {
   inbox: InboxJob[];
   applications: Application[];
   loading: boolean;
+  /** True once one fetch has succeeded; `failed` reports the latest attempt. */
+  loaded: boolean;
+  failed: boolean;
   refetch: () => void;
 };
 
@@ -26,16 +29,23 @@ export function PipelineProvider({ children }: { children: React.ReactNode }) {
   const [inbox, setInbox] = useState<InboxJob[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const refetch = useCallback(() => {
     setLoading(true);
     fetch("/api/pipeline")
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`pipeline request failed: ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
         setInbox(Array.isArray(d.inbox) ? d.inbox : []);
         setApplications(Array.isArray(d.applications) ? d.applications : []);
+        setLoaded(true);
+        setFailed(false);
       })
-      .catch(() => {})
+      .catch(() => setFailed(true))
       .finally(() => setLoading(false));
   }, []);
 
@@ -50,7 +60,7 @@ export function PipelineProvider({ children }: { children: React.ReactNode }) {
   }, [refetch]);
 
   return (
-    <PipelineContext.Provider value={{ inbox, applications, loading, refetch }}>
+    <PipelineContext.Provider value={{ inbox, applications, loading, loaded, failed, refetch }}>
       {children}
     </PipelineContext.Provider>
   );

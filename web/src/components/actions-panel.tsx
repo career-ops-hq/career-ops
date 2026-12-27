@@ -7,6 +7,7 @@ import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
+import { pipelineWait } from "@/lib/pipeline-ready.mjs";
 
 // The self-serve "Actions" panel. Every button dispatches through the SAME
 // registry the assistant uses (single source of truth), so the human UI and the
@@ -31,7 +32,7 @@ type Confirm = { actionId: string; summary: string; run: () => DoneInfo | Promis
 
 export function ActionsPanel() {
   const { startJob, jobs } = useJobs();
-  const { inbox, applications, refetch } = usePipeline();
+  const { inbox, applications, loaded, failed, refetch } = usePipeline();
   const router = useRouter();
   const [note, setNote] = useState<string>("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -65,6 +66,13 @@ export function ActionsPanel() {
 
   function onClick(actionId: string) {
     setNote("");
+    const wait = pipelineWait(actionId, { loaded, failed });
+    if (wait) {
+      setConfirm(null);
+      setNote(wait);
+      refetch();
+      return;
+    }
     const res = dispatch(actionId, {}, buildCtx());
     if (res.status === "confirm") {
       setConfirm({ actionId, summary: res.summary, run: () => res.run() });
