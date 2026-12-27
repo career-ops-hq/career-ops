@@ -21,7 +21,7 @@ import { rowScoreState } from "@/lib/pipeline-health.mjs";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
-export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean; startedAt?: number; question?: string };
+export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean; startedAt?: number; question?: string; failed?: boolean; error?: string };
 
 function agoLabel(t: T, age: number | null): string | null {
   if (age == null) return null;
@@ -159,7 +159,10 @@ export function TriageRow({
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />}
+          {/* The wrapper stays mounted while polling swaps the chip, so the change is announced. */}
+          <span role="status" className="contents">
+            {!evaluated && <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />}
+          </span>
         </p>
       </div>
 

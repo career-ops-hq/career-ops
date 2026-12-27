@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   parseScanRuns,
   lastScanRun,
@@ -492,4 +493,21 @@ test('a long evaluation that just finished keeps the inbox reading', () => {
     const row = { status, error: '', startedAt: '2026-11-20T09:00:00Z', completedAt: '2026-11-20T11:50:00Z' };
     assert.equal(scoresMayChange({ u: scoreState(row) }, now), true, status);
   }
+});
+
+test('a score state that changes during polling is announced', () => {
+  const row = readFileSync(new URL('../../src/components/inbox/triage-row.tsx', import.meta.url), 'utf8');
+  // The region outlives `evaluated`: one mounted with its message may not be read out.
+  assert.match(row, /<span role="status" className="contents">\s*\{!evaluated && <ScoreStateChip /);
+  assert.doesNotMatch(row, /!evaluated && \(\s*<span role="status"/);
+});
+
+test('a failed browser evaluation reads as failed, with its reason, unless a newer batch attempt exists', () => {
+  const at = Date.parse('2026-12-02T00:00:00Z');
+  const job = { kind: 'evaluate', input: 'u', status: 'error', startedAt: at, steps: [{ kind: 'status', label: 'Starting…' }, { kind: 'status', label: 'CLI exited 2' }] };
+  const browser = browserEvaluations([job]).get('u');
+  assert.deepEqual(rowScoreState(browser, undefined), { state: 'failed', detail: 'CLI exited 2' });
+  assert.deepEqual(rowScoreState(browser, { state: 'held', detail: 'q', startedAt: '2026-12-01T00:00:00Z' }), { state: 'failed', detail: 'CLI exited 2' });
+  assert.deepEqual(rowScoreState(browser, { state: 'scoring', startedAt: '2026-12-03T00:00:00Z' }), { state: 'scoring', detail: '' });
+  assert.equal(countsWithBrowser({ unscored: 1, failed: 0 }, {}, ['u'], new Map([['u', browser]])).failed, 1);
 });

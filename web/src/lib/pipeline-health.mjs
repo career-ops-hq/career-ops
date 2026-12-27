@@ -349,17 +349,20 @@ export function readBatchStates(files, read) {
 }
 
 /**
- * The state one inbox row shows. A browser evaluation that is running or
- * stopped at a gate is newer than what the batch ledger says. `detail` belongs
+ * The state one inbox row shows. A browser evaluation that is running,
+ * stopped at a gate, or failed is newer than what the batch ledger says. `detail` belongs
  * to the attempt that won, so a browser hold never shows a batch question.
  *
- * @param {{running?: boolean, needsReview?: boolean, startedAt?: number, question?: string} | null | undefined} browser
+ * @param {{running?: boolean, needsReview?: boolean, startedAt?: number, question?: string, failed?: boolean, error?: string} | null | undefined} browser
  * @param {{state: string, detail?: string, startedAt?: string} | null | undefined} batch
  * @returns {{state: string, detail: string}}
  */
 export function rowScoreState(browser, batch) {
   if (browser?.running) return { state: "scoring", detail: "" };
-  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return { state: "held", detail: browser.question ?? "" };
+  if (browser && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) {
+    if (browser.needsReview) return { state: "held", detail: browser.question ?? "" };
+    if (browser.failed) return { state: "failed", detail: browser.error ?? "" };
+  }
   return { state: batch?.state ?? "unscored", detail: batch?.detail ?? "" };
 }
 
@@ -392,7 +395,20 @@ export function browserEvaluations(jobs) {
     score: job.result?.score ?? null,
     reportN: job.reportN ?? null,
     question: evaluationGateForJob(job)?.message ?? "",
+    ...browserFailure(job),
   }]));
+}
+
+/**
+ * What a browser evaluation that ended in an error adds to its row. The reason
+ * is the last status line of its log.
+ *
+ * @param {{status?: string, steps?: {kind: string, label: string}[]}} job
+ * @returns {{failed?: true, error?: string}}
+ */
+export function browserFailure(job) {
+  if (job.status !== "error") return {};
+  return { failed: true, error: job.steps?.findLast((step) => step.kind === "status")?.label ?? "" };
 }
 
 /**
