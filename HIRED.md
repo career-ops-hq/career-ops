@@ -15,6 +15,13 @@ nothing leaves your machine until you press Submit yourself).
 
 <!-- ENTRIES -->
 
+<!-- hire n=28 level=role role="Analista de Tecnologia Junior (Engenharia de Software)" link="https://github.com/career-ops-hq/career-ops/issues/9755" -->
+### Hire #28
+
+> Consegui uma vaga de Analista de Tecnologia Junior em Fortaleza-CE, Brasil. O career-ops me ajudou a avaliar a vaga e, principalmente, a me preparar para cada etapa, com simulações
+
+**Analista de Tecnologia Junior (Engenharia de Software)** ·  · [story →](https://github.com/career-ops-hq/career-ops/issues/9755)
+
 <!-- hire n=27 level=role role="Senior Backend Developer - AI Customer Service / Desenvolvedor(a) Backend Sênior" weeks=13 link="https://github.com/career-ops-hq/career-ops/issues/9424" -->
 ### Hire #27
 
