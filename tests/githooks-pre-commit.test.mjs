@@ -408,6 +408,22 @@ test('a syntax error blocks the commit by file name without quoting the source',
   assert.ok(!r.stderr.includes(key), 'the lint check quoted the source');
 });
 
+test('a coverage failure does not print what the validator wrote', (t) => {
+  const { dir, env, git } = hookRepo(t);
+  const key = FAKES['GitHub token'];
+  writeFileSync(join(dir, 'validate-system-paths-coverage.mjs'), "import './update-system.mjs';\n");
+  writeFileSync(join(dir, 'update-system.mjs'), `const token = '${key}' oops;\n`);
+  writeFileSync(join(dir, 'a.txt'), 'x\n');
+  assert.equal(git('add', 'a.txt').status, 0);
+  const r = spawnSync('git', ['commit', '-q', '-m', 'change'], {
+    cwd: dir, encoding: 'utf-8', env: { ...env, CAREER_OPS_HOOK_SKIP: 'lint' },
+  });
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a failed coverage check'));
+  assert.match(r.stderr, /✗ coverage/);
+  assert.match(r.stderr, /validate-system-paths-coverage\.mjs --index/);
+  assert.ok(!r.stderr.includes(key), 'the hook printed a source line');
+});
+
 test('a symlink replaced by a file holding a key is scanned', (t) => {
   const { dir, env, git } = hookRepo(t);
   const run = (args, input) => {
@@ -463,9 +479,9 @@ test('hooks:install sets core.hooksPath, and refuses to replace another value wi
 
   // A failed install leaves the clone's own value as it was, set or unset.
   const localPath = () => git('config', '--local', '--get', 'core.hooksPath');
-  assert.equal(git('config', '--local', 'core.hooksPath', '.other-hooks').status, 0);
+  assert.equal(git('config', '--local', 'core.hooksPath', ' other hooks ').status, 0);
   assert.ok(exitedNonZero(install('--force')));
-  assert.equal(localPath().stdout.trim(), '.other-hooks');
+  assert.equal(localPath().stdout, ' other hooks \n');
   assert.equal(git('config', '--local', '--unset', 'core.hooksPath').status, 0);
   assert.ok(exitedNonZero(install('--force')));
   assert.equal(localPath().status, 1, 'a failed install left a core.hooksPath behind');

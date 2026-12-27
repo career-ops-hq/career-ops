@@ -130,7 +130,8 @@ function readHooksPath(scope) {
     console.error(`hooks:install: git config failed: ${got.stderr.trim()}`);
     process.exit(1);
   }
-  return got.status === 0 ? got.stdout.trim() : null;
+  // Drop git's line end only: a space can be part of the stored path.
+  return got.status === 0 ? got.stdout.replace(/\r?\n$/, '') : null;
 }
 
 if (isMainModule(import.meta.url)) main();

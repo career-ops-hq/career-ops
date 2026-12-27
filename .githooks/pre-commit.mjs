@@ -329,7 +329,11 @@ function runNode(root, script, args = []) {
 
 function checkCoverage(root) {
   // --index: grade the staged SYSTEM_PATHS and USER_PATHS, not the working tree's.
-  return runNode(root, 'validate-system-paths-coverage.mjs', ['--index']);
+  // The validator imports the working tree's update-system.mjs, and Node quotes
+  // the source line of a syntax error, so its output is not printed.
+  const result = runNode(root, 'validate-system-paths-coverage.mjs', ['--index']);
+  if (result.ok) return result;
+  return { ok: false, detail: 'Run `node validate-system-paths-coverage.mjs --index` to see the problem.' };
 }
 
 /**
