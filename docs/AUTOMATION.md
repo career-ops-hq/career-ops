@@ -51,6 +51,18 @@ The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
 failed, 0 when at least one was read.
 
+`batch-evaluate-gemini.mjs` reports its outcome the same way. It retries a
+per-minute rate limit (429), a server error (5xx) or a network error, up to five
+attempts with backoff, and fails anything else on the first try. Then it exits:
+
+| Exit | Meaning |
+|------|---------|
+| 0 | Every offer it started was evaluated, closed, or left for a re-check |
+| 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
+| 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
+
+A scheduler can treat 75 as expected on the free tier and alert only on 1.
+
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
 an absolute path to `node` if in doubt, e.g. `which node`).
