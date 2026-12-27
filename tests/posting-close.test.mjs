@@ -207,6 +207,17 @@ test('a later scan replaces the day for the same posting, including a tracking v
   assert.equal(closeDateForUrl(index, 'https://jobs.example/acme'), '2026-04-04');
 });
 
+test('a row too short for a close day has none, and one that ends in it keeps it on a CRLF line', () => {
+  const upTo = (n, fields) => historyRow(fields).split('\t').slice(0, n).join('\t');
+  const last = SCAN_HISTORY_COLUMNS.indexOf('closes_at') + 1;
+  const text = [
+    upTo(7, { url: 'https://jobs.example/old', status: 'added' }),
+    upTo(last, { url: 'https://jobs.example/acme', status: 'added', closes_at: '2026-10-03' }),
+    '',
+  ].join('\r\n');
+  assert.deepEqual([...closeDatesByUrl(text)], [['https://jobs.example/acme', '2026-10-03']]);
+});
+
 test('a later scan-history day replaces an earlier one for the same URL', () => {
   const text = [
     historyRow({ url: 'https://jobs.example/acme', closes_at: '2026-01-01' }),
@@ -269,6 +280,14 @@ test('a greenhouse src query does not take the close day of the bare posting', (
   const encoded = closeDatesByUrl(historyRow({ url: `${board}?src=a%26b`, closes_at: '2026-12-01' }));
   assert.equal(closeDateForUrl(encoded, `${board}?src=a&src=b`), '');
   assert.equal(closeDateForUrl(encoded, `${board}?src=a%26b`), '2026-12-01');
+});
+
+test('a channel param on a Workday posting takes the close day of the bare posting', () => {
+  const posting = 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1';
+  const index = closeDatesByUrl(historyRow({ url: posting, closes_at: '2026-12-01' }));
+  assert.equal(closeDateForUrl(index, `${posting}?source=LinkedIn`), '2026-12-01');
+  assert.equal(closeDateForUrl(index, `${posting}?src=Indeed`), '2026-12-01');
+  assert.equal(closeDateForUrl(index, posting.replace('R1', 'R2') + '?src=Indeed'), '');
 });
 
 test('two known language versions do not share a close day', () => {

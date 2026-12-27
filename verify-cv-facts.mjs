@@ -12,6 +12,7 @@
  *   node verify-cv-facts.mjs --self-test
  */
 
+import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -651,7 +652,10 @@ export function foldDigits(text) {
 
 const HTML_ENTITY_RE = /&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,31}));/gi;
 const HTML_NAMED_ENTITIES = new Map([
-  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['nbsp', ' '], ['quot', '"'], ['apos', "'"],
+  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"],
+  // Like their numeric entities and literal characters, these must reach
+  // foldDigits before tag stripping can create spaces between separate cells.
+  ['nbsp', '\u00a0'], ['thinsp', '\u2009'],
   ['lsquo', '\u2018'], ['rsquo', '\u2019'], ['sbquo', '\u201a'], ['ldquo', '\u201c'],
   ['rdquo', '\u201d'], ['bdquo', '\u201e'], ['laquo', '\u00ab'], ['raquo', '\u00bb'],
   ['ndash', '\u2013'], ['mdash', '\u2014'], ['hellip', '\u2026'], ['bull', '\u2022'],
@@ -683,16 +687,19 @@ function decodeHtmlEntity(entity, decimal, hex, name, markup) {
 // the `0em` lengths outvoted a short CV's English in the language check
 // ("em" is Portuguese). Comments go too, since a comment runs from an
 // unescaped `%` to the end of the line. Only a LaTeX document is treated this
-// way: everywhere else `%` is a percent sign.
+// way: everywhere else `%` is a percent sign. The comment pattern reads the
+// text as TeX tokens, a backslash and the character after it first, so `\%`
+// stays a percent sign while the `%` in `\\%` (a line break, then a comment)
+// still starts a comment.
 const LATEX_DOCUMENT_RE = /\\documentclass\b|\\begin\{document\}/;
-const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
+const LATEX_COMMENT_RE = /\\[\s\S]|%.*/g;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
 export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
-  const uncommented = raw.replace(LATEX_COMMENT_RE, '');
+  const uncommented = raw.replace(LATEX_COMMENT_RE, (token) => (token[0] === '%' ? '' : token));
   return LATEX_BODY_RE.exec(uncommented)?.[1] ?? uncommented;
 }
 
@@ -729,7 +736,13 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // chain), so the two sides now normalise the same way.
     .replace(/<\/?(?:li|p|div|tr|h[1-6]|section|article|ul|ol|table|br)\b[^>\n]*>/gi, '. ')
     .replace(/<\/?[a-zA-Z][^>\n]*>/g, ' ')
+    // A comment can split a literal command. Check for an option after
+    // decoding letters and brackets, so even &#91; is recognized. Keep its
+    // backslash encoded through TeX stripping to preserve the option text.
+    // Other commands still separate their name from a number (e.g. \foo77%).
+    .replace(/&bsol;(?![a-zA-Z]+\*?\[)/g, '\\')
     .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{([^}]*)\})?/g, ' $1 ')
+    .replace(/&bsol;/g, '\\')
     // An escaped special character is the character. LaTeX writes a percent
     // sign as `\%` (and markdown allows the same escape), and the backslash
     // broke the digit-percent adjacency the claim pattern needs, so every
@@ -1188,6 +1201,8 @@ const ZH_TOOL_ITEM_RE = new RegExp(String.raw`^\s*(${ZH_TOOL_NAME})\s*(?:等)?\s
 // Chinese list, a Han character beside it is a boundary too.
 function sourceNamesZhTool(sourceNormalized, name) {
   if (sourceContainsFact(sourceNormalized, name)) return true;
+  // The lookup's own limit: past it the pattern can be too large to compile.
+  if (name.length > MAX_SOURCE_LOOKUP_LENGTH) return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]|(?<=\\p{Script=Han}))${escaped}(?=$|[^\\p{L}\\p{N}+#/-]|\\p{Script=Han})`, 'iu').test(sourceNormalized);
 }
@@ -4243,6 +4258,44 @@ export function diagnoseCoverage(targetText) {
  * @param {string} text
  * @returns {{claim: string, number: string, index: number, words: string[], nouns: string[]}[]}
  */
+// Count-shaped spans that count nothing: the number of a version name
+// ("GPT-4") and the tail of a numeric ratio ("70:20:10"). The tool-fragment
+// gate leaves these alone on purpose (tests/verify-cv-facts-tool-fragments.test.mjs
+// pins the clean pass), so the unverifiable-count note skips them too.
+//
+// A scope phrase ("across 3 regions") is NOT dropped here: a source that
+// counts the same noun makes the number comparable again ("Published over 33
+// plugins" against a source's "Published 25 plugins" was blocked before the
+// round-2 change), so the caller keeps the scope counts out of the note only
+// when no source names the noun. See countInScopePhrase().
+// A word that places the number in a scope. Quantity words are not here:
+// "over 40 warehouses" and "up to 40 warehouses" state a count, not a scope the
+// sources cannot compare, so they fall through to the note like any other count.
+const COUNT_SCOPE_PREPOSITIONS = new Set([
+  'across', 'in', 'within', 'through', 'throughout', 'per', 'for', 'into',
+  'between', 'among', 'via', 'under', 'around', 'about', 'at', 'on', 'from', 'by',
+]);
+
+function countShapeIsNotACount(clean, index) {
+  const before = clean.slice(0, index);
+  // "70:20:10": the tail after a colon (or slash) that follows a number. A
+  // colon label ("Published: 33 plugins") is not a ratio — that count is real.
+  if (/\d\s*[:/]\s*$/.test(before)) return true;
+  // "GPT-4": the number hangs on the dash of a version name — a letter before
+  // the dash. "10-15 warehouses" is a numeric range, so its count is read.
+  if (/[A-Za-z]-$/.test(before)) return true;
+  return false;
+}
+
+// "across 3 regions": the number sits inside a scope phrase. On its own it
+// counts nothing a source could compare; with a source that counts the same
+// noun it is an ordinary count, so runFactGate() decides which list it joins.
+function countInScopePhrase(clean, index) {
+  const before = clean.slice(0, index);
+  const wordBefore = (before.match(/([A-Za-z]+)\s*$/) || [])[1] ?? '';
+  return COUNT_SCOPE_PREPOSITIONS.has(wordBefore.toLowerCase());
+}
+
 export function unreadCountClaims(text) {
   const clean = unreadCountText(text);
   // Spans the lexicon read are claims of their own already; reading them again
@@ -4262,6 +4315,7 @@ export function unreadCountClaims(text) {
   const out = [];
   for (const { index, number, span } of shaped) {
     if (isRead(index)) continue;
+    if (countShapeIsNotACount(clean, index)) continue;
     // A word glued to the number is a unit or a LaTeX length, not a noun:
     // "\vspace{-7pt}" reaches the stripper as "7pt itemize" (the brace and the
     // backslash go, the letters stay). Nothing counts "7 pt".
@@ -4295,6 +4349,7 @@ export function unreadCountClaims(text) {
       index,
       words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
       nouns: countedNouns(head),
+      scopeCount: countInScopePhrase(clean, index),
     });
   }
   return out;
@@ -4335,11 +4390,17 @@ function singularNoun(word) {
  * both ending in the participle "built") can never stand in for it.
  */
 function countedNouns(head) {
-  if (!head.length) return [];
+  const word = countedNounWord(head);
+  return word === null ? [] : [singularNoun(word)];
+}
+
+/** The counted noun as the phrase writes it: trailing adverbs and participle dropped. */
+function countedNounWord(head) {
+  if (!head.length) return null;
   let at = head.length - 1;
   while (at > 0 && TRAILING_ADVERB_RE.test(head[at])) at -= 1;
   if (at > 0 && TRAILING_PARTICIPLE_RE.test(head[at])) at -= 1;
-  return [singularNoun(head[at])];
+  return head[at];
 }
 
 /**
@@ -4429,6 +4490,41 @@ export function auditClaims(targetText, sourceText, config = {}) {
     .filter(Boolean)
     .filter(phrase => targetPlain.includes(String(phrase).toLowerCase()));
   return { invented, forbidden };
+}
+
+/**
+ * Tools a one-bullet rewrite adds that cv.md names, but not under the entry the
+ * bullet came from (#9916). verifyFacts reads cv.md as one source, so a tool
+ * from a project passed when a rewrite moved it into a job's bullet. This is a
+ * warning, not a refusal: the candidate may have used the tool in both places
+ * and written it down once.
+ *
+ * An entry is a heading and the lines up to the next heading. The bullet's entry
+ * is the one that holds a line of `originalText`. When no entry or more than one
+ * holds it (two roles with the same bullet), the entry cannot be told apart and
+ * every added tool cv.md names is reported. A tool cv.md does not name at all is
+ * left to verifyFacts, which refuses it.
+ */
+// shortcut: entries split at headings only, so two roles under one employer heading (bold titles) count as one entry; split at those titles if that lets a tool through.
+export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
+  const norm = text => normalizeFact(collapseMarkdownLinks(stripMarkup(String(text ?? ''), { keepLineBreaks: true })));
+  const original = norm(originalText);
+  const added = [...new Set(factClaims(rewriteText).filter(claim => claim.kind === 'tool').map(claim => claim.value))]
+    .filter(tool => !sourceNamesZhTool(original, tool));
+  if (!added.length) return [];
+  const entries = [];
+  for (const line of String(cvMarkdown ?? '').split(/\r?\n/)) {
+    if (!entries.length || /^\s{0,3}#{1,6}\s/.test(line)) entries.push([]);
+    entries.at(-1).push(line);
+  }
+  const entryTexts = entries.map(lines => norm(lines.join('\n')));
+  const originalLines = String(originalText ?? '').split(/\r?\n/).map(norm).filter(Boolean);
+  // A line past the lookup's length limit is compared as plain text: read as
+  // absent, it left the bullet without an entry and every added tool reported.
+  const holds = (entry, line) => (line.length > MAX_SOURCE_LOOKUP_LENGTH ? entry.includes(line) : sourceContainsFact(entry, line));
+  const homes = entryTexts.filter(entry => originalLines.some(line => holds(entry, line)));
+  const cv = norm(cvMarkdown);
+  return added.filter(tool => sourceNamesZhTool(cv, tool) && !(homes.length === 1 && sourceNamesZhTool(homes[0], tool)));
 }
 
 /**
@@ -4763,7 +4859,7 @@ function sourceSpellsFact(sourceText, value) {
  *   for a cover letter. They support only a number the document states as a
  *   plan, never an employer, title, tool, or past experience. The rendered
  *   letter is not passed here, or every claim in it would support itself.
- * @returns {{ verdict: 'pass'|'warn'|'block', invented: string[], unsupportedFacts: object[], advisoryFacts: object[], forbidden: string[], warnings: string[] }}
+ * @returns {{ verdict: 'pass'|'warn'|'block', invented: string[], unverifiableCounts: string[], unsupportedFacts: object[], advisoryFacts: object[], forbidden: string[], warnings: string[] }}
  * @throws when the config is invalid
  */
 /**
@@ -5110,6 +5206,41 @@ export function withheldClaimAdvice({ kind, id }) {
     : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
 }
 
+const require = createRequire(import.meta.url);
+
+function withoutRenderedHtmlComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Only HTML targets with comment markers need the parser. Other uses of
+  // this standalone checker can still run before npm install.
+  const { parse } = require('parse5');
+  const nodes = [parse(text, { sourceCodeLocationInfo: true, scriptingEnabled: false })];
+  const comments = [];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (node.nodeName === '#comment' && text.startsWith('<!--', node.sourceCodeLocation.startOffset)) {
+      comments.push(node.sourceCodeLocation);
+    }
+    for (const child of node.childNodes ?? []) nodes.push(child);
+    if (node.content) nodes.push(node.content); // HTML template contents
+  }
+  // Browser error recovery can reorder nodes relative to the input.
+  comments.sort((a, b) => a.startOffset - b.startOffset);
+  let result = '';
+  let copied = 0;
+  for (const { startOffset, endOffset } of comments) {
+    // Comments have zero width. Protect literal syntax at the join so the
+    // fact readers cannot reinterpret text as a tag, entity or TeX document.
+    const before = text.slice(copied, startOffset)
+      .replace(/<$/, '&lt;')
+      .replace(/&(#?[a-zA-Z0-9]*)$/, '&amp;$1')
+      // A command letter before the comment can itself be a numeric entity.
+      .replace(/\\((?:[a-z]|&#(?:\d{1,7}|x[\da-f]{1,6});)*\*?(?:\{[a-z]*)?)$/i, '&bsol;$1');
+    result += before;
+    copied = endOffset;
+  }
+  return result + text.slice(copied);
+}
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
@@ -5177,7 +5308,12 @@ export function verifyFacts(targetText, {
   cwd = getCareerOpsRoot(),
   evidence = false,
   allowAsk = [],
+  targetIsHtml = false,
 } = {}) {
+  // Only callers that know the format can distinguish HTML comments from
+  // identical text rendered literally in Markdown code or TeX. Both the text
+  // checks and raw HTML field readers use the resulting target.
+  if (targetIsHtml) targetText = withoutRenderedHtmlComments(String(targetText ?? ''));
   const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
   // Filled once the sources are read: an id approves an entry only when it names
   // exactly one ask-first entry and nothing hidden; any other id throws.
@@ -5248,16 +5384,31 @@ export function verifyFacts(targetText, {
   // Singular and plural are the same word here, as they are for the counted
   // noun: "Built 1 plugin" and "Built 33 plugins" are the same phrase, so a
   // source that counts plugins brings the target's count into comparison.
-  const sharesWord = (a, b) => a.words
-    .some(word => b.words.some(other => singularNoun(word) === singularNoun(other)));
   const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
   // Only a phrase a source counts too is compared. A count-shaped span no
   // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
-  // regions" in a document whose cv.md never counts regions — is left alone:
+  // regions" in a document whose cv.md never counts regions — is not compared:
   // without the lexicon this reading cannot say what noun the number counts,
-  // and blocking on that guess would turn every unlisted noun into a wall.
+  // and blocking on that guess would turn every unlisted noun into a wall. It
+  // is reported as a note instead (#9684).
+  const sharesSourceNoun = (span) => unreadSource
+    .some(source => source.nouns.some(noun => span.nouns.includes(noun)));
   const unreadInvented = unreadTarget
-    .filter(span => unreadSource.some(source => sharesWord(span, source)))
+    .filter(sharesSourceNoun)
+    .filter(span => !unreadSourceBacks(span))
+    .map(span => span.claim)
+    .filter(claim => !allowed.has(claim) && !planned.has(claim));
+  // A count whose noun no source counts is neither compared nor blocked (see
+  // above) — but it must not pass in silence either (#9684). "40 warehouses"
+  // against a cv.md that never counts warehouses is an assertion with no
+  // basis in the sources, which is what the Source-of-Truth Boundary exists to
+  // stop. Reported as a note, never a block: without the lexicon this reading
+  // cannot say what the noun means.
+  const unverifiableCounts = unreadTarget
+    .filter(span => !sharesSourceNoun(span))
+    // A bare scope number ("across 3 regions") no source counts stays out of
+    // the note: it is the shape the tool-fragment gate passes clean.
+    .filter(span => !span.scopeCount)
     .filter(span => !unreadSourceBacks(span))
     .map(span => span.claim)
     .filter(claim => !allowed.has(claim) && !planned.has(claim));
@@ -5384,8 +5535,9 @@ export function verifyFacts(targetText, {
     ),
   } : {};
   return {
-    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
+    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage || unverifiableCounts.length) ? 'warn' : 'pass',
     invented,
+    unverifiableCounts,
     unsupportedFacts,
     advisoryFacts,
     forbidden,
@@ -5449,7 +5601,7 @@ function blankSpan(span) {
 function sourceFileLines(path, text) {
   let visible = String(text);
   if (LATEX_DOCUMENT_RE.test(visible)) {
-    visible = visible.replace(LATEX_COMMENT_RE, '');
+    visible = visible.replace(LATEX_COMMENT_RE, (token) => (token[0] === '%' ? '' : token));
     const body = LATEX_BODY_RE.exec(visible);
     if (body) {
       const start = body.index + body[0].indexOf('{document}') + '{document}'.length;
@@ -6397,12 +6549,16 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  * coverage note, so a document the gate could not read showed a warning header
  * with no reason under it (#5348).
  *
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: {message: string, spans: string[]}|null}} result
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: {message: string, spans: string[]}|null}} result
  * @param {(line: string) => void} [print]
  */
 export function printFactWarnings(result, print = console.warn) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
   printAdvisoryFacts(result.advisoryFacts, print);
+  for (const claim of result.unverifiableCounts ?? []) {
+    const noun = countedNounWord(countPhraseWords(claim)) ?? claim.trim().split(/\s+/).pop();
+    print(`  - count not checked: this CV states "${claim}"; no source counts ${noun}`);
+  }
   if (result.coverage) {
     print(`  - not checked: ${result.coverage.message}`);
     for (const span of result.coverage.spans.slice(0, 8)) print(`      ${span}`);
@@ -6413,9 +6569,9 @@ export function printFactWarnings(result, print = console.warn) {
  * What a second check of a document found that the first did not, ready for
  * printFactWarnings(): a caller that checks twice has already reported the rest.
  *
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: object}} first
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: object}} second
- * @returns {{warnings: string[], advisoryFacts: object[], coverage: object|null}|null}
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: object}} first
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: object}} second
+ * @returns {{warnings: string[], advisoryFacts: object[], unverifiableCounts?: string[], coverage: object|null}|null}
  *   null when there is nothing new.
  */
 export function newFactWarnings(first, second) {
@@ -6424,8 +6580,13 @@ export function newFactWarnings(first, second) {
   const seenPhrases = new Set(first.warnings ?? []);
   const warnings = (second.warnings ?? []).filter((phrase) => !seenPhrases.has(phrase));
   const advisoryFacts = (second.advisoryFacts ?? []).filter((fact) => !seenFacts.has(factKey(fact)));
+  const seenCounts = new Set(first.unverifiableCounts ?? []);
+  const unverifiableCounts = (second.unverifiableCounts ?? []).filter((claim) => !seenCounts.has(claim));
   const coverage = first.coverage ? null : (second.coverage ?? null);
-  return warnings.length || advisoryFacts.length || coverage ? { warnings, advisoryFacts, coverage } : null;
+  if (!warnings.length && !advisoryFacts.length && !unverifiableCounts.length && !coverage) return null;
+  // Only present when this check added one, so callers that compare the
+  // object keep their shape.
+  return { warnings, advisoryFacts, ...(unverifiableCounts.length ? { unverifiableCounts } : {}), coverage };
 }
 
 /** Run the fact validator CLI and return its process exit code. */
@@ -6475,6 +6636,7 @@ export function runCli(args = process.argv.slice(2)) {
       cwd: process.cwd(),
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
+      targetIsHtml: /\.html?$/i.test(targetPath),
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -6525,7 +6687,7 @@ export function runCli(args = process.argv.slice(2)) {
     return 1;
   } catch (err) {
     if (parsed.json) {
-      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], forbidden: [], warnings: [], coverage: null, evidence: [], errors: [err.message] }));
+      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], unverifiableCounts: [], forbidden: [], warnings: [], coverage: null, evidence: [], errors: [err.message] }));
       return 1;
     }
     console.error(`ERROR: ${err.message}`);
