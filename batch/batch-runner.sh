@@ -1423,9 +1423,21 @@ update_state_retrying() {
 
 # A 429 counts only when it stands alone. Inside a longer number or an id,
 # such as "#14291" or "req_8a429b", it is not a rate limit.
+# An overloaded API (HTTP 529) is also retried after a wait. Claude Code starts
+# that line with "API Error: 529" and the server's message, or with "API Error:
+# Repeated 529 Overloaded errors". An overload reported inside the stream,
+# before any output, has no status: "API Error: Overloaded", or the raw body
+# with the type "overloaded_error". It can also stop with "Opus is experiencing
+# high load. Switch to Sonnet." (Fable has the same line). These match only at
+# the start of a line, so a posting quoted mid-sentence is not read as one.
 is_rate_limit_log() {
   local log_file="$1"
-  grep -Eiq '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' "$log_file"
+  grep -Eiq \
+    -e '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' \
+    -e '^API Error: ((Repeated )?529([^[:alnum:]]|$)|Overloaded)' \
+    -e '^API Error: .*"type": ?"overloaded_error"' \
+    -e '^(fable|haiku|mythos|opus|sonnet) is experiencing high load' \
+    "$log_file"
 }
 
 # True when the log shows a Claude Code session or usage limit, such as
