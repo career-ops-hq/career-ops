@@ -400,7 +400,7 @@ async function main() {
     urls = targets.map((t) => t.url);
   }
   // No pipeline exists until a scan finds an offer; the tracker sweep must not wait for it.
-  const skipPipeline = fromPipeline && fromTracker && existsSync(trackerPath) && !existsSync(PIPELINE_PATH);
+  const skipPipeline = fromPipeline && fromTracker && existsSync(trackerPath) && isAbsent(PIPELINE_PATH);
   if (skipPipeline) console.log(`No pipeline at ${PIPELINE_PATH} yet: checking the tracker only.`);
   if (fromPipeline && !skipPipeline) {
     if (!existsSync(PIPELINE_PATH)) {
