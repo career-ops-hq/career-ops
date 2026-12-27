@@ -178,14 +178,59 @@ try {
     fail(`untrusted hostname test failed: calls=${evilCalls.length}, msg=${rejectedMsg}`);
   }
 
+  const portCalls = [];
   let portRejected = false;
   try {
-    await atarashift.fetch({ careers_url: 'https://atarashift.com:8080/jobs' }, { fetchText: async () => '' });
+    await atarashift.fetch(
+      { careers_url: 'https://atarashift.com:8080/jobs' },
+      { fetchText: async (url) => { portCalls.push(url); return ''; } },
+    );
   } catch (err) {
     portRejected = /non-default port/i.test(err.message);
   }
-  if (portRejected) pass('fetch() rejects non-default port on trusted host');
-  else fail('fetch() did not reject non-default port');
+  if (portRejected && portCalls.length === 0) {
+    pass('fetch() rejects non-default port on trusted host with zero network calls');
+  } else {
+    fail(`non-default port test failed: rejected=${portRejected}, calls=${portCalls.length}`);
+  }
+
+  // detect() matches https (including explicit :443) and rejects plain http or non-default port
+  const detHttps = atarashift.detect({ careers_url: 'https://atarashift.com/jobs' });
+  const det443 = atarashift.detect({ careers_url: 'https://atarashift.com:443/jobs' });
+  const detHttp = atarashift.detect({ careers_url: 'http://atarashift.com/jobs' });
+  const det8080 = atarashift.detect({ careers_url: 'https://atarashift.com:8080/jobs' });
+  if (detHttps && det443 && detHttp === null && det8080 === null) {
+    pass('detect() accepts https (and :443) and rejects http and non-default ports');
+  } else {
+    fail(`detect() mismatch: https=${!!detHttps}, 443=${!!det443}, http=${!!detHttp}, 8080=${!!det8080}`);
+  }
+
+  // External listing uses source_url while internal Direct Track keeps AtaraShift page URL
+  const extUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const intUuid = '11111111-2222-3333-4444-555555555555';
+  const extSourceUrl = 'https://careers.example-employer.com/jobs/42';
+  const mixedHtml = `
+    <a href="/jobs/${extUuid}"><h3>External Role</h3><span>Employer Corp</span><span>01/12/2026</span><span>Tokyo</span></a>
+    <a href="/jobs/${intUuid}"><h3>Internal Role</h3><span>Direct Corp</span><span>02/12/2026</span><span>Osaka</span></a>
+    <script>self.__next_f.push([1,"{\\"id\\":\\"${extUuid}\\",\\"is_internal\\":false,\\"source_url\\":\\"${extSourceUrl}\\",\\"created_at\\":\\"2026-12-01\\"},{\\"id\\":\\"${intUuid}\\",\\"is_internal\\":true,\\"source_url\\":null,\\"created_at\\":\\"2026-12-02\\"}"])</script>
+  `;
+  const mixedJobs = await atarashift.fetch(
+    { careers_url: 'https://atarashift.com/jobs' },
+    {
+      sleep: async () => {},
+      fetchText: async (url) => (url.includes('page=1') ? mixedHtml : ''),
+    },
+  );
+  const extJob = mixedJobs.find((j) => j.title === 'External Role');
+  const intJob = mixedJobs.find((j) => j.title === 'Internal Role');
+  if (
+    extJob?.url === extSourceUrl &&
+    intJob?.url === `https://atarashift.com/jobs/${intUuid}`
+  ) {
+    pass('fetch() uses source_url for external listings and keeps AtaraShift URL for Direct Track listings');
+  } else {
+    fail(`external/internal URL mismatch: ext=${extJob?.url}, int=${intJob?.url}`);
+  }
 
   // Root URL normalizes to /jobs, epoch 0 postedAt is preserved, and sleep runs after failed detail fetch
   const rootCalls = [];

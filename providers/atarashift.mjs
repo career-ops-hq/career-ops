@@ -172,6 +172,39 @@ export function parseAtarashiftJsonLd(html) {
 }
 
 /**
+ * Extract employer source URLs for external (non-internal) listings embedded in
+ * AtaraShift's listing HTML payload.
+ * Exported for unit tests.
+ * @param {string} html
+ * @returns {Map<string, string>} uuid -> validated employer URL
+ */
+export function extractAtarashiftSourceUrls(html) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  const normalized = String(html ?? '').replace(/\\"/g, '"');
+  const entryRe = /"id":"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
+  let match;
+  while ((match = entryRe.exec(normalized)) !== null) {
+    const uuid = match[1].toLowerCase();
+    // Bounded slice avoids scanning across unrelated records in the flight payload.
+    const nextIdx = normalized.indexOf('"created_at"', match.index);
+    const end = nextIdx > match.index ? nextIdx : Math.min(normalized.length, match.index + 8000);
+    const chunk = normalized.slice(match.index, end);
+    const extMatch = chunk.match(/"is_internal":false\s*,\s*"source_url":"(https?:\/\/[^"]+)"/);
+    if (!extMatch) continue;
+    try {
+      const parsed = new URL(extMatch[1]);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+        map.set(uuid, parsed.toString());
+      }
+    } catch {
+      // Ignore malformed source_url
+    }
+  }
+  return map;
+}
+
+/**
  * Build paginated URL with ?page=N.
  * @param {string} baseUrl
  * @param {number} page
@@ -195,7 +228,7 @@ export default {
       return { url: entry.careers_url || entry.api || DEFAULT_BOARD_URL };
     }
     const raw = String(entry?.careers_url || entry?.api || '');
-    if (/^https?:\/\/(?:www\.)?atarashift\.com(?:\/|$)/i.test(raw)) {
+    if (/^https:\/\/(?:www\.)?atarashift\.com(?::443)?(?:\/|$)/i.test(raw)) {
       return { url: raw };
     }
     return null;
@@ -214,6 +247,7 @@ export default {
       const pageUrl = buildPageUrl(baseUrl, page);
       const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' });
       const cards = parseAtarashiftCards(html);
+      const sourceUrls = extractAtarashiftSourceUrls(html);
       if (cards.length === 0) {
         if (page === 1 && JOB_LINK_RE.test(String(html ?? ''))) {
           throw new Error('atarashift: posting links present on page 1 but 0 cards parsed (markup may have changed)');
@@ -225,7 +259,8 @@ export default {
       for (const c of cards) {
         if (seen.has(c.url)) continue;
         seen.add(c.url);
-        collected.push(c);
+        const sourceUrl = sourceUrls.get(c.externalId.toLowerCase());
+        collected.push({ ...c, jobUrl: sourceUrl || c.url });
         addedOnPage++;
       }
       if (addedOnPage === 0) break;
@@ -287,7 +322,7 @@ export default {
       /** @type {Job} */
       const job = {
         title: c.title,
-        url: c.url,
+        url: c.jobUrl,
         company,
         location,
         ...(postedAt !== undefined ? { postedAt } : {}),
