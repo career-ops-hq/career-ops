@@ -758,3 +758,13 @@ test('a shift named as experience to be gained is the offered shift', () => {
     assert.equal(parseShiftFields(text).shift_class, cls, text);
   }
 });
+
+test('a time range named as past experience is not the offered schedule', () => {
+  for (const text of ['Prior experience working 11pm-7am shifts.', 'Prior experience working 2300-0700 shifts.', '11pm-7am shift experience preferred.']) {
+    const r = parseShiftFields(`Status: Full-time.\n${text}`);
+    assert.equal(r.shift_start, null, text);
+    assert.equal(r.shift_class, 'not stated', text);
+  }
+  const r = parseShiftFields('You will gain experience working 11pm-7am shifts.');
+  assert.deepEqual([r.shift_start, r.shift_end, r.shift_class], ['23:00', '07:00', 'night']);
+});
