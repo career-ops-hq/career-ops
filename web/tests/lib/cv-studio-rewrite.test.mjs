@@ -144,8 +144,14 @@ test("a stock phrase from another CV bullet is allowed and a metric from that bu
 
 test("grok rewrites with the unfenced warning, fenced CLIs without one, and other unfenced CLIs do not run", () => {
   const gate = (cliId, cliName) => rewriteGate(cliId, fencingReport({ cliId, cliName, capabilities: CAPS.localReadOnly }));
-  assert.deepEqual(gate("grok", "Grok Build CLI"), { run: true, warning: "Grok Build CLI cannot be permission-restricted — this agent runs with its default access" });
+  assert.deepEqual(gate("grok", "Grok Build CLI"), { run: true, warning: "Grok Build CLI cannot be permission-restricted — this agent runs with its default access. It could read or change files while drafting this." });
   assert.deepEqual(gate("claude", "Claude Code"), { run: true, warning: null });
   assert.deepEqual(gate("gemini", "Gemini CLI"), { run: true, warning: null });
   assert.deepEqual(gate("qwen", "Qwen CLI"), { run: false, warning: null });
+});
+
+test("the panel adds nothing of its own to a warning, so a wording warning says nothing about files", () => {
+  const panel = fs.readFileSync(new URL("../../src/components/cv-studio/section-card.tsx", import.meta.url), "utf8");
+  assert.match(panel, /\{proposal\.warning\}<\/p>/);
+  assert.doesNotMatch(panel, /read or change files/);
 });
