@@ -502,7 +502,7 @@ The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-
 > OPENAI_API_KEY=your_ainestra_key \
 > node openai-eval.mjs --file ./jds/job.txt
 > ```
-> As with other hosted providers, this sends your CV and job description to the configured endpoint, which routes the request to the selected model's upstream provider. Review your privacy requirements before sending personal career documents to any hosted gateway, or use a local server (`LM Studio`, `llama.cpp`, `vLLM`, or `ollama-eval.mjs`) for fully local evaluation.
+> As with other hosted providers, this sends your CV and job description to the configured endpoint, which routes the request to the selected model's upstream provider. Check the [Ainestra Cloud privacy policy](https://ainestracloud.com/privacy/) before creating a key or sending personal career documents to any hosted gateway, or use a local server (`LM Studio`, `llama.cpp`, `vLLM`, or `ollama-eval.mjs`) for fully local evaluation.
 >
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
