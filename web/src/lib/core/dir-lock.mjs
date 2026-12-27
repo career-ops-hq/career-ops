@@ -156,18 +156,6 @@ export function readLockOwner(lockDir) {
   }
 }
 
-// stat, or null when the path is gone or unreadable. Callers that are deciding
-// whether to DELETE something need "I could not establish this" and "it is not
-// there" to arrive as the same cautious answer.
-/** @param {string} dir */
-function statOrNull(dir) {
-  try {
-    return statSync(dir);
-  } catch {
-    return null;
-  }
-}
-
 // A stat taken to compare identities: the stats, GONE when the directory does
 // not exist (ENOENT is a fact), or null when it could not be looked at — no
 // evidence either way, the same distinction lockRecoveryVerdict draws.
@@ -195,7 +183,8 @@ function sameAsCreated(created, now) {
 }
 
 // Identity of a directory, so a lock that was removed and recreated by another
-// process is never mistaken for the one this caller created.
+// process is not mistaken for the one this caller created. A filesystem that
+// reuses inode numbers can defeat it, so its callers read the stamp as well.
 /**
  * @param {DirIdentity} left
  * @param {DirIdentity} right
@@ -482,10 +471,11 @@ export function createLockWaitPolicy(lockDir, { timeoutMs, retryMs, deadline, ha
   return { backoffMs, holderStillWedged, noteWaiting, ceilingReached };
 }
 
-// A cheap identity for "which holder currently has this lock". Used only to
+// A cheap identity for "which holder currently has this lock". Two uses: to
 // tell a lock that is CHANGING HANDS (the system is making progress; this
 // caller is merely unlucky) from one that is WEDGED (a single holder is not
-// letting go, which is what the timeout exists to escape).
+// letting go, which is what the timeout exists to escape), and to make sure
+// the lock about to be reclaimed is still the one that was judged stale.
 /**
  * @param {string} lockDir
  * @returns {string | null}
@@ -495,8 +485,10 @@ function lockFingerprint(lockDir) {
     const st = statSync(lockDir);
     const { owner } = readLockOwner(lockDir);
     // ino is 0 on some Windows volumes, hence birthtime as the tiebreaker —
-    // the same pairing sameLockDirectory() already relies on.
-    return `${owner?.token ?? ''}|${st.ino}|${st.birthtimeMs}`;
+    // the same pairing sameLockDirectory() already relies on. mtime is for a
+    // lock with no stamp: the age rule only condemns an old one, so a fresh
+    // directory at its path differs here even where no birth time is recorded.
+    return `${owner?.token ?? ''}|${st.ino}|${st.birthtimeMs}|${st.mtimeMs}`;
   } catch {
     return null; // free or unobservable — no evidence either way
   }
@@ -629,12 +621,21 @@ function attemptDirLock(lockDir, state, options) {
         //   idAfter =6192449490350378 ownerAfter =27256 alive=true
         // — a different directory, owned by a live process, deleted anyway.
         //
-        // So the identity of the judged directory is carried to the rm and
+        // So the identity of the judged lock is carried to the rm and
         // rechecked. A path that changed underneath us is left alone; we go
         // back and compete for it normally.
-        const judged = statOrNull(lockDir);
-        if (judged && lockRecoveryVerdict(lockDir, staleMs) === RECOVER_STALE
-          && sameLockDirectory(judged, statOrNull(lockDir) ?? {})) {
+        //
+        // The fingerprint, not sameLockDirectory: ext4 gives a removed
+        // directory's inode number to the next one at once, so a lock taken
+        // since the verdict can carry the number we judged. Its token differs.
+        // And a token still there after its holder was found dead stays there:
+        // the holder cannot release it any more, and other reclaimers wait for
+        // our guard, so nothing replaces it before the rm unless that guard is
+        // evicted: after a pause here that outlasts staleMs, or by a waiter
+        // still acting on an abandoned guard it judged before ours.
+        const judged = lockFingerprint(lockDir);
+        if (judged !== null && lockRecoveryVerdict(lockDir, staleMs) === RECOVER_STALE
+          && judged === lockFingerprint(lockDir)) {
           if (rmLockArtifactSync(lockDir)) {
             state.staleRecovered = true;
             return PASS_RECLAIMED; // retry acquisition immediately, still holding the guard's decision
