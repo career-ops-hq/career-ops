@@ -2411,8 +2411,10 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!scope || !offered.has(job)) return;
     // Rows are oldest first: only the last title is the one the pin reads.
     const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${job}`;
-    found.delete(latestTitleKey.get(job));
-    latestTitleKey.set(job, titleKey);
+    // Per status: a location row must not take over the title rows' pointer.
+    const latestKey = `${rowStatus}|${job}`;
+    found.delete(latestTitleKey.get(latestKey));
+    latestTitleKey.set(latestKey, titleKey);
     if (keys.has(titleKey)) found.add(titleKey);
   });
   return buckets.map(([status, offers]) => {
