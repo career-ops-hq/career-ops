@@ -85,8 +85,13 @@ function batchStateFilesFor(options = {}) {
 // batch runner itself recorded as "failed" must not be handed out again, or
 // the two scripts disagree by construction — this script re-issues the
 // number, then merge-tracker.mjs refuses to merge a tracker line for it.
-function occupiedFromFailedBatchState(batchStateFiles) {
-  const failed = new Set();
+// An unfinished offer holds its number too. The runner starts it again by moving
+// every report and tracker row under that number aside, and once the sentinel is
+// collected as stale only this row says whose number it is.
+const HOLDING_BATCH_STATUSES = new Set(['failed', 'processing', 'rate_limited', 'paused_rate_limit']);
+
+function occupiedFromBatchState(batchStateFiles) {
+  const held = new Set();
   for (const batchStateFile of batchStateFiles) {
     if (!existsSync(batchStateFile)) continue;
     for (const line of readFileSync(batchStateFile, 'utf-8').split(/\r?\n/)) {
@@ -95,16 +100,16 @@ function occupiedFromFailedBatchState(batchStateFiles) {
       if (cols.length < 6) continue;
       const status = cols[2];
       const reportNum = cols[5];
-      if (status === 'failed' && reportNum && reportNum !== '-') {
+      if (HOLDING_BATCH_STATUSES.has(status) && reportNum && reportNum !== '-') {
         // Digits only, positive, safe: parseInt would accept "12abc" and
         // 9007199254740992, and an unsafe number in the occupied set makes
         // reserveReportNumbers throw "No safe report-number range remains".
         const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
-        if (Number.isSafeInteger(n) && n > 0) failed.add(n);
+        if (Number.isSafeInteger(n) && n > 0) held.add(n);
       }
     }
   }
-  return failed;
+  return held;
 }
 
 // A bare date file is not a report. `scan-ats-full.mjs --md-out reports/` writes
@@ -234,7 +239,7 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
 function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
   const occupied = occupiedFromReports(reportsDir);
   for (const num of occupiedFromTracker(trackerPath)) occupied.add(num);
-  for (const num of occupiedFromFailedBatchState(batchStateFiles)) occupied.add(num);
+  for (const num of occupiedFromBatchState(batchStateFiles)) occupied.add(num);
   for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
   return occupied;
 }

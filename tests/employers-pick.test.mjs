@@ -263,6 +263,31 @@ test('a company on the blacklist is left out', async () => {
   } finally { fx.done(); }
 });
 
+// santifer on #8929: employers-pick shipped after the list was renamed and still
+// read only data/blacklist.md, so a user on data/blocklist.md had their
+// do-not-apply employers offered back. With no explicit path, the pick reads the
+// list the scanners read.
+test('with no explicit path, the pick reads data/blocklist.md', async () => {
+  const fx = fixture();
+  const prev = { root: process.env.CAREER_OPS_ROOT, list: process.env.CAREER_OPS_BLOCKLIST, legacy: process.env.CAREER_OPS_BLACKLIST };
+  try {
+    delete process.env.CAREER_OPS_BLOCKLIST;
+    delete process.env.CAREER_OPS_BLACKLIST;
+    process.env.CAREER_OPS_ROOT = fx.dir;
+    mkdirSync(join(fx.dir, 'data'), { recursive: true });
+    writeFileSync(join(fx.dir, 'data', 'blocklist.md'), '| Company | Reason |\n|---|---|\n| Acme Robotics | no |\n');
+    const { blacklistPath: _ignored, ...deps } = fx.deps;
+    const j = JSON.parse((await run(['acme', '--json'], deps)).stdout);
+    assert.deepEqual(j.new, []);
+    assert.deepEqual(j.left_out.blacklisted, ['Acme Robotics']);
+  } finally {
+    if (prev.root === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev.root;
+    if (prev.list === undefined) delete process.env.CAREER_OPS_BLOCKLIST; else process.env.CAREER_OPS_BLOCKLIST = prev.list;
+    if (prev.legacy === undefined) delete process.env.CAREER_OPS_BLACKLIST; else process.env.CAREER_OPS_BLACKLIST = prev.legacy;
+    fx.done();
+  }
+});
+
 test('the CLI: --help exits 0, an unknown flag and no filter exit 1, a missing portals.yml is reported', () => {
   const base = mkdtempSync(join(tmpdir(), 'employers-pick-cli-'));
   try {

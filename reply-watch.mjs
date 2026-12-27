@@ -71,9 +71,86 @@ function getSignalDesc(text, signal) {
   return signal || 'none';
 }
 
+const MAX_CANDIDATES_BYTES = 16 * 1024 * 1024;
+
+function readBoundedJsonFile(filePath, maxBytes = MAX_CANDIDATES_BYTES) {
+  // A linked candidates file is followed on read: `main` keeps the user layer
+  // linkable outside the repo and reads through links on purpose. The write
+  // side (ensureCandidatesFile) is the one that refuses a link.
+  const st = fs.statSync(filePath, { throwIfNoEntry: false });
+  if (!st) return { exists: false, data: [] };
+  if (!st.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+  if (st.size > maxBytes) throw new Error(`candidates file exceeds ${maxBytes} byte limit`);
+
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, data: [] };
+    throw err;
+  }
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+    if (fst.size > maxBytes) throw new Error(`candidates file exceeds ${maxBytes} byte limit`);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const chunks = [];
+    let total = 0;
+    while (total <= maxBytes) {
+      const toRead = Math.min(chunk.length, (maxBytes + 1) - total);
+      const n = fs.readSync(fd, chunk, 0, toRead, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`candidates file exceeds ${maxBytes} byte limit`);
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return { exists: true, data: JSON.parse(Buffer.concat(chunks, total).toString('utf-8')) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// True when realPath stays inside the workspace (the data root).
+function insideDataRoot(realPath) {
+  let root;
+  try {
+    root = fs.realpathSync(DATA_ROOT);
+  } catch {
+    root = path.resolve(DATA_ROOT);
+  }
+  const rel = path.relative(root, realPath);
+  // Only a real parent segment escapes the workspace. A sibling directory whose
+  // name merely starts with two dots (`..archive/linked.json`) is inside it, and
+  // refusing that name would reject a file the user can see in their own data root.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 // Create a default set of mock candidates if the file doesn't exist
 function ensureCandidatesFile(filePath) {
-  if (fs.existsSync(filePath)) return;
+  const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (st) {
+    if (st.isSymbolicLink()) {
+      // A link that resolves to a regular file IS the candidates file: `main`
+      // keeps the user layer linkable and reply-watch reads through links, so
+      // there is nothing to create and the `wx` write below is never reached.
+      // Only the two shapes that would put the demo file somewhere the user did
+      // not name are refused: a broken link, and one that leaves the workspace.
+      let real;
+      try {
+        real = fs.realpathSync(filePath);
+      } catch {
+        throw new Error(`refusing symlink candidates file: ${filePath} (the link target does not exist)`);
+      }
+      if (!insideDataRoot(real)) {
+        throw new Error(`refusing symlink candidates file: ${filePath} (the link resolves outside the workspace)`);
+      }
+      const target = fs.statSync(filePath, { throwIfNoEntry: false });
+      if (!target || !target.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+      return;
+    }
+    if (!st.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+    return;
+  }
 
   const mockCandidates = [
     {
@@ -107,8 +184,18 @@ function ensureCandidatesFile(filePath) {
   ];
 
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(mockCandidates, null, 2), 'utf-8');
-  console.log(`Created default mock candidates file at ${filePath}`);
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(mockCandidates, null, 2), { encoding: 'utf-8', flag: 'wx' });
+    console.log(`Created default mock candidates file at ${filePath}`);
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      const after = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (after?.isSymbolicLink()) throw new Error(`refusing symlink candidates file: ${filePath}`);
+      if (after && !after.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+      return;
+    }
+    throw err;
+  }
 }
 
 // Load applications tracker rows
@@ -131,8 +218,13 @@ function loadTrackerApps() {
 
 // Load followups history
 function loadFollowups() {
-  if (!fs.existsSync(FOLLOWUPS_FILE)) {
+  // A linked follow-ups.md is followed on read, like the other user-layer files.
+  const st = fs.statSync(FOLLOWUPS_FILE, { throwIfNoEntry: false });
+  if (!st) {
     return [];
+  }
+  if (!st.isFile()) {
+    throw new Error(`refusing non-regular follow-ups file: ${FOLLOWUPS_FILE}`);
   }
   return parseFollowups(fs.readFileSync(FOLLOWUPS_FILE, 'utf-8'));
 }
@@ -283,23 +375,42 @@ async function main() {
 
   const positional = args.filter(a => !a.startsWith('-'));
   validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (positional.length > 1) {
+    console.error(`Error: unexpected extra argument(s): ${positional.slice(1).join(' ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  if (positional[0] !== undefined && (!positional[0].trim() || positional[0].includes('\0'))) {
+    console.error(`Error: invalid candidates file path.\n${USAGE}`);
+    process.exit(1);
+  }
 
   const candidatesPath = positional[0] || DEFAULT_CANDIDATES_PATH;
   // An integration-only review must not manufacture candidate emails. Preserve
   // the legacy demo behavior only when no proposal directory is present.
   const hasProposalDirectory = Boolean(fs.lstatSync(path.join(DATA_ROOT, 'data', 'reply-proposals'), { throwIfNoEntry: false }));
-  if (!hasProposalDirectory) ensureCandidatesFile(candidatesPath);
-
-  if (positional[0] && !fs.existsSync(candidatesPath)) {
-    console.error(`Error: candidates file not found at ${candidatesPath}`);
-    process.exit(1);
+  if (!hasProposalDirectory) {
+    try {
+      ensureCandidatesFile(candidatesPath);
+    } catch (e) {
+      console.error(`Error: ${e.message}`);
+      process.exit(1);
+    }
   }
 
   let candidates;
   try {
-    candidates = fs.existsSync(candidatesPath) ? JSON.parse(fs.readFileSync(candidatesPath, 'utf-8')) : [];
+    const read = readBoundedJsonFile(candidatesPath, MAX_CANDIDATES_BYTES);
+    if (positional[0] && !read.exists) {
+      console.error(`Error: candidates file not found at ${candidatesPath}`);
+      process.exit(1);
+    }
+    if (!Array.isArray(read.data)) {
+      console.error('Error: candidates file must contain a JSON array');
+      process.exit(1);
+    }
+    candidates = read.data;
   } catch (e) {
-    console.error(`Error parsing candidates JSON: ${e.message}`);
+    console.error(`Error reading/parsing candidates JSON: ${e.message}`);
     process.exit(1);
   }
 

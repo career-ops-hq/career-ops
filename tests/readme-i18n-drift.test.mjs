@@ -17,6 +17,9 @@ const REQUIRED_TOKENS = [
   // The data in employers/ is CC BY 4.0, not MIT like the code: every
   // translation links its license.
   'employers/LICENSE',
+  // Translations lag the English README: every one says so under its
+  // language bar.
+  '<!-- translation-may-lag -->',
 ];
 
 // RETIRED_TOKENS should be updated deliberately whenever a fact legitimately changes.
