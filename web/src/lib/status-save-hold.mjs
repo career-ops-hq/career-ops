@@ -67,10 +67,10 @@ export function excludeInFlightStatusRows(rows, holds, keyOf) {
 }
 
 /**
- * A tracker save started from a key or the bulk button, while it runs.
- * `keys` are the rows it writes. The end of this save must keep what a status
- * key refused meanwhile was told: `refusedKeys` for messages on a row, `note`
- * for the one above the table.
+ * A save started from a key, the bulk button or an archive button, while it runs.
+ * `keys` are the rows whose status it writes, so none when it archives. The end
+ * of this save must keep what a status key refused meanwhile was told:
+ * `refusedKeys` for messages on a row, `note` for the one above the table.
  * @typedef {{ status: string, keys: ReadonlySet<string>, refusedKeys: Set<string>, note: string }} RunningStatusSave
  */
 
