@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { estimateCost, formatBreakdown, TokenAccumulator } from '../utils/token-tracker.mjs';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const openai = 'https://api.openai.com/v1';
 const gateway = 'https://api.openai.com.example.test/v1';
 
@@ -42,11 +42,11 @@ test('leaves the Luna estimate unavailable when rounded worker totals obscure th
 test('batch totals show an unavailable cost if a worker’s rate is unknown', (t) => {
   const work = mkdtempSync(join(tmpdir(), 'career-ops-luna-batch-'));
   t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 10 }));
-  cpSync(join(root, 'lib'), join(work, 'lib'), { recursive: true });
+  cpSync(join(ROOT, 'lib'), join(work, 'lib'), { recursive: true });
   for (const file of ['batch/aggregate-tokens.mjs', 'utils/token-tracker.mjs']) {
     const target = join(work, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(root, file), target);
+    copyFileSync(join(ROOT, file), target);
   }
   mkdirSync(join(work, 'batch', 'logs'));
   writeFileSync(join(work, 'batch', 'batch-state.tsv'), [
@@ -113,7 +113,7 @@ for (const [command, gatewayModel, temperature] of [
       await t.test(name, () => {
         rmSync(capture, { force: true });
         const result = spawnSync(process.execPath, [
-          '--import', pathToFileURL(hook).href, join(root, `openai-${command}.mjs`),
+          '--import', pathToFileURL(hook).href, join(ROOT, `openai-${command}.mjs`),
           ...(base === openai ? [] : ['--url', base]), ...(flags ?? []), ...args,
         ], { cwd: work, env: { ...env, ...settings }, encoding: 'utf8', timeout: 15000 });
         assert.ifError(result.error);

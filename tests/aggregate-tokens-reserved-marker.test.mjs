@@ -20,9 +20,7 @@ test('a reservation marker is not read as the company in the token summary', (t)
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   // The script reads the batch and reports/ beside itself, so it runs from a copy.
-  for (const part of ['batch/aggregate-tokens.mjs', 'lib', 'utils']) {
-    cpSync(join(ROOT, part), join(dir, part), { recursive: true });
-  }
+  for (const part of ['batch/aggregate-tokens.mjs', 'lib', 'utils']) cpSync(join(ROOT, part), join(dir, part), { recursive: true });
   mkdirSync(join(dir, 'batch', 'logs'));
   mkdirSync(join(dir, 'reports'));
 
