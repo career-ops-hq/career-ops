@@ -97,6 +97,8 @@ function makeRunnerCheckout(t, { readonly = false } = {}) {
   write(join(code, 'batch', 'batch-prompt-match.md'), '# Checkout match prompt\nURL: {{URL}}\n');
   copyFileSync(join(ROOT, 'path-resolver.mjs'), join(code, 'path-resolver.mjs'));
   copyFileSync(join(ROOT, 'profile-language.mjs'), join(code, 'profile-language.mjs'));
+  mkdirSync(join(code, 'lib'), { recursive: true });
+  copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(code, 'lib', 'yaml-document.mjs'));
   write(join(code, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('001');\n");
   for (const stub of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
     write(join(code, stub), '// stub\n');

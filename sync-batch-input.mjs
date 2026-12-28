@@ -49,7 +49,7 @@
  * Run: node sync-batch-input.mjs [--dry-run] [--prune] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]
  */
 
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, realpathSync, lstatSync, statSync, chmodSync, linkSync, unlinkSync, renameSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, realpathSync, lstatSync, statSync, chmodSync, linkSync, unlinkSync } from 'fs';
 import { join, dirname, basename, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { isIP } from 'net';
@@ -61,6 +61,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolveBatchRuntimeReadPath } from './path-resolver.mjs';
 import { entryLabels, isLabeledCell, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
 import { releaseOrWarn } from './lib/dir-lock.mjs';
@@ -129,7 +130,7 @@ export async function seedLegacyBatchInput(inputPath, legacyPath) {
         if (err && err.code === 'EEXIST') return false;
         if (err && (err.code === 'EPERM' || err.code === 'ENOTSUP' || err.code === 'EXDEV')) {
           if (existsSync(inputPath)) return false;
-          renameSync(tmpPath, inputPath);
+          renameSyncWithRetry(tmpPath, inputPath);
           return true;
         }
         throw err;
