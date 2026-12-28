@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { registryBoards, resolveCompany } from '../discover-ats.mjs';
+import { registryBoards, resolveCompany, probeRegistryBoard } from '../discover-ats.mjs';
 
 const boardsDir = mkdtempSync(join(tmpdir(), 'discover-registry-'));
 process.on('exit', () => rmSync(boardsDir, { recursive: true, force: true }));
@@ -29,6 +29,7 @@ shard('breezy', 'a', [
 shard('rippling', 'a', [row('rippling', 'acme-labs', 'https://ats.rippling.com/acme-labs/jobs', 'Acme Labs')]);
 shard('phenom', 'b', [row('phenom', 'careers.branded.example', 'https://careers.branded.example', 'Branded Co')]);
 shard('greenhouse', 'r', [row('greenhouse', 'registryonly', 'https://job-boards.greenhouse.io/registryonly', 'Registry Only Co')]);
+shard('greenhouse', 'a', [row('greenhouse', 'a-b', 'https://job-boards.greenhouse.io/a-b', 'A B')]);
 shard('greenhouse', 't', [
   row('greenhouse', 'twinco-one', 'https://job-boards.greenhouse.io/twinco-one', 'Twin Co'),
   row('greenhouse', 'twinco-two', 'https://job-boards.greenhouse.io/twinco-two', 'Twin Co'),
@@ -74,6 +75,13 @@ test('registryBoards: whole-name match, legal suffix aside; retired, excluded an
 test('registryBoards: never a substring match, never an empty key', () => {
   assert.deepEqual(registryBoards('The MIL Corporation', { boardsDir }), []);
   assert.deepEqual(registryBoards('!!!', { boardsDir }), []);
+});
+
+test('registryBoards: word boundaries and non-suffix words are kept; legal suffixes still fold', () => {
+  assert.equal(registryBoards('A B', { boardsDir }).length, 1);
+  assert.equal(registryBoards('A B, Inc.', { boardsDir }).length, 1);
+  assert.deepEqual(registryBoards('AB', { boardsDir }), []);
+  assert.deepEqual(registryBoards('The A B', { boardsDir }), []);
 });
 
 test('registryBoards: an own-domain board carries its system as provider', () => {
@@ -169,4 +177,29 @@ test('resolveCompany: a restricted vendor run does not probe a registry board on
   assert.equal(result.unresolved.registryChecked, true);
   assert.equal(requested.some((u) => u.includes('paylocity')), false, requested.join('\n'));
   assert.match(result.unresolved.reason, /outside the probed systems/i);
+});
+
+test('probeRegistryBoard: a full Avature first page is one request — the page cap is on the entry', async () => {
+  const cards = Array.from({ length: 6 }, (_, i) => `
+    <article class="article article--result">
+      <h3 class="title"><a class="link" href="https://acme.avature.net/careers/JobDetail/Role-${i}/${100 + i}">Role ${i}</a></h3>
+    </article>`).join('');
+  const html = `<div class="list-controls"></div>${cards}`;
+  let calls = 0;
+  const ctx = {
+    sleep: async () => {},
+    fetchText: async () => {
+      calls += 1;
+      if (calls === 1) return html;
+      const err = new Error('HTTP 503 Service Unavailable');
+      err.status = 503;
+      throw err;
+    },
+    fetchJson: async () => { throw new Error('unexpected JSON request'); },
+  };
+  const board = { ats: 'avature', board: 'acme', careers_url: 'https://acme.avature.net/careers/SearchJobs' };
+  const result = await probeRegistryBoard({ name: 'Acme' }, board, ctx);
+  assert.equal(result.status, 'match', JSON.stringify(result));
+  assert.equal(result.jobCount, 6);
+  assert.equal(calls, 1);
 });
