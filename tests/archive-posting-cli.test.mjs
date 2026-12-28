@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { localToday } from '../lib/local-today.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { toolRequired } from './required-tools.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -85,9 +86,8 @@ test('arguments that cannot be honored are refused', async () => {
     [['--pipeline', '--report=42'], 'cannot be combined with --pipeline'],
   ];
   for (const [args, message] of cases) {
-    const { status, stderr } = await archive(args);
-    assert.equal(status, 1, args.join(' '));
-    assert.ok(stderr.includes(message), `${args.join(' ')}: ${stderr}`);
+    const result = await archive(args);
+    assert.ok(refused(result, { stderr: message }), `${args.join(' ')}: ${JSON.stringify(result)}`);
   }
 });
 
