@@ -157,3 +157,27 @@ test('a row whose report is missing moves with the tracker number, not a dead li
   assert.match(pending, /jobs\.example\.test\/101/, 'no URL can be read from a report that is not on disk');
   assert.doesNotMatch(processed, /reports\/12-example\.md/);
 });
+
+test('a SKIP tracker row moves as a SKIP row, not as a numbered one', (t) => {
+  const tracker = TRACKER_DEFAULT.replace('| 4.2/5 | Applied |', '| 4.2/5 | SKIP |');
+  const f = fixture(t, tracker, { reports: { '12-example.md': REPORT } });
+  const r = f.run('--from-tracker');
+  assert.equal(r.status, 0, r.stderr);
+  const [, processed] = readFileSync(f.pipeline, 'utf-8').split('## Processed');
+  assert.match(processed, /SKIP/, 'the processed row keeps the tracker status');
+  assert.doesNotMatch(processed, /reports\/12-example\.md/, 'a SKIP row carries no report link');
+});
+
+test('the processed link is labelled with the report number, not the tracker #', (t) => {
+  // A merge that finds the number taken renumbers the row: report 12 can live on
+  // tracker row 40.
+  const tracker = TRACKER_DEFAULT
+    .replace('| 12 | 2026-12-20 |', '| 40 | 2026-12-20 |')
+    .replace('[12](reports/12-example.md)', '[12](reports/12-example.md)');
+  const f = fixture(t, tracker, { reports: { '12-example.md': REPORT } });
+  const r = f.run('--from-tracker');
+  assert.equal(r.status, 0, r.stderr);
+  const [, processed] = readFileSync(f.pipeline, 'utf-8').split('## Processed');
+  assert.match(processed, /\[12\]\((?:\.\.\/)?reports\/12-example\.md\)/, 'the label is the report number');
+  assert.doesNotMatch(processed, /\[40\]/);
+});

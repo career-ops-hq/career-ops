@@ -30,14 +30,14 @@
  */
 
 import { readFileSync, existsSync, readdirSync, copyFileSync, lstatSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
-import { join, dirname, resolve, relative, isAbsolute, basename } from 'path';
+import { join, dirname, resolve, relative, isAbsolute, basename, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
 import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
-import { writeFileAtomic, containedReportFile, reportUrlToken, resolveWorkspaceRoot } from './tracker-utils.mjs';
+import { writeFileAtomic, containedReportFile, reportUrlToken, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
@@ -173,7 +173,10 @@ if (FROM_TRACKER) {
     console.error(`\u274c --from-tracker needs the applications tracker, not found at ${TRACKER_FILE}. Nothing was changed.`);
     process.exit(1);
   }
-  TRACKER_ROOT = resolveWorkspaceRoot(TRACKER_FILE);
+  // The LOGICAL workspace, not the realpathed one: a workspace that symlinks its
+  // data/ directory keeps reports/ in the checkout, and resolveTrackerPath() has
+  // already realpathed the tracker by the time it gets here.
+  TRACKER_ROOT = trackerFlag ? resolveWorkspaceRoot(resolve(trackerFlag)) : resolveWorkspaceRootFor(CAREER_OPS);
   const lines = readFileSync(TRACKER_FILE, 'utf-8').split(/\r?\n/);
   // The tracker's own column map, not a hand-rolled one: the default nine-column
   // tracker has no URL cell at all, `Via` is the agency that referred the
@@ -201,6 +204,7 @@ if (FROM_TRACKER) {
         score: row.score || '',
         pdf: row.pdf || '',
         report: row.report || '',
+        status: row.status || '',
       });
     }
   }
@@ -383,17 +387,34 @@ function reconcile(lockedPath = null) {
         moved.push({ url, role: '(already in Procesadas)', dup: true });
         continue;
       }
+      // A row the tracker marks SKIP was stopped on purpose, and the processed
+      // row says so, as the batch path does: the tracker keeps the status but the
+      // pipeline is where a later reader looks.
+      if (/^skip\b/i.test(String(tracked.status).trim())) {
+        movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
+        moved.push({ url, company, role, num: '-', score: 'SKIP, tracker' });
+        procUrls.add(key);
+        removeIdx.add(i);
+        continue;
+      }
       // The tracker `#` is not the report number: a merge that finds the number
       // taken renumbers the row. The link comes from the row's own Report cell.
       const trackedReportPath = containedReportFile(tracked.report, TRACKER_ROOT);
+      // The Report cell's own number is the label, not the tracker `#`.
+      const trackedReportNum = (String(tracked.report).match(/\[(\d+)\]\(/) || [])[1]
+        || (trackedReportPath ? (basename(trackedReportPath).match(/^(\d+)-/) || [])[1] : null);
       // The tracker's score cell is written "4.2/5"; a bare number or a
       // different denominator is not a 1-5 score and is left as N/A.
       const trackedScoreNum = String(tracked.score).trim().match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*5)?$/);
       const trackedScore = (trackedScoreNum && formatScore(trackedScoreNum[1])) || 'N/A';
       const trackedPdf = /\u2705/.test(tracked.pdf) ? '\u2705' : '\u274c';
-      const trackedLink = trackedReportPath
-        ? normalizeReportLink(`[${tracked.num}](reports/${basename(trackedReportPath)})`, dirname(target), linkRoot)
-        : `#${tracked.num}`;
+      // A report in another workspace (a CAREER_OPS_TRACKER override) has no
+      // path relative to this pipeline, so it is named by number rather than
+      // linked to a file this workspace does not have.
+      const reportInWorkspace = Boolean(trackedReportPath) && trackedReportPath.startsWith(CAREER_OPS + sep);
+      const trackedLink = reportInWorkspace
+        ? normalizeReportLink(`[${trackedReportNum ?? tracked.num}](reports/${basename(trackedReportPath)})`, dirname(target), linkRoot)
+        : `#${trackedReportNum ?? tracked.num}`;
       movedProcLines.push(formatPipelineRow([trackedLink, url, company, role, trackedScore, `PDF ${trackedPdf}`], { checked: true }));
       moved.push({ url, company, role, num: tracked.num, score: trackedScore });
       procUrls.add(key);
