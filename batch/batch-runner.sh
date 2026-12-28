@@ -3418,6 +3418,7 @@ main() {
   # a real offer. The first row for an id wins. A plain string, not an
   # associative array: macOS ships bash 3.2.
   local seen_input_ids=""
+  local reported_dup_ids=""
 
   # --company: resolve the matching ids ONCE (batch/company-scope.mjs), then skip
   # every other row before --limit is counted.
@@ -3439,21 +3440,32 @@ main() {
     [[ "$id" =~ ^[0-9]+$ ]] || continue
 
     # The offer's number without leading zeros, so 01 and 1 are one offer here
-    # too. Skip a repeat before --limit is counted, and say so once per id.
+    # too. Skip a repeat before --limit is counted, and say so once per id: a
+    # file that lists 1 three times prints one notice, not two.
     local seen_key="${id#"${id%%[!0]*}"}"
     [[ -n "$seen_key" ]] || seen_key=0
     case " $seen_input_ids " in
       *" $seen_key "*)
-        echo "SKIP #$id: repeated id in batch-input.tsv (first row for this id runs)"
+        case " $reported_dup_ids " in
+          *" $seen_key "*) ;;
+          *)
+            echo "SKIP #$id: repeated id in batch-input.tsv (first row for this id runs)"
+            reported_dup_ids+=" $seen_key "
+            ;;
+        esac
         continue
         ;;
     esac
-    seen_input_ids+=" $seen_key"
 
-    # Skip if before start-from
-    if (( id < START_FROM )); then
+    # Skip if before start-from. Compared on the normalized number: bash
+    # arithmetic reads a leading zero as octal, so 010 would be 8 here and a
+    # --start-from 9 would drop an offer numbered ten (CodeRabbit, #10391).
+    if (( seen_key < START_FROM )); then
       continue
     fi
+    # Recorded only once the row has survived the filters above: a first row
+    # that --start-from drops must not make its twin look like a duplicate.
+    seen_input_ids+=" $seen_key"
 
     if [[ -n "$SCOPE_COMPANY" && "$scope_ids" != *" $id "* ]]; then
       continue

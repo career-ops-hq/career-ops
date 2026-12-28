@@ -162,3 +162,20 @@ test('distinct ids keep their order and count', () => {
     assert.match(stdout, /Would process 2 offers/);
   });
 });
+test('a number repeated three times prints one notice, not two', () => {
+  withFixture(input(row(1, 'a'), row(1, 'a'), row(1, 'a')), {}, (f) => {
+    const { stdout } = f.run();
+    assert.equal((stdout.match(/SKIP #1: repeated id/g) || []).length, 1);
+    assert.deepEqual(f.workers(), ['1 a']);
+  });
+});
+
+test('--start-from compares the number as decimal, not octal', () => {
+  // 010 is offer ten. Bash arithmetic reads a leading zero as octal (8), which
+  // would drop it under --start-from 9 and then skip its twin as a duplicate,
+  // leaving nothing to run (CodeRabbit, #10391).
+  withFixture(input(row('010', 'a'), row(10, 'a'), row(11, 'b')), {}, (f) => {
+    f.run('--start-from', '9');
+    assert.deepEqual(f.workers(), ['010 a', '11 b'], 'offer ten runs once, from the first row that names it');
+  });
+});
