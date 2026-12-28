@@ -355,7 +355,8 @@ if (badRows === 0) ok('All rows properly formatted');
 // --- Check 6: Pending TSVs ---
 let pendingTsvs = 0;
 if (existsSync(ADDITIONS_DIR)) {
-  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv'));
+  // Same names merge-tracker.mjs reads: a macOS `._<name>` companion is not an addition.
+  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._'));
   pendingTsvs = files.length;
   if (pendingTsvs > 0) {
     warn(`${pendingTsvs} pending TSVs in tracker-additions/ (not merged)`,
