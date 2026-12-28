@@ -102,10 +102,10 @@ for (const [label, existing, expected] of [
       if (existing) writeFileSync(join(root, 'output', existing), '<html>old</html>');
       const stub = join(root, 'endpoint.cjs');
       const html = '<html><body>Verified CV</body></html>';
-      writeFileSync(stub, `globalThis.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: ${JSON.stringify(html)} } }] }) });`);
+      writeFileSync(stub, 'globalThis.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: process.env.TEST_TAILORED_HTML } }] }) });');
       const result = spawnSync(process.execPath, ['--require', stub, 'openai-tailor.mjs', '--jd', jd, '--report', report, '--url', 'http://127.0.0.1:7777/v1', '--model', 'test'], {
         cwd: new URL('..', import.meta.url), encoding: 'utf8',
-        env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', OPENAI_API_KEY: '' },
+        env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', OPENAI_API_KEY: '', TEST_TAILORED_HTML: html },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.deepEqual(readdirSync(join(root, 'output')).filter((name) => name.endsWith('.html')), [expected]);
