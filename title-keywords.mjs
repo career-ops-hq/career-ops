@@ -76,7 +76,7 @@ const stemPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}`, 'u');
 // spelled with an accent and vetoed exactly the international titles this
 // prefix exists to protect. \p{M} covers combining marks, so a decomposed "é"
 // does not split a word either.
-function compilePrefixedKeyword(kw) {
+function compilePrefixedKeyword(kw, { feminine = false } = {}) {
   if (kw.startsWith(WORD_PREFIX)) {
     const bare = kw.slice(WORD_PREFIX.length).trim();
     // A bare `word:` is a config typo. Matching NOTHING is the safe reading: as
@@ -85,7 +85,12 @@ function compilePrefixedKeyword(kw) {
     // stray colon. Same trade as the "C++" note on scan.mjs's AND_SEPARATOR:
     // prefer a silent drop of one entry over a silent flood.
     if (!bare) return () => false;
-    const re = anchoredPattern(escapeForRegExp(bare));
+    // A prefixed keyword kept plain substring's reach while the unprefixed one
+    // grew the feminine forms, so `word:Directeur` rejected "Directrice
+    // financière" that a bare `Directeur` matched. The requested boundary is
+    // kept: it now applies to every form of the word (#10390 review).
+    const body = (feminine && feminineKeywordPattern(bare)) || escapeForRegExp(bare);
+    const re = anchoredPattern(body);
     return (lower) => re.test(lower);
   }
   if (kw.startsWith(STEM_PREFIX)) {
@@ -93,7 +98,8 @@ function compilePrefixedKeyword(kw) {
     // Same reading as a bare `word:`: a stray prefix with nothing after it is a
     // typo, and matching nothing is the safe half of that trade.
     if (!bare) return () => false;
-    const re = stemPattern(escapeForRegExp(bare));
+    const body = (feminine && feminineKeywordPattern(bare)) || escapeForRegExp(bare);
+    const re = stemPattern(body);
     return (lower) => re.test(lower);
   }
   return null;
@@ -133,14 +139,145 @@ export function foldTitle(s) {
   return foldAccents(String(s ?? '').toLowerCase()).replace(/\s+/g, ' ');
 }
 
-export function compileKeyword(kw) {
-  const prefixed = compilePrefixedKeyword(kw);
+// Inclusive and feminine spellings (#7433). In Quebec, France, Spain, Portugal
+// and Germany a title is routinely written in the inclusive form, and the
+// feminine form is a different word rather than a different title. A plain
+// substring keyword caught neither, so a correctly configured `title_filter`
+// dropped most of those markets and counted every drop as `filtered_title` —
+// indistinguishable from a genuinely irrelevant title.
+//
+// The two halves are different problems and are solved in different places:
+//
+//   - An inclusive marker is orthography: `Chargé·e` and `Chargé(e)` are the
+//     same word as `Chargé`. Stripped from BOTH sides, so a keyword written
+//     inclusively and a title written plainly meet in the middle.
+//   - A feminine ending is morphology: `Chargée`, `Directrice`, `Vendeuse` are
+//     forms of the keyword's word. Allowed on the KEYWORD side only, so a
+//     keyword keeps its one spelling and reaches the forms of that word.
+//
+// Both are read on the folded text, so an accented and an unaccented spelling
+// take the same path (foldAccents already removed the diacritics).
+const INCLUSIVE_MARKER = new RegExp([
+  // Chargé·e, Chargé·e·s, Directeur·rice, Projektleiter·in
+  // The plural marker rides on the marker itself: `Chargé·e·s` is `Chargé·e`
+  // plus `·s`, and stripping only `·e` left `·s` behind, so the positive
+  // `Chargé de projet` stopped matching that spelling (#10390 review).
+  String.raw`[·\u00b7](?:trice|rice|euse|eure|ère|ere|e|se|ne|le|in|innen|a|o|es|as|os)(?:[·\u00b7]s)?\b`,
+  // Chargé(e), Gestor(a), Projektleiter (m/w/d), (f/m/x), (h/f)
+  String.raw`\((?:[mfwdxh]\s*\/\s*[mfwdxh](?:\s*\/\s*[mfwdxh])?|e\/a|a\/e|o\/a|e|a|o|es|as|os|in|innen|ne|rice|trice)\)`,
+  // Coordinador/a, Coordinador/as. The slash must follow a word of at least
+  // three letters, or "I/O" and "R/E" lose their second half and a one-letter
+  // keyword is left matching everything.
+  String.raw`(?<=[a-z]{3})\/(?:a|e|o|as|es|os|in|innen|ne)\b`,
+  // Projektleiter:in, Projektleiter*in
+  String.raw`[:*](?:in|innen|a|e|o)\b`,
+].join('|'), 'gi');
+
+export function stripInclusiveMarkers(s) {
+  return String(s ?? '').replace(INCLUSIVE_MARKER, '');
+}
+
+// The title filter's own folding. Kept apart from foldTitle so `content_filter`
+// and `domain_filter`, which never saw a gendered title, keep the exact
+// behaviour they had: a JD that says "chargé(e)" must still match a
+// `content_filter` keyword written either way, and that is a different call.
+export function foldTitleFilterText(s) {
+  const raw = String(s ?? '');
+  // A `word:` or `stem:` prefix is syntax, not text: the `:in` at the end of
+  // `stem:in` is the German inclusive marker, so stripping markers before the
+  // prefix is read turns `stem:in` into `stem` and the entry matches nothing.
+  const prefix = /^(word:|stem:)\s*/i.exec(raw);
+  if (prefix) {
+    return prefix[1].toLowerCase() + foldTitleFilterText(raw.slice(prefix[0].length));
+  }
+  return stripInclusiveMarkers(foldTitle(raw)).replace(/\s+/g, ' ').trim();
+}
+
+// One word, with the feminine forms a French, Spanish or Portuguese ending can
+// produce. Returns a pattern, or null for a word this cannot reason about — a
+// `.NET`, an `L&D`, a `c++` — which then keeps plain substring matching.
+//
+// The endings are the regular ones only. An irregular pair (roi/reine) is not
+// guessed at: a wrong guess here would quietly widen a NEGATIVE, which is the
+// direction that costs a user postings without telling them.
+function feminineWordPattern(word) {
+  if (!/^[a-z]+$/.test(word)) return null;
+  const forms = new Set([word]);
+  const add = (form) => { if (form && form !== word) forms.add(form); };
+  const stem = (n) => word.slice(0, word.length - n);
+  if (word.endsWith('teur') && word.length > 5) {
+    add(stem(4) + 'trice');   // animateur -> animatrice
+    add(stem(4) + 'teuse');   // porteur    -> porteuse
+    add(word + 'e');          // auteur     -> auteure
+  } else if (word.endsWith('eur') && word.length > 4) {
+    add(stem(3) + 'euse');    // vendeur  -> vendeuse
+    add(stem(3) + 'rice');    // acteur   -> actrice
+    add(stem(3) + 'eure');    // auteur   -> auteure
+    add(word + 'e');
+  } else if (word.endsWith('er') && word.length > 3) {
+    add(stem(2) + 'ere');     // infirmier -> infirmière
+  } else if (word.endsWith('eux') && word.length > 4) {
+    add(stem(3) + 'euse');    // curieux -> curieuse
+  } else if (word.endsWith('if') && word.length > 4) {
+    // Restricted to -if: right for sportif, actif and positif, and wrong for
+    // the English "leaf", where it invents "leave" and widens a negative over
+    // every posting that mentions leave.
+    add(stem(1) + 've');      // sportif -> sportive
+  } else if (word.endsWith('or') && word.length > 3) {
+    add(word + 'a');          // coordinador -> coordinadora
+  } else if (word.endsWith('o') && word.length > 2) {
+    add(stem(1) + 'a');       // gestor? no: -o -> -a, as in "técnico -> técnica"
+  } else if (/(?:ien|on|el|et|ot|an)$/.test(word) && word.length > 3) {
+    add(word + word.slice(-1) + 'e');  // bon -> bonne, chien -> chienne
+  } else {
+    // The regular case, and the one this issue is about: chargé -> chargée,
+    // employé -> employée. Also applied to a word already ending in "e", where
+    // the fold has hidden whether the accent was there: "employe" must still
+    // reach "employee".
+    add(word + 'e');
+  }
+  // The plural rides on the FEMININE forms only: "chargees" is a form of
+  // "charge", while the base word keeps whatever reach its caller gave it.
+  // Appending `s?` to the whole alternation widened a `word:` keyword too —
+  // `word:agent` then matched "AI Agents Manager", which is the plural that
+  // boundary exists to reject — so the base form is left exactly as it was.
+  // The base keeps the reach its caller gave it — a substring match stays a
+  // substring match. A DERIVED form is a whole word of its own, so it is
+  // bounded on the right: without that, "chief" -> "chieve" matches inside
+  // "achievement" and a negative quietly vetoes the posting.
+  const alternatives = [escapeForRegExp(word),
+    ...[...forms].filter((f) => f !== word).map((f) => `${escapeForRegExp(f)}s?(?![\\p{L}\\p{M}])`)].join('|');
+  return `(?:${alternatives})`;
+}
+
+function feminineKeywordPattern(kw) {
+  const words = kw.split(' ');
+  const patterns = [];
+  for (const word of words) {
+    const pattern = feminineWordPattern(word);
+    if (pattern === null) return null;
+    patterns.push(pattern);
+  }
+  return patterns.join(' ');
+}
+
+export function compileKeyword(kw, { feminine = true } = {}) {
+  const prefixed = compilePrefixedKeyword(kw, { feminine });
   if (prefixed) return prefixed;
   if (/^[a-z]{2,3}$/.test(kw)) {
     // The same boundary as above, not \b: \b is ASCII-only, so "vp" matched
     // inside an accented word while `word:vp` did not. Two spellings of one
     // rule in one file is the drift this module was extracted to end.
     const re = anchoredPattern(kw);
+    return (lower) => re.test(lower);
+  }
+  // The feminine forms of the same word, so a keyword written in the masculine
+  // reaches the posting written in the feminine (#7433). The plain form stays
+  // first, and the whole pattern is unanchored, so this is the substring match
+  // it has always been plus the forms that substring was missing.
+  const femininePattern = feminineKeywordPattern(kw);
+  if (femininePattern) {
+    const re = new RegExp(femininePattern, 'u');
     return (lower) => re.test(lower);
   }
   return (lower) => lower.includes(kw);
@@ -301,10 +438,10 @@ function compileAndGroup(keyword, compileTerm) {
 // otherwise non-string entry in the YAML) must not crash the scan via
 // k.toLowerCase(). Shared by both builders below — a second copy is how a
 // null entry ends up crashing one scanner and not the other.
-function normalizeKeywords(arr, compile) {
+function normalizeKeywords(arr, compile, fold = foldTitle) {
   return (Array.isArray(arr) ? arr : [])
     .filter(k => typeof k === 'string')
-    .map(k => foldTitle(k).trim())
+    .map(k => fold(k).trim())
     .filter(k => k.length > 0)
     .map(compile);
 }
@@ -360,7 +497,10 @@ function compileDomainTerm(term) {
   // implementation of the anchor. It also subsumes the 2-3 letter acronym rule
   // — `evm` and `dao` were already anchored, and now agree with everything else
   // rather than being an exception a reader has to hold.
-  return compileKeyword(WORD_PREFIX + term);
+  // No feminine forms here: a domain keyword names an industry, and a board
+  // gate that started accepting "directrice" for "directeur" would widen a
+  // whole catalogue instead of one posting.
+  return compileKeyword(WORD_PREFIX + term, { feminine: false });
 }
 
 /**
@@ -424,8 +564,14 @@ export function buildTitleFilter(titleFilter) {
   // AND-groups are a POSITIVE-side feature only. On the negative side an entry
   // is a veto, and " + " there would read as "reject when both appear", which
   // is a different and much easier thing to write as two entries.
-  const positive = normalizeKeywords(titleFilter?.positive, compilePositiveKeyword);
-  const negative = normalizeKeywords(titleFilter?.negative, compileNegativeKeyword);
+  const positive = normalizeKeywords(titleFilter?.positive, compilePositiveKeyword, foldTitleFilterText);
+  const negative = normalizeKeywords(titleFilter?.negative, compileNegativeKeyword, foldTitleFilterText);
+  // A positive list that had entries and folded away to none is a config
+  // mistake, not "no positive constraint": matching everything would turn one
+  // stray marker into a flood, the same trade a bare `word:` makes.
+  const positiveGiven = Array.isArray(titleFilter?.positive)
+    && titleFilter.positive.some((k) => typeof k === 'string' && k.trim() !== '');
+  if (positiveGiven && positive.length === 0) return () => false;
 
   return (title) => {
     // String(), not `title || ''`: openrouter-runner used String(title ?? '')
@@ -433,7 +579,7 @@ export function buildTitleFilter(titleFilter) {
     // non-string. Consolidating on scan.mjs's version would have carried that
     // throw onto a path that never had it, where it aborts jobs.filter and
     // drops a whole company's results for one malformed title.
-    const lower = foldTitle(title);
+    const lower = foldTitleFilterText(title);
     // An empty positive list is "no positive constraint", not "match nothing":
     // a negative-only title_filter is a legitimate config that rejects a few
     // roles and keeps the rest.
