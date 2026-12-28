@@ -3,7 +3,7 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, MartLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
  * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
@@ -43,7 +43,7 @@ import {
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
@@ -108,8 +108,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
 
   OPTIONS
     --file <path>    Read JD from a file instead of inline text
-    --model <id>     Model id            (env OPENAI_MODEL; MiniMax direct default
-                                         MiniMax-M3.1-Flash, otherwise gpt-4o-mini)
+    --model <id>     Model id            (env OPENAI_MODEL; defaults to ${OPENAI_DEFAULT_MODEL} on OpenAI,
+                                         MiniMax-M3.1-Flash on direct MiniMax, gpt-4o-mini elsewhere)
     --url <base>     OpenAI-compatible base URL, including any /v1
                      (env OPENAI_BASE_URL, default https://api.openai.com/v1)
     --key <key>      API key             (env OPENAI_API_KEY)
@@ -133,7 +133,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     Runcrate:    --url https://api.runcrate.ai/v1  --model deepseek-ai/DeepSeek-V4.1-Flash
     CloudGPU:    --url https://cloudgpu.app/v1  --model deepseek-v4.1-flash
     cheapaimodel: --url https://api.cheapaimodel.ai/v1  --model deepseek-v4-1-flash
-    UberLLM:     --url https://api.uberllm.dev/v1  --model deepseek/deepseek-v4-flash
+    MartLLM:     --url https://api.martllm.com/v1   --model deepseek/deepseek-v4-flash
     Standard Compute: --url https://api.stdcmpt.com/v1  --model StandardCompute
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
@@ -265,12 +265,12 @@ let endpointHost;
     process.exit(1);
   }
   endpointHost = parsed.hostname;
-  // Resolve the default after CLI flags, without replacing saved/custom models.
-  // Limit this to the direct API; subscription and gateway routes are separate.
+  // Resolve the default from the endpoint selected by the CLI flags and environment.
   if (!modelName) {
     const isMiniMax = ['https://api.minimax.io', 'https://api.minimax.cn'].includes(parsed.origin)
       && parsed.pathname === '/v1';
-    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : 'gpt-4o-mini';
+    const defaultModel = endpointHost === OPENAI_API_HOST ? OPENAI_DEFAULT_MODEL : 'gpt-4o-mini';
+    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : defaultModel;
   }
   const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
 
@@ -475,7 +475,7 @@ try {
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
-      temperature: 0.4,
+      ...buildSamplingOptions(0.4, endpointHost, modelName),
       ...buildTokenLimit(maxTokens, endpointHost),
     });
     assertLlmRequestAllowed(endpoint, requestBody);
