@@ -24,6 +24,11 @@ test('an "or equivalent" tail keeps the years bar, and never as a hard one (#978
     '5+ years of relevant, hands-on experience or equivalent',
     '5+ years of experience or equivalent, plus fluent English',
     "Bachelor's degree and 5+ years of experience, or equivalent",
+    '5+ years of experience or equivalent work experience in a related field',
+    '5+ years of experience or equivalent experience required',
+    '5+ years of experience or equivalent practical experience in a similar role',
+    '5+ years of experience or equivalent in a related field, and fluent English',
+    '5+ years of experience in sales and marketing or equivalent experience in a similar role.',
   ]) assert.deepEqual(bar(text), soft, text);
 });
 
@@ -43,6 +48,9 @@ test('an "or equivalent" that belongs to something else leaves the bar hard', ()
     '5+ years of experience in finance and a CPA or equivalent',
     '5+ years of experience in finance, plus an MBA or equivalent',
     '5+ years of experience in finance with a CPA or equivalent',
+    '5+ years of experience in enterprise sales and a proven record of closing deals or equivalent',
+    "5+ years of experience and a Bachelor's degree or equivalent in a related field",
+    '5+ years of experience, CPA or equivalent qualification in accounting',
   ]) assert.deepEqual(bar(text), hard, text);
 });
 

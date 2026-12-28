@@ -191,8 +191,10 @@ const EQUIVALENT_COMBINATION = /\bequivalent combination\b|\bor (?:an? )?equival
 
 // "5+ years of experience or equivalent": the tail offers another way to meet
 // that bar. It is read from the text after the figure up to the next stop, so
-// "Bachelor's degree or equivalent, 5+ years" stays a hard bar.
-const EQUIVALENT_TAIL = /^((?:[^.;:()]{0,60}?\bexp(?:erience)?\b)?[^,.;:()]{0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?\s*(?:[.,;:)]|$)/i;
+// "Bachelor's degree or equivalent, 5+ years" stays a hard bar. Postings rarely
+// stop at the phrase itself: "... work experience in a related field", "...
+// experience required".
+const EQUIVALENT_TAIL = /^((?:[^.;:()]{0,60}?\bexp(?:erience)?\b)?[^,.;:()]{0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?(?:\s+(?:is\s+)?(?:required|needed))?(?:\s+(?:in|within|at|for|from|as)\b[^.;:()]{0,60}?)?\s*(?:[.,;:)]|$)/i;
 // Something else named in between owns the tail: a second requirement ("5+ years
 // of experience and fluent English or equivalent", "... in finance and a CPA or
 // equivalent") or another figure's years or months ("including 6 months of ...").
