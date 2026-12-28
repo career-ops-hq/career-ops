@@ -168,14 +168,19 @@ function readable(md) {
 // indented example table under the real one was read as more applications: the
 // example's higher score made it the keeper and the live row it matched was
 // deleted (coderabbit Major on #10432).
+//
+// The live table holds a duplicate pair as well, so the case says both things at
+// once: the pair inside the tracker is merged, and the example below it is not
+// read at all. Without the pair, "nothing removed" would also be what a run that
+// picked the example table as the tracker prints.
 {
   const EXAMPLE_BELOW = [
     '# Applications Tracker',
     '',
     HEADER,
     SEP,
-    PIPE(1, 'Acme Corp', '4.0/5', 'live'),
-    PIPE(2, 'Beta Ltd', '4.0/5', 'live'),
+    PIPE(1, 'Acme Corp', '4.0/5', 'first'),
+    PIPE(2, 'Acme Corp', '4.2/5', 'second'),
     '  ' + HEADER,
     '  ' + SEP,
     '  | 9 | 2026-01-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Evaluated | ✅ | — | example |',
@@ -188,12 +193,13 @@ function readable(md) {
     env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md') },
   });
   const md = readFileSync(tracker, 'utf-8');
-  const liveOne = md.includes('| 1 | 2026-09-01 | Acme Corp');
+  const liveRows = md.split('\n').filter((l) => /^\| [12] \|/.test(l));
   const example = md.includes('| 9 | 2026-01-09 | Acme Corp');
-  if (out !== null && liveOne && example) {
-    pass('an example table below the tracker is not read as applications');
+  const merged = liveRows.length === 1 && liveRows[0].includes('first') && liveRows[0].includes('second');
+  if (out !== null && merged && example) {
+    pass('a duplicate inside the tracker is merged, and an example table below it is not read');
   } else {
-    fail(`example below the table was read as a row: ${JSON.stringify(md.split('\n').filter(l => l.includes('Acme Corp')))}`);
+    fail(`live pair not merged or example disturbed: live=${JSON.stringify(liveRows)} example=${example} out=${JSON.stringify((out || '').slice(-200))}`);
   }
   rmSync(dir, { recursive: true, force: true });
 }

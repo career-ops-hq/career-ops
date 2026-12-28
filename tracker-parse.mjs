@@ -374,22 +374,33 @@ function resolveTrackerHeaderTable(lines, options = {}) {
     let endIdx = i + 2;
     for (let j = i + 2; j < lines.length; j++) {
       const candidate = allowIndentation ? lines[j].trimStart() : lines[j];
+      // A line that is not a table line ends the table.
       if (!candidate.startsWith('|')) break;
       const asPipe = allowTabs ? splitTrackerCells(candidate).join('|') : candidate;
       if (isSeparatorRow(asPipe)) { endIdx = j + 1; continue; }
-      if (parseTrackerRow(lines[j], map, options) === null) break;
-      rows++;
+      // A header with its own separator under it is the next table, not a row of
+      // this one.
+      if (headerWithSeparatorAt(lines, j, options)) break;
+      // A row that cannot be read is skipped, not treated as the end: one
+      // incomplete row (`| 8 | incomplete |`) between two applications must not
+      // hide the applications after it from the readers that slice by this
+      // boundary (coderabbit Major on #10434).
+      if (parseTrackerRow(lines[j], map, options) !== null) rows++;
       endIdx = j + 1;
     }
     if (rows === 0) continue;
-    // On a tie the later table wins, because an example sits above the real
-    // header and never below it - unless the candidate is indented and the table
-    // held so far is not: a pasted example is an indented block, so an indented
-    // table below the tracker does not take the tracker's place (a one-row
-    // tracker with an example under it resolved to the example, and the stats
-    // counted its row as the application).
+    // Which table is the tracker. A pasted example is an indented block, so an
+    // indented table never displaces one that is not: the tools in this repo
+    // write the tracker flush left, and a one-row tracker followed by a
+    // three-row indented example resolved to the example, whose rows were then
+    // counted as applications and merged as if they were (coderabbit Major on
+    // #10426 and #10434). Within the same indentation class the table with more
+    // rows wins, and the later one wins a tie, because an example sits above the
+    // real header and never below it.
     const indented = line !== line.trimStart();
-    if (!best || rows > best.rows || (rows === best.rows && (best.indented || !indented))) {
+    const better = !best
+      || (best.indented === indented ? rows >= best.rows : !indented);
+    if (better) {
       best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx, indented };
     }
   }
@@ -415,6 +426,21 @@ export function trackerRowLines(lines, options = {}) {
   const table = resolveTrackerTable(lines, options);
   if (!table || table.separatorIdx < 0 || !(table.endIdx > table.separatorIdx + 1)) return lines;
   return lines.slice(table.separatorIdx + 1, table.endIdx);
+}
+
+// headerWithSeparatorAt reports whether lines[index] is a table header with its
+// own separator directly under it, which is where the next table starts.
+function headerWithSeparatorAt(lines, index, options = {}) {
+  const { allowTabs = false, allowIndentation = false } = options;
+  if (index + 1 >= lines.length) return false;
+  const line = lines[index];
+  const headerLine = allowIndentation ? line.trimStart() : line;
+  if (!headerLine.startsWith('|')) return false;
+  const cells = allowTabs ? splitTrackerCells(headerLine) : headerLine.split('|');
+  if (!headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')))) return false;
+  const sepLine = allowIndentation ? lines[index + 1].trimStart() : lines[index + 1];
+  const separator = allowTabs ? splitTrackerCells(sepLine).join('|') : sepLine;
+  return isSeparatorRow(separator);
 }
 
 /**
