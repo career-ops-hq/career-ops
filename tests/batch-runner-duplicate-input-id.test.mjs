@@ -108,8 +108,8 @@ test('a leading zero on a repeated offer number is the same offer', () => {
 
 test('the second copy says why it did not run', () => {
   withFixture(input(row(1, 'a'), row(1, 'a')), {}, (f) => {
-    const { stderr } = f.run();
-    assert.match(stderr, /SKIP #1: offer #1 is already completed in the state file; not evaluating it again/);
+    const { stdout } = f.run();
+    assert.match(stdout, /SKIP #1: repeated id in batch-input\.tsv \(first row for this id runs\)/);
   });
 });
 
@@ -143,5 +143,22 @@ test('a duplicate does not start a second worker after the first copy failed', (
     f.run('--max-retries', '0');
     assert.deepEqual(f.workers(), ['1 a'], 'one worker, one paid evaluation');
     assert.equal(f.reports(), 1, 'one report number reserved');
+  });
+});
+
+test('a duplicate does not take a --limit slot from a real offer', () => {
+  withFixture(input(row(1, 'a'), row(1, 'a'), row(2, 'b')), {}, (f) => {
+    const { stdout } = f.run('--limit', '2');
+    assert.deepEqual(f.workers(), ['1 a', '2 b'], 'both real offers run inside the limit');
+    assert.match(stdout, /Pending: 2 offers/);
+  });
+});
+
+test('distinct ids keep their order and count', () => {
+  withFixture(input(row(3, 'c'), row(1, 'a'), row(3, 'c')), {}, (f) => {
+    const { stdout } = f.run('--dry-run');
+    const order = [...stdout.matchAll(/#(\d+): https:/g)].map((m) => m[1]);
+    assert.deepEqual(order, ['3', '1'], 'the first row for each id is kept in file order');
+    assert.match(stdout, /Would process 2 offers/);
   });
 });
