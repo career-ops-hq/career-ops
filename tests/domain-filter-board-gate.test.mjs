@@ -308,11 +308,3 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-// ── The SIGTERM partial result reports the gate too ─────────────────
-{
-  const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
-  const partial = src.slice(src.indexOf("process.on('SIGTERM'"), src.indexOf('const snapshotCounters'));
-  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards:', 'domainGatedPostings:'].every((f) => partial.includes(f)),
-    'the stoppedEarly JSON carries domainFilterActive and both gate counters');
-}

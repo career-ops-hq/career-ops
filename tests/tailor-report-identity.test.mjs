@@ -82,3 +82,34 @@ for (const reportFilename of [
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 }
+
+// tests/candidate-slug.test.mjs covers the naming rules. This checks that the
+// CLI applies them to the name in profile.yml.
+for (const [label, existing, expected] of [
+  ['a new CV gets the name with its accents folded', null, 'cv-jose-muller-007-acme.html'],
+  ['a CV written under the old spelling is replaced in place', 'cv-jos-m-ller-007-acme.html', 'cv-jos-m-ller-007-acme.html'],
+]) {
+  check(label, () => {
+    const root = mkdtempSync(join(tmpdir(), 'tailor-file-name-'));
+    try {
+      for (const dir of ['config', 'reports', 'output']) mkdirSync(join(root, dir));
+      writeFileSync(join(root, 'config/profile.yml'), 'name: José Müller\n');
+      writeFileSync(join(root, 'cv.md'), '# José Müller\nVerified experience.\n');
+      const jd = join(root, 'jd.txt');
+      const report = join(root, 'reports', '007-acme.md');
+      writeFileSync(jd, 'A local test posting.');
+      writeFileSync(report, '# Evaluation: Acme — Engineer\n');
+      if (existing) writeFileSync(join(root, 'output', existing), '<html>old</html>');
+      const stub = join(root, 'endpoint.cjs');
+      const html = '<html><body>Verified CV</body></html>';
+      writeFileSync(stub, `globalThis.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: ${JSON.stringify(html)} } }] }) });`);
+      const result = spawnSync(process.execPath, ['--require', stub, 'openai-tailor.mjs', '--jd', jd, '--report', report, '--url', 'http://127.0.0.1:7777/v1', '--model', 'test'], {
+        cwd: new URL('..', import.meta.url), encoding: 'utf8',
+        env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', OPENAI_API_KEY: '' },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(readdirSync(join(root, 'output')).filter((name) => name.endsWith('.html')), [expected]);
+      assert.equal(readFileSync(join(root, 'output', expected), 'utf8'), html);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}

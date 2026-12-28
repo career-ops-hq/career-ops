@@ -15,7 +15,7 @@
 // Run:  node test-all.mjs --only fact-gate-missing-config
 
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -126,16 +126,33 @@ try {
     fail(`--json did not carry configMissing:true (stdout: ${JSON.stringify(cliJson.stdout)})`);
   }
 
-  // 5. The two document render paths surface it too. Asserted at source level:
-  //    both gate calls sit behind a Playwright import, so exercising them here
-  //    would mean rendering a real PDF to test one console line.
-  for (const script of ['generate-pdf.mjs', 'generate-cover-letter.mjs']) {
-    const src = readFileSync(join(ROOT, script), 'utf-8');
-    if (/configMissing[\s\S]{0,200}?console\.(warn|error)/.test(src)) {
-      pass(`${script} warns when the fact-gate config is missing`);
-    } else {
-      fail(`${script} never surfaces configMissing — its renders still report a disabled gate as clean`);
-    }
+  // 5. The two document render paths surface it too. The gate runs before the
+  //    page loads, so a browser whose pages never load is enough to see it.
+  const FAKE_BROWSER = new URL('./helpers/fake-playwright-register.mjs', import.meta.url).href;
+  const payload = JSON.stringify({
+    candidate: { name: 'Avery Quinn', email: 'avery.quinn@example.com' },
+    letter: { role_title: 'Engineer', opening: 'I build ledger services.', profile_intro: 'I build ledger services.' },
+    output_path: 'output/letter.pdf',
+  });
+  for (const [script, args] of [
+    ['generate-pdf.mjs', ['output/cv.html', 'output/cv.pdf']],
+    ['generate-cover-letter.mjs', ['--payload', 'payload.json']],
+  ]) {
+    const warned = [false, true].map((configured) => {
+      // The output guard compares real paths, and macOS links /var to /private/var.
+      const root = realpathSync(mkdtempSync(join(tmp, 'render-')));
+      for (const dir of ['config', 'output']) mkdirSync(join(root, dir));
+      writeFileSync(join(root, 'cv.md'), 'Avery Quinn builds ledger services.\n');
+      writeFileSync(join(root, 'payload.json'), payload);
+      writeFileSync(join(root, 'output', 'cv.html'), '<html><body><p>I build ledger services.</p></body></html>');
+      if (configured) writeFileSync(join(root, 'config', 'cv-facts.json'), readFileSync(presentConfig));
+      const r = spawnSync(NODE, ['--import', FAKE_BROWSER, join(ROOT, script), ...args], {
+        cwd: root, encoding: 'utf-8', timeout: 60_000, env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' },
+      });
+      return /No config\/cv-facts\.json/.test(`${r.stdout}${r.stderr}`);
+    });
+    if (warned[0] && !warned[1]) pass(`${script} warns when the fact-gate config is missing, and only then`);
+    else fail(`${script}: warned without a config: ${warned[0]}, with one: ${warned[1]}`);
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true });

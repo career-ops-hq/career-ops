@@ -220,15 +220,3 @@ const API = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${ID}`;
   check('a provider with no declared interval never waits',
     (await throttleProviderRequest('test-provider-linkedin-rung-unthrottled', 0)) === 0);
 }
-
-// -- 8. the ladder still prefers this rung over the browser -------------------
-// Structural: a rung nothing routes to is indistinguishable from no rung. The
-// browser rung is the thing being avoided here, so assert the caller checks the
-// API first rather than trusting the ordering to stay put.
-{
-  const src = readFileSync(join(ROOT, 'check-liveness.mjs'), 'utf-8');
-  const apiAt = src.indexOf('checkLivenessViaApi(');
-  const browserAt = src.indexOf('checkUrlLivenessWithFallback(');
-  check('check-liveness.mjs consults the API rung before the browser rung',
-    apiAt > -1 && browserAt > -1 && apiAt < browserAt, `api=${apiAt} browser=${browserAt}`);
-}

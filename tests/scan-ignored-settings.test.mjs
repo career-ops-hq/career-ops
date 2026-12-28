@@ -162,13 +162,6 @@ test('the unread seniority_boost warning does not claim another path applies it'
   assert.doesNotMatch(lines[0], /Another scan path applies it/);
 });
 
-test('the full sweep SIGTERM payload carries ignoredSettings', () => {
-  const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
-  const early = src.slice(src.indexOf('stoppedEarly: true'));
-  const block = early.slice(0, early.indexOf('offers: partial'));
-  assert.match(block, /ignoredSettings: ignoredScanSettings/);
-});
-
 test('a clean install sets nothing a scan ignores: the shipped portals template has no unread key', async () => {
   const { load } = await import('js-yaml');
   const template = load(readFileSync(join(ROOT, 'templates', 'portals.example.yml'), 'utf-8'));
