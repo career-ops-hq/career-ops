@@ -118,9 +118,10 @@ const BACKUP_BRANCH_RE = /^backup-pre-update-\d+\.\d+\.\d+-\d{8}T\d{6}Z$/;
  * @param {string} root
  * @returns {boolean} true when this run now holds the lock
  */
-export function claimUpdateLock(root) {
+export function claimUpdateLock(root, operation = 'apply') {
   try {
-    writeFileSync(join(root, '.update-lock'), new Date().toISOString(), { flag: 'wx' });
+    const stamp = operation === 'rollback' ? 'rollback operation' : new Date().toISOString();
+    writeFileSync(join(root, '.update-lock'), stamp, { flag: 'wx' });
     return true;
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false;
@@ -8009,7 +8010,7 @@ function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
-  if (!claimUpdateLock(ROOT)) {
+  if (!claimUpdateLock(ROOT, 'rollback')) {
     console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
     process.exitCode = 1;
     return;
@@ -8196,7 +8197,9 @@ function rollback() {
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
-    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+    // Keep the retry-capable updater installed until the restored dashboard
+    // builds successfully, including across an interrupted or failed build.
+    for (const candidates of argvBatches(restoreFiles.filter((file) => file !== 'update-system.mjs' && file !== MANIFEST_MODULE), { budget: checkoutBudget })) {
       const batch = [];
       for (const file of candidates) {
         const skip = skipReasons.get(file);
@@ -8217,6 +8220,7 @@ function rollback() {
 
     const removed = [];
     for (const file of removalCandidates) {
+      if (file === MANIFEST_MODULE) continue;
       const absolute = join(ROOT, file);
       try {
         // Same guard as the restore loop. With a regular file where a parent
@@ -8243,6 +8247,23 @@ function rollback() {
       }
     }
 
+    const dashboardInputsChanged = restoreFiles.some((file) => /^dashboard\/[^/]+\.go$/.test(file))
+      && dashboardBuildInputsChanged(mergePathLists(restored, removed));
+    const dashboardRebuilt = rebuildDashboardBinaryIfNeeded(dashboardInputsChanged);
+    if (dashboardRebuilt && willTouch(MANIFEST_MODULE)) {
+      if (restoreFiles.includes(MANIFEST_MODULE)) {
+        git(...checkoutArgs, MANIFEST_MODULE);
+        restored.push(MANIFEST_MODULE);
+      } else if (removalCandidates.includes(MANIFEST_MODULE) && trackedFileSet.has(MANIFEST_MODULE)) {
+        git('--literal-pathspecs', 'rm', '-f', '--ignore-unmatch', '--', MANIFEST_MODULE);
+        removed.push(MANIFEST_MODULE);
+      }
+    }
+    if (dashboardRebuilt && restoreFiles.includes('update-system.mjs') && willTouch('update-system.mjs')) {
+      git(...checkoutArgs, 'update-system.mjs');
+      restored.push('update-system.mjs');
+    }
+
     // Restore and stage only concrete backup files. `git rm` already staged
     // target-only deletions; no directory pathspec is ever passed to add/commit.
     if (restored.length > 0) addPaths(restored);
@@ -8255,10 +8276,6 @@ function rollback() {
     const stagedRollbackPaths = gitRaw('diff', '--cached', '--name-only', '-z')
       .split('\0')
       .filter((path) => path !== '' && rollbackPathSet.has(path));
-    // Rebuild whenever rollback restores build inputs, even if their bytes
-    // already match: a previous rollback may have restored them but failed
-    // to commit or rebuild, leaving the binary at the updated version.
-    const dashboardInputsChanged = dashboardBuildInputsChanged(concreteRollbackPaths);
     // A second rollback has nothing staged, and so nothing to commit.
     if (stagedRollbackPaths.length > 0) {
       const message = `chore: rollback system files from ${latest}`;
@@ -8342,7 +8359,6 @@ function rollback() {
     // holds what the update installed, and package-lock.json is not tracked,
     // so the backup did not carry one to restore.
     const dependencies = refreshDependencies();
-    const dashboardRebuilt = rebuildDashboardBinaryIfNeeded(dashboardInputsChanged);
 
     const summary = `Restored ${restored.length} file(s) from ${latest}, removed ${removed.length} target-only file(s).`;
     if (!overlayBaseRestored) {
@@ -8367,7 +8383,12 @@ function rollback() {
     console.error('Rollback failed:', err.message);
     process.exitCode = 1;
   } finally {
-    releaseUpdateLock(ROOT);
+    try {
+      releaseUpdateLock(ROOT);
+    } catch (err) {
+      console.error(`Rollback cleanup failed: .update-lock could not be removed (${err.message}). After verifying no updater is running, remove it manually.`);
+      process.exitCode = 1;
+    }
   }
 }
 
