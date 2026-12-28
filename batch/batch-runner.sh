@@ -3694,8 +3694,11 @@ main() {
       echo "ERROR: could not record every offer's outcome for --fail-on-error." >&2
       exit 1
     fi
-    local run_id failed_now=0
+    # An id listed twice in the input has one mark: count it once.
+    local run_id failed_now=0 counted=" "
     for run_id in "${pending_ids[@]}"; do
+      [[ "$counted" == *" $run_id "* ]] && continue
+      counted+="$run_id "
       if [[ -e "$RUN_FAILED_DIR/${run_id//\//_}" ]]; then failed_now=$((failed_now + 1)); fi
     done
     if (( failed_now > 0 )); then
