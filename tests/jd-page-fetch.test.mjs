@@ -54,7 +54,7 @@ test('jdFromPageHtml reads a JobPosting whose script type spells the + as a char
   const posting = { '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' } };
   const crumbs = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [] };
   // Built In wraps the posting in an @graph and writes the media type as ld&#x2B;json.
-  for (const plus of ['&#x2B;', '&#x2b;', '&#43;', '&#043;', '&plus;']) {
+  for (const plus of ['&#x2B;', '&#x2b;', '&#X2B;', '&#x002B;', '&#x2B', '&#X002b', '&#43;', '&#043;', '&#43', '&plus;']) {
     const html = `<html><head><script type="application/ld${plus}json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [posting] })}</script>` +
       `<script type="application/ld${plus}json">${JSON.stringify(crumbs)}</script></head><body><main>Staff Engineer Remote</main></body></html>`;
     const found = jdFromPageHtml(html);
@@ -68,7 +68,8 @@ test('ldJsonBlocks still ignores a script whose type is not JSON-LD, character r
   const html = '<script type="application/ld&#x2B;json">{"a":1}</script>' +
     '<script type="application/ld+json">{"b":2}</script>' +
     '<script type="application/ld&#x2B;jsonx">{"c":3}</script>' +
-    '<script type="application/json">{"d":4}</script>';
+    '<script type="application/json">{"d":4}</script>' +
+    '<script type="text/plain" data-type="application/ld&#x002B;json">{"e":5}</script>';
   assert.deepEqual(ldJsonBlocks(html), ['{"a":1}', '{"b":2}']);
 });
 
