@@ -538,11 +538,20 @@ test('index: with the state file locked by a running process, a no is not report
 test('index: a state file that is not valid stays as it is, the message says what to do, and a scan still finishes', () => {
   const state = ['not', 'the', 'state'];
   const why = '\\.career-ops-index\\.json is not a JSON object, so it was left as it is\\. Fix or delete it ';
-  const said = runScan({ state, args: ['--index-consent', 'no'] });
+  const said = runScan({ state, args: ['--index-consent', 'yes'] });
   assert.equal(said.result.status, 1, describeSpawn(said.result));
-  assert.match(said.result.stderr, new RegExp(`^Error: your no was not saved, run this again: .*${why}`, 'm'));
-  assert.ok(!said.result.stderr.includes(INDEX_OFF_LINE), said.result.stderr);
+  assert.match(said.result.stderr, new RegExp(`^Error: your yes was not saved, run this again: .*${why}`, 'm'));
+  assert.ok(!said.result.stderr.includes(INDEX_ON_LINE), said.result.stderr);
   assert.deepEqual(said.savedState, state);
+  // A no is saved all the same, and the old file is kept: with the command and at the question.
+  for (const opts of [{ args: ['--index-consent', 'no'] }, { index: 'ask', args: [], input: 'n\n', extraEnv: { FAKE_TTY: '1' } }]) {
+    const no = runScan({ state, ...opts });
+    assert.equal(no.result.status, 0, describeSpawn(no.result));
+    assert.equal(no.savedState.consent, 'no');
+    assert.ok(no.result.stderr.includes(INDEX_OFF_LINE), no.result.stderr);
+    assert.match(no.result.stderr, /could not be read\. It was kept as .*\.career-ops-index\.json\.bak-\d+ \(safe to delete\)\.$/m);
+    assert.deepEqual(no.indexRequests, []);
+  }
   const scan = runScan({ state, index: 'on', args: ['--json'] });
   assert.equal(scan.result.status, 0, describeSpawn(scan.result));
   assert.match(scan.result.stderr, new RegExp(`could not save the career-ops index state: .*${why}`));

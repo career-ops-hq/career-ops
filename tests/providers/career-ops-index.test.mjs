@@ -783,8 +783,8 @@ test('state file: a save never replaces a file it cannot read; a missing or empt
       assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
     }
     // An answer typed at the question counts for this scan, and is not called saved.
-    const typed = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'no' });
-    assert.equal(typed.use, false);
+    const typed = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'yes' });
+    assert.equal(typed.use, true);
     assert.ok(refused('is not a JSON object')({ message: typed.saveError }), typed.saveError);
 
     for (const text of ['', '\n']) {
@@ -807,6 +807,45 @@ test('state file: a save never replaces a file it cannot read; a missing or empt
   }
 });
 
+test('state file: a no is saved over a file that cannot be read, and that file is kept', async () => {
+  const yes = `{"consent":"yes","last_catalog_built_at":"${BUILT}"`;
+  for (const kind of ['cut short', 'a folder']) {
+    for (const say of [
+      async (root) => writeIndexState(root, { consent: 'no' }),
+      async (root) => (await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'no' })).setAside,
+    ]) {
+      const root = dataRoot();
+      const file = indexStatePath(root);
+      try {
+        mkdirSync(kind === 'a folder' ? file : join(root, 'data'), { recursive: true });
+        if (kind === 'cut short') writeFileSync(file, yes);
+        const kept = await say(root);
+        assert.equal(readIndexState(root).consent, 'no', kind);
+        assert.ok(kept?.startsWith(`${file}.bak-`), String(kept));
+        if (kind === 'cut short') assert.equal(readFileSync(kept, 'utf-8'), yes);
+        assert.equal(readdirSync(join(root, 'data')).length, 2, 'the new file and the kept one, no lock or temporary file');
+        assert.equal(await writeIndexState(root, { consent: 'no' }), null, 'nothing to keep the next time');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('state file: a no that cannot be written leaves the unreadable file where it is', async () => {
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  try {
+    mkdirSync(`${file}.${process.pid}.tmp`, { recursive: true }); // in the way of the new file
+    writeFileSync(file, '{"consent":"yes"');
+    await assert.rejects(writeIndexState(root, { consent: 'no' }));
+    assert.equal(readFileSync(file, 'utf-8'), '{"consent":"yes"');
+    assert.ok(!readdirSync(join(root, 'data')).some((name) => name.includes('.bak-')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('state file: a no it may not read is still there after a save', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const root = dataRoot();
   const file = indexStatePath(root);
@@ -816,6 +855,13 @@ test('state file: a no it may not read is still there after a save', { skip: pro
     await assert.rejects(writeIndexState(root, { lastBuiltAt: BUILT }), /could not be read \(EACCES\)/);
     chmodSync(file, 0o600);
     assert.equal(readIndexState(root).consent, 'no');
+    // The other way round: a yes nobody can read now must not outlast a no.
+    await writeIndexState(root, { consent: 'yes' });
+    chmodSync(file, 0o000);
+    const kept = await writeIndexState(root, { consent: 'no' });
+    assert.equal(readIndexState(root).consent, 'no');
+    chmodSync(kept, 0o600);
+    assert.equal(JSON.parse(readFileSync(kept, 'utf-8')).consent, 'yes');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
