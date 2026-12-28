@@ -907,10 +907,15 @@ export function readMemory(): string {
 }
 
 /** Append a durable fact to the canonical modes/_profile.md (creating the file +
- *  managed block if needed), PRESERVING existing user content. */
+ *  managed block if needed), PRESERVING existing user content.
+ *
+ *  "deduped" only when a line of the managed block is exactly this fact (or the
+ *  fact is empty). One that is merely part of another note can mean the opposite:
+ *  "I do not prefer remote work" contains "prefer remote work". */
 export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
+  const note = `- ${f}`;
   const p = profilePath();
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -935,14 +940,15 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return "error";
     }
     const i = md.indexOf(NOTES_START);
-    const j = md.indexOf(NOTES_END);
-    if (i !== -1 && j !== -1 && j > i) {
-      if (md.slice(i, j).includes(f)) return "deduped";
-      atomicWrite(p, md.slice(0, j) + `- ${f}\n` + md.slice(j));
+    // From the start marker on: a stray end marker above it is not the block's.
+    const j = md.indexOf(NOTES_END, i);
+    if (i !== -1 && j !== -1) {
+      // Trimmed on both sides: a CRLF file or an editor may change line ends.
+      if (md.slice(i, j).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
+      atomicWrite(p, md.slice(0, j) + `${note}\n` + md.slice(j));
       return "ok";
     }
-    if (md.includes(f)) return "deduped";
-    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n- ${f}\n${NOTES_END}\n`;
+    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n${note}\n${NOTES_END}\n`;
     const base = md.trim() ? md.replace(/\n*$/, "\n") : "# Profile customization\n";
     atomicWrite(p, base + section);
     return "ok";

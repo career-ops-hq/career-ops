@@ -269,6 +269,7 @@ test('a company on the blacklist is left out', async () => {
 // list the scanners read.
 test('with no explicit path, the pick reads data/blocklist.md', async () => {
   const fx = fixture();
+  const outside = mkdtempSync(join(tmpdir(), 'employers-pick-list-'));
   const prev = { root: process.env.CAREER_OPS_ROOT, list: process.env.CAREER_OPS_BLOCKLIST, legacy: process.env.CAREER_OPS_BLACKLIST };
   try {
     delete process.env.CAREER_OPS_BLOCKLIST;
@@ -280,11 +281,20 @@ test('with no explicit path, the pick reads data/blocklist.md', async () => {
     const j = JSON.parse((await run(['acme', '--json'], deps)).stdout);
     assert.deepEqual(j.new, []);
     assert.deepEqual(j.left_out.blacklisted, ['Acme Robotics']);
+
+    // The output names the file that was read, also when it is not in the data folder.
+    const said = async () => (await run(['acme'], deps)).stdout;
+    assert.ok((await said()).includes(`on your blocklist (${join('data', 'blocklist.md')}).`), await said());
+    const elsewhere = join(outside, 'custom.md');
+    writeFileSync(elsewhere, '| Company | Reason |\n|---|---|\n| Acme Robotics | no |\n');
+    process.env.CAREER_OPS_BLOCKLIST = elsewhere;
+    assert.ok((await said()).includes(`on your blocklist (${elsewhere}).`), await said());
   } finally {
     if (prev.root === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev.root;
     if (prev.list === undefined) delete process.env.CAREER_OPS_BLOCKLIST; else process.env.CAREER_OPS_BLOCKLIST = prev.list;
     if (prev.legacy === undefined) delete process.env.CAREER_OPS_BLACKLIST; else process.env.CAREER_OPS_BLACKLIST = prev.legacy;
     fx.done();
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 
