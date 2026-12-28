@@ -5579,8 +5579,46 @@ export function readThrottleBaseMs(args) {
   return { error: `Error: --throttle expects a positive number of milliseconds, got "${next}"` };
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+/**
+ * The value of a flag that must carry one: null when the flag is absent, an
+ * error when it is there with nothing after it.
+ *
+ * flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
+ * the second form entirely and silently falls back to the unfiltered default.
+ *
+ * flagValue alone cannot tell an ABSENT flag from one passed with no operand —
+ * both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
+ * guidance. Without that, a trailing `--posted-after` would fall back to "no
+ * bound" and scan everything: the same silent-default failure this fixes.
+ *
+ * @param {string[]} args - argv slice.
+ * @param {string} flag
+ * @returns {{value: string|null, error?: undefined} | {error: string, value?: undefined}}
+ */
+function requireValue(args, flag) {
+  const value = flagValue(args, flag);
+  if (value !== undefined && value !== '') return { value };
+  return hasFlag(args, flag) ? { error: `Error: ${flag} requires a value` } : { value: null };
+}
+
+/** YYYY-MM-DD naming a day that exists. */
+function isValidIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Read the command line into the scan's options, or the first error in it.
+ *
+ * An unrecognized flag and --help do not return: validateFlags prints and exits.
+ * --index-consent and --index-held-add are not read here. main() reads them
+ * once portals.yml is loaded, so a missing file is reported before their value.
+ *
+ * @param {string[]} argv - process.argv, node and script path included.
+ */
+export function parseArgs(argv) {
+  const args = argv.slice(2);
   // --throttle=<ms> cannot join VALUE_FLAGS (see above), and validateFlags
   // refuses `=` on any flag outside that list, so the documented form is checked
   // here: a positive number passes as the bare flag, anything else stays refused.
@@ -5588,7 +5626,6 @@ async function main() {
   validateFlags(flagsToValidate, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   const dryRun = args.includes('--dry-run');
   const jsonMode = args.includes('--json');
-  if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
   // URL in a headed browser. Off by default — headed Chromium needs a display, so
@@ -5597,11 +5634,7 @@ async function main() {
   // --throttle or --throttle=<ms> or --throttle <ms>: jittered gap between
   // --verify checks. Bare flag is 5000ms. Off when the flag is absent.
   const throttle = readThrottleBaseMs(args);
-  if (throttle.error) {
-    console.error(throttle.error);
-    process.exit(1);
-  }
-  const throttleBaseMs = throttle.ms;
+  if (throttle.error) return { error: throttle.error };
   const consumed = new Set();
   if (throttle.consumedIndex != null) consumed.add(throttle.consumedIndex);
   args.forEach((token, idx) => {
@@ -5611,8 +5644,7 @@ async function main() {
   });
   const unexpected = args.find((token, idx) => !consumed.has(idx) && typeof token === 'string' && !token.startsWith('-'));
   if (unexpected) {
-    console.error(`Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.`);
-    process.exit(1);
+    return { error: `Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.` };
   }
   // --rediscover-404: when a tracked company's URL 404/410s, search for the
   // moved role and re-verify before marking it expired. Opt-in; rides on --verify.
@@ -5621,45 +5653,22 @@ async function main() {
   // Matching postings flow through annotated instead of being counted out.
   // --include-blocklisted is the same flag under the file's newer name (#8638).
   const includeBlacklisted = includeBlocklisted(args);
-  // flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
-  // the second form entirely and silently falls back to the unfiltered default.
-  //
-  // flagValue alone cannot tell an ABSENT flag from one passed with no operand —
-  // both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
-  // guidance. Without that, a trailing `--posted-after` would fall back to "no
-  // bound" and scan everything: the same silent-default failure this fixes.
-  const requireValue = (flag) => {
-    const value = flagValue(args, flag);
-    if (value === undefined || value === '') {
-      if (hasFlag(args, flag)) {
-        console.error(`Error: ${flag} requires a value`);
-        process.exit(1);
-      }
-      return null;
-    }
-    return value;
-  };
-  const filterCompanyRaw = requireValue('--company');
-  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
-  // --company may ignore a legal suffix. It must not ignore a place name.
-  const legalSuffixes = new Set(LEGAL_SUFFIXES);
+  const company = requireValue(args, '--company');
+  if (company.error) return { error: company.error };
   // --posted-after / --posted-before <YYYY-MM-DD>: absolute-date bounds on the
   // employer's real posting date (job.postedAt), gated against a typo since a
   // silently-ignored bound would look like "no jobs matched" instead of an error.
-  const isValidIsoDate = (s) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-    const d = new Date(`${s}T00:00:00Z`);
-    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-  };
-  const postedAfter = requireValue('--posted-after');
-  const postedBefore = requireValue('--posted-before');
+  const after = requireValue(args, '--posted-after');
+  if (after.error) return { error: after.error };
+  const before = requireValue(args, '--posted-before');
+  if (before.error) return { error: before.error };
+  const postedAfter = after.value;
+  const postedBefore = before.value;
   if (postedAfter != null && !isValidIsoDate(postedAfter)) {
-    console.error(`Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"`);
-    process.exit(1);
+    return { error: `Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"` };
   }
   if (postedBefore != null && !isValidIsoDate(postedBefore)) {
-    console.error(`Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"`);
-    process.exit(1);
+    return { error: `Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"` };
   }
 
   // --since <days>: a RELATIVE lower bound on the employer's posting date —
@@ -5677,10 +5686,7 @@ async function main() {
   // out-of-Date-range case are all handled by the SHARED parseSinceDays(), so
   // scan-ats-full.mjs cannot disagree about what --since means (#2498).
   const since = parseSinceDays(args);
-  if (since.error) {
-    console.error(`Error: ${since.error}`);
-    process.exit(1);
-  }
+  if (since.error) return { error: `Error: ${since.error}` };
   const sinceDays = since.days;
 
   const effectiveAfter = resolveEffectiveAfter(postedAfter, sinceDays);
@@ -5690,9 +5696,32 @@ async function main() {
   // dates or a mistyped year are the same typo the checks above exist for.
   if (effectiveAfter && postedBefore && effectiveAfter > postedBefore) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
-    console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
-    process.exit(1);
+    return { error: `Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match` };
   }
+
+  return {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs: throttle.ms, rediscover, includeBlacklisted,
+    filterCompanyRaw: company.value, postedBefore, effectiveAfter,
+  };
+}
+
+/** Print a usage error and exit, or hand back the result that has none. */
+function orExit(result) {
+  if (result.error === undefined) return result;
+  console.error(result.error);
+  process.exit(1);
+}
+
+async function main() {
+  const {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs, rediscover, includeBlacklisted,
+    filterCompanyRaw, postedBefore, effectiveAfter,
+  } = orExit(parseArgs(process.argv));
+  if (jsonMode) console.log = console.error.bind(console);
+  const args = process.argv.slice(2);
+  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
+  // --company may ignore a legal suffix. It must not ignore a place name.
+  const legalSuffixes = new Set(LEGAL_SUFFIXES);
 
   // 1. Load providers
   const providers = await loadProviders(PROVIDERS_DIR);
@@ -5741,7 +5770,7 @@ async function main() {
   // --index-consent yes|no: the user's answer given without a terminal (an
   // agent runs it after asking in the chat). It saves that answer, says how
   // to change it, and exits: no scan, no request.
-  const consentFlag = requireValue('--index-consent');
+  const consentFlag = orExit(requireValue(args, '--index-consent')).value;
   if (consentFlag != null) {
     const parsed = parseConsentFlag(consentFlag);
     if ('error' in parsed) {
@@ -5774,7 +5803,7 @@ async function main() {
   indexPlan.searches = indexResume.searches;
   // Offers the Map held back past index_per_company (data/career-ops-map-held.jsonl):
   // list them, or move them (all, or one employer's) to the pipeline. No scan.
-  const heldAdd = requireValue('--index-held-add');
+  const heldAdd = orExit(requireValue(args, '--index-held-add')).value;
   if (args.includes('--index-held') || heldAdd !== null) {
     const stored = loadIndexHeld(DATA_ROOT);
     if (heldAdd === null) {
