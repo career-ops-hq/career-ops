@@ -12,6 +12,7 @@ import {
   operationId,
   parseOperation,
   recoveryAction,
+  resultDigest,
   saveOperation,
   serializeOperation,
   transition,
@@ -210,6 +211,14 @@ equal(validateResult(resultFor(current2), current2).ok, true, 'a well-formed env
 equal(canCommit(current2, liveResult, { policyDigest: 'sha256:new-policy' }).error, 'stale-policy', 'a changed policy fences the result');
 const cancelled = transition(current2, 'cancelled', { now: LATER }).operation;
 equal(canCommit(cancelled, liveResult).ok, false, 'a cancelled operation refuses a late result');
+// A prepared intent binds the bytes, not just the ownership fields.
+const staged = resultFor(current2);
+const preparedWithIntent = { ...current2, state: 'prepared', intent: { resultDigest: resultDigest(staged), at: LATER } };
+equal(canCommit(preparedWithIntent, staged).ok, true, 'the staged result may commit against its own intent');
+const replaced = resultFor(current2, { markdown: '# Evaluation\n\nScore: 1/5\n' });
+const mismatch = canCommit(preparedWithIntent, replaced);
+equal(mismatch.ok, false, 'a different result cannot commit against a recorded intent');
+equal(mismatch.error, 'intent-mismatch', 'the refusal names the intent mismatch');
 
 // 8. The manifest round-trips through an injected filesystem.
 const fs = memoryFs();
