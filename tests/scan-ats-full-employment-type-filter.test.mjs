@@ -43,19 +43,6 @@ function check(label, ok, detail = '') {
     && passesFilters({ title: 't', employmentType: 'contract' }, { ...base, employmentTypeGate: g }) === true
     && passesFilters({ title: 't', employmentType: 'full_time' }, base) === true);
 
-  // The three postings the real sweep below returns.
-  const sweepRows = [{ id: 'a', employmentType: 'contract' }, { id: 'b', employmentType: 'full_time' }, { id: 'c' }];
-  for (const [label, block, ids, dropped, droppedUnknown] of [
-    ['no employment_type_filter keeps every posting', undefined, 'abc', 0, 0],
-    ['allow [contract] keeps the contract and the unstated posting', { allow: ['contract'] }, 'ac', 1, 0],
-    ['include_unknown: false also drops the unstated posting and counts it', { allow: ['contract'], include_unknown: false }, 'a', 2, 1],
-  ]) {
-    const employmentTypeGate = buildEmploymentTypeGate(block);
-    const keptIds = sweepRows.filter((row) => passesFilters({ title: 't', ...row }, { ...base, employmentTypeGate })).map((row) => row.id).join('');
-    check(label, keptIds === ids && employmentTypeGate.dropped === dropped && employmentTypeGate.droppedUnknown === droppedUnknown,
-      `kept ${keptIds}, ${JSON.stringify(employmentTypeGate)}`);
-  }
-
   const resumed = buildEmploymentTypeGate({ allow: ['contract'] }, { dropped: 7, droppedUnknown: 3 });
   check('counters carry over from a checkpoint', resumed.dropped === 7 && resumed.droppedUnknown === 3);
 }
@@ -135,21 +122,29 @@ function run(dir, preload, args = []) {
 
 const TITLE = 'title_filter:\n  positive:\n    - director\n';
 
-{
+function sweep(label, portals, expect, args = []) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-'));
   try {
-    const preload = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n  include_unknown: false\n`);
-    const r = run(dir, preload);
+    const preload = prepare(dir, portals);
+    const r = run(dir, preload, args);
     let out = {};
     try { out = JSON.parse(r.stdout); } catch { /* reported below */ }
     const urls = (out.offers || []).map((o) => o.url.split('/').pop()).sort().join('');
-    check('the sweep applies the block from portals.yml and reports its drops',
-      r.status === 0 && urls === 'a' && out.postingsDroppedEmploymentType === 2 && out.postingsDroppedEmploymentTypeUnknown === 1,
-      `status=${r.status} urls=${urls} out=${JSON.stringify({ d: out.postingsDroppedEmploymentType, u: out.postingsDroppedEmploymentTypeUnknown })}\n${(r.stderr || '').slice(-500)}`);
+    const ok = r.status === 0 && urls === expect.urls
+      && (out.postingsDroppedEmploymentType ?? 0) === expect.dropped
+      && (out.postingsDroppedEmploymentTypeUnknown ?? 0) === expect.unknown;
+    check(label, ok, `status=${r.status} urls=${urls} out=${JSON.stringify({ d: out.postingsDroppedEmploymentType, u: out.postingsDroppedEmploymentTypeUnknown })}\n${(r.stderr || '').slice(-500)}`);
+    return r;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+sweep('no employment_type_filter: sweep is unchanged', TITLE, { urls: 'abc', dropped: 0, unknown: 0 });
+sweep('allow [contract] keeps the contract and the unstated posting', `${TITLE}employment_type_filter:\n  allow: [contract]\n`, { urls: 'ac', dropped: 1, unknown: 0 });
+const strict = sweep('include_unknown: false also drops the unstated posting and counts it',
+  `${TITLE}employment_type_filter:\n  allow: [contract]\n  include_unknown: false\n`, { urls: 'a', dropped: 2, unknown: 1 });
+void strict;
 
 {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-bad-'));
