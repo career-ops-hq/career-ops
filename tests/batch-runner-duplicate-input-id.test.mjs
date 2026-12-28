@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
@@ -26,7 +26,7 @@ const url = (name) => `https://jobs.example.com/roles/${name}`;
 const row = (id, name) => `${id}\t${url(name)}\ttest\t-`;
 const input = (...rows) => `id\turl\tsource\tnotes\n${rows.join('\n')}\n`;
 
-function fixture(rows, { state = '' } = {}) {
+function fixture(rows, { state = '', workerFails = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-dup-id-'));
   const file = (name) => join(root, name);
   for (const dir of ['batch', 'bin', 'data', 'reports']) mkdirSync(file(dir));
@@ -54,8 +54,8 @@ function fixture(rows, { state = '' } = {}) {
     'num=$(grep -oE "Report number: [0-9]+" <<< "$all" | head -1 | grep -oE "[0-9]+")',
     'name=$(grep -oE "jobs\\.example\\.com/roles/[a-z]+" <<< "$all" | head -1)',
     'echo "$id ${name##*/}" >> workers.log',
-    'echo "# Fictional report" > "reports/$num-acme-2026-01-31.md"',
-    'printf \'{"status":"completed","id":"%s","report_num":"%s","company":"Acme","role":"Engineer","score":4.2,"error":null}\\n\' "$id" "$num"',
+    workerFails ? 'echo "Login expired" >&2; exit 1' : 'echo "# Fictional report" > "reports/$num-acme-2026-01-31.md"',
+    workerFails ? 'exit 1' : 'printf \'{"status":"completed","id":"%s","report_num":"%s","company":"Acme","role":"Engineer","score":4.2,"error":null}\\n\' "$id" "$num"',
     '',
   ].join('\n'), { mode: 0o755 });
   return {
@@ -73,6 +73,7 @@ function fixture(rows, { state = '' } = {}) {
     state: () => readFileSync(file('batch/batch-state.tsv'), 'utf8').trim().split('\n').slice(1)
       .map((line) => line.split('\t')).map(([id, link, status, , , report]) => ({ id, link, status, report })),
     reports: () => (existsSync(file('counter.txt')) ? Number(readFileSync(file('counter.txt'), 'utf8')) : 0),
+    reportFiles: () => (existsSync(file('reports')) ? readdirSync(file('reports')).filter((n) => !n.endsWith('-RESERVED.md')) : []),
   };
 }
 
@@ -127,5 +128,20 @@ test('two different offers are still two evaluations', () => {
     assert.deepEqual(f.workers(), ['1 a', '2 b']);
     assert.deepEqual(f.state().map((s) => s.status), ['completed', 'completed']);
     assert.equal(f.reports(), 2);
+  });
+});
+
+test('a refused duplicate leaves the first copy report where the merge reads it', () => {
+  withFixture(input(row(1, 'a'), row(1, 'a')), {}, (f) => {
+    f.run();
+    assert.deepEqual(f.reportFiles(), ['001-acme-2026-01-31.md'], 'the report is still in reports/, not moved aside');
+  });
+});
+
+test('a duplicate does not start a second worker after the first copy failed', () => {
+  withFixture(input(row(1, 'a'), row(1, 'a')), { workerFails: true }, (f) => {
+    f.run('--max-retries', '0');
+    assert.deepEqual(f.workers(), ['1 a'], 'one worker, one paid evaluation');
+    assert.equal(f.reports(), 1, 'one report number reserved');
   });
 });

@@ -1591,32 +1591,6 @@ mark_paused_rate_limit() {
 reserve_report_num_unlocked() {
   local id="$1" url="$2" started="$3" retries="$4"
 
-  # One offer, one evaluation. batch-input.tsv can name the same offer twice:
-  # sync-batch-input.mjs keeps the row it already wrote, and a hand edit copies
-  # a line. Read as two offers, the second copy started a second paid evaluation
-  # of one posting and wrote over the first copy's state row, orphaning the
-  # report number it had reserved (#10324). The read happens INSIDE the lock, so
-  # two copies dispatched in parallel cannot both get past it.
-  #
-  # A `processing` row from an EARLIER run is a crashed attempt and still runs:
-  # only a claim made at or after this run's start belongs to this run.
-  local current="" current_started=""
-  if [[ -f "$STATE_FILE" ]]; then
-    IFS=$'\t' read -r current current_started < <(awk -F'\t' -v id="$id" '$1 + 0 == id + 0 { print $3 "\t" $4; exit }' "$STATE_FILE" 2>/dev/null) || true
-  fi
-  case "$current" in
-    completed|skipped|needs_confirmation)
-      echo "    SKIP #$id: offer #$id is already $current in the state file; not evaluating it again." >&2
-      return 4
-      ;;
-    processing)
-      if [[ -n "$current_started" && -n "${RUN_STARTED_AT:-}" && ! "$current_started" < "$RUN_STARTED_AT" ]]; then
-        echo "    SKIP #$id: offer #$id is already running in this run; not evaluating it twice." >&2
-        return 4
-      fi
-      ;;
-  esac
-
   # Use the shared, cross-process-atomic reservation system (O_CREAT|O_EXCL
   # sentinel files in reserve-report-num.mjs) instead of the old bash-native
   # max(existing report files, batch-state.tsv numbers)+1 scan. The bash-native
@@ -1648,6 +1622,50 @@ reserve_report_num_unlocked() {
   fi
 
   printf '%s\n' "$report_num"
+}
+
+# Claim an offer for this run, before anything of a previous attempt is moved.
+#
+# batch-input.tsv can name the same offer twice: sync-batch-input.mjs keeps the
+# row it already wrote, and a hand edit copies a line. Read as two offers, the
+# second copy started a second paid evaluation of one posting and wrote over the
+# first copy's state row, orphaning the report number it had reserved (#10324).
+#
+# Two refusals, decided INSIDE the state lock so two copies dispatched in
+# parallel cannot both get past them:
+#   - an offer that already finished (completed, skipped, needs_confirmation)
+#     is never re-opened;
+#   - an offer this run already claimed is refused by this run's own claims
+#     record. A `processing` row left by an EARLIER run is a crashed attempt:
+#     that run's claims record is a different file, so it still runs.
+#
+# The claim is recorded here, not at the reservation, because a refused copy must
+# not move the finished offer's report and row aside the way a real retry does.
+# Exit codes: 0 claimed · 4 refused (the caller starts nothing).
+claim_offer_unlocked() {
+  local id="$1" started="$2" current=""
+  if [[ -f "$STATE_FILE" ]]; then
+    current=$(awk -F'\t' -v id="$id" '$1 + 0 == id + 0 { print $3; exit }' "$STATE_FILE" 2>/dev/null) || current=""
+  fi
+  case "$current" in
+    completed|skipped|needs_confirmation)
+      echo "    SKIP #$id: offer #$id is already $current in the state file; not evaluating it again." >&2
+      return 4
+      ;;
+  esac
+  if [[ -n "${CLAIMS_FILE:-}" && -f "$CLAIMS_FILE" ]] \
+    && awk -F'\t' -v id="$id" '$1 + 0 == id + 0 { found = 1 } END { exit !found }' "$CLAIMS_FILE" 2>/dev/null; then
+    echo "    SKIP #$id: offer #$id already started in this run; not evaluating it twice." >&2
+    return 4
+  fi
+  if [[ -n "${CLAIMS_FILE:-}" ]]; then
+    printf '%s\t%s\n' "$id" "$started" >> "$CLAIMS_FILE" 2>/dev/null || true
+  fi
+  return 0
+}
+
+claim_offer() {
+  run_with_state_lock claim_offer_unlocked "$@"
 }
 
 # Release a report-number reservation via the shared atomic system. Safe to
@@ -1940,6 +1958,15 @@ process_offer() {
   local retries
   retries=$(get_retries "$id")
 
+  local claim_rc=0
+  claim_offer "$id" "$started_at" || claim_rc=$?
+  if (( claim_rc == 4 )); then
+    return 0
+  elif (( claim_rc != 0 )); then
+    echo "    ❌ Could not claim offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+
   # Blacklist gate (#8735, the batch side of #1742). A posting on the
   # candidate's data/blacklist.md is held before a report number, a worker or
   # any artifact exists, the same needs_confirmation hold an agency posting
@@ -2001,11 +2028,6 @@ process_offer() {
   report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
   if (( reserve_rc == 3 )); then
     echo "$taken_out_line"
-    return 0
-  fi
-  # 4: the claim was refused because this offer already ran, or is running, in
-  # this run. The claim printed which; nothing is started and nothing recorded.
-  if (( reserve_rc == 4 )); then
     return 0
   fi
   (( reserve_rc == 0 )) || return 1
@@ -3529,8 +3551,12 @@ main() {
 
   # Process offers
   BATCH_START=$SECONDS
-  # A claim made at or after this moment belongs to this run (#10324).
-  RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # This run's claims record: one line per offer it has started, so a second
+  # input row that names one of them starts nothing (#10324). Kept under the
+  # gitignored logs directory, and removed when the run finishes.
+  RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  CLAIMS_FILE="$LOGS_DIR/claims-$RUN_ID.tsv"
+  : > "$CLAIMS_FILE" 2>/dev/null || CLAIMS_FILE=""
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
@@ -3679,6 +3705,7 @@ main() {
     fi
   fi
 
+  [[ -n "${CLAIMS_FILE:-}" ]] && rm -f "$CLAIMS_FILE"
   exit 0
 }
 
