@@ -165,6 +165,7 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://app.resuminder.com/j/3',
     'https://jobs.chicagobusiness.com/job/4',
     'https://www.builtinchicago.org/job/5',
+    'https://www.builtinchicago.com/job/5',
     'https://jobs.lever.co/jobgether/abc',
     'https://jobs.eu.lever.co/Jobgether/abc',
     'https://joblink.delaware.gov/job/6',
@@ -214,6 +215,12 @@ ok('the shared aggregator list feeds isAggregatorUrl', () => {
     'https://recruit.net/job/x',
     'https://lensa.com/job/x',
     'https://jora.com/job/x',
+    'https://betterteam.com/job/x',
+    'https://capjeff.com/job/x',
+    'https://example.jobboardly.com/job/x',
+    'https://nodegree.com/job/x',
+    'https://www.recruiter.com/job/x',
+    'https://vaia.com/job/x',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must come from the shared list`);
 });
 
@@ -585,4 +592,35 @@ ok('no key, no lossiness', () => {
   assert.equal(isLossyPostingKey(''), false);
   assert.equal(isLossyPostingKey('N/A'), false);
   assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
+});
+
+ok('the Built In .com city host carries the same posting id as the .org host', () => {
+  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.com', id: '123' });
+});
+
+ok('a hash-route posting is one posting in every language', () => {
+  // A single-page careers site keeps its route in the hash, so the language sits
+  // inside the fragment where the query-param loop never looked: every language
+  // read as a new posting and came back in Pending (#9832).
+  const en = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=en');
+  const de = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de');
+  const plain = canonicalJobKey('https://jobs.example.com/careers#/jobs/123');
+  assert.equal(en, plain);
+  assert.equal(de, plain);
+});
+
+ok('only the language comes out of a hash route', () => {
+  // Stripping the language must not collapse two postings: the route's own job
+  // id still tells them apart.
+  assert.notEqual(
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/124?lang=de'),
+  );
+});
+
+ok('a language inside the hash and one in the query give the same key', () => {
+  assert.equal(
+    canonicalJobKey('https://jobs.example.com/careers?lang=de#/jobs/123'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+  );
 });

@@ -418,12 +418,16 @@ function reconcile(lockedPath = null) {
 if (DRY_RUN) {
   reconcile();
 } else {
+  let locked = false;
   try {
     const lockedPath = canonicalLockPath(PIPELINE_FILE);
-    await withPipelineLock(lockedPath, () => reconcile(lockedPath));
+    await withPipelineLock(lockedPath, () => { locked = true; return reconcile(lockedPath); });
   } catch (err) {
-    if (!(err instanceof LockTimeoutError)) throw err;
-    console.error(`❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`);
+    // A throw from inside the locked section is not a lock failure.
+    if (locked) throw err;
+    console.error(err instanceof LockTimeoutError
+      ? `❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`
+      : `❌ cannot lock pipeline.md (${err.message}); nothing was changed.`);
     process.exit(1);
   }
 }
