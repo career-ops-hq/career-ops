@@ -85,7 +85,12 @@ export function computeTrackerStats(content) {
   // set-status.mjs and dedup-tracker.mjs accept an indented or tab-separated
   // header above ordinary pipe rows; without it the legacy fixed layout reads
   // a reordered Status/Score pair from the wrong cells.
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
+  // The row options go to the header resolution too: the legacy-header check
+  // validates its candidate against the first writable row, and with the default
+  // options a tab-separated header's own tab row failed that check, so the map
+  // fell back to fixed positions and a Status-before-Score layout was counted
+  // with the two cells swapped.
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
@@ -123,7 +128,12 @@ export function computeTrackerStats(content) {
 /** Map of tracker number → canonical status (for follow-up compliance). */
 export function trackerStatusByNum(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
+  // The row options go to the header resolution too: the legacy-header check
+  // validates its candidate against the first writable row, and with the default
+  // options a tab-separated header's own tab row failed that check, so the map
+  // fell back to fixed positions and a Status-before-Score layout was counted
+  // with the two cells swapped.
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
   const byNum = new Map();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);

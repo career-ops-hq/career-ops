@@ -30,6 +30,9 @@ const TAB_ROW = '| 2\t2026-12-02\tBeta\tAnalyst\t4.1/5\tApplied\t✅\t[2](report
 
 function cli(root, script, args = []) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: join(root, 'data', 'applications.md') };
+  // A developer shell may point these at their own files; the fixture is the
+  // subject here, so every path the child reads is pinned inside it.
+  for (const key of ['CAREER_OPS_PORTALS', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_FOLLOWUPS', 'CAREER_OPS_PDF_INDEX']) delete env[key];
   const result = spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000 });
   assert.equal(result.error, undefined);
   return { ...result, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
@@ -74,4 +77,19 @@ test('coverage-check sees a posting the tracker holds in a tab row', (t) => {
   const payload = JSON.parse(r.stdout);
   const evidence = (payload.evidence || []).join(' | ');
   assert.match(evidence, /tracker/i, `the tab row's posting must count as known on this host: ${evidence}`);
+});
+
+// A tab-separated header whose columns are in a custom order: the legacy-header
+// check validates its candidate against the first writable row, and with the
+// default row options that row did not read, so the map fell back to fixed
+// positions and Status was counted as Score.
+test('stats reads a tab-separated header with Status before Score', () => {
+  const content = [
+    '|#\tDate\tCompany\tStatus\tScore\tRole\tPDF\tReport\tNotes|',
+    '|---\t---\t---\t---\t---\t---\t---\t---\t---|',
+    '|7\t2026-12-07\tDelta\tApplied\t4.3/5\tAnalyst\t✅\t[7](reports/7-delta.md)\tseventh|',
+  ].join('\n');
+  const stats = computeTrackerStats(content);
+  assert.equal(stats.total, 1);
+  assert.equal(stats.byStatus.Applied, 1, JSON.stringify(stats.byStatus));
 });
