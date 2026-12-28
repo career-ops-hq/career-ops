@@ -759,6 +759,14 @@ test('a shift named as experience to be gained is the offered shift', () => {
   }
 });
 
+test('a negated gain of experience is not the offered shift', () => {
+  const none = parseShiftFields('').shift_class;
+  for (const text of ['You will not have to gain night shift experience on the job.', "You won't gain experience working night shift."]) {
+    assert.equal(parseShiftFields(text).shift_class, none, text);
+  }
+  assert.equal(parseShiftFields('Day shift. You will not have to gain night shift experience on the job.').shift_class, 'day');
+});
+
 test('a time range named as past experience is not the offered schedule', () => {
   for (const text of ['Prior experience working 11pm-7am shifts.', 'Prior experience working 2300-0700 shifts.', '11pm-7am shift experience preferred.']) {
     const r = parseShiftFields(`Status: Full-time.\n${text}`);
