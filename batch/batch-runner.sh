@@ -3376,6 +3376,11 @@ main() {
   local -a pending_urls=()
   local -a pending_sources=()
   local -a pending_notes=()
+  # One id, one worker. A repeated id in batch-input.tsv is the same offer
+  # twice (#10324): the state row is still `pending` for both rows while the
+  # queue is built, so both were scheduled, and the second worker's completion
+  # overwrote the first one's report number. The first row for an id wins.
+  local -A seen_input_ids=()
 
   # --company: resolve the matching ids ONCE (batch/company-scope.mjs), then skip
   # every other row before --limit is counted.
@@ -3395,6 +3400,14 @@ main() {
 
     # Guard against non-numeric id values
     [[ "$id" =~ ^[0-9]+$ ]] || continue
+
+    # A repeated id is the same offer, not a second one: skip it before --limit
+    # is counted, so a duplicate cannot consume a slot either.
+    if [[ -n "${seen_input_ids[$id]:-}" ]]; then
+      echo "SKIP #$id: repeated id in batch-input.tsv (first row for this id runs)"
+      continue
+    fi
+    seen_input_ids[$id]=1
 
     # Skip if before start-from
     if (( id < START_FROM )); then
