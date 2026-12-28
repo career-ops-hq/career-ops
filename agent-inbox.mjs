@@ -141,6 +141,20 @@ function parseItems() {
   return items;
 }
 
+// True when the queue's last item is exactly this one: the write landed, and
+// nothing after it was lost or replaced. Trailing blank lines are not items.
+function queueEndsWith(item) {
+  if (!existsSync(PATH)) return false;
+  return readFileSync(PATH, 'utf8').replace(/(?:\r?\n)+$/, '').endsWith(item);
+}
+
+// The queue's last non-empty lines, for the message an add that did not land
+// prints. Bounded: a long queue should not turn a failure into a wall of text.
+function queueTail(n = 3) {
+  if (!existsSync(PATH)) return '';
+  return readFileSync(PATH, 'utf8').split(/\r?\n/).filter((l) => l.trim() !== '').slice(-n).join('\n');
+}
+
 // Replace the queue file with `lines` (see the long note in resolve() for why a
 // same-directory temp file and rename, through a symlink, keeping the mode).
 // MUST be called with the queue lock held.
@@ -273,11 +287,11 @@ async function add() {
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
+  const item = `- [ ] ${stamp()} — ${text}`;
   await withPipelineLock(PATH, () => {
     ensureFile();
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
     const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
-    const item = `- [ ] ${stamp()} — ${text}`;
     if (supersede !== null) {
       const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
@@ -297,6 +311,22 @@ async function add() {
     }
     appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
   }, { timeoutMs: 30_000 });
+  // The append was acknowledged, so the queue has to end with it. A lost write
+  // used to exit 0 with the item simply gone (#3035: 29 of 30 concurrent adds
+  // on macos-latest, every process clean), which the caller cannot tell apart
+  // from a queued item. Read it back, put it in once more under a fresh lock,
+  // and fail loudly if it is still not there: an add that did not land must
+  // never report success.
+  if (!queueEndsWith(item)) {
+    await withPipelineLock(PATH, () => {
+      if (queueEndsWith(item)) return;
+      const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+      appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
+    }, { timeoutMs: 30_000 });
+    if (!queueEndsWith(item)) {
+      fail(`the item was written twice and the queue still does not end with it.\n  wrote: ${item}\n  queue ends: ${queueTail() || '(empty)'}`);
+    }
+  }
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
 }
