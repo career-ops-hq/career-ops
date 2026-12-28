@@ -1591,6 +1591,32 @@ mark_paused_rate_limit() {
 reserve_report_num_unlocked() {
   local id="$1" url="$2" started="$3" retries="$4"
 
+  # One offer, one evaluation. batch-input.tsv can name the same offer twice:
+  # sync-batch-input.mjs keeps the row it already wrote, and a hand edit copies
+  # a line. Read as two offers, the second copy started a second paid evaluation
+  # of one posting and wrote over the first copy's state row, orphaning the
+  # report number it had reserved (#10324). The read happens INSIDE the lock, so
+  # two copies dispatched in parallel cannot both get past it.
+  #
+  # A `processing` row from an EARLIER run is a crashed attempt and still runs:
+  # only a claim made at or after this run's start belongs to this run.
+  local current="" current_started=""
+  if [[ -f "$STATE_FILE" ]]; then
+    IFS=$'\t' read -r current current_started < <(awk -F'\t' -v id="$id" '$1 + 0 == id + 0 { print $3 "\t" $4; exit }' "$STATE_FILE" 2>/dev/null) || true
+  fi
+  case "$current" in
+    completed|skipped|needs_confirmation)
+      echo "    SKIP #$id: offer #$id is already $current in the state file; not evaluating it again." >&2
+      return 4
+      ;;
+    processing)
+      if [[ -n "$current_started" && -n "${RUN_STARTED_AT:-}" && ! "$current_started" < "$RUN_STARTED_AT" ]]; then
+        echo "    SKIP #$id: offer #$id is already running in this run; not evaluating it twice." >&2
+        return 4
+      fi
+      ;;
+  esac
+
   # Use the shared, cross-process-atomic reservation system (O_CREAT|O_EXCL
   # sentinel files in reserve-report-num.mjs) instead of the old bash-native
   # max(existing report files, batch-state.tsv numbers)+1 scan. The bash-native
@@ -1823,7 +1849,7 @@ reserve_report_num_retrying() {
       printf '%s\n' "$result"
       return 0
     fi
-    (( rc != 3 )) || return 3
+    (( rc != 3 && rc != 4 )) || return "$rc"
     attempt=$((attempt + 1))
     if (( attempt < max_attempts )); then
       echo "    ⚠️  Report-number reservation failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
@@ -1975,6 +2001,11 @@ process_offer() {
   report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
   if (( reserve_rc == 3 )); then
     echo "$taken_out_line"
+    return 0
+  fi
+  # 4: the claim was refused because this offer already ran, or is running, in
+  # this run. The claim printed which; nothing is started and nothing recorded.
+  if (( reserve_rc == 4 )); then
     return 0
   fi
   (( reserve_rc == 0 )) || return 1
@@ -3498,6 +3529,8 @@ main() {
 
   # Process offers
   BATCH_START=$SECONDS
+  # A claim made at or after this moment belongs to this run (#10324).
+  RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
