@@ -116,7 +116,7 @@ async function main(args) {
     const path = resolveUserPath(file, root);
     const { state, fields } = await fillReport(path, { jdsDir: join(root, 'jds'), jdPath: jd && resolveUserPath(jd, root), apply });
     const said = {
-      no_jd: 'no saved JD text for its URL', no_machine_summary: 'no Machine Summary to write to',
+      no_jd: 'no saved JD text for its URL', no_machine_summary: 'no Machine Summary that can be written to',
       unchanged: 'unchanged', would_write: 'would write', written: 'written',
     }[state];
     console.log(`${path}: ${said}${fields ? ` (shift: ${fields.shift_class})` : ''}`);

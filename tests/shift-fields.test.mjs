@@ -893,3 +893,15 @@ test('a shift experience stated as gained on the job is the offered shift', () =
     assert.equal(parseShiftFields(`Schedule: Day shift.\n${text}`).shift_class, 'day', text);
   }
 });
+
+for (const [name, body] of [
+  ['a flow-style summary', '{score: 4, company: "Acme"}\n'],
+  ['an anchored list on shift_raw', 'score: 4\nshift_notes: x\nshift_raw: &a\n- one\n- two\nrisk: low\n'],
+  ['an anchor on shift_raw used elsewhere', 'score: 4\nshift_raw: &a Night\nnote: *a\n'],
+]) {
+  test(`${name} is left unwritten, not made unreadable`, () => {
+    const md = `## Machine Summary\n\n\`\`\`yaml\n${body}\`\`\`\n`;
+    assert.equal(loadMachineSummary(md)?.score, 4);
+    assert.equal(writeShiftFields(md, parseShiftFields('Night shift.')), null);
+  });
+}
