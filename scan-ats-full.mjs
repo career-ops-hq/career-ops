@@ -832,7 +832,8 @@ const USAGE = `Usage:
 Exit status: 0 when the sweep ran, or stopped early after DNS failures or
 throttling (it says so, and --resume continues it); 1 on a configuration or
 fatal error; 2 when it ran to its end and reached nothing (no company list could
-be downloaded, or not one board it tried answered).`;
+be downloaded, or not one board it tried answered). A Workable that refuses its
+feed did answer.`;
 
 export function parseArgs(argv) {
   const args = argv.slice(2);

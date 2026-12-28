@@ -50,7 +50,8 @@ reports an outage without flagging every run that hit one dead board.
 The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
 failed, 0 when at least one was read. `scan-ats-full.mjs` exits 2
-when it could not download any company list, or when not one board answered. If it
+when it could not download any company list, or when not one board answered. A
+Workable that refuses its feed did answer. If the sweep
 stops early after a run of DNS failures or throttling, it exits 0, says so, and
 keeps its checkpoint for `--resume`.
 
