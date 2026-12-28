@@ -1,11 +1,9 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCli } from "@/lib/clis";
-import { careerOpsRoot, rootScript, findReportFile, readMemory } from "@/lib/career-ops";
+import { careerOpsRoot, findReportFile, readMemory } from "@/lib/career-ops";
+import { runCoreCli } from "@/lib/core-cli";
 import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
@@ -17,7 +15,6 @@ import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/li
 import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -136,30 +133,17 @@ async function readStored(file: string): Promise<Stored> {
  * `expect` is the identity of the section the payload was built from. The script
  * compares it under its own lock, because the CLI can save after this route's read.
  */
-function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
-  const { state } = snapshot;
-  const payload = JSON.stringify(snapshot);
-  const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
-  // 600: on Linux every account shares the temp folder.
-  atomicWrite(tmp, payload, 0o600);
-  return new Promise((resolve) => {
-    // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
-    // console kills every child with 0xC0000142 on Windows; never inherit one.
-    execFile(
-      process.execPath,
-      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state, ...(expect ? ["--expect-section", expect] : [])],
-      { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 20_000, windowsHide: true },
-      (err, _out, stderr) => {
-        try {
-          fs.unlinkSync(tmp);
-        } catch {
-          /* best effort */
-        }
-        if (err) resolve({ ok: false, moved: err.code === SECTION_MOVED, error: (stderr || err.message).slice(0, 200) });
-        else resolve({ ok: true });
-      },
-    );
-  });
+async function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
+  // The answers go over stdin, never through a file: a server that stops during
+  // the save would leave that copy of them behind.
+  const args = ["--report", file, "--input", "-", "--state", snapshot.state, ...(expect ? ["--expect-section", expect] : [])];
+  const run = await runCoreCli("application-answers", args, { input: JSON.stringify(snapshot) })
+    // Node throws at once for some failed starts, such as too large an environment.
+    .catch((err: Error) => ({ code: -1, stderr: err.message, spawnFailed: true, timedOut: false }));
+  if (run.code === 0) return { ok: true };
+  // spawnFailed also covers a script that something else stopped.
+  const silent = run.timedOut ? "the save script timed out" : run.spawnFailed ? "the save script could not be run, or was stopped" : "the save script failed";
+  return { ok: false, moved: run.code === SECTION_MOVED, error: (run.stderr.trim() || silent).slice(0, 200) };
 }
 
 /**
