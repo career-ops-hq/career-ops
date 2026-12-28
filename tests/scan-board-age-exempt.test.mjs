@@ -40,9 +40,13 @@ function scan(t, exempt, aggregator = false) {
   writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n');
   const portalsPath = join(dir, 'portals.yml');
   writeFileSync(portalsPath, portals(exempt, aggregator));
+  // An inherited path override would point the scan at a developer's own files
+  // while the assertions read the temporary root.
+  const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portalsPath };
+  for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_REPORTS']) delete env[key];
   const r = spawnSync(process.execPath, [join(ROOT, 'scan.mjs')], {
     cwd: dir,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portalsPath },
+    env,
     encoding: 'utf-8',
     timeout: 60_000,
   });
@@ -68,8 +72,7 @@ test('board_postings_exempt_from_age keeps the old posting on the employer\'s ow
 test('the summary says how many own-board postings the exemption kept', (t) => {
   const { r, out } = scan(t, true);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(out, /own-board/i);
-  assert.match(out, /\b1\b/);
+  assert.match(out, /Kept past the age cut: 1 own-board posting\b/);
 });
 
 test('an entry flagged aggregator: true keeps the age cut even with the exemption on', (t) => {

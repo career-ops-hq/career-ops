@@ -2521,7 +2521,7 @@ node community-asks.mjs off             # never ask again; CAREER_OPS_NO_ASKS=1 
 * `filtered_title` — filtered out by title mismatch
 * `filtered_tier` — filtered out by tier
 * `filtered_location` — filtered out by location
-* `filtered_posting_age` — older than `max_posting_age_days` (an own-board posting kept by `board_postings_exempt_from_age` is counted under `new`, and the run summary names the number kept)
+* `filtered_posting_age` — older than `max_posting_age_days`. `board_postings_exempt_from_age` bypasses only this age cut: an own-board posting it keeps can still be dropped by the CLI date window or dedup, so only the postings actually added raise `new_added`. The run summary also names how many the exemption kept.
 * `filtered_salary` — filtered out by salary
 * `filtered_content` — filtered out by content
 * `filtered_cooldown` — skipped because you recently applied to the same company + role and are still in the waiting period
