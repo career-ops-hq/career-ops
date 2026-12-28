@@ -3221,24 +3221,32 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
             if (text[k] !== ')') return null;
             return { end: k + 1, raw };
           };
-          // Index of the ')' closing the '(' at open, or -1.
-          const groupEnd = (text, open) => {
-            let k = open + 1;
-            let depth = 1;
+          // Index of every '(' in text mapped to its matching ')', found in
+          // one linear pass with the same comment/string/escape skipping as the
+          // scanner below. An '(' with no entry is unmatched. Computing all
+          // group ends once avoids rescanning the remaining suffix for each
+          // unmatched `image-set(`, which was quadratic on long CSS.
+          const groupEnds = (text) => {
+            const ends = new Map();
+            const stack = [];
+            let k = 0;
             while (k < text.length) {
               const ch = text[k];
               if (ch === '/' && text[k + 1] === '*') {
                 const end = text.indexOf('*/', k + 2);
-                if (end < 0) return -1;
+                if (end < 0) break;
                 k = end + 2; continue;
               }
               if (ch === '"' || ch === "'") { k = stringEnd(text, k); continue; }
               if (ch === '\\') { k += 2; continue; }
-              if (ch === '(') depth++;
-              else if (ch === ')') { depth--; if (depth === 0) return k; }
+              if (ch === '(') stack.push(k);
+              else if (ch === ')') {
+                const open = stack.pop();
+                if (open !== undefined) ends.set(open, k);
+              }
               k++;
             }
-            return -1;
+            return ends;
           };
           const emit = (raw) => {
             const next = resolve(cssUnescape(raw));
@@ -3282,6 +3290,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
             }).join(',');
           };
           const rewriteCss = (text) => {
+            const closes = groupEnds(text);
             let out = '';
             let i = 0;
             let importNext = false;
@@ -3322,8 +3331,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
                   }
                 }
                 if (text[k] === '(' && (name === 'image-set' || name === '-webkit-image-set')) {
-                  const close = groupEnd(text, k);
-                  if (close > 0) {
+                  const close = closes.get(k);
+                  if (close !== undefined) {
                     out += text.slice(i, k + 1) + rewriteImageSet(text.slice(k + 1, close)) + ')';
                     i = close + 1; importNext = false; continue;
                   }

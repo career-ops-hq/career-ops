@@ -367,3 +367,106 @@ test('ordinary and protected renders resolve resources identically when the HTML
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+// Runs the page-side protected HTML rewriter without Chromium: the stub
+// page.evaluate invokes the real callback with a minimal DOMParser exposing
+// only <style> elements, which is all the CSS URL rewriter reads.
+async function rewriteCssInProtectedRender(css, root, inputDir) {
+  const styles = [];
+  const PreviousDOMParser = globalThis.DOMParser;
+  globalThis.DOMParser = class {
+    parseFromString(html) {
+      styles.length = 0;
+      for (const match of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) styles.push({ textContent: match[1] });
+      return {
+        querySelector: () => null,
+        querySelectorAll: (selector) => (selector === 'style' ? styles : []),
+        doctype: null,
+        documentElement: {
+          get outerHTML() {
+            return '<html><head>'
+              + styles.map((style) => `<style>${style.textContent}</style>`).join('')
+              + '</head><body></body></html>';
+          },
+        },
+      };
+    }
+  };
+  let scratchHtml = '';
+  try {
+    await renderHtmlToPdf(`<!doctype html><html><body><style>${css}</style></body></html>`, join(root, 'cv.pdf'), {
+      workspaceRoot: root, baseDir: inputDir, noClobber: true, format: 'a4',
+      launchBrowser: async () => ({
+        async newContext() {
+          return {
+            async newPage() { return {
+              async route() {},
+              async evaluate(callback, value) {
+                if (value === undefined || value === null) return undefined;
+                return await callback(value);
+              },
+              async goto(url) { scratchHtml = readFileSync(fileURLToPath(url), 'utf8'); },
+              async pdf() { return PDF; },
+              async close() {},
+            }; },
+            async close() {},
+          };
+        },
+        async close() {},
+      }),
+    });
+  } finally {
+    if (PreviousDOMParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = PreviousDOMParser;
+  }
+  return scratchHtml;
+}
+
+test('protected CSS rewriting output is unchanged for balanced image-set and string/comment content', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-css-normal-'));
+  const inputDir = join(root, 'input');
+  mkdirSync(inputDir);
+  const href = (name) => pathToFileURL(join(inputDir, name)).href;
+  try {
+    const html = await rewriteCssInProtectedRender([
+      '#a { background-image: url(photo.png); }',
+      '#b { content: \'see image-set("x.png" 1x)\'; }',
+      '/* image-set(y.png) */',
+      '#c { background-image: image-set("photo.png" 1x, url(photo2.png) 2x); }',
+    ].join('\n'), root, inputDir);
+    assert.ok(html.includes(`#a { background-image: url("${href('photo.png')}"); }`), 'url() is rewritten');
+    assert.ok(html.includes('#b { content: \'see image-set("x.png" 1x)\'; }'), 'image-set( inside a string stays as written');
+    assert.ok(html.includes('/* image-set(y.png) */'), 'image-set( inside a comment stays as written');
+    assert.ok(html.includes(`#c { background-image: image-set("${href('photo.png')}" 1x, url("${href('photo2.png')}") 2x); }`),
+      'balanced image-set() candidates are rewritten as before');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('protected CSS rewriting handles many unmatched image-set( groups in linear time', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-css-rescan-'));
+  const inputDir = join(root, 'input');
+  mkdirSync(inputDir);
+  const href = (name) => pathToFileURL(join(inputDir, name)).href;
+  // 40k unmatched opens (~440 KB): rescanning the suffix per open is
+  // quadratic (tens of seconds); a single boundary scan stays well under 5 s.
+  const css = 'a{background-image:image-set("ok.png" 1x)}'
+    + 'image-set('.repeat(40000)
+    + 'x{background-image:url(photo.png)}'
+    + 'b{content:"image-set("}'
+    + 'c{background-image:-webkit-image-set("ok.png" 2x)}';
+  try {
+    const startedAt = Date.now();
+    const html = await rewriteCssInProtectedRender(css, root, inputDir);
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed < 5000, `unmatched CSS groups were rescanned (${elapsed}ms)`);
+    assert.ok(html.includes(`a{background-image:image-set("${href('ok.png')}" 1x)}`), 'the leading balanced image-set() is rewritten');
+    assert.ok(html.includes(`c{background-image:-webkit-image-set("${href('ok.png')}" 2x)}`), 'the trailing balanced -webkit-image-set() is rewritten');
+    assert.ok(html.includes(`x{background-image:url("${href('photo.png')}")}`), 'url() after the unmatched opens is still rewritten');
+    assert.ok(html.includes('b{content:"image-set("}'), 'the string after the unmatched opens is unchanged');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
