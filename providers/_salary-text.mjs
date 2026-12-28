@@ -226,7 +226,8 @@ export function parseAmount(raw) {
   const firstDigit = s.search(/\d/);
   const labelColon = firstDigit === -1 ? -1 : s.lastIndexOf(':', firstDigit);
   if (labelColon !== -1) s = s.slice(labelColon + 1).trim();
-  s = s.split('•')[0].trim();
+  const [amount, ...suffix] = s.split('•');
+  s = amount.trim();
   // A bracketed magnitude ("80–100 USD (in thousands)") scales the figure, so
   // it is read before the note strip below, which would drop it and leave
   // thousands read as units.
@@ -242,7 +243,8 @@ export function parseAmount(raw) {
   s = s.slice(0, s.length - note.length).trim();
   // "$80,000/yr - $100 (per hour)": the note is the period of the second bound,
   // so the "/yr" of the first one stays and the range is not read.
-  const mixed = !['', 'annual'].includes(compensationPeriod(note) ?? '');
+  const lastPeriod = compensationPeriod(s.replace(/^.*\d/s, '')) ?? compensationPeriod(`${suffix.join(' ')} ${note}`);
+  const mixed = lastPeriod !== null && lastPeriod !== 'annual';
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
   // It may appear on either side of a trailing currency token ("60k CAD per
