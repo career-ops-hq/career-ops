@@ -136,6 +136,9 @@ equal(transition(fresh, 'claimed').ok, false, 'queued cannot be moved to claimed
 equal(transition(fresh, 'claimed').error, 'illegal-transition:queued->claimed', 'the claim edge is not a plain transition');
 const retryRecord = { ...fresh, state: 'retry_wait' };
 equal(transition(retryRecord, 'claimed').ok, false, 'retry_wait cannot be moved to claimed without a claim');
+const exhausted = claim({ ...fresh, epoch: Number.MAX_SAFE_INTEGER }, { owner: 'pid:1', now: NOW });
+equal(exhausted.ok, false, 'a claim refuses an epoch at the safe-integer ceiling');
+equal(exhausted.error, 'counter-exhausted', 'the refusal names the exhausted counter');
 
 // 5. A claim bumps epoch and attempt, and refuses a second live claim.
 const claimed = claim(fresh, { owner: 'pid:4242@2026-12-28T10:00:00Z', now: NOW });
@@ -230,6 +233,7 @@ check(parseOperation(JSON.stringify(missingField)).error.startsWith('missing-fie
 equal(parseOperation(JSON.stringify({ ...current2, state: 'zombie' })).error, 'unknown-state:zombie', 'an unknown state is refused on read');
 equal(parseOperation(JSON.stringify({ ...current2, attempt: '0' })).error, 'invalid-fields:attempt', 'a stringly-typed attempt is refused on read');
 equal(parseOperation(JSON.stringify({ ...current2, epoch: 1.5 })).error, 'invalid-fields:epoch', 'a fractional epoch is refused on read');
+equal(parseOperation(JSON.stringify({ ...current2, epoch: Number.MAX_SAFE_INTEGER + 1 })).error, 'invalid-fields:epoch', 'an epoch past the safe-integer ceiling is refused on read');
 equal(parseOperation(JSON.stringify({ ...current2, id: 'f'.repeat(64) })).error, 'identity-mismatch', 'a record whose id does not match its fields is refused');
 equal(loadOperation({ readFile: memoryFs().readFile, path }).error, 'not-found', 'a missing manifest is not-found');
 
