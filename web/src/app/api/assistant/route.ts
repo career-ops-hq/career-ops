@@ -181,7 +181,10 @@ export async function POST(req: Request) {
     start(controller) {
       let buf = "";
       let emitted = false;
+      let timedOut = false;
+      let resultError: string | undefined;
       killer = setTimeout(() => {
+        timedOut = true;
         try {
           child.kill("SIGTERM");
         } catch {
@@ -225,6 +228,24 @@ export async function POST(req: Request) {
 `);
       if (substitution) safeEnqueue(`⚠️ ${substitution}\n\n`);
 
+      const parseClaudeLine = (line: string) => {
+        if (!line.trim()) return;
+        try {
+          const obj = JSON.parse(line);
+          if (obj.type === "stream_event" && obj.event?.type === "content_block_delta") {
+            const text = obj.event.delta?.text;
+            if (typeof text === "string") emit(text);
+          } else if (obj.type === "result" && (obj.is_error === true || (typeof obj.subtype === "string" && obj.subtype.startsWith("error")))) {
+            resultError = typeof obj.result === "string" && obj.result.trim()
+              ? obj.result.trim()
+              : Array.isArray(obj.errors) && obj.errors.length
+                ? obj.errors.filter((error: unknown) => typeof error === "string").join("; ") || "CLI reported an error"
+                : "CLI reported an error";
+          }
+        } catch {
+          /* partial / non-json line — skip */
+        }
+      };
       const kimiStderr = cliId === "kimi" ? createKimiStderrFilter() : null;
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
@@ -240,16 +261,7 @@ export async function POST(req: Request) {
         while ((nl = buf.indexOf("\n")) !== -1) {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
-          if (!line) continue;
-          try {
-            const obj = JSON.parse(line);
-            if (obj.type === "stream_event" && obj.event?.type === "content_block_delta") {
-              const text = obj.event.delta?.text;
-              if (typeof text === "string") emit(text);
-            }
-          } catch {
-            /* partial / non-json line — skip */
-          }
+          parseClaudeLine(line);
         }
       });
       child.stderr.on("data", (d: string) => {
@@ -267,10 +279,23 @@ export async function POST(req: Request) {
         safeEnqueue(`\n[error launching ${spec.name}: ${e.message}]`);
         safeClose();
       });
-      child.on("close", () => {
+      child.on("close", (code, signal) => {
+        if (closed) return;
+        if (isClaude) parseClaudeLine(buf);
         const kimiTail = kimiStderr?.flush();
         if (kimiTail) safeEnqueue(`\n[${spec.name}] ${kimiTail}\n`);
-        if (!emitted) {
+        const failure = timedOut
+          ? "timed out after 90 seconds"
+          : resultError
+            ? resultError
+            : signal
+              ? `terminated by ${signal}`
+              : code !== 0
+                ? `exited with code ${code ?? "unknown"}`
+                : undefined;
+        if (failure) {
+          safeEnqueue(`\n\n[${spec.name}: response incomplete — ${failure}]\n`);
+        } else if (!emitted) {
           safeEnqueue("_(no output — is the CLI authenticated?)_");
         }
         safeClose();
