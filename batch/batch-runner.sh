@@ -403,10 +403,10 @@ LOCK_GUARD_DIR="$LOCK_FILE.recover"
 LOCK_GUARD_OWNED=0
 
 # Refuse to migrate or start on a split-root install while a pre-upgrade runner
-# still holds the legacy checkout lock.
+# still holds the legacy checkout lock (batch-runner.pid).
 refuse_if_legacy_lock_held() {
   if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" ]]; then
-    local legacy_lock="$SCRIPT_DIR/batch-runner.lock"
+    local legacy_lock="$SCRIPT_DIR/batch-runner.pid"
     if [[ -f "$legacy_lock" ]]; then
       local legacy_pid
       legacy_pid=$(cat "$legacy_lock" 2>/dev/null || true)
@@ -1342,13 +1342,29 @@ update_state_unlocked() {
     # Read the line raw and split on \x1f after translating the tabs, as
     # reconcile_recovery_records does. The <<< needs a temp file, so a full disk
     # can fail it as well.
+    row_idx=0
     while IFS= read -r sline; do
+      row_idx=$((row_idx + 1))
       IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
       [[ "$sid" == "id" ]] && continue  # skip header
       if [[ "$sid" == "$id" ]]; then
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-          "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
-        found=true
+        if [[ -z "$surl" || "$surl" == "$url" ]]; then
+          printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
+          found=true
+        else
+          # ID was reused for a different URL: archive the prior row under a
+          # non-colliding ID so its status and report_num (e.g. a failed-report
+          # veto for merge-tracker.mjs or reservation) are preserved.
+          archived_suffix=$row_idx
+          archived_id="legacy-${sid}-${archived_suffix}"
+          while [[ $'\n'"$rows" == *$'\n'"${archived_id}"$'\t'* ]]; do
+            archived_suffix=$((archived_suffix + 1))
+            archived_id="legacy-${sid}-${archived_suffix}"
+          done
+          printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$archived_id" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1
+        fi
       else
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1

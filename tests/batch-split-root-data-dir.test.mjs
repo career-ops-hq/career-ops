@@ -723,6 +723,25 @@ test('batch-runner.sh preserves failed report veto on ID collision during migrat
   assert.equal(r2.status, 0, describeSpawn(r2, 'runner failed on ID reuse:\n'));
   assert.equal(existsSync(join(data2, 'reports', '010-url-a.md')), true, 'previous URL completed report must not be quarantined');
   assert.equal(existsSync(join(data2, 'batch', 'tracker-additions', '010-url-a.tsv')), true, 'previous URL tracker addition must not be quarantined');
+
+  // Reusing an ID in an existing state file where the prior URL failed with a
+  // report number must archive the prior row instead of replacing it, keeping
+  // both its failed status and report number intact.
+  const data3 = join(f.base, 'user-data-3');
+  write(join(data3, 'batch', 'batch-input.tsv'),
+    'id\turl\tsource\tnotes\n1\thttps://example.com/new-offer\tpipeline\t-\n');
+  write(join(data3, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/old-failed\tfailed\t-\t-\t009\t-\tbad\t1\n');
+
+  const r3 = runRunner(f, data3, { CAREER_OPS_DATA_DIR: data3 }, ['--max-retries', '1']);
+  assert.equal(r3.status, 0, describeSpawn(r3, 'runner failed on ID reuse over failed row:\n'));
+  const state3 = readFileSync(join(data3, 'batch', 'batch-state.tsv'), 'utf8');
+  assert.match(state3, /^legacy-1-\d+\thttps:\/\/example\.com\/old-failed\tfailed\t[^\n]*\t009\t/m,
+    `reusing ID 1 overwrote prior failed row and lost report 009:\n${state3}`);
+  assert.match(state3, /^1\thttps:\/\/example\.com\/new-offer\tfailed\t/m,
+    `missing active row 1 for new URL:\n${state3}`);
+  assert.doesNotMatch(state3, /^1\thttps:\/\/example\.com\/new-offer\t[^\n]*\t009\t/m,
+    `new URL must not reuse failed report number 009:\n${state3}`);
 });
 
 test('batch-runner.sh refuses split-root startup while a legacy checkout lock holds a live PID', (t) => {
@@ -730,7 +749,7 @@ test('batch-runner.sh refuses split-root startup while a legacy checkout lock ho
   const data = join(f.base, 'user-data');
   write(join(data, 'batch', 'batch-input.tsv'),
     'id\turl\tsource\tnotes\n1\thttps://example.com/new\tpipeline\t-\n');
-  write(join(f.code, 'batch', 'batch-runner.lock'), `${process.pid}\n`);
+  write(join(f.code, 'batch', 'batch-runner.pid'), `${process.pid}\n`);
 
   const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
   assert.ok(exitedNonZero(r), describeSpawn(r, 'runner should refuse when legacy checkout lock names a live PID:\n'));

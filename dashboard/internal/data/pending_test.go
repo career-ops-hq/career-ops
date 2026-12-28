@@ -549,3 +549,30 @@ func TestPendingRowsDedupeURLsWithTheSameHref(t *testing.T) {
 		t.Fatalf("got %#v, want only the first row", rows)
 	}
 }
+
+func TestLoadPendingRowsAcceptsLegacyBlankStateURL(t *testing.T) {
+	root := t.TempDir()
+	input := "id\turl\tsource\tnotes\n" +
+		"1\thttps://jobs.example.com/legacy-blank\tpipeline\t\n" +
+		"2\thttps://jobs.example.com/reused-id\tpipeline\t\n"
+	state := "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n" +
+		"1\t\tcompleted\t-\t-\t001\t4.4\t-\t0\n" +
+		"2\thttps://jobs.example.com/other-job\tfailed\t-\t-\t002\t-\tboom\t1\n"
+	writeBatchCheckoutFiles(t, root, input, state)
+	writePending(t, root, "## Pending\n"+
+		"- [ ] https://jobs.example.com/legacy-blank | Acme | Legacy Blank URL\n"+
+		"- [ ] https://jobs.example.com/reused-id | Globex | Reused ID\n")
+	chdirForTest(t, root)
+
+	rows, err := LoadPendingRows(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := statusByRole(rows)
+	if got["Legacy Blank URL"] != PendingStatusDone {
+		t.Errorf("Legacy Blank URL: status = %q, want %q", got["Legacy Blank URL"], PendingStatusDone)
+	}
+	if got["Reused ID"] != PendingStatusQueued {
+		t.Errorf("Reused ID: status = %q, want %q", got["Reused ID"], PendingStatusQueued)
+	}
+}

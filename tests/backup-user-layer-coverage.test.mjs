@@ -123,6 +123,17 @@ test('pending tracker rows are not copied, so a restore cannot merge them again'
   assert.ok(!existsSync(join(dest, 'batch')));
 });
 
+test('batch runtime queue, state, and logs are not copied, so a restore cannot re-queue old offers', () => {
+  const dest = backup('batch-runtime', {
+    'cv.md': '# CV\n',
+    'batch/batch-input.tsv': 'id\turl\tsource\tnotes\n1\thttps://example.com/1\tpipeline\t-\n',
+    'batch/batch-state.tsv': 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\thttps://example.com/1\tcompleted\t-\t-\t001\t4.5\t-\t0\n',
+    'batch/logs/001-1.log': 'run log\n',
+  });
+  assert.ok(existsSync(join(dest, 'cv.md')));
+  assert.ok(!existsSync(join(dest, 'batch')));
+});
+
 test('system files next to them are not copied', () => {
   const dest = backup('system', {
     'cv.md': '# CV\n',
@@ -156,6 +167,9 @@ test('every path in the User Layer table is covered', () => {
     // data (MORE_USER_FILES in backup.mjs). data/status-log.tsv, the default
     // layout's, is under data/ in USER_PATHS.
     .filter((row) => !row.startsWith('batch/tracker-additions/'))
+    .filter((row) => row !== 'batch/batch-input.tsv')
+    .filter((row) => row !== 'batch/batch-state.tsv')
+    .filter((row) => !row.startsWith('batch/logs/'))
     .filter((row) => row !== 'config/cv-facts.json')
     .filter((row) => row !== 'config/system-overlay.txt')
     .filter((row) => !row.startsWith('status-log.tsv'))

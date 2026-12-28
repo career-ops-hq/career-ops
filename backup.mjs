@@ -134,6 +134,9 @@ const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-
 //   old copy would bring back an allowance you took away.
 // - batch/tracker-additions/: a restore can put rows merged long ago back in
 //   the queue for merge-tracker.mjs.
+// - batch/batch-input.tsv, batch/batch-state.tsv, batch/logs/*: transient batch
+//   runner queue, execution state, and run logs; restoring an older copy can
+//   re-queue processed offers or overwrite newer batch state.
 // - config/system-overlay.txt: it steers what update-system.mjs merges.
 // - the tracker and status log in the original root layout: two files written
 //   apart, so a copy can hold one without the other's latest change.

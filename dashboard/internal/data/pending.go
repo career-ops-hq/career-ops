@@ -450,7 +450,7 @@ func loadBatchStatuses(inputPath, statePath string) (map[string]string, error) {
 	out := make(map[string]string, len(newest))
 	for key, id := range newest {
 		row, ok := stateByID[id]
-		if !ok || row.urlKey != key {
+		if !ok || (row.urlKey != "" && row.urlKey != key) {
 			out[key] = PendingStatusQueued
 			continue
 		}
