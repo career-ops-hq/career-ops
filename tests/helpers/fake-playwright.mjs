@@ -3,6 +3,8 @@
 // --import and a script runs its real main() with no browser and no network.
 const page = {
   async goto() { throw new Error('net::ERR_CONNECTION_REFUSED (fake page)'); },
+  async title() { return ''; },
+  locator() { return { async count() { return 0; } }; },
   on() {},
   async route() {},
   async close() {},

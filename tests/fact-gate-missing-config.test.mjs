@@ -138,21 +138,30 @@ try {
     ['generate-pdf.mjs', ['output/cv.html', 'output/cv.pdf']],
     ['generate-cover-letter.mjs', ['--payload', 'payload.json']],
   ]) {
-    const warned = [false, true].map((configured) => {
+    const [without, configured] = [false, true].map((hasConfig) => {
       // The output guard compares real paths, and macOS links /var to /private/var.
       const root = realpathSync(mkdtempSync(join(tmp, 'render-')));
       for (const dir of ['config', 'output']) mkdirSync(join(root, dir));
       writeFileSync(join(root, 'cv.md'), 'Avery Quinn builds ledger services.\n');
       writeFileSync(join(root, 'payload.json'), payload);
       writeFileSync(join(root, 'output', 'cv.html'), '<html><body><p>I build ledger services.</p></body></html>');
-      if (configured) writeFileSync(join(root, 'config', 'cv-facts.json'), readFileSync(presentConfig));
+      if (hasConfig) writeFileSync(join(root, 'config', 'cv-facts.json'), readFileSync(presentConfig));
       const r = spawnSync(NODE, ['--import', FAKE_BROWSER, join(ROOT, script), ...args], {
         cwd: root, encoding: 'utf-8', timeout: 60_000, env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' },
       });
-      return /No config\/cv-facts\.json/.test(`${r.stdout}${r.stderr}`);
+      const output = `${r.stdout}${r.stderr}`;
+      return {
+        output,
+        warned: /No config\/cv-facts\.json/.test(output),
+        // The gate let the render through: it got as far as loading the page.
+        reachedPage: output.includes('net::ERR_CONNECTION_REFUSED (fake page)'),
+      };
     });
-    if (warned[0] && !warned[1]) pass(`${script} warns when the fact-gate config is missing, and only then`);
-    else fail(`${script}: warned without a config: ${warned[0]}, with one: ${warned[1]}`);
+    if (without.warned && !configured.warned && without.reachedPage && configured.reachedPage) {
+      pass(`${script} warns when the fact-gate config is missing, and only then`);
+    } else {
+      fail(`${script}: expected a warning only without a config, and both runs to reach the page.\nWithout a config:\n${without.output}\nWith one:\n${configured.output}`);
+    }
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true });

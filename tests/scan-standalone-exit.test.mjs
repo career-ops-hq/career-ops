@@ -23,37 +23,43 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const FAKE_BROWSER = new URL('./helpers/fake-playwright-register.mjs', import.meta.url).href;
 const NO_FETCH = `data:text/javascript,${encodeURIComponent('globalThis.fetch = async () => new Response("gone", { status: 404 });')}`;
 
+const PAGE_REFUSED = 'net::ERR_CONNECTION_REFUSED (fake page)';
+
+// `reason` is the failure the stub causes. Without it, a scanner that trips over
+// the stub itself would pass as a board that could not be read.
 const SCANNERS = {
   'scan-dayforce.mjs': {
     portals: 'dayforce_boards:\n  - name: Example Co\n    tenant: exampleco\n    board: CANDIDATEPORTAL\n    culture: en-US\n',
     unit: 'Dayforce board',
+    reason: `exampleco: ${PAGE_REFUSED}`,
   },
-  'scan-interamt.mjs': { portals: 'interamt_searches:\n  - was: Informatik\n', unit: 'Interamt search' },
-  'scan-seek.mjs': { portals: 'seek_searches:\n  - keyword: developer\n', unit: 'SEEK search' },
-  'scan-topdev.mjs': { portals: 'topdev_searches:\n  - keyword: backend\n', unit: 'TopDev search' },
+  'scan-interamt.mjs': { portals: 'interamt_searches:\n  - was: Informatik\n', unit: 'Interamt search', reason: `"Informatik": ${PAGE_REFUSED}` },
+  'scan-seek.mjs': { portals: 'seek_searches:\n  - keyword: developer\n', unit: 'SEEK search', reason: 'developer-jobs: HTTP 404' },
+  'scan-topdev.mjs': { portals: 'topdev_searches:\n  - keyword: backend\n', unit: 'TopDev search', reason: `"backend" page 1: ${PAGE_REFUSED}` },
 };
 
 /** Runs a scanner's CLI with `portals` as its portals.yml and nothing of the developer's. */
-function scan(t, script, portals) {
+function scan(t, script, portals, flag) {
   const dir = mkdtempSync(join(tmpdir(), 'co-standalone-exit-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
   mkdirSync(join(dir, 'data'));
   writeFileSync(join(dir, 'portals.yml'), portals);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('CAREER_OPS_')));
-  return spawnSync(process.execPath, ['--import', FAKE_BROWSER, '--import', NO_FETCH, join(ROOT, script), '--dry-run'], {
+  return spawnSync(process.execPath, ['--import', FAKE_BROWSER, '--import', NO_FETCH, join(ROOT, script), flag], {
     cwd: dir, env: { ...env, CAREER_OPS_ROOT: dir }, encoding: 'utf-8', timeout: 60_000,
   });
 }
 
-for (const [script, { portals, unit }] of Object.entries(SCANNERS)) {
+for (const [script, { portals, unit, reason }] of Object.entries(SCANNERS)) {
   test(`${script} exits 2 when no target could be read`, (t) => {
-    const r = scan(t, script, portals);
+    const r = scan(t, script, portals, '--dry-run');
     assert.equal(r.status, 2, describeSpawn(r));
     assert.match(r.stderr, new RegExp(`Error: every ${unit} failed \\(1 of 1\\)`));
+    assert.ok(`${r.stdout}${r.stderr}`.includes(reason), describeSpawn(r));
   });
 
-  test(`${script} --help documents exit 2`, () => {
-    const r = spawnSync(process.execPath, [join(ROOT, script), '--help'], { encoding: 'utf-8', timeout: 60_000 });
+  test(`${script} --help documents exit 2`, (t) => {
+    const r = scan(t, script, portals, '--help');
     assert.equal(r.status, 0, describeSpawn(r));
     assert.match(r.stdout, /Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when every/);
   });
