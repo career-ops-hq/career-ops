@@ -595,7 +595,25 @@ const lines = content.split('\n');
 // that). Only the ROWS opt into those layouts, and every write keeps the row's
 // own separator and closing-pipe style (setRowCell), so a tab-separated or
 // indented row is merged in place instead of being skipped or rewritten.
-COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
+// Which table is the tracker, and which header describes it, come from the same
+// resolver. Reading the columns with `resolveColumns` - the FIRST header in the
+// file that resolves - while the rows come from the table this resolver picked
+// is how a flush-left example above the tracker that ordered `Status | Score`
+// made every live row read `status="4.1/5"`, and a status promotion then
+// overwrote the live Score cell (coderabbit Major on #10432).
+//
+// dedup keeps its own exclusion: an indented or tab-separated header is not the
+// tracker's header for this writer even though the row readers accept those
+// layouts (tests/dedup-tracker-custom-header.test.mjs pins that), so the
+// resolver's map is used only for a flush-left pipe header.
+const trackerTable = resolveTrackerTable(lines, PARSE_OPTIONS);
+function dedupColumns(table) {
+  const header = table && table.headerIdx != null ? lines[table.headerIdx] : null;
+  if (!table || !table.map || typeof header !== 'string') return resolveColumns(lines, { allowLegacyHeader: true });
+  if (header !== header.trimStart() || header.includes('\t')) return resolveColumns(lines, { allowLegacyHeader: true });
+  return table.map;
+}
+COLMAP = dedupColumns(trackerTable);
 /**
  * Set one cell of a tracker row, in the layout that row already uses.
  *
@@ -622,7 +640,6 @@ const entries = [];
 // scan used to skip anything that was not a row and run to the end of the file, so
 // a second table pasted under the tracker was read as more applications
 // (coderabbit Major on #10432).
-const trackerTable = resolveTrackerTable(lines, PARSE_OPTIONS);
 const rowStart = trackerTable && trackerTable.separatorIdx >= 0 ? trackerTable.separatorIdx + 1 : 0;
 const rowEnd = trackerTable && trackerTable.endIdx > rowStart ? trackerTable.endIdx : lines.length;
 for (let i = rowStart; i < rowEnd; i++) {

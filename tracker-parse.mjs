@@ -430,14 +430,21 @@ export function trackerRowLines(lines, options = {}) {
 
 // headerWithSeparatorAt reports whether lines[index] is a table header with its
 // own separator directly under it, which is where the next table starts.
+//
+// The boundary is structural, not a second look at the tracker's own labels: a
+// separator row can only sit under a header, so a table line followed by one
+// starts another table whatever its header says. Requiring the labels to resolve
+// meant an example table whose header renamed a column (`Example rating` for
+// `Score`) was not a boundary at all, and its rows were read as applications of
+// the tracker above it: on a tracker holding one live row and an example row
+// scored 9.9/5, the scan returned both and dedup kept the example
+// (coderabbit Major on #10432).
 function headerWithSeparatorAt(lines, index, options = {}) {
   const { allowTabs = false, allowIndentation = false } = options;
   if (index + 1 >= lines.length) return false;
   const line = lines[index];
   const headerLine = allowIndentation ? line.trimStart() : line;
   if (!headerLine.startsWith('|')) return false;
-  const cells = allowTabs ? splitTrackerCells(headerLine) : headerLine.split('|');
-  if (!headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')))) return false;
   const sepLine = allowIndentation ? lines[index + 1].trimStart() : lines[index + 1];
   const separator = allowTabs ? splitTrackerCells(sepLine).join('|') : sepLine;
   return isSeparatorRow(separator);
