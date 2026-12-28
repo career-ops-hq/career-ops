@@ -48,6 +48,33 @@ def open_parent(relative_path):
         raise
 
 
+def file_identity(info):
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
+def existing_file_identity(relative_path):
+    """Identity of an existing regular file under descriptor 3, or None."""
+    parts = relative_path.split("/")
+    if any(part in ("", ".", "..") or "\0" in part for part in parts):
+        return None
+    parent = os.dup(3)
+    try:
+        if not stat.S_ISDIR(os.fstat(parent).st_mode):
+            return None
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return file_identity(info)
+    except OSError:
+        return None
+    finally:
+        os.close(parent)
+
+
 def write_output(parent, name, content, mode, replace=False, exact_mode=False):
     temporary = None
     descriptor = None
@@ -77,6 +104,8 @@ def write_output(parent, name, content, mode, replace=False, exact_mode=False):
         else:
             os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent,
                     follow_symlinks=False)
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        return file_identity(info)
     finally:
         if descriptor is not None:
             os.close(descriptor)
@@ -87,9 +116,19 @@ def write_output(parent, name, content, mode, replace=False, exact_mode=False):
 def publish(relative_path, mode):
     parent, name = open_parent(relative_path)
     try:
-        write_output(parent, name, sys.stdin.buffer.read(), mode)
+        identity = write_output(parent, name, sys.stdin.buffer.read(), mode)
+        print(json.dumps({"identity": identity}))
     finally:
         os.close(parent)
+
+
+def parse_start(value):
+    # JS Number(): a malformed start never holds the manifest slot.
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def manifest_lines(existing, row):
@@ -98,21 +137,37 @@ def manifest_lines(existing, row):
         value = (value or "").strip()
         return re.sub(r"^0+(?=[0-9])", "", value)
     incoming_kind = "cover" if row.get("kind") == "cover" else "cv"
+    incoming_start = parse_start(row.get("startedAt"))
+    now = time.time() * 1000
+    superseded = False
     kept = []
     for line in existing.split("\n"):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
-        fields += [""] * max(0, 6 - len(fields))
+        fields += [""] * max(0, 7 - len(fields))
         if fields[1] == row["pdf"]:
             continue
         if row.get("reportNum") and report_key(fields[0]) == report_key(row["reportNum"]):
             existing_kind = fields[5].strip()
-            if (incoming_kind == "cover" and existing_kind == "cover") or (incoming_kind == "cv" and existing_kind != "cover"):
+            if (incoming_kind == "cover") != (existing_kind == "cover"):
+                kept.append(line)
                 continue
+            existing_start = parse_start(fields[6])
+            if existing_start is not None and incoming_start is not None and existing_start > incoming_start and existing_start <= now:
+                superseded = True
+                kept.append(line)
+            continue
         kept.append(line)
-    kept.append("\t".join([row.get("reportNum") or "", row["pdf"], row["html"], row["format"], row["date"], incoming_kind]))
-    return "# report\tpdf\thtml\tformat\tdate\tkind - written by generate-pdf.mjs, do not edit\n" + "\n".join(kept) + "\n"
+    if superseded:
+        return kept, True
+    started = row.get("startedAt")
+    kept.append("\t".join([row.get("reportNum") or "", row["pdf"], row["html"], row["format"], row["date"], incoming_kind, *([str(started)] if started else [])]))
+    return kept, False
+
+
+def manifest_header():
+    return "# report\tpdf\thtml\tformat\tdate\tkind\tstarted - written by generate-pdf.mjs, do not edit\n"
 
 
 def update_manifest(relative_path, row):
@@ -155,6 +210,10 @@ def update_manifest(relative_path, row):
         current = os.stat(lock_name, dir_fd=parent, follow_symlinks=False)
         if (identity.st_dev, identity.st_ino) != (current.st_dev, current.st_ino):
             raise RuntimeError("PDF manifest lock changed while acquiring it.")
+        expected_identity = row.get("identity")
+        if expected_identity and existing_file_identity(row.get("pdf") or "") != expected_identity:
+            print(json.dumps({"status": "replaced"}))
+            return
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
@@ -169,8 +228,10 @@ def update_manifest(relative_path, row):
                 # The rename replaces the file, so keep the mode the owner
                 # gave it: a narrowed data/pdf-index.tsv must not widen.
                 mode, exact_mode = stat.S_IMODE(info.st_mode), True
-        write_output(parent, name, manifest_lines(existing, row).encode("utf8"), mode,
+        lines, superseded = manifest_lines(existing, row)
+        write_output(parent, name, (manifest_header() + "\n".join(lines) + "\n").encode("utf8"), mode,
                      replace=True, exact_mode=exact_mode)
+        print(json.dumps({"status": "superseded" if superseded else "indexed"}))
     finally:
         try:
             if lock is not None:

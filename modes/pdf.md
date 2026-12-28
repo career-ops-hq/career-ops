@@ -222,7 +222,8 @@ Renderer scratch HTML uses a private OS temporary directory, with relative
 resources still resolved from the input HTML's directory.
 PDF index updates also use the workspace descriptor and the existing manifest
 lock convention. A symlinked index directory or an external `CAREER_OPS_PDF_INDEX`
-is refused with the usual manifest warning, leaving the generated PDF intact.
+is refused. `generate-cv` then fails with the PDF-index error, which appears in the
+child's stderr, and does not write the delivery marker. The generated PDF stays in place.
 The protected writer waits for existing locks and never reclaims a stale lock.
 
 `generate-cv` and standalone `--no-clobber` require `python3` on PATH and POSIX
@@ -247,7 +248,9 @@ the generated files, but do not mark the tracker PDF ready. Resolve the underlyi
 index/lock/path problem without bypassing workspace protections, repair the index
 entry to point to the newly generated HTML/PDF, and verify that the dashboard
 linkage resolves to the new CV. Once registration succeeds, continue with Steps
-22/23 and the normal post-generation flow.
+22/23 and the normal post-generation flow. That `Manifest update failed` warning
+applies to plain runs only: a protected `generate-cv` run reports the failure and
+stops instead.
 
 Optional passes must preserve this preparation boundary:
 

@@ -76,14 +76,14 @@ test('protected local images and styles retain browser base-URL semantics', {
   const document = head => `<!doctype html><html><head>${head}</head><body>${resources}<script>window.ran = true</script></body></html>`;
   const cases = [
     ['default head', document(''), inputDir, 'CSS1Compat'],
-    ['relative base', document('<base href="assets/">'), assets, 'CSS1Compat'],
-    ['unquoted relative base', document('<base href=assets/>'), assets, 'CSS1Compat'],
+    ['relative base resolves against the input directory', document('<base href="assets/">'), inputDir, 'CSS1Compat'],
+    ['unquoted relative base resolves against the input directory', document('<base href=assets/>'), inputDir, 'CSS1Compat'],
     ['commented base', document('<!-- <base href="file:///missing/"> -->'), inputDir, 'CSS1Compat'],
     ['base-like raw text', document('<style>/* <base href="file:///missing/"> */</style>'), inputDir, 'CSS1Compat'],
     ['missing head and doctype', resources, inputDir, 'BackCompat'],
-    ['encoded base attribute', document('<base href="a&amp;b/">'), encodedAssets, 'CSS1Compat'],
-    ['first base wins', document('<base href="assets/"><base href="file:///missing/">'), assets, 'CSS1Compat'],
-    ['absolute base', document(`<base href="${pathToFileURL(assets + '/').href}">`), assets, 'CSS1Compat'],
+    ['encoded base attribute resolves against the input directory', document('<base href="a&amp;b/">'), inputDir, 'CSS1Compat'],
+    ['the first base is removed like the ordinary render', document('<base href="assets/"><base href="file:///missing/">'), inputDir, 'CSS1Compat'],
+    ['absolute base resolves against the input directory', document(`<base href="${pathToFileURL(assets + '/').href}">`), inputDir, 'CSS1Compat'],
   ];
   // Each directory looks different, so the loaded colour and image width show
   // which directory the relative references resolved against. RENDER_CSP sets
@@ -304,6 +304,64 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
     assert.ok(scratch.includes(`style="background-image: url(&quot;${href('photo.png')}&quot;); content: 'url(photo.png)'"`), 'an inline style rewrites its url() and leaves the string alone');
     assert.ok(scratch.includes(`<image id="img" xlink:href="${href('photo.svg')}"`), 'an SVG <image> xlink:href is rewritten');
     assert.ok(scratch.includes(`<feImage id="fei" xlink:href="${href('photo.svg')}"`), 'an SVG <feImage> xlink:href is rewritten');
+  } finally {
+    await browser.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ordinary and protected renders resolve resources identically when the HTML has a base element', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) {
+    if (toolRequired('browser')) throw error;
+    t.skip(`Chromium unavailable: ${error.message.split('\n')[0]}`);
+    return;
+  }
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-vs-ordinary-'));
+  const inputDir = join(root, 'input');
+  const assets = join(inputDir, 'assets');
+  try {
+    for (const [dir, color, width] of [[inputDir, 'rgb(0, 128, 0)', 1], [assets, 'rgb(0, 0, 128)', 2]]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'theme.css'), `#probe { color: ${color}; }`);
+      writeFileSync(join(dir, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${width}"><rect width="${width}" height="${width}" fill="red"/></svg>`);
+    }
+    const html = '<!doctype html><html><head><base href="assets/"><link rel="stylesheet" href="theme.css"></head>'
+      + '<body><img id="photo" src="photo.svg"><p id="probe">CV</p></body></html>';
+    const observe = async (noClobber, output) => {
+      let observed;
+      await renderHtmlToPdf(html, output, {
+        workspaceRoot: root, baseDir: inputDir, noClobber, format: 'a4',
+        launchBrowser: async () => ({
+          async newContext(options) {
+            const context = await browser.newContext(options);
+            const newPage = context.newPage.bind(context);
+            context.newPage = async () => {
+              const page = await newPage();
+              const pdf = page.pdf.bind(page);
+              page.pdf = async options => {
+                observed = await page.evaluate(() => ({
+                  image: document.querySelector('#photo').naturalWidth,
+                  color: getComputedStyle(document.querySelector('#probe')).color,
+                }));
+                return pdf(options);
+              };
+              return page;
+            };
+            return context;
+          },
+          async close() {},
+        }),
+      });
+      return observed;
+    };
+    const ordinary = await observe(false, join(root, 'ordinary.pdf'));
+    const protectedRun = await observe(true, join(root, 'protected.pdf'));
+    assert.deepEqual(protectedRun, ordinary, 'both paths resolve the base element the same way');
+    assert.deepEqual(protectedRun, { image: 1, color: 'rgb(0, 128, 0)' }, 'references resolve against the input HTML directory');
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

@@ -214,9 +214,10 @@ sisteminin özel bir geçici dizinini kullanır; göreli kaynaklar yine girdi
 HTML'inin dizinine göre çözümlenir.
 PDF indeksi güncellemeleri de çalışma alanı tanımlayıcısını ve mevcut manifest
 kilitleme kuralını kullanır. Sembolik bağlantı olan bir indeks dizini veya
-çalışma alanı dışındaki bir `CAREER_OPS_PDF_INDEX`, olağan manifest uyarısıyla
-reddedilir; oluşturulan PDF olduğu gibi kalır. Korumalı yazıcı mevcut
-kilitleri bekler ve eski bir kilidi hiçbir zaman devralmaz.
+çalışma alanı dışındaki bir `CAREER_OPS_PDF_INDEX` reddedilir. `generate-cv`
+ardından PDF-index hatasıyla başarısız olur; hata alt sürecin stderr çıktısında
+görünür ve teslim işareti yazılmaz. Oluşturulan PDF yerinde kalır. Korumalı yazıcı
+mevcut kilitleri bekler ve eski bir kilidi hiçbir zaman devralmaz.
 
 `generate-cv` ve bağımsız `--no-clobber` kullanımı, PATH üzerinde `python3`
 ve tanımlayıcıya göre çalışan POSIX dosya sistemi API'leri gerektirir
@@ -246,7 +247,9 @@ düzelt; bunu yaparken korumalı çalışma alanının yol ve yazma kısıtları
 aşma. Takipçide PDF'i hazır olarak işaretlemeden veya 22/23. adımlarla ve
 normal üretim sonrası akışla devam etmeden önce bu bağlantıyı doğrula.
 İndeks kaydı başarılı olduğunda 22/23. adımlarla ve normal üretim sonrası
-akışla devam et.
+akışla devam et. Bu `Manifest update failed` uyarısı yalnızca olağan çalışmalar
+için geçerlidir; korumalı bir `generate-cv` çalışması bunun yerine hatayı
+bildirip durur.
 
 İsteğe bağlı ek işlemler bu hazırlık sınırını korumalıdır:
 

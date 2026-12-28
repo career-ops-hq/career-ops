@@ -259,6 +259,51 @@ if (process.platform !== 'win32') {
     assertOutsideUnchanged(f.outside);
   }));
 
+  check('protected manifest updates keep the started column and the ordinary start-order rule', () => withFixture(f => {
+    const manifest = join(f.root, 'data/pdf-index.tsv');
+    const start = Date.now();
+    const later = { ...manifestRow, reportNum: '42', pdf: 'output/late.pdf', html: 'output/late.html', startedAt: start };
+    assert.equal(updateWorkspaceManifest(manifest, later, f.root), 'indexed');
+    assert.deepEqual(manifestLines(manifest), applyManifestRow([], later));
+    assert.equal(manifestLines(manifest)[0].split('\t')[6], String(start), 'the started column is preserved');
+
+    // A render that started earlier finishes later: the newer existing row holds the slot.
+    const existing = manifestLines(manifest);
+    const older = { ...manifestRow, reportNum: '42', pdf: 'output/early.pdf', html: 'output/early.html', startedAt: start - 1000 };
+    assert.equal(updateWorkspaceManifest(manifest, older, f.root), 'superseded');
+    assert.deepEqual(manifestLines(manifest), applyManifestRow(existing, older));
+    assert.deepEqual(manifestLines(manifest), existing, 'the newer row is kept');
+
+    // A malformed existing start value falls back safely instead of throwing.
+    const malformed = '42\toutput/bad.pdf\toutput/bad.html\ta4\t2026-01-01\tcv\tnot-a-number';
+    writeFileSync(manifest, '# report\tpdf\thtml\tformat\tdate\tkind\tstarted - written by generate-pdf.mjs, do not edit\n' + malformed + '\n');
+    const incoming = { ...manifestRow, reportNum: '42', pdf: 'output/new.pdf', html: 'output/new.html', startedAt: start - 5000 };
+    assert.equal(updateWorkspaceManifest(manifest, incoming, f.root), 'indexed');
+    assert.deepEqual(manifestLines(manifest), applyManifestRow([malformed], incoming));
+  }));
+
+  check('protected manifest updates check the published PDF identity before writing', () => withFixture(f => {
+    const manifest = join(f.root, 'data/pdf-index.tsv');
+    const destination = join(f.root, 'output/cv.pdf');
+    const identity = publishWorkspaceFile(destination, content, f.root);
+    assert.match(identity, /^\d+:\d+:\d+:\d+$/);
+    const row = { ...manifestRow, reportNum: '42', pdf: 'output/cv.pdf', html: 'output/cv.html', startedAt: Date.now(), identity };
+    assert.equal(updateWorkspaceManifest(manifest, row, f.root), 'indexed');
+    assert.deepEqual(manifestLines(manifest), applyManifestRow([], { ...row }));
+
+    // A replacement PDF no longer matches the captured identity.
+    writeFileSync(destination, Buffer.concat([content, Buffer.from('changed')]));
+    const before = readFileSync(manifest, 'utf8');
+    const other = { ...row, html: 'output/other.html' };
+    assert.equal(updateWorkspaceManifest(manifest, other, f.root), 'replaced');
+    assert.equal(readFileSync(manifest, 'utf8'), before, 'a replaced PDF leaves the manifest unchanged');
+
+    // A missing PDF is a mismatch too.
+    rmSync(destination);
+    assert.equal(updateWorkspaceManifest(manifest, other, f.root), 'replaced');
+    assert.equal(readFileSync(manifest, 'utf8'), before);
+  }));
+
   for (const kind of ['symlink', 'dangling-symlink', 'directory']) check(`a manifest ${kind} is refused without following or overwriting it`, () => withFixture(f => {
     mkdirSync(join(f.root, 'data'));
     const manifest = join(f.root, 'data/pdf-index.tsv');

@@ -1843,7 +1843,7 @@ export function applyManifestRow(existingLines, row) {
  *
  * @returns {Promise<'indexed'|'replaced'|'superseded'>}
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt, outputAnchor, outputRoot) {
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt, outputAnchor, outputRoot, identity) {
   const manifestRoot = outputAnchor ? outputRoot : workspaceRoot;
   const manifestPath = outputAnchor && !process.env.CAREER_OPS_PDF_INDEX
     ? resolve(outputAnchor.root, 'data/pdf-index.tsv') : resolvePdfIndexPath(trackerPath);
@@ -1853,8 +1853,12 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, sta
   const date = localToday();
   if (outputAnchor) {
     const { updateWorkspaceManifest } = await import('./lib/workspace-output.mjs');
-    updateWorkspaceManifest(manifestPath, { reportNum, pdf: relPDF, html: relHTML, format, date, kind }, manifestRoot, outputAnchor);
-    return 'indexed';
+    return updateWorkspaceManifest(
+      manifestPath,
+      { reportNum, pdf: relPDF, html: relHTML, format, date, kind, startedAt, identity },
+      manifestRoot,
+      outputAnchor
+    );
   }
 
   mkdirSync(dirname(manifestPath), { recursive: true });
@@ -3080,18 +3084,16 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       // The scratch copy lives under tmpdir, so a relative reference would
       // resolve beside it. RENDER_CSP sets base-uri 'none' (GHSA-m426): the
       // browser ignores a <base> element, so the document's own references are
-      // made absolute here instead. The HTML parser tells a real <base href>
+      // made absolute here instead. The base element is removed without using
+      // its value, so references resolve against the input HTML directory just
+      // like the ordinary render. The HTML parser tells a real <base href>
       // from a comment, script/style text or a quoted attribute, and an
       // omitted <head>; only the first base with an href counts.
       html = await page.evaluate(({ html, baseHref }) => {
         const parsed = new DOMParser().parseFromString(html, 'text/html');
-        let resolvedBase = baseHref;
+        const resolvedBase = baseHref;
         const base = parsed.querySelector('base[href]');
-        if (base) {
-          try { resolvedBase = new URL(base.getAttribute('href'), baseHref).href; }
-          catch { /* An invalid base falls back to the original document URL. */ }
-          base.remove();
-        }
+        if (base) base.remove();
         // Browser URL parsing strips only ASCII whitespace, and only from the
         // two ends: a leading NBSP is part of the path. Scanned inward from
         // both ends in one pass each — a regex that backtracks over a long run
@@ -3467,6 +3469,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // relative writer: an existing destination is never replaced and no file
     // is created through output ancestors.
     let published;
+    let publishedIdentity;
     try {
       if (opts.noClobber) {
         if (!isWorkspaceOutputPath(outputPath, outputRoot)) {
@@ -3481,7 +3484,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           ...(opts.pdfVerifier ? { verifier: opts.pdfVerifier } : {}),
         });
         const { publishWorkspaceFile } = await import('./lib/workspace-output.mjs');
-        publishWorkspaceFile(outputPath, pdfBuffer, outputRoot, opts.outputAnchor);
+        publishedIdentity = publishWorkspaceFile(outputPath, pdfBuffer, outputRoot, opts.outputAnchor);
       } else {
         published = await writeVerifiedPdf(outputPath, pdfBuffer, {
           mode: verifyMode,
@@ -3509,7 +3512,7 @@ ${existsSync(outputPath) ? 'The existing PDF was left unchanged' : 'Nothing was 
 
     let indexing;
     try {
-      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt, opts.outputAnchor, outputRoot);
+      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt, opts.outputAnchor, outputRoot, publishedIdentity);
       if (indexing === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
       else reportIndexing(indexing, outputPath, reportNum);
     } catch (err) {
@@ -3524,8 +3527,12 @@ ${existsSync(outputPath) ? 'The existing PDF was left unchanged' : 'Nothing was 
       indexing = 'failed';
     }
     // Written only after the manifest row is in place: the marker is the
-    // protected caller's proof that the whole generation finished.
-    if (opts.noClobber) writeDeliveryMarker();
+    // protected caller's proof that the whole generation finished. A 'replaced'
+    // result means another render owns the PDF now, so this render does not
+    // claim delivery. A 'superseded' result still succeeded: the ordinary
+    // branch keeps the existing newer row and reports success, and the PDF was
+    // written, so the marker is withheld only on 'replaced'.
+    if (opts.noClobber && indexing !== 'replaced') writeDeliveryMarker();
 
     return { outputPath, pageCount, size: pdfBuffer.length, pageFill, verification: published.verification, indexing };
   } finally {
