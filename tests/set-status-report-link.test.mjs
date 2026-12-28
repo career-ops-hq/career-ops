@@ -178,7 +178,13 @@ test('tab headers use the same column map as tab data rows', () => {
   assert.equal(parsed.notes, 'original');
 });
 
-test('pipe-only writers cannot begin rewriting tab rows through the shared parser', t => {
+// This used to refuse: mark-pdf-ready.mjs read the tracker with the pipe-only
+// split, so it could not see a tab row at all, and a writer that saw one but
+// rebuilt it as pipes would silently change the user's layout. The writer now
+// reads with the same options the other writers use and rebuilds the row in the
+// separator it already had, so the guard becomes the contract it was protecting:
+// the row is marked in place, in its own layout, and nothing else moves.
+test('a tab row is marked in place, keeping its own separator', t => {
   const tabRow = ROW.replace('reports/007.md', 'reports/007-example.md').replaceAll(' | ', '\t');
   const otherRow = ROW.replace('42', '99').replace('[7](reports/007.md)', '[8](reports/008-other.md)');
   const before = HEADER + tabRow + otherRow;
@@ -189,9 +195,18 @@ test('pipe-only writers cannot begin rewriting tab rows through the shared parse
     encoding: 'utf8', timeout: 30_000,
   });
   assert.equal(result.error, undefined);
-  assert.equal(result.status, 2, describeSpawn(result));
-  assert.equal(JSON.parse(result.stdout).code, 'not-found');
-  unchanged(f, before);
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(JSON.parse(result.stdout).changed, true);
+  const after = readFileSync(f.tracker, 'utf8');
+  const lines = after.split('\n');
+  const marked = lines.find(line => line.startsWith('| 42')) || '';
+  const untouched = lines.find(line => line.startsWith('| 99')) || '';
+  assert.ok(marked.includes('\t'), `the row keeps its tabs: ${JSON.stringify(marked)}`);
+  assert.equal(untouched, otherRow.replace('\n', ''));
+  const cells = marked.replace(/^\|/, '').replace(/\|$/, '').split('\t').map(cell => cell.trim());
+  assert.deepEqual(cells, ['42', '2026-02-01', 'Example Co', 'Engineer', '4.2/5', 'Evaluated', '✅', '[7](reports/007-example.md)', 'original']);
+  assert.equal(existsSync(join(f.data, 'status-log.tsv')), false);
+  assert.equal(existsSync(join(f.data, 'follow-ups.md')), false);
 });
 
 for (const note of ['--dry-run', '--help']) {

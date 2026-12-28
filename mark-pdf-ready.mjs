@@ -37,10 +37,10 @@
 
 import { readFileSync, existsSync } from 'fs';
 import {
-  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator,
+  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, trackerRowCells, rebuildTrackerRow,
 } from './tracker-parse.mjs';
 import {
-  rebuildRow, resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
+  resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -171,10 +171,17 @@ const changed = !alreadyReady;
 
 if (changed && !flags.dryRun) {
   const rowLine = lines[target.lineIdx];
-  const parts = splitTrackerCells(rowLine).map(s => s.trim());
-  while (parts.length <= colmap.pdf) parts.push('');
-  parts[colmap.pdf] = '✅';
-  const rebuilt = rebuildRow(parts, trackerRowSeparator(rowLine));
+  // The reader's own cells, so a pipe typed into Notes is folded where the
+  // reader folded it and the flag lands on the PDF column, not on the note's
+  // tail. The row keeps its separator and its closing-pipe style.
+  const layout = trackerRowCells(rowLine, colmap, PARSE_OPTIONS);
+  if (!layout) {
+    failWith(EXIT_NOT_FOUND, 'row-unreadable', `Row #${target.num} could not be read back in this tracker's layout`);
+  }
+  const cells = layout.cells.slice();
+  while (cells.length <= colmap.pdf) cells.push('');
+  cells[colmap.pdf] = '✅';
+  const rebuilt = rebuildTrackerRow(cells, rowLine);
   // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
   lines[target.lineIdx] = rowLine.endsWith('\r') ? rebuilt + '\r' : rebuilt;
   try {

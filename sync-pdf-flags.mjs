@@ -26,9 +26,9 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import {
-  extractTrackerReportLinks, resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator,
+  extractTrackerReportLinks, resolveColumns, parseTrackerRow, trackerRowCells, rebuildTrackerRow,
 } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -316,11 +316,15 @@ export async function syncTrackerPdfFlags(options = {}) {
       if (hasPdf) {
         if (row.pdf !== '✅') {
           const rowLine = lines[i];
-          const parts = splitTrackerCells(rowLine).map(s => s.trim());
-          // parts includes leading empty string, so its length is at least colmap max + 1
-          while (parts.length <= colmap.pdf) parts.push('');
-          parts[colmap.pdf] = '✅';
-          lines[i] = rebuildRow(parts, trackerRowSeparator(rowLine)) + (rowLine.endsWith('\r') ? '\r' : '');
+          // The reader's cells: a pipe typed into Notes is folded where the
+          // reader folded it, and the row keeps its separator and closing-pipe
+          // style, so the next read still sees a complete row.
+          const layout = trackerRowCells(rowLine, colmap, parseOptions) ?? { cells: [], closed: true };
+          const cells = layout.cells.slice();
+          // cells includes the leading empty string, so its length is at least colmap max + 1
+          while (cells.length <= colmap.pdf) cells.push('');
+          cells[colmap.pdf] = '✅';
+          lines[i] = rebuildTrackerRow(cells, rowLine) + (rowLine.endsWith('\r') ? '\r' : '');
           updated++;
           if (!flags.json && !flags.dryRun) {
             console.log(`✅ #${row.num} ${row.company} — ${row.role}: PDF flag updated to ✅`);
