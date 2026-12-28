@@ -232,12 +232,16 @@ export function InboxTriage({
   })), sortMode), [filtered, sortMode]);
 
   const anyFacet = within != null || sources.size > 0 || seniorities.size > 0 || locQ.trim() !== "" || kw.trim() !== "";
-  // Keep the batch cap with filters on too: filters sit under the list, so an
-  // uncapped match set pushes what the filter did off screen.
+  // Keep the batch cap with filters on too: an uncapped match set buries
+  // the rows after the list, the LinkedIn paste box included.
   const capped = !showAll;
   const visible = capped ? ordered.slice(0, BATCH) : ordered;
   const hiddenCount = hidden.length;
   const listTopRef = useRef<HTMLDivElement>(null);
+  // Set by keyboard navigation only; clamp-driven cursor changes leave it false.
+  const scrollToCursor = useRef(false);
+  // Set when x removes the last row: the clamp that follows is the keyboard's own move.
+  const scrollThroughClamp = useRef(false);
 
   useEffect(() => {
     setShowAll(false);
@@ -249,10 +253,14 @@ export function InboxTriage({
     listTopRef.current?.scrollIntoView({ block: "nearest" });
   }, [within, sources, seniorities]);
   useEffect(() => {
+    // A clamp after filtering must not scroll the page away from the filters.
+    scrollToCursor.current = scrollThroughClamp.current;
+    scrollThroughClamp.current = false;
     setCursor((index) => (visible.length === 0 ? -1 : index < 0 ? index : Math.min(index, visible.length - 1)));
   }, [visible.length]);
   useEffect(() => {
-    if (cursor < 0) return;
+    if (cursor < 0 || !scrollToCursor.current) return;
+    scrollToCursor.current = false;
     document.querySelector(`[data-triage-index="${cursor}"]`)?.scrollIntoView({ block: "nearest" });
   }, [cursor]);
 
@@ -397,6 +405,7 @@ export function InboxTriage({
           setShowAll(true);
           return;
         }
+        scrollToCursor.current = true;
         setCursor((index) => moveCursor(index, current.visible.length, delta));
         return;
       }
@@ -410,6 +419,7 @@ export function InboxTriage({
       if (current.cursor < 0) {
         if (current.visible.length === 0) return;
         event.preventDefault();
+        scrollToCursor.current = true;
         setCursor(0);
         return;
       }
@@ -420,11 +430,15 @@ export function InboxTriage({
       if (command === "save") {
         if (!canScoreInboxJob(current.scoreByUrl.get(row.job.url))) return;
         current.save(row.job);
+        scrollToCursor.current = true;
         setCursor(moveCursor(index, current.visible.length, 1));
         return;
       }
       if (command === "skip") {
         current.skip(row.job);
+        scrollToCursor.current = true;
+        // Only when the list will shrink. A capped list refills the slot, and no clamp runs.
+        scrollThroughClamp.current = index === current.visible.length - 1 && current.orderedLength === current.visible.length;
         setCursor(cursorAfterRemoval(index, index));
       }
     };
@@ -439,12 +453,23 @@ export function InboxTriage({
     return estimateRunCost(jobs, "evaluate", scoreable.length, sections);
   }, [jobs, scoreable.length, sections]);
 
+  const oneEstimate = useMemo(() => estimateRunCost(jobs, "evaluate", 1, sections), [jobs, sections]);
+
+  const scoreItem = (it: ShortItem, batchId?: string) =>
+    startJob({ title: t("Score · {company}", { company: inboxName(it).company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
+
+  const scoreOne = (url: string) => {
+    const it = scoreable.find((item) => item.url === url);
+    if (!it) return;
+    const id = scoreItem(it);
+    setShortlist((items) => items.filter((item) => item.url !== url));
+    if (id) router.push(`/jobs/${id}`);
+  };
+
   const scoreShortlist = () => {
     if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
-    for (const it of scoreable) {
-      startJob({ title: t("Score · {company}", { company: inboxName(it).company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
-    }
+    for (const it of scoreable) scoreItem(it, batchId);
     const sent = new Set(scoreable.map((item) => item.url));
     setShortlist((items) => items.filter((item) => !sent.has(item.url)));
   };
@@ -452,10 +477,9 @@ export function InboxTriage({
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
-      {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
       <div hidden={inbox.length === 0}>
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}
-      <div ref={listTopRef} className="mt-4 flex items-baseline justify-between gap-3">
+      <div ref={listTopRef} className="flex items-baseline justify-between gap-3">
         <p className="text-sm font-medium text-foreground">
           {anyFacet
             ? t.n(filtered.length, "{n} match", "{n} matches")
@@ -485,7 +509,31 @@ export function InboxTriage({
           )}
         </div>
       </div>
-
+      </div>
+      {/* Filters sit between the list heading and the list: they narrow what is shown. */}
+      <div hidden={inbox.length === 0} className="mt-3">
+      <FacetChips
+        within={within}
+        setWithin={setWithin}
+        sources={sources}
+        toggleSource={(s) => setSources((set) => { const n = new Set(set); n.has(s) ? n.delete(s) : n.add(s); return n; })}
+        seniorities={seniorities}
+        toggleSeniority={(s) => setSeniorities((set) => { const n = new Set(set); n.has(s) ? n.delete(s) : n.add(s); return n; })}
+        locQ={locQ}
+        setLocQ={setLocQ}
+        kw={kw}
+        setKw={setKw}
+        availSources={availSources}
+        availSeniorities={availSeniorities}
+        resultCount={filtered.length}
+        totalCount={enriched.length - hiddenCount}
+        anyActive={anyFacet}
+        onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
+      />
+      <p className="mt-3 text-xs text-faint max-sm:hidden">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
+      </div>
+      {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
+      <div hidden={inbox.length === 0}>
       {/* multi-select action bar */}
       {selected.size > 0 && (
         <div className="mt-2 flex items-center gap-3 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-sm">
@@ -551,27 +599,6 @@ export function InboxTriage({
       )}
       </div>
       <LinkedInPaste />
-      <div hidden={inbox.length === 0}>
-      <FacetChips
-        within={within}
-        setWithin={setWithin}
-        sources={sources}
-        toggleSource={(s) => setSources((set) => { const n = new Set(set); n.has(s) ? n.delete(s) : n.add(s); return n; })}
-        seniorities={seniorities}
-        toggleSeniority={(s) => setSeniorities((set) => { const n = new Set(set); n.has(s) ? n.delete(s) : n.add(s); return n; })}
-        locQ={locQ}
-        setLocQ={setLocQ}
-        kw={kw}
-        setKw={setKw}
-        availSources={availSources}
-        availSeniorities={availSeniorities}
-        resultCount={filtered.length}
-        totalCount={enriched.length - hiddenCount}
-        anyActive={anyFacet}
-        onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
-      />
-      <p className="mt-3 text-xs text-faint">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
-      </div>
 
       {/* undo toast (sits above the tray) */}
       {undo && (
@@ -595,10 +622,14 @@ export function InboxTriage({
         sections={sections}
         onSectionsChange={setSections}
         estimate={estimate}
+        oneEstimate={oneEstimate}
+        scoreableUrls={new Set(scoreable.map((item) => item.url))}
+        scoreByUrl={scoreByUrl}
         hasCli={hasCli}
         onRemove={(url) => setShortlist((s) => s.filter((x) => x.url !== url))}
         onClear={() => setShortlist([])}
         onScore={scoreShortlist}
+        onScoreOne={scoreOne}
       />
     </div>
   );

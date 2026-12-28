@@ -33,7 +33,7 @@ import { renameSyncWithRetry } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { normalizeWebsite } from './seeds/employers-import.mjs';
 import { readBoard } from './employers-gap.mjs';
-import { dedupeAgainstPortals, insertIntoTrackedCompanies, partitionBlacklisted, renderPortalEntry, splicedCorrectly } from './discover-ats.mjs';
+import { blocklistLabel, dedupeAgainstPortals, insertIntoTrackedCompanies, partitionBlacklisted, renderPortalEntry, splicedCorrectly } from './discover-ats.mjs';
 import { loadBlacklist } from './scan.mjs';
 import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
@@ -390,7 +390,7 @@ export async function run(args, deps = {}) {
     else head.push(`${n} would be added (run again with --write).`);
     out.push(head.filter(Boolean).join(' '));
     for (const ats of termsAts) out.push(`Left out ${plural(r.termsByAts[ats], 'board', 'boards')} on ${EXCLUDED_ATS[ats]}${EXCLUDED_WHY[ats] ? `: ${EXCLUDED_WHY[ats]}` : ''}.`);
-    if (r.blacklisted.length) out.push(`Left out ${plural(r.blacklisted.length, 'board', 'boards')} on your blocklist (data/${basename(blacklistPath)}).`);
+    if (r.blacklisted.length) out.push(`Left out ${plural(r.blacklisted.length, 'board', 'boards')} on your blocklist (${blocklistLabel(blacklistPath, root)}).`);
     if (r.sameName.length) out.push(`Left out ${plural(r.sameName.length, 'board', 'boards')} that share a name with another match: portals.yml keeps one board per name.`);
     if (r.noReader.length) out.push(`Left out ${plural(r.noReader.length, 'board', 'boards')} on a system the scanner cannot read.`);
     if (r.already.length) { out.push('', 'Already in portals.yml:'); for (const e of r.already.slice(0, max)) out.push(line('=', e)); if (r.already.length > max) out.push(`  ...and ${r.already.length - max} more`); }

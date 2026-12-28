@@ -252,6 +252,15 @@ function stripCommentLines(src) {
 //                   into the counters. Importing them is what loses the
 //                   result, so this cannot be fixed in finish(); it has to
 //                   happen where the suite is invoked.
+//                   Only an import at the start of a line, before the first
+//                   backtick, is taken as the suite's own.
+//   'unclear-runner'  Any other `from 'node:test'` in the file may be the
+//                   suite's own import, text for a child process or a comment.
+//                   Guessing hides failures either way: fail() does not change
+//                   the exit code under `node --test`, and an imported
+//                   node:test suite loses its result as above. So it is
+//                   refused, read off the raw source: what stripCommentLines()
+//                   drops could be the import.
 //   'calls-finish'  finish() prints the global summary and exits — inside a
 //                   discovered suite it forges the verdict line and
 //                   decapitates every suite sorting after it, sailing past the
@@ -264,13 +273,16 @@ function stripCommentLines(src) {
 // be flagged. The order is the order the checks have always run in.
 function discoveredSuiteKind(src) {
   if (/\bprocess\.exit\s*\(/.test(stripCommentLines(src))) return 'calls-exit';
-  if (/from ['"]node:test['"]/.test(src)) return 'node-test';
+  const beforeBacktick = stripCommentLines(src).split('`')[0];
+  if (/^import\b[^'"]*\bfrom ['"]node:test['"]/m.test(beforeBacktick)) return 'node-test';
+  if (/from ['"]node:test['"]/.test(src)) return 'unclear-runner';
   if (/\bfinish\s*\(\s*\)/.test(stripCommentLines(src))) return 'calls-finish';
   return 'pass-fail';
 }
 
 const SUITE_REFUSALS = {
   'calls-exit': (rel) => `${rel} calls process.exit() — discovered suites must use pass/fail from tests/helpers.mjs and never exit`,
+  'unclear-runner': (rel) => `${rel} names node:test where the runner cannot tell whose import it is — start a line with the suite's own import, above any backtick; in a comment or in text for a child process, write import('node:test')`,
   'calls-finish': (rel) => `${rel} calls finish() — only test-all.mjs may print the global summary; discovered suites use pass/fail and return`,
 };
 
@@ -7387,13 +7399,13 @@ for (const f of cliWrappers) {
   }
 }
 if (!fileExists('GEMINI.md')) {
-  fail('Missing legacy Gemini context guard: GEMINI.md');
+  fail('Missing Gemini CLI context file: GEMINI.md');
 } else {
   const geminiContext = readFile('GEMINI.md');
   if (/^@(?:\.\/)?AGENTS\.md/m.test(geminiContext)) {
     fail('GEMINI.md imports AGENTS.md and duplicates Antigravity context');
   } else {
-    pass('GEMINI.md is a no-op context guard for Antigravity');
+    pass('GEMINI.md does not import AGENTS.md');
   }
 }
 
@@ -15183,6 +15195,7 @@ const baseTex = (sectionTitle) => `\\documentclass{article}
 \\resumeSubheading
 \\resumeItem
 \\resumeProjectHeading
+\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}
 \\end{document}
 `;
 
@@ -15249,7 +15262,7 @@ try {
   }
   // Same required commands/placeholders as the base template — it must stay
   // a drop-in variant, not a divergent structure.
-  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
+  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '\\resumeAwardHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
   const missingTokens = requiredTokens.filter((t) => !cjkTemplateSrc.includes(t));
   if (cjkTemplateSrc && missingTokens.length === 0) {
     pass('cv-template.cjk.tex keeps the same required commands/placeholders as the base template');
@@ -15267,10 +15280,12 @@ try {
     .replace(/\{\{LINKEDIN_DISPLAY\}\}/g, 'linkedin.com/in/test')
     .replace(/\{\{GITHUB_URL\}\}/g, 'https://github.com/test')
     .replace(/\{\{GITHUB_DISPLAY\}\}/g, 'github.com/test')
+    .replace(/\{\{PORTFOLIO_BLOCK\}\}/g, ' ~ \\href{https://zhangwei.example.com}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{zhangwei.example.com}}')
+    .replace(/\{\{SUMMARY\}\}/g, '五年前端工程师，专注于交互性能与设计系统')
     .replace(/\{\{EDUCATION\}\}/g, '    \\resumeSubheading\n      {示例大学}{Toronto, ON}\n      {计算机科学硕士学位}{2023 - 2025}')
     .replace(/\{\{EXPERIENCE\}\}/g, '    \\resumeSubheading\n      {示例公司}{2022 - Present}\n      {软件工程师}{Remote}\n      \\resumeItemListStart\n            \\resumeItem{设计并交付了多个内部工具}\n      \\resumeItemListEnd')
     .replace(/\{\{PROJECTS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{示例项目}}{2024}\n      \\resumeItemListStart\n            \\resumeItem{构建了一个交互式数据分析平台}\n      \\resumeItemListEnd')
-    .replace(/\{\{AWARDS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
+    .replace(/\{\{AWARDS\}\}/g, '    \\resumeAwardHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
     .replace(/\{\{SKILLS\}\}/g, '        \\textbf{语言}{: 中文，英语} \\\\');
 
   // A CJK-filled cv-template.cjk.tex, resolved to tectonic, must NOT be

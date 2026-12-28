@@ -3,7 +3,7 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, MartLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
  * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
@@ -133,7 +133,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     Runcrate:    --url https://api.runcrate.ai/v1  --model deepseek-ai/DeepSeek-V4.1-Flash
     CloudGPU:    --url https://cloudgpu.app/v1  --model deepseek-v4.1-flash
     cheapaimodel: --url https://api.cheapaimodel.ai/v1  --model deepseek-v4-1-flash
-    UberLLM:     --url https://api.uberllm.dev/v1  --model deepseek/deepseek-v4-flash
+    MartLLM:     --url https://api.martllm.com/v1   --model deepseek/deepseek-v4-flash
     Standard Compute: --url https://api.stdcmpt.com/v1  --model StandardCompute
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
@@ -519,6 +519,7 @@ try {
   // Bound each decoded line and joined event to 1 Mi UTF-16 code units, not the
   // transport chunk or total reply: a chunk may contain many small events.
   const recordLimit = 1024 * 1024;
+  let previousChunkEndedWithCR = false;
   let sseBuf = '';
   let thinkOpen = false;
   let streamDone = false;
@@ -580,7 +581,6 @@ try {
   };
   const consumeLine = line => {
     if (line.length > recordLimit) throw new Error('Stream line exceeds the 1 Mi code-unit limit');
-    line = line.replace(/\r$/, '');
     if (!line) consumeEvent();
     else if (line.startsWith('data:')) {
       const data = line.slice(5).replace(/^ /, '');
@@ -592,7 +592,14 @@ try {
   try {
     while (!streamDone) {
       const { done, value } = await reader.read();
-      sseBuf += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let chunk = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (chunk) {
+        // SSE allows LF, CRLF and CR. A CR at a chunk boundary already ends
+        // the line, so swallow the LF if the next decoded chunk starts with it.
+        if (previousChunkEndedWithCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        previousChunkEndedWithCR = chunk.endsWith('\r');
+        sseBuf += chunk.replace(/\r\n?/g, '\n');
+      }
       let nl;
       while (!streamDone && (nl = sseBuf.indexOf('\n')) >= 0) {
         consumeLine(sseBuf.slice(0, nl));
