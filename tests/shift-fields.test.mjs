@@ -765,6 +765,8 @@ test('a negated gain of experience is not the offered shift', () => {
     assert.equal(parseShiftFields(text).shift_class, none, text);
   }
   assert.equal(parseShiftFields('Day shift. You will not have to gain night shift experience on the job.').shift_class, 'day');
+  // The negation stops at the next gain: the night shift here is offered.
+  assert.equal(parseShiftFields('You will not gain office experience but will gain night shift experience on the job.').shift_class, 'night');
 });
 
 test('a time range named as past experience is not the offered schedule', () => {
