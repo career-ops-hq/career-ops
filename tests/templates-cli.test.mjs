@@ -1569,3 +1569,16 @@ test('half a copy left by a failed replacement is replaced, not kept as the user
   assert.deepEqual(readdirSync(join(r, 'templates/demo')).sort(), ['cover-letter-template.plain.html', 'cv-template.plain.html']);
   assert.equal(readFileSync(join(r, 'templates/demo/cv-template.plain.html'), 'utf-8'), CV);
 });
+
+test('a backup says when a pack was only partly installed', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  assert.deepEqual(runBackup({ dataRoot: r, dest: mk('tpl-bk-') }).warnings, []);
+  const lock = JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8'));
+  lock.checkouts['.'].demo.pending = true;
+  writeFileSync(join(r, 'templates.lock'), JSON.stringify(lock));
+  const result = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /template pack "demo" was not completely installed/);
+  assert.deepEqual(result.failed, []);
+});
