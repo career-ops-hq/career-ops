@@ -204,6 +204,13 @@ test('a digest with matches says when part of the search is missing', () => {
   }, { offers: 1 });
 });
 
+test('a short --since window is not rounded away', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep(['--since', '0.001']);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \| since 0\.001d \|/m);
+  });
+});
+
 test('a continued sweep names the date window it searched', () => {
   withSweep(({ sweep, out, dir }) => {
     assert.equal(sweep().outageCheckpointWritten, true);
