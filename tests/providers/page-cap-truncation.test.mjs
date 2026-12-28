@@ -141,6 +141,20 @@ try {
     }
   }
   {
+    // 999 distinct postings, then a last page whose rows are one new posting and
+    // one already seen: the cap stops on the duplicate, but nothing is left
+    // unread, so the board is complete (CodeRabbit on #9891).
+    let page = 0;
+    const first = Array.from({ length: 999 }, (_, i) => ({ data: { id: String(i + 1), title: `Engineer ${i + 1}` } }));
+    const last = [{ data: { id: '1000', title: 'Engineer 1000' } }, { data: { id: '1', title: 'Engineer 1' } }];
+    const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' }, max_pages: 5 };
+    const ctx = { fetchJson: async () => (page++ === 0 ? { jobs: first, nextPage: 1, totalHits: 1000 } : { jobs: last, nextPage: null, totalHits: 1000 }) };
+    const jobs = await tkms.fetch(entry, ctx);
+    const t = boardTruncation(jobs);
+    if (jobs.length === 1000 && t === null) pass('tkms does not mark a cap cut whose remaining rows were already read');
+    else fail(`tkms duplicate-tail page: ${jobs.length} jobs, ${JSON.stringify(t)}`);
+  }
+  {
     const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' } };
     const ctx = { fetchJson: async () => ({ jobs: [{ data: { id: '1', title: 'Engineer' } }], nextPage: 1, totalHits: 330 }), maxPages: 1 };
     const jobs = await tkms.fetch(entry, ctx);

@@ -196,7 +196,10 @@ export default {
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
         if (jobs.length >= MAX_JOBS) {
-          capCutPage = i < rows.length - 1;
+          // Only rows this run has not already taken count as unread: a last
+          // page of [newId, seenId] after 999 distinct postings leaves nothing
+          // behind, so it is a complete read, not a job-cap cut.
+          capCutPage = rows.slice(i + 1).some((r) => !seen.has(r.id));
           break;
         }
       }
