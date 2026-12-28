@@ -26,14 +26,23 @@
  * the format modes/pipeline.md describes) before it writes pipeline.md. A
  * second run with the same rules changes nothing.
  *
- * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
+ * --from-tracker (#5124) also moves a pending offer whose posting URL is
+ * already a row of the applications tracker: an evaluation that ran outside
+ * batch mode (oferta, or a subagent's merged report) writes the tracker and
+ * never touches pipeline.md, so the offer stayed in Pendientes and the next
+ * scan re-surfaced it. The moved row takes the tracker's report number, score
+ * and PDF flag. A row whose role disagrees with the tracker's is listed and
+ * left alone, and a tracker with no URL column is reported rather than matched
+ * on company and role, which would file one application under another.
+ *
+ * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--from-tracker] [--tracker <path>] [--state <path>] [--pipeline <path>]
  */
 
 import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
@@ -44,10 +53,13 @@ import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 const CAREER_OPS = getCareerOpsRoot();
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
 
-const KNOWN_FLAGS = ['--dry-run', '--refilter', '--pipeline', '--state', '--help', '-h'];
-const VALUE_FLAGS = ['--pipeline', '--state'];
-const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
+const KNOWN_FLAGS = ['--dry-run', '--refilter', '--from-tracker', '--tracker', '--pipeline', '--state', '--help', '-h'];
+const VALUE_FLAGS = ['--pipeline', '--state', '--tracker'];
+const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--from-tracker] [--tracker <path>] [--state <path>] [--pipeline <path>]
   Moves batch-processed offers out of pipeline.md "Pendientes" into "Procesadas".
+  --from-tracker also moves pending offers whose posting URL is already a row of
+  the applications tracker, using that row's report number, score and PDF flag
+  (#5124). --tracker names the tracker file when it is not the workspace default.
   --refilter also drops pending offers that the current portals.yml filters
   (title_filter, location_filter, data/blacklist.md) now reject, and logs
   each one to data/discard.log.`;
@@ -60,6 +72,7 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 
 const DRY_RUN = args.includes('--dry-run');
 const REFILTER = args.includes('--refilter');
+const FROM_TRACKER = args.includes('--from-tracker');
 
 // Pipeline writes stay inside the data root. Batch state can also live in the
 // code checkout, where batch-runner.sh keeps it under batch/.
@@ -101,7 +114,7 @@ const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_R
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----
-if (!existsSync(STATE_FILE) && !REFILTER) {
+if (!existsSync(STATE_FILE) && !REFILTER && !FROM_TRACKER) {
   console.log('No batch-state.tsv found — nothing to reconcile.');
   process.exit(0);
 }
@@ -147,7 +160,70 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
 }
 
-if (DONE.size === 0 && !REFILTER) {
+// ---- tracker source (#5124) ----
+// An evaluation that runs outside batch mode (oferta, or a subagent's merged
+// report) writes the applications tracker and never touches pipeline.md, so the
+// offer stays in Pendientes and the next scan re-surfaces it. --from-tracker
+// reads the tracker and moves a pending row whose canonical posting URL matches
+// a tracker row, using that row's report number, score and PDF flag. A row whose
+// role disagrees with the tracker's is listed, never moved: one URL re-posted
+// under another title is not the application the tracker row records.
+const TRACKER = new Map(); // url key -> { num, role, score, pdf }
+if (FROM_TRACKER) {
+  const trackerFlag = flagValue(args, '--tracker');
+  const TRACKER_FILE = trackerFlag
+    ? resolveInsideRepo(trackerFlag, join(CAREER_OPS, 'data', 'applications.md'), '--tracker')
+    : resolveTrackerPath(CAREER_OPS);
+  if (!existsSync(TRACKER_FILE)) {
+    console.error(`❌ --from-tracker needs the applications tracker, not found at ${TRACKER_FILE}. Nothing was changed.`);
+    process.exit(1);
+  }
+  // Returns null when the table has no URL column, so the caller can say why no
+  // row can be matched instead of reconciling nothing in silence.
+  const readTrackerRows = (text) => {
+    const rows = [];
+    const lines = text.split(/\r?\n/);
+    const headerIdx = lines.findIndex((l) => /^\|\s*#\s*\|/.test(l));
+    if (headerIdx < 0) return rows;
+    const cols = lines[headerIdx].split('|').slice(1, -1).map((c) => c.trim().toLowerCase());
+    const col = (...names) => cols.findIndex((c) => names.includes(c));
+    const iNum = col('#'), iCompany = col('company'), iRole = col('role');
+    const iScore = col('score'), iPdf = col('pdf'), iUrl = col('via', 'url', 'link');
+    if (iNum < 0 || iRole < 0) return rows;
+    if (iUrl < 0) return null;
+    for (let i = headerIdx + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.startsWith('|')) continue;
+      const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+      // The Via cell is a markdown link in every tracker this project writes,
+      // and a bare URL in a hand-written one.
+      const link = (cells[iUrl] ?? '').match(/\]\(([^)\s]+)\)/);
+      const url = (link ? link[1] : cells[iUrl] ?? '').replace(/^<|>$/g, '').trim();
+      if (!/^https?:\/\//i.test(url)) continue;
+      const num = (cells[iNum] ?? '').replace(/[^\d]/g, '');
+      rows.push({
+        url,
+        num: num || '-',
+        company: cells[iCompany] ?? '',
+        role: cells[iRole] ?? '',
+        score: cells[iScore] ?? '',
+        pdf: cells[iPdf] ?? '',
+      });
+    }
+    return rows;
+  };
+  const trackerRows = readTrackerRows(readFileSync(TRACKER_FILE, 'utf-8'));
+  if (trackerRows === null) {
+    console.warn(`⚠️  ${TRACKER_FILE} has no Via/URL column, so no pending row can be matched to it (merge-tracker.mjs --migrate-via adds the column).`);
+  }
+  for (const row of trackerRows ?? []) {
+    // The first row wins: a re-evaluation appends below it, and the oldest row
+    // is the application this pending offer became.
+    if (!TRACKER.has(urlKey(row.url))) TRACKER.set(urlKey(row.url), row);
+  }
+}
+
+if (DONE.size === 0 && !REFILTER && !FROM_TRACKER) {
   console.log('No completed batch entries in batch-state.tsv — nothing to reconcile.');
   process.exit(0);
 }
@@ -272,6 +348,7 @@ function reconcile() {
   const moved = [];
   const skippedNoReport = [];
   const refiltered = [];
+  const trackerMismatch = [];
 
   for (let i = pendStart + 1; i < pendEnd; i++) {
     if (!PENDING_ITEM_RE.test(lines[i])) continue; // blank lines, "- [!]" errors → keep
@@ -279,6 +356,7 @@ function reconcile() {
     const url = lineUrl(body);
     const key = urlKey(url);
     const done = DONE.get(key);
+    const tracked = done ? null : (FROM_TRACKER ? TRACKER.get(key) : null);
     // With --refilter, a row batch reconcile cannot move leaves Pending when
     // today's filters reject it.
     const dropIfRefiltered = () => {
@@ -289,6 +367,39 @@ function reconcile() {
       refiltered.push({ url: posting.url, company: posting.company, role: posting.role, reason });
       return true;
     };
+    if (tracked) {
+      const parts = body.split('|').map(s => s.trim());
+      const company = parts[1] || '';
+      const role = parts[2] || '';
+      // Same URL, different role: the posting was re-used, or the tracker row is
+      // another application. Moving it would file this offer under that one.
+      const norm = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (tracked.role && role && norm(tracked.role) !== norm(role)) {
+        trackerMismatch.push({ url, role, trackerRole: tracked.role });
+        continue;
+      }
+      if (procUrls.has(key)) {
+        removeIdx.add(i);
+        moved.push({ url, role: '(already in Procesadas)', dup: true });
+        continue;
+      }
+      const trackedNum = parseInt(tracked.num, 10);
+      const trackedReport = Number.isNaN(trackedNum) ? null : findReportFile(String(trackedNum));
+      // The tracker's score cell is written "4.2/5"; a bare number or another
+      // denominator is not a 1-5 score and stays N/A.
+      const scoreNum = String(tracked.score).trim().match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*5)?$/);
+      const trackedScore = (scoreNum && formatScore(scoreNum[1])) || 'N/A';
+      const trackedPdf = /✅/.test(tracked.pdf) ? '✅' : '❌';
+      const trackedLink = trackedReport
+        ? normalizeReportLink(`[${trackedNum}](reports/${trackedReport})`, dirname(PIPELINE_FILE), CAREER_OPS)
+        : (Number.isNaN(trackedNum) ? '—' : `#${trackedNum}`);
+      movedProcLines.push(`- [x] ${trackedLink} | ${url} | ${company} | ${role} | ${trackedScore} | PDF ${trackedPdf}`);
+      moved.push({ url, company, role, num: Number.isNaN(trackedNum) ? '-' : trackedNum, score: trackedScore });
+      procUrls.add(key);
+      removeIdx.add(i);
+      continue;
+    }
+
     if (!done) {
       dropIfRefiltered();
       continue;
@@ -336,6 +447,10 @@ function reconcile() {
   console.log('=== Reconcile pipeline.md ===');
   for (const s of skippedNoReport) {
     console.warn(`⚠️  ${s.url} — batch reports report #${s.reportNum} but no reports/${s.reportNum}-*.md found; left in Pendientes.`);
+  }
+
+  for (const m of trackerMismatch) {
+    console.warn(`⚠️  ${m.url} — the tracker row is for "${m.trackerRole}", this pending row is "${m.role}"; left in Pendientes.`);
   }
 
   if (removeIdx.size === 0) {
