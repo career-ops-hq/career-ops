@@ -483,6 +483,23 @@ export function trackerRowIdentity(row) {
 //   `Req ID: JR25919` reads 25919, the same as a bare `JR25919`.
 export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
+// Every match in turn, so a date or a count behind one label does not hide a
+// real id behind a later one (`Posting 3 days old, req JR-10423`).
+const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// A hyphen can join the two: "3-days old". A segment with a digit after the word
+// makes it part of an id ("123-DAYS-456").
+const COUNT_NOUN_RE = /^(?:\s+|-)(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?)(?!\w|-[a-z0-9-]*\d)|^(?:\s+|-)of\b/i;
+// A label that already says the number is an id: `Job ID`, `Requisition Number`,
+// `Req No.`, `Req #`, a named id parameter (`gh_jid`, `job_id`), or an id with a
+// prefix of its own (`JR`, `R_`). A count noun after such a number is the next
+// word of the note (`R_1494379 interviews scheduled`), not what it counts.
+// "No." can be glued to its label (`ReqNo. 1311`).
+const EXPLICIT_ID_LABEL_RE = /id\b|number\b|no\s*[.:#]|#|^(?:jr|r_)/i;
+// The same label ahead of an id that carries one of its own: the match for
+// "Req ID: REQ-1311" starts at "REQ", so "Req ID:" is left in the text before it.
+const OUTER_ID_LABEL_RE = /\b(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:id|number|no(?=\s*[.:#]))[\s.:#_-]{0,10}$/i;
+
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
  *
@@ -500,8 +517,30 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
  */
 export function extractReqNumber(notes) {
   if (!notes) return null;
-  const m = String(notes).match(REQ_NUMBER_RE);
-  return m ? m[1].toUpperCase() : null;
+  const text = String(notes);
+  for (const m of text.matchAll(REQ_NUMBER_RE_ALL)) {
+    const label = m[0].slice(0, m[0].length - m[1].length).trim();
+    const outer = OUTER_ID_LABEL_RE.exec(text.slice(Math.max(0, m.index - 40), m.index))?.[0].trim() ?? '';
+    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length), outer || label)) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Whether what REQ_NUMBER_RE read as an id is a date (`Posting 2026-11-30`) or
+ * a count (`Posting 3 days old`, `job 2 of 3`). Two notes written on two days
+ * would otherwise carry two "ids" and keep one opening's rows apart.
+ * A count is read only behind a bare label (`Posting`, `Req`, `Ref`): behind
+ * an explicit id label the number stays the id.
+ * @param {string} id - the captured id.
+ * @param {string} after - the text that follows it.
+ * @param {string} label - the matched text ahead of the id.
+ */
+function isDateOrCount(id, after, label) {
+  if (CALENDAR_DATE_RE.test(id)) return true;
+  if (EXPLICIT_ID_LABEL_RE.test(label)) return false;
+  const digits = /^\d+/.exec(id)?.[0];
+  return Boolean(digits) && COUNT_NOUN_RE.test(id.slice(digits.length) + after);
 }
 
 /**
