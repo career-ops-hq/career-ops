@@ -36,7 +36,8 @@ import { randomUUID } from 'crypto';
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
-import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from 'fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -231,9 +232,13 @@ export function validateLatexContent(content, compileOnly, engine = null) {
  * @param {string} content
  * @param {string|null} outputPath
  * @param {boolean} compileOnly
+ * @param {{resourceDir?: string|null}} [opts] - resourceDir: the folder to
+ *   compile from, so relative \documentclass, \input and image paths resolve
+ *   as they do for the user's own file (--layout-base). Outputs still go to the
+ *   input's folder.
  * @returns {Promise<object>}
  */
-export async function compileLatexFile(absPath, content, outputPath, compileOnly) {
+export async function compileLatexFile(absPath, content, outputPath, compileOnly, { resourceDir = null } = {}) {
   const engine = resolveLatexEngine();
   const { issues, counts } = validateLatexContent(content, compileOnly, engine);
   const fileInfo = await stat(absPath);
@@ -289,14 +294,15 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
     : content;
   const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
-  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  const compileDir = resourceDir || texDir;
+  const compilePath = join(compileDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
   await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
 
   const compileBase = basename(compilePath, '.tex');
   try {
     if (engine === 'tectonic') {
       execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
-        cwd: texDir,
+        cwd: compileDir,
         stdio: 'pipe',
         timeout: COMPILE_TIMEOUT_MS,
       });
@@ -308,8 +314,8 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         `-output-directory=${texDir}`,
         compilePath,
       ];
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: compileDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: compileDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
     }
 
     report.compiled = true;
@@ -552,6 +558,10 @@ async function main() {
   // Before the fact gate: an edit that broke the user's layout is not worth
   // fact-checking, and nothing is compiled either way.
   let layoutCheck = null;
+  let layoutSnapshotDir = null;
+  let layoutSnapshot = null;
+  const dropSnapshot = () => { if (layoutSnapshotDir) rmSync(layoutSnapshotDir, { recursive: true, force: true }); };
+  process.on('exit', dropSnapshot);
   if (layoutBase) {
     let baseContent;
     try {
@@ -561,6 +571,12 @@ async function main() {
       process.exit(1);
     }
     layoutCheck = checkLayoutEdit(baseContent, content);
+    // The fact gate reads its sources from disk. Hand it the revision the
+    // layout check just approved, not a second read of a file the user may be
+    // saving meanwhile.
+    layoutSnapshotDir = mkdtempSync(join(tmpdir(), 'career-ops-layout-base-'));
+    layoutSnapshot = join(layoutSnapshotDir, basename(layoutBase));
+    await writeFile(layoutSnapshot, baseContent, 'utf-8');
     for (const warning of layoutCheck.warnings) console.error(`⚠️  ${warning}`);
     if (!layoutCheck.valid) {
       for (const error of layoutCheck.errors) console.error(error);
@@ -578,7 +594,7 @@ async function main() {
   }
 
   // The layout base is user-authored, so it is evidence like any --source.
-  const extraSources = layoutBase && !sources.some(s => resolve(s) === layoutBase) ? [...sources, layoutBase] : sources;
+  const extraSources = layoutSnapshot ? [...sources.filter(s => resolve(s) !== layoutBase), layoutSnapshot] : sources;
   const factCheck = skipFactCheck
     ? { verdict: 'skipped', reason: '--skip-fact-check' }
     : await runLatexFactGate(content, { extraSources, label: basename(absPath) });
@@ -607,7 +623,8 @@ async function main() {
     printFactWarnings(factCheck.result, console.error);
   }
 
-  const report = await compileLatexFile(absPath, content, outputPath || null, compileOnly);
+  const report = await compileLatexFile(absPath, content, outputPath || null, compileOnly,
+    { resourceDir: layoutBase ? dirname(layoutBase) : null });
   report.factCheck = {
     verdict: factCheck.verdict,
     ...(factCheck.reason ? { reason: factCheck.reason } : {}),

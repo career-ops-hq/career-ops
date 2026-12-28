@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,44 @@ test('stray special characters warn only on edited lines, and & is fine inside a
   assert.deepEqual(checkLayoutEdit(SOURCE, table).warnings.filter((w) => w.includes('"&"')), []);
 });
 
+test('a table opened with a space before the brace still exempts its & separators', () => {
+  const table = edit(BULLET, '\\begin {tabular}{ll}\nGo & Python \\\\\n\\end {tabular}');
+  assert.deepEqual(checkLayoutEdit(SOURCE, table).warnings.filter((w) => w.includes('"&"')), []);
+});
+
+test('an unescaped percent blocks after any run of spaces', () => {
+  for (const spaced of ['40 %', '40  %', '40\t%']) {
+    assert.equal(checkLayoutEdit(SOURCE, edit('40\\%', spaced)).valid, false, JSON.stringify(spaced));
+  }
+});
+
+test('a \\begin{document} inside a macro definition is not the boundary', () => {
+  const source = '\\newcommand{\\cvstart}{\\begin{document}}\n' + SOURCE;
+  const result = checkLayoutEdit(source, edit('margin=15mm', 'margin=10mm', source));
+  assert.equal(result.valid, false);
+  assert.match(result.errors[0], /preamble differs/);
+});
+
+test('verbatim text is literal: its \\end{document} does not end the body and its % is no comment', () => {
+  const block = '\\begin{verbatim}\n\\end{document}\nExample 40% faster\n\\end{verbatim}\n';
+  const source = edit('\\begin{itemize}', block + '\\begin{itemize}');
+  assert.equal(checkLayoutEdit(source, edit('40\\%', '40%', source)).valid, false, 'a bullet after the verbatim block went unchecked');
+  assert.deepEqual(checkLayoutEdit(source, edit('Example 40% faster', 'Example 45% faster', source)).errors, []);
+});
+
+test('a line moved out of a source verbatim block is checked like new text', () => {
+  const source = edit('\\begin{itemize}', '\\begin{verbatim}\nGrew revenue 40% in 2019\n\\end{verbatim}\n\\begin{itemize}');
+  const moved = edit(BULLET, 'Grew revenue 40% in 2019', source);
+  assert.equal(checkLayoutEdit(source, moved).valid, false);
+});
+
+test('section titles with an optional argument or nested braces are compared', () => {
+  const nested = checkLayoutEdit(SOURCE, edit('\\cvsection{Skills}', '\\cvsection{The {Go} stack}'));
+  assert.match(nested.warnings.join('\n'), /not in the source: The \{Go\} stack/);
+  const optional = checkLayoutEdit(SOURCE, edit('\\cvsection{Skills}', '\\cvsection[short]{Hobbies}'));
+  assert.match(optional.warnings.join('\n'), /not in the source: Hobbies/);
+});
+
 test('added and removed sections warn', () => {
   const result = checkLayoutEdit(SOURCE, edit('\\cvsection{Skills}', '\\cvsection{Hobbies}'));
   assert.equal(result.valid, true);
@@ -134,6 +172,8 @@ test('generate-latex --layout-base still runs the fact gate on the edited file',
   const report = JSON.parse(result.stdout);
   assert.equal(report.compiled, false);
   assert.equal(report.factCheck?.verdict, 'block', describeSpawn(result));
+  // 99.9% is only in the source .tex: the layout base counted as evidence.
+  assert.doesNotMatch(report.factCheck.reason, /99\.9/);
 }));
 
 test('generate-latex --layout-base takes exactly one non-empty path', () => fixtureRoot(({ source, edited, cli }) => {
@@ -144,3 +184,52 @@ test('generate-latex --layout-base takes exactly one non-empty path', () => fixt
     assert.doesNotMatch(result.stdout, /"compiled": true/);
   }
 }));
+
+// The fake pdflatex is a shebang script, as in latex-pdflatex-temp-cleanup;
+// it sets process.exitCode only, as discovered suites may not exit early.
+const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs', 'lib/tex-macros.mjs', 'lib/latex-content.mjs', 'lib/latex-escape.mjs'];
+const skipFakeEngine = process.platform === 'win32' && 'the fake pdflatex is a shebang script';
+
+test('generate-latex --layout-base compiles from the source folder and writes the PDF beside the copy', { skip: skipFakeEngine }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'latex-layout-resources-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const file of SCRIPT_FILES) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    copyFileSync(join(ROOT, file), join(dir, file));
+  }
+  const fake = join(dir, 'pdflatex');
+  writeFileSync(fake, `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require('fs');
+const { basename, join } = require('path');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('pdflatex 0.0.0-fake');
+} else {
+  const input = args[args.length - 1];
+  const outdir = args.find((a) => a.startsWith('-output-directory=')).slice('-output-directory='.length);
+  appendFileSync(process.env.FAKE_PDFLATEX_CWD, process.cwd() + '\\n');
+  writeFileSync(join(outdir, basename(input, '.tex') + '.pdf'), '%PDF-1.4 fake');
+}
+`);
+  chmodSync(fake, 0o755);
+  const sourceDir = join(dir, 'resume');
+  const outputDir = join(dir, 'output');
+  mkdirSync(sourceDir);
+  mkdirSync(outputDir);
+  writeFileSync(join(sourceDir, 'resume.tex'), SOURCE);
+  writeFileSync(join(sourceDir, 'layout.cls'), '% a class file the source would load\n');
+  writeFileSync(join(outputDir, 'edited.tex'), edit(BULLET, String.raw`  \item Cut deploy time by 40\% with a shared build cache.`));
+  const cwdLog = join(dir, 'cwd.log');
+  const result = spawnSync(process.execPath, [join(dir, 'generate-latex.mjs'), join(outputDir, 'edited.tex'), join(outputDir, 'edited.pdf'),
+    '--compile-only', '--skip-fact-check', '--layout-base', join(sourceDir, 'resume.tex')], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 30_000,
+    env: { ...process.env, PATH: dir, FAKE_PDFLATEX_CWD: cwdLog },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(JSON.parse(result.stdout).compiled, true);
+  for (const cwd of readFileSync(cwdLog, 'utf8').trim().split('\n')) assert.equal(cwd, sourceDir);
+  assert.deepEqual(readdirSync(sourceDir).sort(), ['layout.cls', 'resume.tex'], 'the compile snapshot was left in the source folder');
+  assert.ok(readdirSync(outputDir).includes('edited.pdf'));
+});
