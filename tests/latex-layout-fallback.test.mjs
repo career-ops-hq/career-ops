@@ -137,6 +137,16 @@ test('commented verbatim markers open nothing, and text after \\end{verbatim} is
   assert.equal(checkLayoutEdit(SOURCE, trailing).valid, false);
 });
 
+test('a \\verb with * as its delimiter does not open a verbatim environment', () => {
+  const source = edit('\\begin{itemize}', 'See \\verb**\\begin{verbatim}* here.\n\\begin{itemize}');
+  assert.equal(checkLayoutEdit(source, edit('40\\%', '40%', source)).valid, false);
+});
+
+test('a verbatim block added to the body is still reported as drift', () => {
+  const result = checkLayoutEdit(SOURCE, edit(BULLET, BULLET + '\n\\begin{verbatim}\nlog line\n\\end{verbatim}'));
+  assert.match(result.warnings.join('\n'), /Environments .*verbatim/);
+});
+
 test('a line moved out of a source verbatim block is checked like new text', () => {
   const source = edit('\\begin{itemize}', '\\begin{verbatim}\nGrew revenue 40% in 2019\n\\end{verbatim}\n\\begin{itemize}');
   const moved = edit(BULLET, 'Grew revenue 40% in 2019', source);

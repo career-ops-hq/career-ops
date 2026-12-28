@@ -65,13 +65,14 @@ latex:
 
 Opt-in, only when step 3 reports `supported: false` and the user chooses to keep their own layout (AltaCV, moderncv, Awesome-CV, a custom class). There are no slots, so the agent edits a copy directly:
 
-1. Copy the source byte for byte with a shell command (do not retype it): `cp <source.tex> output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex`. If that file already exists (a same-day rerun), ask before replacing it: a refused run would leave the earlier PDF without its `.tex`.
-2. Tailor with targeted edits to that copy, same ethics as step 5. Change only text after `\begin{document}`: reword the text inside existing bullets, duplicate an existing bullet line to add one, delete lines to remove one. Reuse the source's own macros; add no packages, colors, font sizes or spacing. Escape what you write (`\%`, `\&`, `\#`, `\_`, `\$`).
-3. Run: `node generate-latex.mjs output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf --compile-only --layout-base <source.tex>`
+1. Read the JD as in step 4 (from context, the report, or ask the user).
+2. Copy the source byte for byte with a shell command (do not retype it): `cp <source.tex> output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex`. If that file already exists (a same-day rerun), ask before replacing it: a refused run would leave the earlier PDF without its `.tex`.
+3. Tailor with targeted edits to that copy, same ethics as step 5. Change only text after `\begin{document}`: reword the text inside existing bullets, duplicate an existing bullet line to add one, delete lines to remove one. Reuse the source's own macros; add no packages, colors, font sizes or spacing. Escape what you write (`\%`, `\&`, `\#`, `\_`, `\$`).
+4. Run: `node generate-latex.mjs output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf --compile-only --layout-base <source.tex>`
    - `--layout-base` blocks before compiling when the preamble differs from the source or an unescaped `%` follows a number (LaTeX drops the rest of that line). It warns on a `%` stuck to a word (`half% of`), commands or environments the source body never uses, stray `& # _` and added or removed sections; fix those too. It refuses a layout that step 3 supports.
    - The engine also searches the source's folder, so a `.cls`, `.sty`, `\input` file or image next to the source is found as it is when the user builds their own file. Nothing is written there; the PDF goes to `output/`.
    - The CV fact gate then runs on the edited file, with the source counted as evidence, exactly as in step 8. Same rules: fix and re-run, never `--skip-fact-check` unless the user asks.
-4. Report as step 9, with family `fallback` and the warnings that remain.
+5. Report as step 9, with family `fallback` and the warnings that remain.
 
 **Requires:** `tectonic` or `pdflatex` (same as `latex` mode). If step 8's report carries `installHint`, follow the "No engine installed?" step in `modes/latex.md` — ask first, then `node install-latex-engine.mjs` and retry.
 
