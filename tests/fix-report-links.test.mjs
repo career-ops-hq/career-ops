@@ -468,3 +468,31 @@ test('an example table above the header does not supply the column map', withRoo
   assert.equal(after[8], row7.replace(DEAD, '—'), 'the tracker row is repaired with the tracker map');
   assert.equal(after[2], exampleRow, 'the example table is untouched');
 }));
+
+// The Report index belongs to the table it was read from. Applied to every line,
+// it reaches an example pasted above the tracker: on a different column order the
+// example's Notes cell is the Report index, and a link in that note was replaced
+// with the "no report" marker (coderabbit Major on #10433).
+test('fixReportLinks leaves an example table above the tracker alone', () => {
+  const root = makeRoot();
+  try {
+    report(root, '1-acme.md');
+    const lines = [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Notes | Report |',
+      '|---|------|---------|------|-------|--------|-----|--------|--------|',
+      '| 9 | 2026-01-09 | Example Co | Coordinator | 9.9/5 | Hired | ✅ | [guide](guide.md) | — |',
+      '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|------|---------|------|-------|--------|-----|--------|-------|',
+      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | [1](reports/1-acme.md) | note 1 |',
+      '| 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-gone.md) | note 2 |',
+    ];
+    const result = fixReportLinks(lines, join(root, 'data'), root);
+    assert.equal(result.lines[4], lines[4], 'the example row is not touched');
+    assert.ok(result.lines[8].includes('[1](reports/1-acme.md)'), 'a live report link is kept');
+    assert.ok(!result.lines[9].includes('2-gone'), 'a live dead report link is repaired');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -24,7 +24,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, resolveTrackerHeader,
+  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, resolveTrackerHeader, resolveTrackerTable,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -62,11 +62,21 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   // there - on a tracker with Location before Score, the PDF cell. When there is
   // no such header the row is listed for review instead of rewritten.
 
+  // The map belongs to the table it was read from, so the repair stays inside
+  // that table: applied to every line it reached an example pasted above the
+  // tracker, and on a different column order the example's Notes cell is the
+  // Report index - a link in that note was replaced with the "no report" marker
+  // and the note was gone (coderabbit Major on #10433). With no table to resolve,
+  // every line stays a candidate and the legacy map reads what it always read.
+  const table = headerColumns ? resolveTrackerTable(lines, PARSE_OPTIONS) : null;
+  const rowStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+  const rowEnd = table && table.endIdx > rowStart ? table.endIdx : lines.length;
+
   const out = lines.slice();
   const changed = [];
   const skipped = [];
   const inspectionErrors = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = rowStart; i < rowEnd; i++) {
     const rowCols = headerColumns ?? COLS;
     const plainRow = parseTrackerRow(lines[i], rowCols);
     const row = plainRow ?? parseTrackerRow(lines[i], rowCols, PARSE_OPTIONS);
