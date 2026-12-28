@@ -56,7 +56,8 @@ const USAGE = 'Usage: node sync-pdf-flags.mjs [--dry-run] [--json]\n       node 
  * @param {{dryRun?: boolean, json?: boolean, prune?: boolean, write?: boolean}} [options.flags]
  * @param {string} [options.lockDir] - Tracker lock; defaults to the one derived from appsFile.
  * @param {{timeoutMs?: number, retryMs?: number, staleMs?: number}} [options.lock] - Lock timing.
- * @param {{log: Function, error: Function}} [options.logger=console]
+ * @param {{log: Function, error: Function, warn?: Function}} [options.logger=console]
+ *   Warnings go to `error` when the logger has no `warn`.
  * @returns {Promise<number>} The exit code the CLI exits with.
  */
 export async function syncTrackerPdfFlags(options = {}) {
@@ -65,6 +66,7 @@ export async function syncTrackerPdfFlags(options = {}) {
   // Shadows the global for the rest of this function, so every message reaches
   // the caller's logger unchanged.
   const console = logger;
+  const warn = (message) => (console.warn ?? console.error).call(console, message);
   const APPS_FILE = appsFile;
   const PDF_MANIFEST = pdfManifest;
   const DATA_ROOT = options.dataRoot ?? resolveWorkspaceRoot(APPS_FILE);
@@ -246,7 +248,7 @@ export async function syncTrackerPdfFlags(options = {}) {
     }
     // A manifest row only means PDF-ready when a CV PDF it names is still on
     // disk. merge-tracker.mjs asks the same question the same way (#4777).
-    const live = livePdfIndex(parsePdfIndex(content), DATA_ROOT, (message) => console.warn(`⚠️  ${message}`));
+    const live = livePdfIndex(parsePdfIndex(content), DATA_ROOT, (message) => warn(`⚠️  ${message}`));
     for (const report of live.keys()) {
       if (/^\d+$/.test(report) && Number(report) > 0) manifestReports.add(Number(report));
     }
@@ -302,7 +304,7 @@ export async function syncTrackerPdfFlags(options = {}) {
       const links = extractTrackerReportLinks(row.report);
       for (const link of links) {
         if (link.label != null && link.label !== link.target) {
-          console.warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
+          warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
         }
       }
       const hasPdf = links.some(link => manifestReports.has(link.target));
@@ -311,7 +313,7 @@ export async function syncTrackerPdfFlags(options = {}) {
         if (row.pdf !== '✅') {
           const parts = splitTrackerRow(lines[i], colmap, ['pdf'])?.map(s => s.trim());
           if (!parts) {
-            console.warn(`⚠️  #${row.num} ${row.company} — ${row.role} ${EXTRA_CELL_NOTICE}`);
+            warn(`⚠️  #${row.num} ${row.company} — ${row.role} ${EXTRA_CELL_NOTICE}`);
             continue;
           }
           // parts includes leading empty string, so its length is at least colmap max + 1

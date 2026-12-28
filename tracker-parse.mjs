@@ -794,9 +794,24 @@ export function soleMarkdownLink(value) {
   return { label: links[0].label, target: links[0].target };
 }
 
+// The matching `)` of every unescaped `(`, by position. One pass for the whole
+// cell: looking for each link's own `)` costs the square of the number of links
+// that are never closed.
+function closingParens(value) {
+  const closes = new Map();
+  const open = [];
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '(') open.push(i);
+    else if (value[i] === ')' && open.length > 0) closes.set(open.pop(), i);
+  }
+  return closes;
+}
+
 // parseMarkdownLinks plus each link's span in `value` (`end` exclusive).
 function scanMarkdownLinks(value) {
   const links = [];
+  let closes = null;
   let cursor = 0;
   while (cursor < value.length) {
     const labelStart = value.indexOf('[', cursor);
@@ -818,19 +833,9 @@ function scanMarkdownLinks(value) {
       continue;
     }
 
-    let depth = 1;
-    let linkEnd = -1;
-    for (let i = labelEnd + 2; i < value.length; i++) {
-      if (value[i] === '\\') {
-        i++;
-      } else if (value[i] === '(') {
-        depth++;
-      } else if (value[i] === ')' && --depth === 0) {
-        linkEnd = i;
-        break;
-      }
-    }
-    if (linkEnd === -1) {
+    closes ??= closingParens(value);
+    const linkEnd = closes.get(labelEnd + 1);
+    if (linkEnd === undefined) {
       // Retry from after the label so a valid link inside a malformed
       // destination can still be found.
       cursor = labelEnd + 1;

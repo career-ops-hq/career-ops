@@ -17,7 +17,7 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveColumns, parseTrackerRow, splitTrackerRow } from '../tracker-parse.mjs';
+import { resolveColumns, parseMarkdownLinks, parseTrackerRow, splitTrackerRow } from '../tracker-parse.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 
@@ -136,6 +136,43 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.equal(r.url, 'https://acme.test/jobs/1');
     assert.equal(r.status, 'Applied');
     assert.equal(r.score, '4.2/5');
+  });
+});
+
+describe('links that are never closed', () => {
+  const MANY = '[x]('.repeat(4000);
+
+  /** The links in `text`, and how many characters were read to find them. */
+  const counted = (text) => {
+    let reads = 0;
+    const value = new Proxy(Object(text), {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        const got = Reflect.get(target, key);
+        return typeof got === 'function' ? got.bind(target) : got;
+      },
+    });
+    return { links: parseMarkdownLinks(value), reads };
+  };
+
+  test('the work grows with the cell, not with the square of the links', () => {
+    const { links, reads } = counted(MANY);
+    assert.deepEqual(links, []);
+    assert.ok(reads < 10 * MANY.length, `${reads} characters read in a cell of ${MANY.length}`);
+  });
+
+  test('a valid link inside a broken one is still found', () => {
+    for (const [text, links] of [
+      [`${MANY}[1](a.md)`, [['1', 'a.md']]],
+      ['[x](broken [1](a-(b).md) and [2](c.md)', [['1', 'a-(b).md'], ['2', 'c.md']]],
+      // `\\)` closes nothing, and `\\(` opens nothing.
+      ['[x](a\\) [1](b.md)', [['1', 'b.md']]],
+      ['[x](a\\( b.md) [1](c.md)', [['x', 'a('], ['1', 'c.md']]],
+      // Closed after all: the outer link takes the inner one with it.
+      ['[x](a [1](b.md))', [['x', 'a']]],
+    ]) {
+      assert.deepEqual(parseMarkdownLinks(text).map(({ label, target }) => [label, target]), links, text.slice(-60));
+    }
   });
 });
 

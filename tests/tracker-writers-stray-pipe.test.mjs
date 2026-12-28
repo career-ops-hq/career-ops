@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { planExpiredDiscards, trackerLivenessTargets } from '../liveness-core.mjs';
+import { syncTrackerPdfFlags } from '../sync-pdf-flags.mjs';
 
 const CODE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // Notes left of the cells the scripts write.
@@ -266,6 +267,32 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
       const { rows, out } = run(script, args, header, [row], { files, status });
       assert.deepEqual(rows, [row], script);
       assert.match(out, NOTICE, script);
+    }
+  });
+
+  test('sync-pdf-flags with a logger that has no warn still names it and writes the other rows', async () => {
+    const header = '| # | Date | Company | Role | Score | Status | Report | Notes | PDF |';
+    const report = '[7](../reports/007-acme.md)';
+    const unclear = `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ${report} | hi | pending | ask Sam |`;
+    const typo = `| 8 | 2026-12-01 | Beta | Engineer | 4/5 | Evaluated | [8](../reports/007-acme.md) | hi | ❌ |`;
+    const root = mkdtempSync(join(tmpdir(), 'career-ops-stray-pipe-'));
+    try {
+      for (const dir of ['data', 'reports', 'output']) mkdirSync(join(root, dir));
+      const appsFile = join(root, 'data', 'applications.md');
+      const pdfManifest = join(root, 'data', 'pdf-index.tsv');
+      writeFileSync(appsFile, [header, header.replace(/[^|]+/g, '---'), unclear, typo, ''].join('\n'));
+      writeFileSync(join(root, 'output', '7-acme-cv.pdf'), '%PDF-1.4\n');
+      writeFileSync(pdfManifest, '7\toutput/7-acme-cv.pdf\toutput/7-acme.html\ta4\t2026-12-01\n');
+      const errors = [];
+      const logger = { log() {}, error: (message) => errors.push(message) };
+      assert.equal(await syncTrackerPdfFlags({ appsFile, pdfManifest, dataRoot: root, logger }), 0);
+      assert.deepEqual(readFileSync(appsFile, 'utf-8').split('\n').slice(2, 4), [unclear, typo.replace('❌', '✅')]);
+      assert.equal(errors.length, 2);
+      assert.match(errors[0], /#7 Acme/);
+      assert.match(errors[0], NOTICE);
+      assert.match(errors[1], /#8 Beta .* links report 7/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
