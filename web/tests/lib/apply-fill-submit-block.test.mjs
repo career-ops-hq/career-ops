@@ -141,10 +141,10 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const wanted = () => framed ? page.frames().find((f) => f.url().endsWith("/inner")) : page.mainFrame();
     while (!wanted()) await page.waitForTimeout(50);
     const frame = wanted();
-    const { fields } = await extractForm(frame);
+    const { fields, asked } = await extractForm(frame);
     const answers = Object.fromEntries(fields.filter((f) => ANSWERS[f.label]).map((f) => [f.id, ANSWERS[f.label]]));
     const id = crypto.randomUUID();
-    globalThis.__coApplySessions.set(id, { id, frame, page, context, fields, title: "", url: page.url() });
+    globalThis.__coApplySessions.set(id, { id, frame, page, context, fields, asked, title: "", url: page.url() });
     return {
       id, page, frame, seen, fields, answers, started,
       fill: (cv) => fillSession(id, cv ? {} : answers, fields, cv),
@@ -977,6 +977,59 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.page.click("#inner");
     await form.page.waitForTimeout(300);
     assert.equal(form.seen.posts, 0);
+    await form.close();
+  });
+
+  /** A second fill that starts while the first waits for the page to be quiet. The page
+   *  runs `then` while the second waits for the first. */
+  const fillsWhileSettling = async (form, then) => {
+    const settling = new Promise((resolve) => {
+      const evaluate = form.frame.evaluate.bind(form.frame);
+      form.frame.evaluate = async (fn, arg) => {
+        const result = await evaluate(fn, arg);
+        if (typeof result?.left === "number") resolve();
+        return result;
+      };
+    });
+    const first = form.post();
+    await settling;
+    const second = form.post();
+    await form.page.waitForTimeout(500);
+    await form.page.evaluate(then);
+    return Promise.all([first, second]);
+  };
+
+  add("a fill that waited for an earlier one puts no answer in a box that asks something else by then", async () => {
+    const form = await open(NAME + CITY);
+    const [, second] = await fillsWhileSettling(form, () => {
+      [["employer", "Current employer"], ["title", "Job title"]].forEach(([name, label], at) => {
+        const box = document.forms[0].elements[at];
+        Object.assign(box, { name, value: "" });
+        box.setAttribute("aria-label", label);
+        box.parentElement.firstChild.data = label;
+      });
+    });
+    assert.deepEqual(await form.frame.$$eval("input", (all) => all.map((box) => [box.name, box.value])), [["employer", ""], ["title", ""]]);
+    assert.deepEqual(second.steps.map((step) => step.ok), [false, false]);
+    await form.humanSubmits();
+    await form.close();
+  });
+
+  add("a fill that waited while the page moved to a site that is never filled is refused", async () => {
+    const form = await open(NAME + CITY);
+    const [, second] = await fillsWhileSettling(form, () => { location.href = "https://fictional.wd1.myworkdayjobs.com/form"; });
+    assert.equal(second.unsupported, true, JSON.stringify(codes({ issues: [], ...second })));
+    assert.ok(form.page.isClosed(), "its window is closed");
+    await form.close();
+  });
+
+  add("a first answer that brings up a page that never answers does not keep the fill waiting", async () => {
+    const form = await open(`<label>Full name <input name="name" aria-label="Full name" oninput="location.href = '/frozen'"></label>${CITY}${NOTICE()}
+      <script>if (location.pathname === "/frozen") setTimeout(() => { ${FREEZE} }, 0);</script>`);
+    const result = await form.post();
+    assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
+    assert.equal(result.handedOff, false);
+    assert.ok(codes(await form.post()).includes("submit-held"), "the next fill ends too");
     await form.close();
   });
 

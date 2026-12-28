@@ -669,15 +669,15 @@ async function fillFields(
       steps.push({ fieldId: fid, label: `${meta.label} — you confirm`, ok: false, thumb: undefined });
       continue;
     }
-    // Nothing on the page asks this any more (restoreTags): nothing to wait for.
-    if (!(await s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).count().catch(() => 0))) {
+    // Nothing on the page asks this any more (restoreTags): nothing to wait for. Only
+    // asked while the page may be filled: one that has moved on may never answer.
+    if (!(await mayFill()) || !(await frame.locator(`[data-co-field="${cssAttr(fid)}"]`).count().catch(() => 0))) {
       steps.push({ fieldId: fid, label: meta.label, ok: false, thumb: undefined });
       continue;
     }
     let ok = false;
     let gaveUp = false;
     try {
-      if (!(await mayFill())) throw new Error("not filled");
       const loc = frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
       if (meta.combobox) {
         // react-select: open, type to filter, CLICK the matching option. We never
@@ -817,6 +817,9 @@ export async function fillSession(
   cvUploadName?: string,
   /** Answers to compare at read-back. Defaults to the map this call typed. */
   readbackAnswers?: Record<string, string>,
+  /** Run once this fill has the page, right before its first field. False: the page is
+   *  not to be filled. */
+  prepare?: () => Promise<boolean>,
 ): Promise<FillResult> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
@@ -830,6 +833,16 @@ export async function fillSession(
   // to its own, and stops then.
   const { frame } = s;
   const run = await takeDrive(s.page, frame);
+  // The earlier one may have left a page that no longer answers.
+  const held = await heldFill(id);
+  if (held) return held;
+  let ready = false;
+  try {
+    ready = run.ended || !prepare || await prepare();
+  } finally {
+    if (!ready) await endDrive(s.page, run);
+  }
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: aboutMove() };
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the

@@ -51,12 +51,23 @@ export async function POST(req: Request) {
     // A page that moved onto a refused host (Workday, iCIMS, UKG or
     // apply.handoff_hosts) since the session opened is not filled: its window is
     // closed and the answer is the same refusal the session open and the drive
-    // give. Checked here, after the CV lookup and right before the first write,
-    // so nothing awaited in between can move the page past it.
-    await restoreTags(sessionId, fields); // before the check, for that reason
-    const refused = await refusedDestination(sessionId);
-    if (refused) return Response.json(unsupportedSessionJson(refused, application, true));
-    const result = await fillSession(sessionId, safeAnswers, fields, cvPath, cvUploadName);
+    // give. Checked once the fill has the page, since it may first wait for an earlier
+    // one, and right before the first write, so nothing awaited in between can move the
+    // page past it.
+    let refused = null as Awaited<ReturnType<typeof refusedDestination>>;
+    const prepare = async () => {
+      await restoreTags(sessionId, fields); // before the check, for that reason
+      refused = await refusedDestination(sessionId);
+      return !refused;
+    };
+    const result = await fillSession(sessionId, safeAnswers, fields, cvPath, cvUploadName, undefined, prepare);
+    // The refusal closes the window, so it has to say itself that the application may
+    // have been sent.
+    const refusal = (hit: NonNullable<typeof refused>, moved: boolean) => {
+      const answer = unsupportedSessionJson(hit, application, true);
+      return Response.json(moved ? { ...answer, message: `${fillIssue("page-moved").message} ${answer.message}` } : answer);
+    };
+    if (refused) return refusal(refused, result.navigated);
     const unmetLabels = (result.issues ?? []).flatMap((issue) =>
       issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
     );
@@ -74,13 +85,9 @@ export async function POST(req: Request) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
     const opening = !!handoff && decision.handoff;
-    // The page can also move onto a refused host during the fill. The refusal closes the
-    // window, so it has to say itself that the application may have been sent.
+    // The page can also move onto a refused host during the fill.
     const movedTo = opening && result.movedNow ? await refusedDestination(sessionId) : null;
-    if (movedTo) {
-      const refusal = unsupportedSessionJson(movedTo, application, true);
-      return Response.json({ ...refusal, message: `${fillIssue("page-moved").message} ${refusal.message}` });
-    }
+    if (movedTo) return refusal(movedTo, true);
     // Asked again after that wait, and with none before the handoff: another fill can
     // have started, and the handoff would end it.
     const takenOver = opening && !!result.takenOver?.();
