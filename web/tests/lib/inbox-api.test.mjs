@@ -126,6 +126,33 @@ test("inbox POST resolve and toggle reopen item via CLI", async () => {
   });
 });
 
+test("inbox POST keeps a request that contains '→ result:' whole through resolve, reopen and delete", async () => {
+  await withTempRoot(async () => {
+    // Not the spelling the command writes: page and command have to agree on every one.
+    const request = "investigate →Result: missing data";
+    const post = async (payload) => {
+      const res = await postJson(payload);
+      const data = await res.json();
+      assert.equal(res.status, 200, data.error);
+      return data.items;
+    };
+    const [added] = await post({ action: "add", request });
+    // Each step sends back what the step before returned, as the page does.
+    const guard = (item) => ({ id: 1, expectExact: item.request, expectTimestamp: item.timestamp });
+
+    const [resolved] = await post({ action: "resolve", ...guard(added), result: "fixed" });
+    assert.deepEqual([resolved.request, resolved.result], [request, "fixed"]);
+
+    const [reopened] = await post({ action: "toggle", done: false, ...guard(resolved) });
+    assert.deepEqual([reopened.request, reopened.result], [request, undefined]);
+
+    const [again] = await post({ action: "resolve", ...guard(reopened) });
+    assert.deepEqual([again.request, again.result], [request, "done"]);
+
+    assert.deepEqual(await post({ action: "delete", ...guard(again) }), []);
+  });
+});
+
 test("inbox POST delete and clear-resolved delegate cleanly via CLI", async () => {
   await withTempRoot(async () => {
     await postJson({ action: "add", request: "task 1" });

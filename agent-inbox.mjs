@@ -355,8 +355,9 @@ function list() {
  * Extract the displayed timestamp and request text from a parsed checklist item
  * by stripping any completion result suffix and splitting the local timestamp.
  * A resolved item gives two requests, up to its last "→ result:" and up to its
- * first. They differ only when the request contains the text, and the web inbox
- * page (web/src/lib/agent-inbox-parse.mjs) sends the request up to the first.
+ * first. They differ only when the request contains the text. The web inbox page
+ * (web/src/lib/agent-inbox-parse.mjs) sends the request up to the last; an older
+ * web/, which updates separately from this script, sends it up to the first.
  */
 function extractItemIdentity(target) {
   const marks = target.done ? resultMarks(target.text) : [];

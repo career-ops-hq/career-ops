@@ -22,12 +22,15 @@ export function parseInboxItemBody(fullText, done) {
   let result = undefined;
 
   // Only parse result annotations on completed entries so literal
-  // "→ result:" text in pending requests is preserved verbatim.
+  // "→ result:" text in pending requests is preserved verbatim. A completed
+  // request may contain that text too: the last one starts the result. This has
+  // to end the request exactly where agent-inbox.mjs does (`resultMarks`), since
+  // the page sends it back as `--expect-exact`.
   if (done) {
-    const resultSplit = fullText.split(/\s*→\s*result:\s*/i);
-    if (resultSplit.length > 1) {
-      request = resultSplit[0];
-      result = resultSplit.slice(1).join(" → result: ").trim();
+    const mark = [...fullText.matchAll(/\s*→\s*result:/gi)].at(-1);
+    if (mark) {
+      request = fullText.slice(0, mark.index);
+      result = fullText.slice(mark.index + mark[0].length).trim();
     }
   }
 
