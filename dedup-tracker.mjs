@@ -946,14 +946,14 @@ if (!DRY_RUN) {
 }
 
 if (!DRY_RUN && pendingValid && removed > 0) {
-  const backupPath = `${APPS_FILE}.bak`;
+  const backupPath = `${APPS_FILE}.pre-dedup.bak`;
   const bakStat = lstatOrNull(backupPath);
   if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
     console.error(`Refusing unsafe backup target (symlink or non-regular file): ${backupPath}`);
     process.exitCode = 1;
     throw new Error(`Refusing unsafe backup target: ${backupPath}`);
   }
-  backupFileAtomically(APPS_FILE);
+  backupFileAtomically(APPS_FILE, '.pre-dedup.bak');
   // Loaded only when a status moves, so a run that just drops duplicates keeps
   // the import closure it always had.
   if (promotions.length > 0) {
@@ -1098,7 +1098,7 @@ try {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };
-      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE });
+      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
     }
   }
