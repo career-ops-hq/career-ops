@@ -20,9 +20,10 @@ import (
 
 var (
 	// A Score cell's number before "/5", spaced or not. Without one, a number from 0
-	// to 5 that the cell starts with ("4.2", "4.2 out of 5") is the score.
-	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)[\s\p{Z}]*[/／][\s\p{Z}]*5`)
-	reScoreAlone     = regexp.MustCompile(`^([0-4](?:[.,]\d*)?|5(?:[.,]0*)?)(?:[\s\p{Z}]|$)`)
+	// to 5 that the cell starts with ("4.2", "4.2 out of 5") is the score. One
+	// before a slash and another number ("8 / 50", "4 / 10") is not.
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)[\s\p{Z}]*[/／][\s\p{Z}]*5(?:\D|$)`)
+	reScoreAlone     = regexp.MustCompile(`^([0-4](?:[.,]\d*)?|5(?:[.,]0*)?)(?:[\s\p{Z}]+[^\s\p{Z}/／]|$)`)
 	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)

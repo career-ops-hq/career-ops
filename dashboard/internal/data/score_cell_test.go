@@ -26,6 +26,7 @@ func TestScoreCellWithoutAdjoiningFive(t *testing.T) {
 		"4.2 (strong fit)":  4.2,
 		// Read before this, and still.
 		"4.2/5":        4.2,
+		"4.2/5.0":      4.2,
 		"**4,2/5**":    4.2,
 		"~4.2/5":       4.2,
 		"fit B, 4.2/5": 4.2,
@@ -41,7 +42,7 @@ func TestScoreCellWithoutAdjoiningFive(t *testing.T) {
 // A number that isn't the score leaves the row unscored. parseScore() takes the
 // first number wherever it stands, which reads the first of these as a 5.
 func TestScoreCellWithoutAScore(t *testing.T) {
-	for _, cell := range []string{"-/5", "— / 5", "?/5", "/5", "DUP of 12", "N/A (closed 2026-12-01)", "2026-12-01", "5.1", "8 / 10", "84 %", "N/A", "DUP", "—", "-", ""} {
+	for _, cell := range []string{"-/5", "— / 5", "?/5", "/5", "DUP of 12", "N/A (closed 2026-12-01)", "2026-12-01", "5.1", "8 / 50", "8/50", "4 / 50", "4 / 10", "8 / 10", "84 %", "N/A", "DUP", "—", "-", ""} {
 		if app := parseScoreCell(t, cell); app.HasScore || app.Score != 0 {
 			t.Errorf("%q: Score = %v, HasScore = %v, want no score", cell, app.Score, app.HasScore)
 		}
