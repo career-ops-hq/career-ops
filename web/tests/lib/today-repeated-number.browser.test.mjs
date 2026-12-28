@@ -139,4 +139,25 @@ test("Today tells two scored jobs with one number apart", {
     await today.card(edited).waitFor();
     assert.equal(await today.card(edited).getByText("Fixture refusal").count(), 1);
   });
+
+  await t.test("a card that starts over while its save is on its way takes no second choice", async (t) => {
+    const twin = job(12, "Fixture Beta", "Designer", 4.3);
+    const today = await openToday(t, [FIRST, twin, LAST]);
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    await today.page.route((u) => u.pathname === "/api/status", async (route) => {
+      await held;
+      return route.fulfill({ status: 409, json: { error: "Fixture refusal" } });
+    });
+    await today.skip(FIRST);
+    const rest = [FIRST, { ...LAST, score: 4.2 }];
+    await today.reload(rest);
+    await today.card(rest[1]).waitFor();
+    const enabled = () => today.card(FIRST).getByRole("button").evaluateAll((all) => all.map((button) => !button.disabled));
+    assert.deepEqual(await enabled(), [false, false]);
+    assert.deepEqual(await today.card(rest[1]).getByRole("button").evaluateAll((all) => all.map((button) => !button.disabled)), [true, true]);
+    answer();
+    await today.card(FIRST).locator("button:enabled").first().waitFor();
+    assert.deepEqual(await enabled(), [true, true]);
+  });
 });

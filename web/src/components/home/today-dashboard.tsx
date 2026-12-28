@@ -65,6 +65,7 @@ export function TodayDashboard({
   const [freshLoading, setFreshLoading] = useState(true);
   const [freshError, setFreshError] = useState(false);
   const [decisionUndo, setDecisionUndo] = useState<{ n: string; label: string; busy?: boolean; error?: string } | null>(null);
+  const [savingDecisions, setSavingDecisions] = useState<string[]>([]);
   const requestGeneration = useRef(0);
   const router = useRouter();
   const t = useT();
@@ -364,6 +365,8 @@ export function TodayDashboard({
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
+                    saving={savingDecisions.includes(a.n)}
+                    onSaving={(on) => setSavingDecisions((current) => (on ? [...current, a.n] : current.filter((n) => n !== a.n)))}
                     onDecided={(status) => {
                       const company = companyPresentation(a).label;
                       setDecisionUndo({ n: a.n, label: status === "Applied" ? t("Marked {company} applied", { company }) : t("Skipped {company}", { company }) });
