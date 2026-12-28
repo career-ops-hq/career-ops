@@ -39,6 +39,12 @@ test('a work mode on one of the places is read and removed', () => {
   const want = { location: 'Paris, France; Round Rock, TX', workMode: 'hybrid', metro: 'Austin, TX' };
   assert.deepEqual(normalizeLocation('Paris, France / Hybrid - Round Rock, TX'), want);
   assert.deepEqual(normalizeLocation('Paris, France (Hybrid) / Round Rock, TX'), want);
+  assert.deepEqual(normalizeLocation('Paris, France / Round Rock, TX - Remote (Hybrid)'), want);
+});
+
+test('a list that starts with Remote gives no metro', () => {
+  const text = 'Remote - Georgetown, TX or Round Rock, TX';
+  assert.deepEqual(normalizeLocation(text), { location: text, workMode: 'remote', metro: '' });
 });
 
 test('one place with a joining word in its name stays one place', () => {
