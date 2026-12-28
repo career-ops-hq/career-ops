@@ -358,6 +358,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`scan`](modes/scan.md) | Scanner les portails et découvrir de nouvelles offres |
 | [`discover`](modes/discover.md) | Convertir une liste de noms d'entreprises en tableaux ATS scannables. Par défaut, simple aperçu : l'ajout à `portals.yml` n'a lieu qu'avec `--write` (sans token) |
 | [`pipeline`](modes/pipeline.md) | Traiter les URL en attente de la boîte d'entrée (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Enregistrer une offre dans la boîte d'entrée (avec le texte de la description si tu l'as) sans l'évaluer. Pour « garde ça pour plus tard » |
 | [`triage`](modes/triage.md) | Premier tri rapide go/no-go d'après `modes/_brief.md`, avant une évaluation complète (n'écrit aucun fichier) |
 | [`batch`](modes/batch.md) | Évaluer de nombreuses offres avec des workers headless (en parallèle avec Claude, une par une avec les autres CLI) |
 | [`titles`](modes/titles.md) | Suggérer des intitulés de poste proches à partir de ton CV pour élargir la recherche |
@@ -383,7 +384,9 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`latex-tex`](modes/latex-tex.md) | Adapter ton propre `resume.tex` sur place (optionnel ; `cv.md` reste la valeur par défaut) |
 | [`cover`](modes/cover.md) | Lettre de motivation, à partir d'une description collée ou d'un rapport évalué (`cover {slug}`) |
 | [`email`](modes/email.md) | Brouillon d'e-mail de candidature formel. Brouillon uniquement : n'envoie, ne soumet et ne clique jamais |
+| [`proposal`](modes/proposal.md) | Proposition pour un emploi ou pour Upwork en markdown. Brouillon uniquement : ne soumet jamais |
 | [`contacto`](modes/contacto.md) | Trouver le responsable du recrutement, un recruteur ou un pair, et rédiger un message LinkedIn |
+| [`gambit`](modes/gambit.md) | Proposer un poste que l'entreprise n'a pas publié : rechercher un besoin étayé par des preuves, puis rédiger le poste, le CV, la lettre de motivation et le pitch. Brouillon uniquement : n'envoie jamais |
 | [`apply`](modes/apply.md) | Assistant de candidature en direct (Playwright depuis ce dépôt). Ne soumet pas |
 
 **Entretien**
@@ -426,6 +429,7 @@ Toutes partagent un même routeur, `.agents/skills/career-ops/SKILL.md`, et les 
 | [`upskill`](modes/upskill.md) | Analyse des lacunes de compétences sur l'ensemble de tes rapports évalués |
 | [`training`](modes/training.md) | Évaluer un cours ou une certification par rapport à ton North Star |
 | [`project`](modes/project.md) | Évaluer une idée de projet de portfolio |
+| [`ideas`](modes/ideas.md) | Idées de projets et de certifications (gratuits et payants) pour combler les lacunes de compétences d'une description de poste |
 
 **Système**
 
@@ -576,6 +580,17 @@ Le dashboard TUI en Go, les scripts Node.js et les modes d'agent IA respectent t
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## Des entreprises qui aident à construire career-ops
+
+career-ops est gratuit. Ces entreprises nous aident en nous donnant ce qu'elles font. Cela ne leur donne aucun droit de regard sur la feuille de route.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## Également en open source

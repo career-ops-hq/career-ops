@@ -38,7 +38,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -90,11 +90,11 @@ import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanH
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
-import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, postingLanguageKey, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -143,7 +143,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -252,7 +252,10 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
     || (platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code));
 }
 
-export function atomicWriteFile(filePath, text) {
+// `onReplaced` runs once the new text is in place. The call can still throw
+// after that, when the folder cannot be flushed. An error from `onReplaced`
+// itself is thrown after the flush, so the new text is on disk either way.
+export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
@@ -267,15 +270,22 @@ export function atomicWriteFile(filePath, text) {
     closeSync(fd);
     fd = null;
     renameSyncWithRetry(tempPath, targetPath);
+    let replacedError = null;
+    try {
+      onReplaced?.();
+    } catch (err) {
+      replacedError = { err };
+    }
     try {
       directoryFd = openSync(path.dirname(targetPath), 'r');
       fsyncSync(directoryFd);
     } catch (err) {
-      if (!isIgnorableDirectoryFsyncError(err)) throw err;
+      if (!replacedError && !isIgnorableDirectoryFsyncError(err)) throw err;
     } finally {
       if (directoryFd !== null) closeSync(directoryFd);
       directoryFd = null;
     }
+    if (replacedError) throw replacedError.err;
   } catch (err) {
     if (fd !== null) closeSync(fd);
     if (directoryFd !== null) closeSync(directoryFd);
@@ -561,8 +571,11 @@ function compileLocationKeyword(keyword) {
   const endsWord = needsLocationBoundary(codePoints.at(-1));
   const prefix = startsWord ? '(?<![\\p{L}\\p{M}\\p{N}])' : '';
   const suffix = endsWord ? '(?![\\p{L}\\p{M}\\p{N}])' : '';
-  const re = new RegExp(`${prefix}${escaped}${suffix}`, 'u');
-  return (lower) => re.test(lower);
+  // Compiled on the first location that contains the keyword: the US state table
+  // below builds about 100 matchers at import, and most never see a match.
+  let re;
+  return (lower) => lower.includes(keyword)
+    && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(lower);
 }
 
 // Washington, DC is written "DC", "D.C." and "District of Columbia", and its
@@ -644,7 +657,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         // `display` is passed only when `lower` is the URL hint.
         return (lower, _original, display) => state(withoutDcCity(hintWithoutDcCity(lower, display)));
       }
-      if (!/^[A-Z]{2}$/.test(trimmed)) {
+      // "UK" is no ISO code and no English word, so it reads as the country's name.
+      if (!/^[A-Z]{2}$/.test(trimmed) || trimmed === 'UK') {
         // "Germany" also names "Deutschland", "remote" also names "Homeoffice":
         // one matcher per spelling, any of them counts (providers/_location-names.mjs).
         const names = locationNameVariants(trimmed.toLowerCase());
@@ -669,11 +683,12 @@ const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.
 // Unicode letters and marks are part of the token: "Montréal" is not "AL".
 function compileUsStateAbbrev(abbr) {
   const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
+  let re;
+  const pattern = () => (re ??= new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u'));
   // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
   // Australia" names another country, so its WA is not Washington.
   return (lower) => lower.includes(abbr)
-    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => pattern().test(withoutForeignRegionCode(place)));
 }
 
 // A place that ends in a country code other than US has no US state at all
@@ -686,13 +701,78 @@ function compileUsStateAbbrev(abbr) {
 // a code counts only after a comma. Without it the code can be a country or a
 // foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
 // Toronto, Canada" does not count.
+// The country slot can also hold a country name ("Perth, WA, Australia") and
+// can come before a postal code ("Perth, WA, AU, 6000"). A work mode at the end
+// is not part of the place ("Madrid, MD, Spain, Remote"). A postal part is
+// skipped only when the part before it is a country name, "US", a code that is
+// not also a USPS code, or a USPS code before a postal code that is not a US
+// ZIP code: in "Cambridge, Middlesex County, MA, 02139" MA is the state, and in
+// "Sydney, Nova Scotia, CA, B1P 7B4" CA is Canada. A state code with its ZIP
+// code after the US ("Chicago, USA, IL 60606") is not a postal part. The FL in
+// "Coconut Creek, FL 33073" stays a state too. A state name after its own code
+// is the state, not a country: "Atlanta, GA, Georgia, 30303". A list joined by
+// commas that names the US right after a state code, before a foreign country
+// written by name or by code, keeps its US places: "Austin, TX, USA, Waterloo,
+// ON, Canada", "Austin, TX, U.S., Toronto, ON, CA". Without the state code the
+// word can be a city: Usa is a city in Japan ("Usa, Oita, JP").
+const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
+const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
+const US_STATE_ZIP_RE = /^\p{L}{2}\s+\d{5}(?:-\d{4})?$/u;
+const US_IN_PLACE_RE = /,\s*\p{L}{2}\s*,\s*(?:usa|us|u\.s\.(?:a\.)?|united states)\s*,/u;
 
+// canonicalCountryName walks the whole country list, and the same parts come
+// back in many locations, so each part is looked up once. The cache is cleared
+// when it passes 10,000 parts, so a long scan does not keep every part it has seen.
+const countryNameCache = new Map();
+function countryNameOf(part) {
+  if (!countryNameCache.has(part)) {
+    if (countryNameCache.size > 10000) countryNameCache.clear();
+    countryNameCache.set(part, canonicalCountryName(part));
+  }
+  return countryNameCache.get(part);
+}
+
+// The 50 state-code matchers call this one after another, usually with the
+// same text, so the last result is kept.
+let lastPlacesInput;
+let lastPlacesOutput;
 function placesWithoutCountryCode(lower) {
+  if (lower !== lastPlacesInput) {
+    lastPlacesOutput = splitPlacesWithoutCountryCode(lower);
+    lastPlacesInput = lower;
+  }
+  return lastPlacesOutput;
+}
+
+function splitPlacesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
-    const slot = countrySlot(place);
+    let parts = withoutEndingWorkMode(place.split(','));
+    const stateNameAfterCode = (ps) => {
+      const abbr = USPS_STATES.find(([name]) => name === ps.at(-1).trim())?.[1];
+      return Boolean(abbr) && ps.at(-2)?.trim() === abbr;
+    };
+    const beforePostal = parts.slice();
+    while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
+    const usZip = US_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
+    const last = beforePostal.at(-1).trim();
+    const country = /^\p{L}{2}$/u.test(last)
+      ? last === 'us' || !USPS_CODES.has(last) || !usZip
+      : Boolean(countryNameOf(last)) && !stateNameAfterCode(beforePostal);
+    const usCountry = last === 'us' || countryNameOf(last) === 'United States';
+    const stateZip = usCountry && US_STATE_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
+    if (beforePostal.length < parts.length && country && !stateZip) parts = beforePostal;
+    if (stateNameAfterCode(parts)) return [place];
+    const code = parts.at(-1).trim();
+    const name = parts.length >= 2 && !/^\p{L}{2}$/u.test(code) ? countryNameOf(code) : '';
+    if (name) {
+      if (name === 'United States') return [parts.slice(0, -1).join(',')];
+      return US_IN_PLACE_RE.test(place) ? [place] : [];
+    }
+    const slot = countrySlot(parts.join(','));
     if (!slot) return [place];
-    return slot.code === 'us' ? [slot.head] : [];
+    if (slot.code === 'us') return [slot.head];
+    return US_IN_PLACE_RE.test(place) ? [place] : [];
   });
 }
 
@@ -1809,11 +1889,14 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
-  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
-    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+  const currency = salaryFilter.currency || '';
+  const filterCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  // Jobs carry one code, so any other text ("USD, EUR", "US Dollar") would drop
+  // nearly every job that states a currency.
+  if (filterCurrency !== '' && !/^[A-Z]{3}$/.test(filterCurrency ?? '')) {
+    console.error('Warning: salary_filter.currency must be one three-letter currency code such as USD (use min_by_currency for several) — salary filter disabled');
     return () => true;
   }
-  const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
     console.error('Warning: salary_filter.min/max must be non-negative numbers — salary filter disabled');
@@ -2602,7 +2685,12 @@ export function languageFormsFromUrl(url) {
   for (const [name, value] of parsed.searchParams) {
     if (LANGUAGE_PARAMS.includes(name.toLowerCase())) return languageFormsForDedup(value);
   }
-  return [];
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment. The language versions share one
+  // posting key, so without reading it back here the second language would be
+  // dropped as a duplicate of the first (#9850 review).
+  const { language } = postingLanguageKey(url);
+  return language ? [language] : [];
 }
 
 /**
@@ -3722,6 +3810,10 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
   for (const row of trackerRoleRows(applicationsText)) {
+    // A Telegram post permalink is the channel provider's opt-in fallback url,
+    // not an employer posting: it must not suppress the employer's own listing
+    // of the same role. URL dedup still tracks the permalink itself.
+    if (isTelegramPostPermalink(row.url)) continue;
     const attributes = attributesFor(row.url);
     add(row.company, row.role, row.location,
       requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
@@ -3744,6 +3836,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
+    if (isTelegramPostPermalink(row.url)) continue;
     if (status !== 'added') continue;
     if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
@@ -3774,6 +3867,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
   for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+    if (isTelegramPostPermalink(postingUrl)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -4089,6 +4183,25 @@ function offerWorkMode(offer) {
   const type = normalizeWorkplaceType(offer?.workplaceType);
   if (type) return type;
   return offer?.isRemote === true ? 'remote' : '';
+}
+
+/**
+ * What a filtered-out posting keeps until the scan ends and its scan-history
+ * row is written: the job without its body. A big scan filters out hundreds of
+ * thousands of postings, and holding every description until then took more
+ * memory than Node's default heap. The row needs only the body's fingerprint,
+ * so that is taken here, while the body is still at hand.
+ *
+ * The JSON round trip copies the strings: a title cut out of a page's HTML can
+ * otherwise keep the whole page in memory.
+ *
+ * @param {Record<string, any>} job
+ * @param {string} source
+ * @returns {Record<string, any>}
+ */
+export function filteredOfferRecord(job, source) {
+  const { description, ...rest } = job;
+  return JSON.parse(JSON.stringify({ ...rest, source, fingerprint: job.fingerprint ?? fingerprintText(description) }));
 }
 
 export function formatScanHistoryRow(offer, date, status = 'added') {
@@ -4610,29 +4723,28 @@ export async function appendToPipeline(offers, {
     const rows = written.map(formatPipelineOffer);
     if (rows.length === 0) return 0;
 
-    const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-    const pending = headings.find(h => sectionKind(h[0]) === 'pending');
+    const lines = text.split('\n');
+    const lineStart = (line) => lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0);
+    const pending = pipelineSection(lines, 'pending');
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
     if (!pending) {
       // No Pending section found — insert one before Processed (or at end)
-      const processed = headings.find(h => sectionKind(h[0]) === 'processed');
-      const insertAt = processed ? processed.index : text.length;
+      const processed = pipelineSection(lines, 'processed');
+      const insertAt = processed ? lineStart(processed.heading) : text.length;
       const block = `${eol}## Pending${eol}${eol}` + rows.join(eol) + eol + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     } else {
-      // Find the end of existing Pending content (next ## or end)
-      const afterMarker = pending.index + pending[0].length;
-      const nextSection = text.indexOf('\n## ', afterMarker);
-      // Land before the \r of a CRLF line break so it stays one break.
+      // Land on the line break before the next section's heading (or at the
+      // end), before the \r of a CRLF break so it stays one break.
+      const nextSection = pending.end < lines.length ? lineStart(pending.end) - 1 : -1;
       const insertAt = nextSection === -1 ? text.length : (text[nextSection - 1] === '\r' ? nextSection - 1 : nextSection);
 
       const block = eol + rows.join(eol) + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
-    atomicWriteFile(pipelinePath, text);
-    onWritten?.(written);
+    atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
   });
 }
@@ -5640,7 +5752,12 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
-    writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    try {
+      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    } catch (err) {
+      console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
+      process.exit(1);
+    }
     console.error(indexAnswerLine(parsed.answer));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
@@ -5868,7 +5985,8 @@ async function main() {
   if (filterCompanyRaw == null && indexDecision.ask) {
     indexDecision = { ...indexDecision, ...(await settleIndexUse({ setting: indexSetting.setting, dataRoot: DATA_ROOT, interactive: indexInteractive, dryRun })) };
     // Once, right after the answer is given and saved: how to change it.
-    if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
+    else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -6402,7 +6520,7 @@ async function main() {
         if (failedField === 'title') {
           totalFilteredTitle++;
           st.title++;
-          if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (failedField !== null) {
@@ -6425,7 +6543,7 @@ async function main() {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
-          if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
@@ -6441,7 +6559,7 @@ async function main() {
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
-          if (!dryRun) ageFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
@@ -6477,7 +6595,7 @@ async function main() {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
             st.title++;
-            if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+            if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
             continue;
           }
           totalRescuedByContent++;
@@ -6529,7 +6647,11 @@ async function main() {
         // duplicate of the first. Seeding already skips such rows
         // (collectSeenCompanyRoles), so they dedup by URL only, as an
         // aggregator's do.
-        const key = company.aggregator === true || !canonicalizeCompany(job.company)
+        // A Telegram post permalink (opt-in post_link_fallback) is a message
+        // page, not the employer's posting: dedup it by URL only, so it never
+        // suppresses the employer's own listing or an updated post carrying an
+        // employer link for the same role.
+        const key = company.aggregator === true || isTelegramPostPermalink(job.url) || !canonicalizeCompany(job.company)
           ? null
           : (dedupIncludeLocation
             ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)
@@ -6989,22 +7111,23 @@ async function main() {
       // file holds a limited number and keeps the first ones.
       // One date for all searches covers these, unless it was ahead of the clock
       // when this scan started, and so not used. The clock may have passed it since.
-      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
-      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
-      const stored = { ...searches };
-      for (const search of indexPlan.searches) {
-        const key = indexSearchKey(search);
-        const read = indexState.searches?.[key];
-        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
-      }
-      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      await writeIndexState(DATA_ROOT, ({ searches, lastBuiltAt }) => {
+        const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
+        const stored = { ...searches };
+        for (const search of indexPlan.searches) {
+          const key = indexSearchKey(search);
+          const read = indexState.searches?.[key];
+          if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+        }
+        const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+        return (searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key]) ? { searches: { ...kept, ...stored } } : null;
+      });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      writeIndexState(DATA_ROOT, {
+      await writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });
@@ -7163,11 +7286,11 @@ async function main() {
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped. A busy Map
-  // has its own line above, which says whether the next scan goes on.
+  // Searches with more than one scan reads. The next scan goes on from there
+  // only if this one saved the place. A busy Map has its own line above.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
-    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${indexContinues ? '; the next scan goes on from where it stopped' : ''}.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);

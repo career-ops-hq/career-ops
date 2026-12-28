@@ -358,6 +358,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`scan`](modes/scan.md) | Escanea portales y descubre ofertas nuevas |
 | [`discover`](modes/discover.md) | Convierte una lista de nombres de empresas en tableros ATS escaneables. Por defecto solo muestra una vista previa y únicamente con `--write` los añade a `portals.yml` (sin tokens) |
 | [`pipeline`](modes/pipeline.md) | Procesa las URLs pendientes de la bandeja (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Guarda una oferta en la bandeja (con el texto de la descripción si lo tienes) sin evaluarla. Para «guárdala para luego» |
 | [`triage`](modes/triage.md) | Primer filtro rápido de sí/no a partir de `modes/_brief.md`, antes de una evaluación completa (no escribe archivos) |
 | [`batch`](modes/batch.md) | Evalúa muchas ofertas con workers headless (en paralelo con Claude, de una en una con otros CLIs) |
 | [`titles`](modes/titles.md) | Sugiere títulos de puesto afines a partir de tu CV para ampliar la búsqueda |
@@ -383,7 +384,9 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`latex-tex`](modes/latex-tex.md) | Adapta tu propio `resume.tex` en el sitio (opcional; `cv.md` sigue siendo el predeterminado) |
 | [`cover`](modes/cover.md) | Carta de presentación, a partir de una descripción pegada o de un informe evaluado (`cover {slug}`) |
 | [`email`](modes/email.md) | Borrador de correo formal de candidatura. Solo borrador: nunca envía, presenta ni hace clic |
+| [`proposal`](modes/proposal.md) | Propuesta para un empleo o para Upwork en markdown. Solo borrador: nunca la presenta |
 | [`contacto`](modes/contacto.md) | Encuentra al responsable de contratación, a un reclutador o a un par, y redacta un mensaje de LinkedIn |
+| [`gambit`](modes/gambit.md) | Propón un puesto que la empresa no ha publicado: investiga una necesidad con evidencias y redacta el puesto, el CV, la carta de presentación y el pitch. Solo borrador: nunca envía |
 | [`apply`](modes/apply.md) | Asistente de candidatura en vivo (Playwright desde este repositorio). No envía |
 
 **Entrevista**
@@ -426,6 +429,7 @@ Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los
 | [`upskill`](modes/upskill.md) | Análisis de carencias de habilidades en tus informes evaluados |
 | [`training`](modes/training.md) | Evalúa un curso o certificación frente a tu North Star |
 | [`project`](modes/project.md) | Evalúa una idea de proyecto de portfolio |
+| [`ideas`](modes/ideas.md) | Ideas de proyectos y certificaciones (gratis y de pago) para cubrir las carencias de habilidades de una descripción |
 
 **Sistema**
 
@@ -576,6 +580,17 @@ El dashboard TUI en Go, los scripts de Node.js y los modos del agente de IA resp
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## Empresas que ayudan a construir career-ops
+
+career-ops es gratis. Estas empresas ayudan dándonos lo que hacen. Eso no les da voz en la hoja de ruta.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## También open source

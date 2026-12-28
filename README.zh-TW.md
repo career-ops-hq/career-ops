@@ -358,6 +358,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 掃描求職平台並發現新職缺 |
 | [`discover`](modes/discover.md) | 把公司名稱清單解析為可掃描的 ATS 招募頁。預設只預覽，僅在加上 `--write` 時才附加到 `portals.yml`（零 token） |
 | [`pipeline`](modes/pipeline.md) | 處理收件匣（`data/pipeline.md`）裡待處理的連結 |
+| [`capture`](modes/capture.md) | 把職缺記錄到收件匣（如有職缺描述文字也一併保存），不做評估。適合「先存著以後再看」 |
 | [`triage`](modes/triage.md) | 在完整評估之前，依據 `modes/_brief.md` 快速做一輪是否值得投的初篩（不寫入任何檔案） |
 | [`batch`](modes/batch.md) | 用無頭 worker 評估大量職缺（Claude 下並行，其他 CLI 下逐一處理） |
 | [`titles`](modes/titles.md) | 根據你的履歷推薦相近的職稱，以擴大搜尋範圍 |
@@ -383,7 +384,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 就地客製化你自己的 `resume.tex`（需主動啟用；預設仍是 `cv.md`） |
 | [`cover`](modes/cover.md) | 求職信，根據貼上的職缺描述或已評估的報告（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式的求職郵件草稿。僅限草稿：絕不寄出、提交或點擊 |
+| [`proposal`](modes/proposal.md) | markdown 格式的職缺或 Upwork 提案。僅限草稿：絕不提交 |
 | [`contacto`](modes/contacto.md) | 找到用人主管、招募人員或同業，並草擬一則 LinkedIn 訊息 |
+| [`gambit`](modes/gambit.md) | 向公司自薦一個尚未公開的職位：先研究有依據的需求，再草擬職位、履歷、求職信和自薦訊息。僅限草稿：絕不寄出 |
 | [`apply`](modes/apply.md) | 即時申請助手（使用此儲存庫中的 Playwright）。不會送出 |
 
 **面試**
@@ -426,6 +429,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 根據你已評估的所有報告做技能落差分析 |
 | [`training`](modes/training.md) | 對照你的 North Star 評估課程或證照 |
 | [`project`](modes/project.md) | 評估作品集專案的想法 |
+| [`ideas`](modes/ideas.md) | 用來補足職缺描述中技能落差的專案與證照建議（免費與付費） |
 
 **系統**
 
@@ -576,6 +580,17 @@ Go 版儀表板 TUI、Node.js 腳本和 AI 代理模式都會自動遵循這個�
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## 協助打造 career-ops 的公司
+
+career-ops 免費。這些公司把自家的產品提供給我們使用，以此幫助本專案。這不會換來對路線圖的發言權。
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## 同樣開源

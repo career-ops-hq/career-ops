@@ -19,6 +19,8 @@ Headless worker command per CLI:
 | Pi | `pi -p --no-approve --no-skills --skill .agents/skills/career-ops "/skill:career-ops <request>"` (Pi 0.79.1+; no `evaluate`, `research`, `cover` or `pdf` worker: see **Pi workers** below) |
 | Qwen | `qwen -p "prompt"` |
 
+This table is for one-shot workers. `batch/batch-runner.sh --cli` accepts fewer CLIs: `modes/batch.md` lists them.
+
 **Pi workers.**
 - **Headless:** `pi -p --no-approve --no-skills --skill .agents/skills/career-ops "/skill:career-ops <request>"` for one-shot workers, on Pi 0.79.1 or later; add `--mode json` when the caller parses events. Start the prompt with `/skill:career-ops`: Pi then puts the whole router in the prompt, while a plain prompt shows the model only the skill's name and description. `--no-skills` keeps a global skill named `career-ops` from taking the name. `--no-approve` runs the worker with the folder untrusted, even if you trusted it before, so the checkout's extensions and `.pi/` resources stay out; `--skill` still loads the router, and Pi 0.79.1 and later load `AGENTS.md` in an untrusted folder. Never give a worker `-a`: it trusts the checkout for the run and executes its project extensions without asking.
 - **Workers:** Pi never asks before a tool call, and its default tools include bash, edit and write. The web runs the `evaluate`, `research`, `cover` and `pdf` workers without write tools (`pdf` without Bash too), so never run evaluations (`oferta`, `auto-pipeline`, batch), research, cover letters or CV PDFs headless under Pi (see `docs/SUPPORTED_CLIS.md`).

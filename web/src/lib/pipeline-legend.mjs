@@ -1,4 +1,5 @@
 import { PIPELINE_TABS } from "./pipeline-navigation.mjs";
+import { scoreNum } from "./report-sections.mjs";
 import { scoreLegend } from "./score-claims.mjs";
 
 /**
@@ -21,6 +22,7 @@ export const TAB_MEANING = Object.freeze({
   DISCARDED: "You passed on it, or the posting closed.",
   SKIP: "The evaluation found it does not fit, often on a dealbreaker. No action needed.",
   OTHER: "Rows whose status is not one of the standard words.",
+  ARCHIVED: "Rows you put away from the ALL tab. Their status and report are unchanged. Unarchive brings them back.",
 });
 
 /** @param {string} tab */
@@ -30,14 +32,14 @@ export function tabMeaning(tab) {
 
 /**
  * Stage tabs with no rows, which the tab strip folds away until asked for.
- * INBOX and ALL always show. The active tab always shows.
+ * INBOX, ALL and ARCHIVED always show. The active tab always shows.
  *
  * @param {Record<string, number>} counts  rows per tab
  * @param {string} active
  * @returns {string[]}
  */
 export function emptyStageTabs(counts, active) {
-  return PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "OTHER" && tab !== active && !(counts[tab] > 0));
+  return PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "OTHER" && tab !== "ARCHIVED" && tab !== active && !(counts[tab] > 0));
 }
 
 /** The score scale as one sentence. */
@@ -55,7 +57,7 @@ export function scoreLegendSentence() {
  */
 export function scoreCell(score) {
   const text = String(score ?? "").trim();
-  if (/\d/.test(text) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
+  if (!Number.isNaN(scoreNum(text)) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
   return { scored: false, text: "No score" };
 }
 

@@ -356,6 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | Сканирует порталы и находит новые вакансии |
 | [`discover`](modes/discover.md) | Превращает список названий компаний в сканируемые ATS-доски. По умолчанию показывает только предпросмотр и добавляет их в `portals.yml` лишь с `--write` (без токенов) |
 | [`pipeline`](modes/pipeline.md) | Обрабатывает отложенные URL из входящих (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Сохраняет вакансию во входящие (вместе с текстом описания, если он есть) без оценки. Для «сохрани на потом» |
 | [`triage`](modes/triage.md) | Быстрая первичная оценка «стоит / не стоит» по `modes/_brief.md` перед полной оценкой (файлы не пишет) |
 | [`batch`](modes/batch.md) | Оценивает много вакансий headless-воркерами (параллельно с Claude, по одной с другими CLI) |
 | [`titles`](modes/titles.md) | Предлагает смежные названия должностей по вашему резюме, чтобы расширить поиск |
@@ -381,7 +382,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | Адаптирует ваш собственный `resume.tex` на месте (по желанию; `cv.md` остаётся по умолчанию) |
 | [`cover`](modes/cover.md) | Сопроводительное письмо по вставленному описанию вакансии или по оценённому отчёту (`cover {slug}`) |
 | [`email`](modes/email.md) | Черновик официального письма-отклика. Только черновик: ничего не отправляет и не нажимает |
+| [`proposal`](modes/proposal.md) | Предложение для вакансии или заказа на Upwork в markdown. Только черновик: ничего не отправляет |
 | [`contacto`](modes/contacto.md) | Находит нанимающего менеджера, рекрутера или коллегу и готовит черновик сообщения в LinkedIn |
+| [`gambit`](modes/gambit.md) | Предлагает компании роль, которую она не публиковала: исследует подтверждённую потребность, затем готовит черновики описания роли, резюме, сопроводительного письма и питча. Только черновик: ничего не отправляет |
 | [`apply`](modes/apply.md) | Живой помощник подачи (Playwright из этого репозитория). Не отправляет |
 
 **Интервью**
@@ -424,6 +427,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | Анализ пробелов в навыках по вашим оценённым отчётам |
 | [`training`](modes/training.md) | Оценивает курс или сертификацию относительно вашей North Star |
 | [`project`](modes/project.md) | Оценивает идею проекта для портфолио |
+| [`ideas`](modes/ideas.md) | Идеи проектов и сертификаций (бесплатных и платных), чтобы закрыть пробелы в навыках по описанию вакансии |
 
 **Система**
 
@@ -598,6 +602,17 @@ career-ops/
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## Компании, которые помогают создавать career-ops
+
+career-ops бесплатен. Эти компании помогают, отдавая нам то, что делают сами. Права голоса в дорожной карте это им не даёт.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## Также с открытым кодом

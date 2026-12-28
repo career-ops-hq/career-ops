@@ -170,7 +170,7 @@ function headerSchemaMap(cells) {
  */
 export function isHeaderRow(line) {
   if (typeof line !== 'string' || !line.startsWith('|')) return false;
-  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase())) !== null;
+  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase().normalize('NFC'))) !== null;
 }
 
 /**
@@ -249,7 +249,7 @@ export function looksLikeTsvHeaderRow(cells) {
   if (/^\d+$/.test(String(cells[0] ?? '').trim())) return false;
   const recognized = new Set();
   for (const c of cells) {
-    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase()];
+    const key = HEADER_ALIASES[String(c ?? '').trim().toLowerCase().normalize('NFC')];
     if (key != null) recognized.add(key);
   }
   return recognized.size >= TSV_HEADER_MIN_LABELS;
@@ -273,7 +273,7 @@ export function resolveTsvColumns(cells) {
   (cells || []).forEach((c, i) => {
     const label = String(c ?? '').trim();
     if (!label) return;
-    const key = HEADER_ALIASES[label.toLowerCase()];
+    const key = HEADER_ALIASES[label.toLowerCase().normalize('NFC')];
     if (key == null) { unknown.push(label); return; }
     // First occurrence wins for the map, but a repeat is still reported: two
     // columns claiming the same field is an emitter bug, and picking one of
@@ -317,7 +317,7 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
-    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
+    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
     if (map) {
       // Real cell count, not the map's highest index: an unmapped trailing
       // column is still a column of the file.
@@ -585,6 +585,23 @@ export function trackerRowIdentity(row) {
 //   `Req ID: JR25919` reads 25919, the same as a bare `JR25919`.
 export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
+// Every match in turn, so a date or a count behind one label does not hide a
+// real id behind a later one (`Posting 3 days old, req JR-10423`).
+const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// A hyphen can join the two: "3-days old". A segment with a digit after the word
+// makes it part of an id ("123-DAYS-456").
+const COUNT_NOUN_RE = /^(?:\s+|-)(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?)(?!\w|-[a-z0-9-]*\d)|^(?:\s+|-)of\b/i;
+// A label that already says the number is an id: `Job ID`, `Requisition Number`,
+// `Req No.`, `Req #`, a named id parameter (`gh_jid`, `job_id`), or an id with a
+// prefix of its own (`JR`, `R_`). A count noun after such a number is the next
+// word of the note (`R_1494379 interviews scheduled`), not what it counts.
+// "No." can be glued to its label (`ReqNo. 1311`).
+const EXPLICIT_ID_LABEL_RE = /id\b|number\b|no\s*[.:#]|#|^(?:jr|r_)/i;
+// The same label ahead of an id that carries one of its own: the match for
+// "Req ID: REQ-1311" starts at "REQ", so "Req ID:" is left in the text before it.
+const OUTER_ID_LABEL_RE = /\b(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:id|number|no(?=\s*[.:#]))[\s.:#_-]{0,10}$/i;
+
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
  *
@@ -602,8 +619,91 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
  */
 export function extractReqNumber(notes) {
   if (!notes) return null;
-  const m = String(notes).match(REQ_NUMBER_RE);
-  return m ? m[1].toUpperCase() : null;
+  const text = String(notes);
+  for (const m of text.matchAll(REQ_NUMBER_RE_ALL)) {
+    const label = m[0].slice(0, m[0].length - m[1].length).trim();
+    const outer = OUTER_ID_LABEL_RE.exec(text.slice(Math.max(0, m.index - 40), m.index))?.[0].trim() ?? '';
+    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length), outer || label)) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Whether what REQ_NUMBER_RE read as an id is a date (`Posting 2026-11-30`) or
+ * a count (`Posting 3 days old`, `job 2 of 3`). Two notes written on two days
+ * would otherwise carry two "ids" and keep one opening's rows apart.
+ * A count is read only behind a bare label (`Posting`, `Req`, `Ref`): behind
+ * an explicit id label the number stays the id.
+ * @param {string} id - the captured id.
+ * @param {string} after - the text that follows it.
+ * @param {string} label - the matched text ahead of the id.
+ */
+function isDateOrCount(id, after, label) {
+  if (CALENDAR_DATE_RE.test(id)) return true;
+  if (EXPLICIT_ID_LABEL_RE.test(label)) return false;
+  const digits = /^\d+/.exec(id)?.[0];
+  return Boolean(digits) && COUNT_NOUN_RE.test(id.slice(digits.length) + after);
+}
+
+const POSTING_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Six digits or more, with an optional short label (`JR-024565`, `R100688`).
+// Shorter runs are usually ZIP codes, years or site numbers.
+const LONG_NUMBER_RE = /(?<![a-z0-9])(?:jr|req|r)?[-_]?(\d{6,})(?![a-z0-9])/gi;
+// Query params that name a posting. Any other value (a feed, a client, a
+// location) can repeat on every posting of one employer.
+const POSTING_PARAM_RE = /^(?:(?:gh|ashby)_jid|jid|id|(?:job|req|requisition|posting|opportunity)_?id)$/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The posting IDs a URL carries in its path and its posting params. */
+function urlPostingIds(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return new Set();
+  }
+  const texts = [parsed.pathname];
+  for (const [key, value] of parsed.searchParams) if (POSTING_PARAM_RE.test(key)) texts.push(value);
+  const ids = new Set();
+  for (const text of texts) {
+    for (const [uuid] of text.matchAll(POSTING_UUID_RE)) ids.add(uuid.toLowerCase());
+    for (const [, number] of text.replace(POSTING_UUID_RE, ' ').matchAll(LONG_NUMBER_RE)) ids.add(number);
+  }
+  return ids;
+}
+
+/** The req ID in Notes without its label, or null when it is too weak to compare. */
+function notesReqId(notes) {
+  const id = extractReqNumber(notes)?.replace(/^(?:JR|REQ|R)[-_]?(?=\d)/, '');
+  return id && !ISO_DATE_RE.test(id) && (id.match(/\d/g) ?? []).length >= 4 ? id : null;
+}
+
+/**
+ * The job ID both postings carry, or null.
+ *
+ * One employer opening is often published at two employer-controlled URLs, for
+ * example an ATS board and the company's own careers site. merge-tracker.mjs
+ * reads two different employer URLs as two postings, so such a pair stays on
+ * two rows. The shared ID is a hint for a warning, never proof enough to merge.
+ *
+ * Req IDs in Notes decide when both sides have one. Otherwise the URLs do. Two
+ * URLs that each also carry an ID the other lacks are two postings: what they
+ * share is then a board or tenant ID.
+ *
+ * @param {{url?: string, notes?: string}} a
+ * @param {{url?: string, notes?: string}} b
+ * @returns {string|null}
+ */
+export function sharedPostingId(a, b) {
+  const reqA = notesReqId(a.notes);
+  const reqB = notesReqId(b.notes);
+  if (reqA && reqB) return reqA === reqB ? reqA : null;
+
+  const idsA = urlPostingIds(a.url);
+  const idsB = urlPostingIds(b.url);
+  const shared = [...idsA].filter((id) => idsB.has(id));
+  if (shared.length === 0) return null;
+  return shared.length === idsA.size || shared.length === idsB.size ? shared[0] : null;
 }
 
 /**

@@ -356,6 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | ポータルをスキャンして新しい求人を発見 |
 | [`discover`](modes/discover.md) | 企業名のリストをスキャン可能な ATS ボードに解決します。既定ではプレビューのみで、`--write` を付けたときだけ `portals.yml` に追加します（トークン不要） |
 | [`pipeline`](modes/pipeline.md) | 受信箱（`data/pipeline.md`）の未処理 URL を処理 |
+| [`capture`](modes/capture.md) | 求人を評価せずに受信箱へ記録（求人票のテキストがあれば一緒に保存）。「あとで見るから保存しておいて」というときに |
 | [`triage`](modes/triage.md) | フル評価の前に、`modes/_brief.md` に基づいて応募する・しないを素早くふるい分ける（ファイルは書き込まない） |
 | [`batch`](modes/batch.md) | ヘッドレスワーカーで多数の求人を評価（Claude では並列、他の CLI では 1 件ずつ） |
 | [`titles`](modes/titles.md) | CV から近い職種名を提案して、探す範囲を広げる |
@@ -381,7 +382,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 自分の `resume.tex` をその場で調整（オプトイン。既定は引き続き `cv.md`） |
 | [`cover`](modes/cover.md) | 貼り付けた求人票または評価済みレポートからカバーレターを作成（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式な応募メールの下書き。下書きのみ：送信・提出・クリックは一切しない |
+| [`proposal`](modes/proposal.md) | 求人または Upwork 向けの提案書を markdown で作成。下書きのみ：提出は一切しない |
 | [`contacto`](modes/contacto.md) | 採用担当者、リクルーター、同僚を探して、LinkedIn メッセージを下書き |
+| [`gambit`](modes/gambit.md) | 企業が募集していない職種を提案：根拠のあるニーズを調査し、職務内容、CV、カバーレター、提案文を下書き。下書きのみ：送信は一切しない |
 | [`apply`](modes/apply.md) | ライブ応募アシスタント（このチェックアウトから Playwright を使用）。送信はしない |
 
 **面接**
@@ -424,6 +427,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 評価済みレポート全体のスキルギャップ分析 |
 | [`training`](modes/training.md) | コースや資格をノーススターに照らして評価 |
 | [`project`](modes/project.md) | ポートフォリオ用プロジェクトのアイデアを評価 |
+| [`ideas`](modes/ideas.md) | 求人票とのスキルギャップを埋めるプロジェクトと資格のアイデア（無料・有料） |
 
 **システム**
 
@@ -574,6 +578,17 @@ Go のダッシュボード TUI、Node.js スクリプト、AI エージェン�
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## career-ops づくりを支える企業
+
+career-ops は無料。以下の企業は、自社の製品を提供して支えてくれている。それによってロードマップへの発言権が生まれることはない。
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## 同じくオープンソース

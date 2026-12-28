@@ -356,6 +356,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`scan`](modes/scan.md) | Scan portaler og find nye opslag |
 | [`discover`](modes/discover.md) | Omsæt en liste over firmanavne til scanbare ATS-boards. Viser som standard kun en forhåndsvisning og føjer dem først til `portals.yml` med `--write` (uden tokens) |
 | [`pipeline`](modes/pipeline.md) | Behandl ventende URL'er fra indbakken (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Gem et opslag i indbakken (med jobbeskrivelsen, hvis du har den) uden at vurdere det. Til "gem det til senere" |
 | [`triage`](modes/triage.md) | Hurtig første sortering (kør/kør ikke) ud fra `modes/_brief.md`, før en fuld vurdering (skriver ingen filer) |
 | [`batch`](modes/batch.md) | Vurdér mange opslag med headless-workers (parallelt med Claude, ét ad gangen med andre CLI'er) |
 | [`titles`](modes/titles.md) | Foreslå beslægtede jobtitler ud fra dit CV for at udvide søgningen |
@@ -381,7 +382,9 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`latex-tex`](modes/latex-tex.md) | Tilpas din egen `resume.tex` direkte (valgfrit; `cv.md` forbliver standard) |
 | [`cover`](modes/cover.md) | Ansøgning, ud fra en indsat jobbeskrivelse eller en vurderet rapport (`cover {slug}`) |
 | [`email`](modes/email.md) | Udkast til formel ansøgningsmail. Kun udkast: sender, indsender eller klikker aldrig |
+| [`proposal`](modes/proposal.md) | Job- eller Upwork-tilbud som markdown. Kun udkast: indsender aldrig |
 | [`contacto`](modes/contacto.md) | Find den ansættende leder, en rekrutterer eller en kollega, og skriv udkast til en LinkedIn-besked |
+| [`gambit`](modes/gambit.md) | Foreslå en rolle, som virksomheden ikke har slået op: undersøg et dokumenteret behov, og skriv derefter udkast til rollen, CV, ansøgning og pitch. Kun udkast: sender aldrig |
 | [`apply`](modes/apply.md) | Live ansøgningsassistent (Playwright fra dette checkout). Sender ikke |
 
 **Samtale**
@@ -424,6 +427,7 @@ De deler alle én router, `.agents/skills/career-ops/SKILL.md`, og de samme `mod
 | [`upskill`](modes/upskill.md) | Analyse af kompetencegab på tværs af dine vurderede rapporter |
 | [`training`](modes/training.md) | Vurdér et kursus eller en certificering op mod din North Star |
 | [`project`](modes/project.md) | Vurdér en idé til et portfolioprojekt |
+| [`ideas`](modes/ideas.md) | Idéer til projekter og certificeringer (gratis og betalte), der lukker kompetencegabene i en jobbeskrivelse |
 
 **System**
 
@@ -574,6 +578,17 @@ Go-dashboardets TUI, Node.js-scripts og AI-agenttilstande respekterer alle autom
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## Virksomheder, der hjælper med at bygge career-ops
+
+career-ops er gratis. Disse virksomheder hjælper ved at give os det, de laver. Det giver dem ingen indflydelse på køreplanen.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## Også open source
