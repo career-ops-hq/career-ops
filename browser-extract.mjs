@@ -1429,14 +1429,18 @@ export function jdFailure(result, maxChars, status = 0) {
 }
 
 /**
- * For the batch runner's word floors: write how many words of the result's text
- * are the header its reader added, to the file named in the environment.
- * @param {{ header?: string }} result
+ * For the batch runner's word floors: write how many words of the printed text
+ * are description, leaving out the header its reader added, to the file named in
+ * the environment. The runner counts the text itself when nothing is written.
+ * @param {{ header?: string, text?: string }} result
+ * @param {string} [printed] the text as written to stdout
  */
-export function reportHeaderWords(result) {
-  const file = process.env.CAREER_OPS_JD_HEADER_WORDS_FILE;
+export function reportBodyWords(result, printed = result?.text) {
+  const file = process.env.CAREER_OPS_JD_WORDS_FILE;
   if (!file || !result?.header) return;
-  try { writeFileSync(file, String(result.header.split(/\s+/).filter(Boolean).length)); } catch { /* counted as description */ }
+  // One splitter for both figures: `wc -w` reads some Unicode spaces differently.
+  const count = (text) => String(text).split(/\s+/).filter(Boolean).length;
+  try { writeFileSync(file, String(count(printed) - count(result.header))); } catch { /* the runner counts the text */ }
 }
 
 function emitJd(result, maxChars, status = 0) {
@@ -1446,7 +1450,7 @@ function emitJd(result, maxChars, status = 0) {
     process.exitCode = 1;
     return;
   }
-  reportHeaderWords(result);
+  reportBodyWords(result);
   // bodyText exists only for jdFailure(), header for the line above; drop both so the documented success
   // shape `{ url, title, text }` is unchanged.
   const { bodyText: _bodyText, closed: _closed, evidence: _evidence, header: _header, ...emitted } = result;

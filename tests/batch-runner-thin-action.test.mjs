@@ -57,7 +57,7 @@ if (!bash || !detect || !act) {
       "const m = process.env.STUB_MODE;",
       `const stub = ${JSON.stringify(`Location: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${words(190)}`)};`,
       "if (m === 'header') {",
-      "  if (process.env.CAREER_OPS_JD_HEADER_WORDS_FILE) writeFileSync(process.env.CAREER_OPS_JD_HEADER_WORDS_FILE, '12');",
+      "  try { writeFileSync(process.env.CAREER_OPS_JD_WORDS_FILE, '190'); } catch {}",
       "  process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub }));",
       "} else",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
@@ -142,7 +142,7 @@ if (!bash || !detect || !act) {
     if (/^skip=1 retryable=0/.test(thin.out) && thin.jd === '') pass('browser-extract: a near-empty page is not used and the offer is skipped');
     else fail(`browser-extract short: ${thin.out}`);
     const padded = run({ action: 'browser-extract', mode: 'header' });
-    if (/^skip=1 /.test(padded.out) && padded.jd === '') pass('browser-extract: ATS header lines do not lift a short description over the threshold');
+    if (/^skip=1 /.test(padded.out) && padded.jd === '' && /no readable JD \(190 words\)/.test(padded.full)) pass('browser-extract: ATS header lines do not lift a short description over the threshold');
     else fail(`browser-extract header padding: ${padded.out}`);
     const failed = run({ action: 'browser-extract', mode: 'fail' });
     if (/^skip=1 retryable=1 .*navigation_error/.test(failed.out) && failed.jd === '') pass('browser-extract: navigation_error is on the retry allowlist');

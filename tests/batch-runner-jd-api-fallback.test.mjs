@@ -101,7 +101,7 @@ if (!bash || !apiBlock) {
       `const stub = ${JSON.stringify(`Engineer\n\nLocation: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${Array(76).fill('word').join(' ')}`)};`,
       "if (mode === 'miss') process.exitCode = 1;",
       "else if (mode === 'header') {",
-      "  if (process.env.CAREER_OPS_JD_HEADER_WORDS_FILE) writeFileSync(process.env.CAREER_OPS_JD_HEADER_WORDS_FILE, '12');",
+      "  try { writeFileSync(process.env.CAREER_OPS_JD_WORDS_FILE, '77'); } catch {}",
       "  process.stdout.write(stub);",
       "}",
       "else if (mode === 'truncated') process.stdout.write(" + JSON.stringify(long + '\n\n[Job description truncated here: the posting is longer than 20000 characters. This text is NOT the complete job description.]') + ");",

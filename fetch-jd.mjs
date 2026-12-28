@@ -37,7 +37,7 @@
  * interactive extractor cannot drift on which ATS is API-fetchable.
  */
 
-import { fetchJdViaKnownApi, reportHeaderWords } from './browser-extract.mjs';
+import { fetchJdViaKnownApi, reportBodyWords } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
 
@@ -121,10 +121,11 @@ Options:
     return;
   }
 
-  reportHeaderWords(result);
   // The structured-page reader already includes the posting title in its text.
   const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
-  process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
+  const printed = header + markCappedAtsText(result.text, TEXT_CAP);
+  reportBodyWords(result, printed);
+  process.stdout.write(printed);
 }
 
 if (isMainModule(import.meta.url)) {
