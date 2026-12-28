@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantReply, assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.ASSISTANT_FEEDBACK_TEST_URL;
 test("request feedback is transition-only, quiet when closed and user-navigated", { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 120_000 }, async (t) => {
@@ -24,7 +25,7 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
       res.writeHead(200, { "Content-Type": req.url === "/run" ? "application/x-ndjson" : "text/plain" });
       res.flushHeaders();
       if (req.url === "/run") worker = res;
-      else replies.set(data.message, res);
+      else replies.set(data.message, assistantResponse(res));
     }
   });
   await new Promise((resolve) => fixture.listen(0, "127.0.0.1", resolve));
@@ -313,7 +314,7 @@ async function delayedEditFixture(t) {
   } }));
   await page.route("**/api/assistant", (route) => route.fulfill({
     contentType: "text/plain",
-    body: 'Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>',
+    body: assistantReply('Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>'),
   }));
 
   async function readForm(value) {

@@ -183,18 +183,19 @@ export async function POST(req: Request) {
       let emitted = false;
       let timedOut = false;
       let resultError: string | undefined;
+      child.once("exit", () => { clearTimeout(killer); });
       killer = setTimeout(() => {
         timedOut = true;
         try {
           child.kill("SIGTERM");
         } catch {
-          /* ignore */
+          finalize();
         }
       }, 90_000);
       const safeClose = () => {
         if (!closed) {
           closed = true;
-          if (killer) clearTimeout(killer);
+          clearTimeout(killer);
           // The spilled prompt file holds the conversation; it must not outlive
           // the response.
           spill?.cleanup?.();
@@ -205,10 +206,10 @@ export async function POST(req: Request) {
           }
         }
       };
-      const safeEnqueue = (s: string): boolean => {
+      const safeEnqueue = (s: string, type = "notice", failed = false): boolean => {
         if (closed || !s) return false;
         try {
-          controller.enqueue(encoder.encode(s));
+          controller.enqueue(encoder.encode(JSON.stringify({ type, text: s, failed }) + "\n"));
           return true;
         } catch {
           closed = true; // controller already closed underneath us — stop, never crash
@@ -216,12 +217,12 @@ export async function POST(req: Request) {
         }
       };
       const emit = (s: string) => {
-        if (safeEnqueue(s)) emitted = true;
+        if (safeEnqueue(s, "text")) emitted = true;
       };
       // Same honesty as /api/run: a runtime with no verified fencing mechanism
       // runs with its default access, and that must be visible rather than
       // inferred from which CLI happens to be selected (#2507). This stream is
-      // plain text, so the notice is a leading line rather than an event.
+      // framed so notices cannot be interpreted as assistant actions.
       const fencing = fencingReport({ cliId, cliName: spec.name, capabilities: CAPS.networkReadOnly });
       if (fencing.notice) safeEnqueue(`⚠️ ${fencing.notice}
 
@@ -275,11 +276,7 @@ export async function POST(req: Request) {
           safeEnqueue(`\n[${spec.name}] ${s.trim()}\n`);
         }
       });
-      child.on("error", (e) => {
-        safeEnqueue(`\n[error launching ${spec.name}: ${e.message}]`);
-        safeClose();
-      });
-      child.on("close", (code, signal) => {
+      const finalize = (code?: number | null, signal?: string | null, error?: Error) => {
         if (closed) return;
         if (isClaude) parseClaudeLine(buf);
         const kimiTail = kimiStderr?.flush();
@@ -290,20 +287,26 @@ export async function POST(req: Request) {
             ? resultError
             : signal
               ? `terminated by ${signal}`
+              : error
+                ? `error launching ${spec.name}: ${error.message}`
               : code !== 0
                 ? `exited with code ${code ?? "unknown"}`
                 : undefined;
         if (failure) {
-          safeEnqueue(`\n\n[${spec.name}: response incomplete — ${failure}]\n`);
+          safeEnqueue(`\n\n[${spec.name}: response incomplete — ${failure}]\n`, "complete", true);
         } else if (!emitted) {
-          safeEnqueue("_(no output — is the CLI authenticated?)_");
+          safeEnqueue("_(no output — is the CLI authenticated?)_", "complete", true);
+        } else {
+          safeEnqueue(" ", "complete");
         }
         safeClose();
-      });
+      };
+      child.on("error", (error) => finalize(undefined, undefined, error));
+      child.on("close", (code, signal) => finalize(code, signal));
     },
     cancel() {
       closed = true;
-      if (killer) clearTimeout(killer);
+      clearTimeout(killer);
       // A client that disconnects never reaches safeClose, so the spilled prompt
       // is cleaned up here too.
       spill?.cleanup?.();
@@ -317,7 +320,7 @@ export async function POST(req: Request) {
 
   return new Response(stream, {
     headers: {
-      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
     },

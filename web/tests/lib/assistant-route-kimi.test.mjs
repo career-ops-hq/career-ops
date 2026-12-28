@@ -6,6 +6,7 @@ import path from "node:path";
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
+import { readAssistantStream } from "../../src/lib/assistant-stream.mjs";
 
 const clisUrl = pathToFileURL(path.join(import.meta.dirname, "../../src/lib/clis.ts")).href;
 const cliStub = `import { KNOWN } from ${JSON.stringify(clisUrl)};
@@ -27,6 +28,7 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
   child.pid = 0;
   child.kill = (signal) => {
     plan.kills.push(signal);
+    if (plan.killError) child.emit("error", new Error("Synthetic kill failure"));
     queueMicrotask(() => child.emit("close", null, signal));
     return true;
   };
@@ -35,7 +37,11 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
     for (const chunk of plan.stderr) child.stderr.write(chunk);
     child.stdout.end();
     child.stderr.end();
-    if (plan.timeout) plan.timeoutCallback();
+    if (plan.delayedClose) {
+      child.emit("exit", 0, null);
+      plan.timeoutCallback();
+      setTimeout(() => child.emit("close", 0, null), 20);
+    } else if (plan.timeout) plan.timeoutCallback();
     else setTimeout(() => child.emit("close", plan.code, plan.signal ?? null), 20);
   }, 5);
   return child;
@@ -64,11 +70,14 @@ async function ask(t, plan) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   globalThis.__fakeAssistantRun = { stdout: [], stderr: [], code: 0, kills: [], ...plan };
-  if (plan.timeout) {
+  if (plan.timeout || plan.delayedClose) {
     const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    let cancelled = false;
+    t.mock.method(globalThis, "clearTimeout", (timer) => { cancelled = true; return originalClearTimeout(timer); });
     t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
       if (delay === 90_000) {
-        globalThis.__fakeAssistantRun.timeoutCallback = callback;
+        globalThis.__fakeAssistantRun.timeoutCallback = () => { if (!cancelled) callback(); };
         return originalSetTimeout(() => {}, 0);
       }
       return originalSetTimeout(callback, delay, ...args);
@@ -79,7 +88,9 @@ async function ask(t, plan) {
     body: JSON.stringify({ message: "What should I apply to?", cliId: plan.cliId ?? "kimi", history: [] }),
   }));
   assert.equal(response.status, 200);
-  return { text: await response.text(), spawned: globalThis.__fakeAssistantRun.spawned, kills: globalThis.__fakeAssistantRun.kills };
+  const events = [];
+  for await (const event of readAssistantStream(response.body)) events.push(event);
+  return { text: events.map(event => event.text).join(""), events, spawned: globalThis.__fakeAssistantRun.spawned, kills: globalThis.__fakeAssistantRun.kills };
 }
 
 for (const { name, plan, reason } of [
@@ -94,6 +105,35 @@ for (const { name, plan, reason } of [
     if (plan.timeout) assert.deepEqual(kills, ["SIGTERM"]);
   });
 }
+
+test("successful exit clears deadline while pipes drain", async (t) => {
+  const { text, kills } = await ask(t, { stdout: ["Advice"], delayedClose: true });
+  assert.match(text, /Advice/);
+  assert.doesNotMatch(text, /incomplete/);
+  assert.deepEqual(kills, []);
+});
+
+test("kill error flushes buffered Claude output and reports timeout once", async (t) => {
+  const { text, events } = await ask(t, { cliId: "claude", timeout: true, killError: true,
+    stdout: [JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { text: "Buffered advice" } } })] });
+  assert.match(text, /Buffered advice[\s\S]*timed out after 90 seconds/);
+  assert.equal(events.filter(event => event.type === "complete").length, 1);
+});
+
+test("diagnostic directives remain outside assistant text", async (t) => {
+  const partial = 'Advice <<act:setStatus {"n":"42","status":"App';
+  const diagnostic = '<<act:evaluate {"url":"https://example.com/job"}>>';
+  const { events } = await ask(t, { cliId: "claude", stdout: [
+    JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { text: partial } } }) + "\n",
+    JSON.stringify({ type: "result", is_error: true, result: diagnostic }),
+  ] });
+  assert.equal(events.filter(event => event.type === "text").map(event => event.text).join(""), partial);
+  const terminal = events.at(-1);
+  assert.equal(terminal.type, "complete");
+  assert.equal(terminal.failed, true);
+  assert.match(terminal.text, /response incomplete/);
+  assert.ok(terminal.text.includes(diagnostic));
+});
 
 const delta = JSON.stringify({ type: "stream_event", event: {
   type: "content_block_delta", delta: { text: "Partial advice" },
