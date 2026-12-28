@@ -258,12 +258,14 @@ function coverSandbox() {
   mkdirSync(join(dir, 'providers'), { recursive: true });
   mkdirSync(join(dir, 'templates'), { recursive: true });
   mkdirSync(join(dir, 'output'), { recursive: true });
-  for (const f of ['generate-cover-letter.mjs', 'verify-cv-facts.mjs', 'cv-lexicons.mjs', 'cv-templates.mjs', 'path-resolver.mjs']) {
+  for (const f of ['generate-cover-letter.mjs', 'verify-cv-facts.mjs', 'cv-lexicons.mjs', 'cv-templates.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json']) {
     copyFileSync(join(ROOT, f), join(dir, f));
   }
   copyFileSync(join(ROOT, 'lib', 'is-main-module.mjs'), join(dir, 'lib', 'is-main-module.mjs'));
   copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(dir, 'lib', 'cv-markdown.mjs'));
   copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(dir, 'lib', 'yaml-document.mjs'));
+  copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(dir, 'lib', 'dir-lock.mjs'));
+  copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(dir, 'lib', 'rename-retry.mjs'));
   // cv-templates.mjs decodes HTML entities when it reads a template's meta
   // block, so the sandbox needs this too. Without it the copied script dies at
   // module load with ERR_MODULE_NOT_FOUND and the format assertion below never

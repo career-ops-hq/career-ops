@@ -112,6 +112,28 @@ test('the cover letter resolves output/ under the data root, not the checkout or
   } finally { cleanup(f); }
 });
 
+test('a data root named data stays the cover and PDF workspace without a tracker override', () => {
+  const f = fixture();
+  const parent = f.dataRoot;
+  f.dataRoot = join(parent, 'data');
+  writeFileSync(join(f.dataRoot, 'applications.md'), '# Applications Tracker\n');
+  try {
+    const got = runChild(`
+      const { safeOutputPath } = await load('generate-cover-letter.mjs');
+      const { resolveWorkspaceRootFor } = await load('tracker-utils.mjs');
+      console.log('RESULT ' + JSON.stringify({
+        workspace: resolveWorkspaceRootFor(dataRoot),
+        output: safeOutputPath('output/' + probe),
+      }));
+    `, f);
+    assert.equal(got.workspace, f.dataRoot);
+    assert.equal(got.output, join(f.dataRoot, 'output', PROBE));
+  } finally {
+    f.dataRoot = parent;
+    cleanup(f);
+  }
+});
+
 for (const splitTracker of [false, true]) test(`the cover letter PDF renders through the generate-pdf guard (split tracker: ${splitTracker})`, () => {
   const f = fixture();
   let workspace;
