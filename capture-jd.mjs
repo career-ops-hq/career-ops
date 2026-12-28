@@ -863,7 +863,8 @@ Flags:
   --title <text>     Page title, used to derive company and role.
   --commit           Stage only this capture and data/pipeline.md and commit.
   --push             With --commit, also push (never implied).
-  --find <url>       Print the capture already stored for this URL, if any.
+  --find <url>       Print the capture already stored for this URL, if any. One
+                     that holds a JD comes before an empty or cut-off one.
   --json             Machine-readable result on stdout.
 
 Without JD text only the pipeline row is written. Captures are deduplicated by
@@ -896,7 +897,9 @@ async function main(argv) {
   // Exit 0 with empty output is "no capture", so a caller needs no error handling.
   if (flags.find) {
     const root = getCareerOpsRoot();
-    const found = findCaptureForUrl(path.join(root, 'jds'), String(flags.find));
+    // Loaded here: every other use of this file does without the JD readers.
+    const { findReadableCapture } = await import('./lib/capture-readiness.mjs');
+    const found = findReadableCapture(path.join(root, 'jds'), String(flags.find));
     if (found) console.log(flags.json ? JSON.stringify(found) : found.path);
     return 0;
   }

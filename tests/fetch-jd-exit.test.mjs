@@ -16,7 +16,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const POSTING = 'https://job-boards.greenhouse.io/fictional-employer/jobs/12345';
 
-function runFetchJd(preloadBody, extraArgs = [], posting = POSTING) {
+function runFetchJd(preloadBody, extraArgs = [], posting = POSTING, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fetch-jd-exit-'));
   try {
     const preload = join(dir, 'preload.mjs');
@@ -31,7 +31,7 @@ ${preloadBody}`);
     return spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'fetch-jd.mjs'), posting, ...extraArgs],
       // Either variable set in the caller's shell makes the page fetch miss
       // before the stubbed status is read.
-      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '' } });
+      { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '', NODE_USE_ENV_PROXY: '', ...env } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -74,16 +74,30 @@ test('--browser is not sent to a page that asks for a CAPTCHA, but is to a plain
   try {
     const portals = join(dir, 'portals.yml');
     writeFileSync(portals, 'browser_retry: [');
-    const read = (page) => runFetchJd(`process.env.CAREER_OPS_PORTALS = ${JSON.stringify(portals)};
-process.env.PLAYWRIGHT_BROWSERS_PATH = ${JSON.stringify(dir)};
-globalThis.fetch = async () => new Response(${JSON.stringify(page)}, { status: 200, headers: { 'content-type': 'text/html' } });`,
-    ['--page-only', '--browser'], 'https://careers.example.com/job/1');
+    // Neither a shell setting nor the data root's .env may start a real browser.
+    const env = {
+      CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: portals,
+      PLAYWRIGHT_BROWSERS_PATH: dir, PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: join(dir, 'no-chromium'), CAREER_OPS_BROWSER_AUTODETECT: '0',
+    };
+    const read = (page, { status = 200, url = 'https://careers.example.com/job/1', api = null } = {}) => runFetchJd(`globalThis.fetch = async (input) => {
+  const api = ${JSON.stringify(api)};
+  if (api && String(input).includes('/wday/cxs/')) return new Response(api.body, { status: api.status, headers: { 'content-type': 'text/html' } });
+  return new Response(${JSON.stringify(page)}, { status: ${status}, headers: { 'content-type': 'text/html' } });
+};`, ['--browser'], url, env);
     const captcha = read('<title>Just a moment...</title><main>Please verify that you are human to continue</main>');
     assert.equal(captcha.status, 1, describeSpawn(captcha));
     assert.equal(captcha.stdout, '');
     assert.match(captcha.stderr, /^fetch-jd: bot_challenge: [^\n]*\n$/);
     const cloudflare = read('<title>Just a moment...</title><main>Checking</main>');
     assert.match(cloudflare.stderr, /portals\.yml is not readable/, describeSpawn(cloudflare));
+    const check = '<title>Acme</title><main>Please verify that you are human to continue</main>';
+    for (const status of [403, 429]) assert.match(read(check, { status }).stderr, new RegExp(`^fetch-jd: bot_challenge: HTTP ${status}: [^\\n]*\\n$`));
+    assert.match(read('Too many requests', { status: 429 }).stderr, /portals\.yml is not readable/, 'a plain 429 is still tried');
+    const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+    for (const status of [403, 200]) {
+      const walled = read('<main>Menu</main>', { url, api: { status, body: check } });
+      assert.match(walled.stderr, /^fetch-jd: bot_challenge: [^\n]*\n$/, describeSpawn(walled));
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

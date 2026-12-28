@@ -118,7 +118,7 @@ Options:
   const browser = args.includes('--browser');
   let captcha = null;
   const onFailure = (err) => { if (err?.captcha) captcha = err; };
-  let result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+  let result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS, { onFailure }))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible, onFailure }));
   // Only a person can pass a CAPTCHA, so the browser is not sent to one.
   if (!result && browser && captcha) console.error(`fetch-jd: ${captcha.code}: ${captcha.message}`);

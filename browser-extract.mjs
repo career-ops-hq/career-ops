@@ -54,8 +54,8 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
-import { isCaptchaPage } from './lib/challenge-page.mjs';
-import { fetchJson, isCloudflareChallenge } from './providers/_http.mjs';
+import { isCaptchaPage, markCaptcha } from './lib/challenge-page.mjs';
+import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
@@ -348,6 +348,16 @@ async function discard(res) {
   return null;
 }
 
+/** fetchJson(), but an answer that is not JSON keeps its text as `err.body`: a CAPTCHA page can come with HTTP 200. */
+async function fetchApiJson(url, opts) {
+  const body = await fetchText(url, opts);
+  try {
+    return JSON.parse(body.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw Object.assign(err, { body });
+  }
+}
+
 /**
  * Fetch + shape one Workday posting from its CXS endpoint. Returns null for
  * ANY inconclusive outcome (blocked host, redirect, non-200, unparseable or
@@ -369,14 +379,14 @@ async function fetchWorkdayJd(apiUrl, postingUrl, textCap, timeoutMs, onFailure)
     // The scanner's transport, not a bare fetch(): Cloudflare in front of
     // Workday answers Node's default TLS handshake with a 429 challenge, and
     // providers/_http.mjs sends the handshake it accepts.
-    const json = await fetchJson(apiUrl, {
+    const json = await fetchApiJson(apiUrl, {
       headers: { accept: 'application/json', 'user-agent': DEFAULT_USER_AGENT },
       redirect: 'error', // a redirect off the derived host is not one to follow
       timeoutMs: Math.max(timeoutMs, WORKDAY_TIMEOUT_MS),
     });
     return normalizeWorkdayJob(json, postingUrl, textCap);
   } catch (err) {
-    onFailure?.(err);
+    onFailure?.(markCaptcha(err));
     return null;
   }
 }
@@ -545,6 +555,11 @@ export function normalizeGreenhouseJob(json, postingUrl, textCap = JD_TEXT_CAP) 
  * @param {number} timeoutMs
  */
 async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
+  return normalizeGreenhouseJob(await fetchGreenhouseJson(apiUrl, timeoutMs), postingUrl, textCap);
+}
+
+/** The per-job endpoint's own answer, or null. */
+async function fetchGreenhouseJson(apiUrl, timeoutMs) {
   const withContent = `${apiUrl}?content=true`;
   if (rejectPrivateOrInvalid(withContent)) return null;
   const controller = new AbortController();
@@ -556,8 +571,7 @@ async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
       signal: controller.signal,
     });
     if (!res.ok) return await discard(res);
-    const json = await res.json();
-    return normalizeGreenhouseJob(json, postingUrl, textCap);
+    return await res.json();
   } catch {
     return null;
   } finally {
@@ -1241,10 +1255,10 @@ export function normalizeEightfoldJob(json, id, url, textCap = JD_TEXT_CAP) {
 async function fetchEightfoldJd(resolved, url, textCap, timeoutMs, onFailure) {
   if (rejectPrivateOrInvalid(resolved.apiUrl)) return null;
   try {
-    const json = await fetchJson(resolved.apiUrl, { headers: { accept: 'application/json' }, redirect: 'error', timeoutMs });
+    const json = await fetchApiJson(resolved.apiUrl, { headers: { accept: 'application/json' }, redirect: 'error', timeoutMs });
     return normalizeEightfoldJob(json, resolved.parts.id, url, textCap);
   } catch (err) {
-    onFailure?.(err);
+    onFailure?.(markCaptcha(err));
     return null;
   }
 }
@@ -1986,6 +2000,46 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
 }
 
+/** Lowercase words of a title, without punctuation. */
+const titleWords = (value) => String(value ?? '').toLowerCase().match(/[\p{L}\p{N}+#]+/gu)?.join(' ') ?? '';
+
+/** Whether the posting's URL carries the job's id, as `?gh_jid=8411390` does. */
+function urlCarriesJobId(postingUrl, id) {
+  return /^\d{5,}$/.test(String(id)) && URL.canParse(postingUrl)
+    && postingAddress(new URL(postingUrl)).split(/[^a-z0-9]+/).includes(String(id));
+}
+
+/**
+ * Whether a framed Greenhouse job is the posting of the page around it. A page
+ * can also frame another job, an open application say, so being the only frame
+ * proves nothing. Any of these does: the posting's URL carries the job's id,
+ * Greenhouse says the job is published at that URL, or the page is titled as the
+ * job is. A job that Greenhouse publishes under another posting of the same site
+ * never is. Pure: exported for tests.
+ *
+ * @param {{ postingUrl: string, id: string, job: any, titles: string[] }} subject
+ *   `job`: the per-job endpoint's answer. `titles`: the page's heading and title.
+ */
+export function framedJobIsPosting({ postingUrl, id, job, titles }) {
+  if (urlCarriesJobId(postingUrl, id)) return true;
+  const published = typeof job?.absolute_url === 'string' ? job.absolute_url : '';
+  if (URL.canParse(published) && URL.canParse(postingUrl)) {
+    const [there, here] = [new URL(published), new URL(postingUrl)];
+    const host = (url) => url.hostname.replace(/^www\./, '');
+    if (host(there) === host(here)) {
+      const path = (url) => postingAddress(url).replace(/\/+(?=\?)/, '');
+      if (path(there) === path(here)) return true;
+      if (namesAnotherPosting(postingUrl, published)) return false;
+    }
+  }
+  const wanted = titleWords(job?.title);
+  // "Quant Engineer | Acme": the whole title, or a part between separators.
+  return wanted !== '' && titles.some((title) => {
+    const parts = String(title ?? '').split(/\s+[-\u2013\u2014|\u00b7\u2022:]\s+|\s*\|\s*/);
+    return parts.some((_, from) => parts.slice(from).some((__, length) => titleWords(parts.slice(from, from + length + 1).join(' ')) === wanted));
+  });
+}
+
 /** The one Greenhouse job a page embeds in an iframe, or null. */
 function embeddedGreenhouseJob(page) {
   if (typeof page.frames !== 'function') return null;
@@ -2019,7 +2073,10 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
     unsettled: (raw, stableMs) => {
       if (jdText(raw).length >= floor) return late && stableMs < SETTLED_MS;
       late = true;
-      if (framedJob()) return false;
+      // Only the posting's own frame ends the wait: beside another job's, the
+      // page may still be rendering this one.
+      const address = framedJob();
+      if (address && urlCarriesJobId(url, resolveAtsApi(address)?.parts.id)) return false;
       // Short, but already saying what it is: closed, or a bot check.
       return jdFailure(normalizeJd(raw, url, maxChars), maxChars)?.code === 'empty_text';
     },
@@ -2045,9 +2102,13 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
   // Not when the page says the posting is gone, answers with an error, or is not
   // the posting's page: what it frames then says nothing about this posting.
+  // Nor when nothing shows that the framed job is this posting.
   const embedded = documentStatus < 400 && !namesAnotherPosting(url, documentUrl) && (!failure || failure.code === 'empty_text') ? framedJob() : null;
   if (embedded) {
-    const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
+    const { apiUrl, parts } = resolveAtsApi(embedded);
+    const json = await fetchGreenhouseJson(apiUrl, timeout);
+    const job = json && framedJobIsPosting({ postingUrl: url, id: parts.id, job: json, titles: [raw.title, raw.pageTitle, raw.jsonLdTitle] })
+      ? withApiTextClosure(normalizeGreenhouseJob(json, embedded, maxChars), embedded, 'greenhouse') : null;
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
     if (job && job.text.length > result.text.length) {
       const framed = { url: finalUrl, title: job.title || result.title, text: job.text };

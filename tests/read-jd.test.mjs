@@ -435,6 +435,7 @@ test('markup: a CAPTCHA outranks the Cloudflare title, and a heading is found be
     `<head><title>Engineer</title></head><body><nav>Home</nav><h2 class="x">Responsibilities</h2><form>${check}</form></body>`,
     `<title>Engineer</title><span>Apply</span><div>Requirements</div><form>${check}</form>`,
   ]) assert.equal(htmlChallenge(page), null, page);
+  assert.equal(htmlChallenge('<main>Please verify<div>that you are human to continue</div></main>'), 'captcha', 'a phrase split over two blocks');
   assert.equal(htmlChallenge(`<title>Requirements</title><main>${check}</main>`), 'captcha', 'the title is not a section');
   const body = `<main><h1>Responsibilities</h1><p>${'You will build and run payment services. '.repeat(20)}</p><form>${check}</form></main>`;
   stubFetch({ '/job': () => html(`<title>Engineer</title>${body}`) });
@@ -464,6 +465,54 @@ test('prefetch: a read that would not count as a JD is a recorded miss, not a sa
     assert.equal(r.saved.length, 1, 'the page showed the whole posting');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('pass 1: a CAPTCHA in an error page or an API answer is not sent to the browser', async () => {
+  const check = '<title>Acme</title><main>Please verify that you are human to continue</main>';
+  const page = 'https://careers.alpha.example/job';
+  for (const status of [403, 429, 503]) {
+    stubFetch({ '/job': () => html(check, status) });
+    const read = await readJdPlain(page);
+    assert.deepEqual([read.code, read.status, worthBrowser(read)], ['bot_challenge', status, false]);
+  }
+  stubFetch({ '/job': () => html('Too many requests', 429) });
+  const refused = await readJdPlain(page);
+  assert.deepEqual([refused.code, worthBrowser(refused)], ['rate_limited', true]);
+  stubFetch({ '/job': () => html('<title>Just a moment...</title><main>Checking</main>', 403, { 'cf-mitigated': 'challenge' }) });
+  const cloudflare = await readJdPlain(page);
+  assert.deepEqual([cloudflare.code, worthBrowser(cloudflare)], ['bot_challenge', true]);
+  // Longer than what is read of an error page, and never ending.
+  stubFetch({ '/job': () => html(new ReadableStream({ pull(c) { c.enqueue(new TextEncoder().encode(`${check}${' '.repeat(100_000)}`)); } }), 403) });
+  assert.equal(worthBrowser(await readJdPlain(page)), false);
+  const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  for (const status of [403, 200]) {
+    stubFetch({ '/wday/cxs/': () => html(check, status), myworkdayjobs: () => html('<title>Just a moment...</title><main>Checking</main>') });
+    const read = await readJdPlain(url);
+    assert.deepEqual([read.code, worthBrowser(read)], ['bot_challenge', false], `API HTTP ${status}, then a Cloudflare page`);
+  }
+});
+
+test('a framed Greenhouse job counts only when it is this posting', async () => {
+  const { framedJobIsPosting } = await import('../browser-extract.mjs');
+  const is = (postingUrl, job, titles = [], id = '8411390') => framedJobIsPosting({ postingUrl, id, job: { title: 'Quant Engineer', ...job }, titles });
+  const pretty = 'https://careers.gamma.example/jobs/quant-engineer';
+  assert.equal(is('https://careers.gamma.example/job/?gh_jid=8411390', {}), true);
+  assert.equal(is('https://careers.gamma.example/job/?gh_jid=84113901', {}), false, 'whole ids');
+  assert.equal(is(pretty, { absolute_url: `${pretty}/?utm_source=x` }), true);
+  for (const title of ['Quant Engineer', 'Quant Engineer | Gamma', 'Gamma \u2013 Quant Engineer - Careers']) assert.equal(is(pretty, {}, [title]), true, title);
+  for (const title of ['', 'Careers', 'Senior Quant Engineer', 'Quant', 'Quant Engineer Intern | Gamma']) assert.equal(is(pretty, {}, [title]), false, title);
+  assert.equal(is(C, { absolute_url: 'https://careers.gamma.example/jobs/100009' }, ['Quant Engineer']), false, 'published as another posting');
+  assert.equal(is(pretty, { title: '' }, ['']), false);
+  // Another job in the frame neither lends its text nor closes this posting.
+  const frames = ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'];
+  for (const content of [`<p>${JD}</p>`, '<p>This role is closed. We are no longer accepting applications.</p>']) {
+    stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 123, title: 'Open application', content, location: { name: 'New York' } }), { status: 200 }) });
+    const { results } = await inBrowser([C], { gamma: () => ({ title: 'Quant Engineer', at: [[0, 'Apply below']], frames }) }, { retries: 0 });
+    assert.equal(results[C].code, 'empty_text', JSON.stringify(results[C]));
+    const own = await inBrowser([C], { gamma: () => ({ title: 'Quant Engineer', at: [[0, JD]], frames }) }, { retries: 0 });
+    assert.equal(own.results[C].ok, true);
+    assert.notEqual(own.results[C].title, 'Open application');
   }
 });
 
@@ -682,6 +731,7 @@ test('prefetch: an empty or chrome-only capture is read again and left in place'
     const { saveJd } = await import('../prefetch-jds.mjs');
     const job = { url: site(4), company: 'Company 4', role: 'Engineer' };
     await assert.rejects(saveJd(jds, job, { text: 'Home Careers' }), /no job section/);
+    await assert.rejects(saveJd(jds, job, { text: 'Priv\u0000acy policy.\n'.repeat(75) }), /no job section/, 'judged as it is written');
     assert.equal(findCaptureForUrl(jds, job.url), null, 'nothing is written that the next run would not count');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
@@ -714,11 +764,30 @@ test('prefetch: a posting cut short is not saved, and an old cut capture is read
 });
 
 test('prefetch: what counts as a saved JD', async () => {
-  const { holdsJdText } = await import('../prefetch-jds.mjs');
+  const { holdsJdText } = await import('../lib/capture-readiness.mjs');
   const no = ['', '  \n', 'Home Products Pricing Careers Contact '.repeat(20), 'Home\nCareers\nWe use cookies to improve this site. Accept all', 'Sign in to view this job. Join LinkedIn to see who you know at Acme.', 'Page not found. Try our home page.'];
   const yes = [JD, 'By hand.', 'Requirements\n- Go\n- Kubernetes', `Sign in to save this job.\n${JD}`, '\u30a8\u30f3\u30b8\u30cb\u30a2\u3092\u52df\u96c6\u3057\u307e\u3059\u3002'];
   for (const text of no) assert.equal(holdsJdText(text), false, text);
   for (const text of yes) assert.equal(holdsJdText(text), true, text);
+});
+
+test('capture-jd --find prints a readable copy before an empty one', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'capture-find-'));
+  try {
+    const { spawnSync } = await import('node:child_process');
+    const { captureName } = await import('../capture-jd.mjs');
+    const jds = join(dataRoot, 'jds');
+    mkdirSync(jds);
+    const stem = captureName({ company: 'Alpha', role: 'Engineer', url: A, date: '2026-01-01' }).replace(/\.md$/, '');
+    const find = (...flags) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'capture-jd.mjs'), '--find', A, ...flags], { encoding: 'utf8', timeout: 20000, env: { ...process.env, CAREER_OPS_ROOT: dataRoot } }).stdout.trim();
+    writeFileSync(join(jds, `${stem}.md`), '');
+    assert.equal(find(), join(jds, `${stem}.md`), 'the only one there is');
+    writeFileSync(join(jds, `${stem}.html`), `<p>${JD}</p>`);
+    assert.equal(find(), join(jds, `${stem}.html`));
+    assert.deepEqual(JSON.parse(find('--json')).candidates, [`${stem}.html`, `${stem}.md`]);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
 });
 
 test('a JD captured by hand and an automatic one take turns', async () => {
