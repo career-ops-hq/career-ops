@@ -398,10 +398,12 @@ describe('a link that may be a piece of the note is not the link of the row', ()
   });
 
   test('a liveness sweep does not discard the row for a dead link in its note', () => {
-    const tracker = [SHIPPED, SHIPPED.replace(/[^|]+/g, '---'),
-      '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | same team as | https://globex.test/jobs/1 |  |'].join('\n');
-    assert.deepEqual(trackerLivenessTargets(tracker).targets, []);
-    assert.deepEqual(planExpiredDiscards(tracker, new Set(['https://globex.test/jobs/1']), {}), []);
+    for (const url of ['', 'not available']) {
+      const tracker = [SHIPPED, SHIPPED.replace(/[^|]+/g, '---'),
+        `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | same team as | https://globex.test/jobs/1 | ${url} |`].join('\n');
+      assert.deepEqual(trackerLivenessTargets(tracker).targets, [], url);
+      assert.deepEqual(planExpiredDiscards(tracker, new Set(['https://globex.test/jobs/1']), {}), [], url);
+    }
   });
 
   test('nor when the cell of the link holds something else', () => {

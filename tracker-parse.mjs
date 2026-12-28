@@ -364,8 +364,6 @@ const COLMAP_WIDTH = new WeakMap();
 
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
-// Two words or more, with nothing in them that looks like an address or a link.
-const isProse = (v) => !/[/<>[\]]|:\S|\w\.\w/.test(v) && /\p{L}/u.test(v.split(/\s+/).slice(0, -1).join(' '));
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
 const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
 // Whether a filled cell looks like a value of its column. A company or a role can
@@ -393,12 +391,11 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  *
  * A reading is ruled out when two or more of its cells don't fit their columns
  * and another reading has none that don't. One is not enough: people type `TBD`
- * for a score or `7.` for a number, and then the right reading has one too. The
- * exception is words behind the job link in the row's last cell, as in
- * `early | https://acme.test/1 | ask Sam`: those were typed after it.
+ * for a score or `7.` for a number, and then the right reading has one too.
  *
- * `see | https://acme.test/1 |  |` is not certain: a link in a split note, or the
- * job link with an empty cell typed after it. It is read as a split note.
+ * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
+ * not certain: a link in a split note, or the job link with a cell typed after it.
+ * Both are read as a split note.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
@@ -417,15 +414,10 @@ function readExtraCells(parts, line, colmap) {
   if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [], odd: 0 };
 
   const counts = Array.from({ length: extra + 1 }, (_, n) => n);
-  const odd = counts.map((n) => {
-    const wrong = Object.keys(FITS).filter((k) => {
-      const v = String(parts[colmap[k] + n] ?? '').trim();
-      return colmap[k] > notesAt && !isUnsetUrlCell(v) && !FITS[k](v);
-    });
-    const words = n === extra && colmap.url === last && isProse(String(parts[last + n]).trim())
-      && isLink(String(parts[last + n - 1]).trim());
-    return wrong.length + (words ? 1 : 0);
-  });
+  const odd = counts.map((n) => Object.keys(FITS).filter((k) => {
+    const v = String(parts[colmap[k] + n] ?? '').trim();
+    return colmap[k] > notesAt && !isUnsetUrlCell(v) && !FITS[k](v);
+  }).length);
   const fits = odd.includes(0);
   const possible = counts.filter((n) => odd[n] < 2 || !fits);
   const joined = possible.length === 1 && possible[0] === extra - 1 ? extra - 1 : extra;

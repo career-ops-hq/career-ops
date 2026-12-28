@@ -12,7 +12,7 @@
  * The repair is the one tracker.mjs already makes for its own parser (#9704):
  * the extra cells fold back into Notes, and the columns the layout declares to
  * its right keep their own values. One cell stays out of Notes: one that was
- * certainly typed after the last column, like words behind the job link.
+ * certainly typed after the last column.
  */
 
 import { describe, test } from 'node:test';
@@ -72,7 +72,8 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
   const JOB = 'https://acme.test/jobs/1';
   const FAQ = 'https://acme.test/faq';
   for (const [name, end, notes, url] of [
-    ['text after the job link', ` called | ${JOB} | ask Sam |`, 'called', JOB],
+    // Text typed after the job link looks the same, so it is read like this too.
+    ['a link in the note and words for the job link', ` see|${FAQ} | not available |`, `see | ${FAQ}`, 'not available'],
     ['a link in the note and no job link', ` see|${FAQ} | |`, `see | ${FAQ}`, ''],
     ['a link and a date in the note and no job link', ` see|${FAQ} Applied 2026-12-20 | |`, `see | ${FAQ} Applied 2026-12-20`, ''],
     ['a link in the note and a job link without https', ` see|${FAQ} | acme.test/jobs/1 |`, `see | ${FAQ}`, 'acme.test/jobs/1'],
