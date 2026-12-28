@@ -53,7 +53,7 @@ import { LIVENESS_CONTEXT_OPTIONS, rejectPrivateOrInvalid } from './liveness-bro
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
-import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
+import { fetchJdFromPage, sameDocument } from './lib/jd-page-fetch.mjs';
 import { isCaptchaPage, markChallenge } from './lib/challenge-page.mjs';
 import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
@@ -1557,16 +1557,52 @@ export function namesAnotherPosting(fromUrl, toUrl) {
   return postingIdsGone(from, to) || postingParamChanged(from, to);
 }
 
+// A language in front of the path: /en/jobs/x, /de-DE/jobs/x.
+const LOCALE_PREFIX_RE = /^\/[a-z]{2}(?:[-_][a-z]{2})?(?=\/)/;
+
+/**
+ * Whether `toUrl` is shown to be the posting `fromUrl` names, for text that is
+ * saved under `fromUrl` after a redirect. Every id of the posting must have come
+ * along, on whatever host. A URL without one, a bare slug, only counts on its own
+ * site at the same path and query, give or take a language. Stricter than the
+ * absence of namesAnotherPosting(): there a slug can lead anywhere. Pure —
+ * exported for tests.
+ */
+export function staysOnPosting(fromUrl, toUrl) {
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
+  if (sameDocument(fromUrl, toUrl)) return true;
+  const from = new URL(fromUrl);
+  const to = new URL(toUrl);
+  if (postingParamChanged(from, to)) return false;
+  const [here, there] = [from, to].map((url) => url.hostname.replace(/^www\./, ''));
+  const query = (/** @type {URL} */ url) => [...url.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key));
+  // The posting's own ids first. A digit run in another parameter (a campaign,
+  // a referrer) speaks only when there is no better one.
+  const pathOnly = new URL(from);
+  pathOnly.search = '';
+  const named = query(from).filter(([key, value]) => value && POSTING_PARAM_RE.test(key))
+    .flatMap(([, value]) => value.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [value]);
+  const own = [...postingIds(pathOnly), ...named.map((id) => id.toLowerCase())];
+  const ids = own.length > 0 ? own : postingIds(from);
+  if (ids.length > 0) {
+    // An id too short to be unique, `?id=42`, means something on its own site only.
+    const landed = new Set([...postingIds(to), ...(here === there ? query(to).map(([, value]) => value.toLowerCase()) : [])]);
+    return ids.every((id) => landed.has(id));
+  }
+  const path = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(/\/+$/, '').replace(LOCALE_PREFIX_RE, '');
+  return here === there && path(from) === path(to)
+    && query(from).every(([key, value]) => to.searchParams.getAll(key).includes(value));
+}
+
 /**
  * Whether `toUrl` is a posting of its own, and not the one `fromUrl` names. An
  * expired-page address (/closedjob) names none, so its closure still counts for
- * `fromUrl`; a closed sibling's does not. Pure — exported for tests.
+ * `fromUrl`; another posting's does not. Pure — exported for tests.
  */
 export function opensAnotherPosting(fromUrl, toUrl) {
-  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
-  const from = new URL(fromUrl);
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl) || staysOnPosting(fromUrl, toUrl)) return false;
   const to = new URL(toUrl);
-  return postingParamChanged(from, to) || (postingIdsGone(from, to) && postingIds(to).length > 0);
+  return postingIds(to).length > 0 || [...to.searchParams].some(([key, value]) => value && POSTING_PARAM_RE.test(key));
 }
 
 /** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
@@ -2000,24 +2036,29 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
 }
 
-/** Whether the posting's URL carries the job's id, as `?gh_jid=8411390` does. */
-function urlCarriesJobId(postingUrl, id) {
-  return /^\d{5,}$/.test(String(id)) && URL.canParse(postingUrl)
-    && postingAddress(new URL(postingUrl)).split(/[^a-z0-9]+/).includes(String(id));
+/**
+ * Whether the posting's URL names this Greenhouse job, as `?gh_jid=8411390` does
+ * on an employer's own site. The same number elsewhere in the URL proves nothing,
+ * nor does a gh_jid left over on a board whose links name their own postings:
+ * resolveAtsApi() draws that line.
+ */
+function urlNamesGreenhouseJob(postingUrl, id) {
+  const named = resolveAtsApi(postingUrl);
+  return /^greenhouse(?:-embedded)?$/.test(named?.ats ?? '') && named.parts.id === String(id);
 }
 
 /**
  * Whether a framed Greenhouse job is the posting of the page around it. A page
  * can also frame another job, an open application say, so being the only frame
  * proves nothing, and nor does a shared title: two openings can have the same
- * one. Either of these does: the posting's URL carries the job's id, or
+ * one. Either of these does: the posting's URL names the job (gh_jid), or
  * Greenhouse says the job is published at that URL. Pure: exported for tests.
  *
  * @param {{ postingUrl: string, id: string, job: any }} subject
  *   `job`: the per-job endpoint's answer.
  */
 export function framedJobIsPosting({ postingUrl, id, job }) {
-  if (urlCarriesJobId(postingUrl, id)) return true;
+  if (urlNamesGreenhouseJob(postingUrl, id)) return true;
   const published = typeof job?.absolute_url === 'string' ? job.absolute_url : '';
   if (!URL.canParse(published) || !URL.canParse(postingUrl)) return false;
   // Tracking parameters, a trailing slash and `www.` may differ. A fragment may
@@ -2066,7 +2107,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
       // Only the posting's own frame ends the wait: beside another job's, the
       // page may still be rendering this one.
       const address = framedJob();
-      if (address && urlCarriesJobId(url, resolveAtsApi(address)?.parts.id)) return false;
+      if (address && urlNamesGreenhouseJob(url, resolveAtsApi(address)?.parts.id)) return false;
       // Short, but already saying what it is: closed, or a bot check.
       return jdFailure(normalizeJd(raw, url, maxChars), maxChars)?.code === 'empty_text';
     },

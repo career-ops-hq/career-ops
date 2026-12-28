@@ -386,6 +386,35 @@ test('posting identity: escapes, siblings and expired-page addresses', async () 
   }
 });
 
+test('text is kept only from a page shown to be this posting', async () => {
+  const { opensAnotherPosting, staysOnPosting } = await import('../browser-extract.mjs');
+  const slug = 'https://careers.gamma.example/jobs/quant-engineer';
+  const uuid = '3f0c1d5e-1111-4222-8333-444444444444';
+  for (const [from, to, stays] of [
+    [slug, `${slug}/?utm_source=x`, true],
+    [slug, slug.replace('careers.', 'www.careers.').replace('/jobs', '/en-US/jobs'), true],
+    [slug, `${slug}?lang=en`, true],
+    [slug, 'https://careers.gamma.example/jobs/quant-engineer-new-york', false],
+    [slug, 'https://careers.gamma.example/jobs', false],
+    [slug, 'https://jobs.delta.example/jobs/quant-engineer', false],
+    [slug, 'https://jobs.delta.example/jobs/100009', false],
+    ['https://boards.greenhouse.io/gamma/jobs/8411390', 'https://careers.gamma.example/open?gh_jid=8411390', true],
+    [`https://jobs.gamma.example/${uuid}`, `https://careers.gamma.example/role/${uuid.toUpperCase()}/quant`, true],
+    [`${C}?ref=777777`, 'https://careers.gamma.example/en/jobs/100003/quant', true],
+    ['https://jobs.example/company-12345/jobs/100001', 'https://jobs.example/company-12345/jobs/100002', false],
+    ['https://jobs.example/company-12345/jobs?jobId=100001', 'https://jobs.example/company-12345/jobs', false],
+    ['https://jobs.example/job?id=42', 'https://jobs.example/en/job?id=42', true],
+    ['https://jobs.example/job?id=42', 'https://other.example/job?id=42', false],
+  ]) assert.equal(staysOnPosting(from, to), stays, `${from} -> ${to}`);
+  assert.equal(opensAnotherPosting(slug, 'https://jobs.delta.example/jobs/100009'), true);
+  assert.equal(opensAnotherPosting(slug, 'https://careers.gamma.example/closedjob'), false);
+  const go = async (landsOn, text) => (await inBrowser([slug], { gamma: () => ({ landsOn, at: [[0, text]] }) }, { retries: 0 })).results[slug];
+  const other = 'https://jobs.delta.example/jobs/100009';
+  assert.equal((await go(other, JD)).code, 'moved');
+  assert.equal((await go(other, 'This job is no longer available')).code, 'moved', 'nor does it close this one');
+  assert.equal((await go(slug.replace('/jobs', '/en/jobs'), JD)).ok, true);
+});
+
 test('a closed sibling does not close this posting; an expired-page address does', async () => {
   const go = async (landsOn) => (await inBrowser([A], { alpha: () => ({ landsOn, at: [[0, 'This job is no longer available']] }) }, { retries: 0 })).results[A].code;
   assert.equal(await go('https://careers.alpha.example/jobs/999999'), 'moved');
@@ -516,6 +545,9 @@ test('a framed Greenhouse job counts only when it is this posting', async () => 
   const pretty = 'https://careers.gamma.example/jobs/quant-engineer';
   assert.equal(is('https://careers.gamma.example/job/?gh_jid=8411390', {}), true);
   assert.equal(is('https://careers.gamma.example/job/?gh_jid=84113901', {}), false, 'whole ids');
+  for (const url of ['https://careers.gamma.example/jobs/quant?ref=8411390', 'https://careers.gamma.example/8411390/jobs/other', 'https://jobs.lever.co/gamma/3f0c1d5e-0000-4000-8000-000000000000?gh_jid=8411390']) {
+    assert.equal(is(url, {}), false, `the number is there for another reason: ${url}`);
+  }
   assert.equal(is(pretty, { absolute_url: `${pretty}/?utm_source=x` }), true);
   assert.equal(is(`${pretty}?utm_campaign=y#apply`, { absolute_url: pretty.replace('careers.', 'www.careers.') }), true);
   for (const absolute_url of [undefined, '', `${pretty}-new-york`, 'https://careers.gamma.example/jobs/100009', 'https://job-boards.greenhouse.io/gamma/jobs/8411390']) {
