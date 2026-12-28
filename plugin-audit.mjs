@@ -353,6 +353,8 @@ function scanLoads(T, lineOf) {
   const hook = (name) => { if (!hooks.has(name)) hooks.set(name, at); };
   // Is T[i] called, `x(` or `x?.(`? Returns the index of the `(`, or -1.
   const callAt = (i) => (isP(T[i + 1], '(') ? i + 1 : isP(T[i + 1], '?.') && isP(T[i + 2], '(') ? i + 2 : -1);
+  // `typeof x` or a comparison only looks at a value, provided nothing after it reads a member or calls it.
+  const onlyInspected = (start, end) => !['.', '?.', '[', '('].includes(T[end + 1]?.v) && (isId(T[start - 1], 'typeof') || isComparison(T[start - 1]) || isComparison(T[end + 1]));
   let fetchIsGlobal = null;
   let selfIsGlobal = null;
   const indexes = (x) => x !== undefined && (x.t === 'ident' || x.t === 'string' || x.t === 'tpl' || x.t === 'num' || isP(x, ')') || isP(x, ']'));
@@ -413,9 +415,9 @@ function scanLoads(T, lineOf) {
         const member = memberAfter(T, i);
         if (member && member.name === 'extensions') hook('require.extensions');
         // `require.main === module` asks whether the file was run by hand.
-        if (member && member.name !== 'resolve' && !(member.name === 'main' && (isComparison(prev) || isComparison(T[memberSpanAfter(T, i).end + 1])))) opaque = true;
-        if (isId(prev, 'typeof')) break;
+        if (member && member.name !== 'resolve' && !(member.name === 'main' && onlyInspected(i, memberSpanAfter(T, i).end))) opaque = true;
         const open = callAt(i);
+        if (open < 0 && isId(prev, 'typeof')) break;
         if (open >= 0) { if (literalArg(open)) specs.push(T[open + 1]); else computed.push({ pos: t.pos, what: 'specifier' }); }
         else if (member) { if (member.name === null || member.name === 'call' || member.name === 'apply' || member.name === 'bind') computed.push({ pos: t.pos, what: 'through an alias of require' }); }
         else if (isDot(prev)) { if (isId(T[i - 2], 'module') || isId(T[i - 2], 'mainModule') || GLOBAL_CONTAINERS.has(T[i - 2]?.v)) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
@@ -428,10 +430,11 @@ function scanLoads(T, lineOf) {
       case 'module': {
         const m = memberAfter(T, i);
         if (m && m.name === 'constructor') hook('module.constructor');
-        if (isDot(prev) || isId(prev, 'typeof') || isComparison(prev) || isComparison(next) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        if (isDot(prev) || onlyInspected(i, i) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
         if (!SAFE_MODULE_MEMBERS.has(memberSpanAfterExpr(T, i)?.name)) opaque = true;
         break;
       }
+      case 'mainModule': opaque = true; break; // process.mainModule through an alias of process
       case '_load': if (isDot(prev)) hook('Module._load'); break;
       case 'process': {
         if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
@@ -595,7 +598,11 @@ function loadedFiles(dir, tree, loadsOf) {
   const fold = (rel) => rel.normalize('NFC').toLowerCase();
   /** @type {Map<string, string[]>} */
   const byName = new Map();
-  for (const rel of tree) byName.set(fold(rel), [...(byName.get(fold(rel)) ?? []), rel]);
+  for (const rel of tree) {
+    const name = fold(rel);
+    const same = byName.get(name);
+    if (same) same.push(rel); else byName.set(name, [rel]);
+  }
   const root = realpathSync(dir);
 
   // Every file a relative specifier can name: import reads it as a URL, require()

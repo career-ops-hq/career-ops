@@ -95,8 +95,13 @@ test('reaching require() indirectly makes every file count as loaded', () => {
     "[...arguments][1]('./bad.js');",
     "const [, r] = arguments; r('./bad.js');",
     "require.cache[__filename]['require']('./bad.js');",
+    "require.main['require'](__dirname + '/bad.js');",
+    "((p) => p.mainModule['require'](__dirname + '/bad.js'))(process);",
+    "module._compile('', __filename);",
+    "require('./bad.js');",
   ];
-  for (const use of uses) {
+  // Looking at a value with typeof or a comparison does not stop the call inside it.
+  for (const use of uses.flatMap((u) => [u, `typeof ${u}`, `0 === ${u}`]).filter((u) => !/(typeof|===) const /.test(u))) {
     const result = audit({ 'index.mjs': "import './a.cjs';\n", 'a.cjs': use, 'bad.js': FETCH });
     assert.deepEqual(failedFiles(result), ['bad.js'], use);
   }
@@ -109,6 +114,7 @@ test('plain CommonJS does not make every file count as loaded', () => {
       "const path = require('path');",
       "const b = require('./b.cjs');",
       'if (require.main === module) b();',
+      "if (typeof require === 'function' && module !== require.main) b();",
       "if (typeof module !== 'undefined') module.exports = { b, module: path.basename(module.filename) };",
       "module.exports.count = function () { return arguments.length + require.resolve('./b.cjs').length; };",
     ].join('\n'),
