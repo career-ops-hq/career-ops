@@ -62,5 +62,13 @@
   {
     "url": "https://jobs.example.com/#/job/123",
     "href": "https://jobs.example.com/#/job/123"
+  },
+  {
+    "url": "https://jobs.example.com/acme/[eng]/117",
+    "href": "https://jobs.example.com/acme/[eng]/117"
+  },
+  {
+    "url": "https://jobs.example.com/acme?team[]=eng&q=a\\b&id=118",
+    "href": "https://jobs.example.com/acme?team[]=eng&q=a\\b&id=118"
   }
 ]

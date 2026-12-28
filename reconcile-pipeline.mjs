@@ -39,7 +39,7 @@ import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
-import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
+import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
@@ -288,8 +288,10 @@ function reconcile(lockedPath = null) {
   for (const row of pendingRows(source, pending)) {
     const i = row.index;
     const [url, company = '', role = ''] = row.cells;
-    const key = urlKey(url);
-    const done = DONE.get(key);
+    // batch-state.tsv has the posting's own URL; the cell keeps scan.mjs's escapes.
+    const key = urlKey(unescapeMarkdownField(url));
+    // Rows queued before parsePending dropped the escapes are recorded with them.
+    const done = DONE.get(key) ?? DONE.get(urlKey(url));
     // With --refilter, a row batch reconcile cannot move leaves Pending when
     // today's filters reject it.
     const dropIfRefiltered = () => {
