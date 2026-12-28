@@ -5848,7 +5848,10 @@ async function main() {
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
   // Derived by the same helper so the hint and the filter cannot disagree.
-  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, config.max_posting_age_days);
+  // With the own-board exemption on, the age floor must not narrow the bound a
+  // provider stops paginating at: a board posting older than max_posting_age_days
+  // is kept, so stopping at that floor would never fetch it in the first place.
+  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, boardAgeExempt ? null : config.max_posting_age_days);
   const salaryFilter = buildSalaryFilter(config.salary_filter);
   // A malformed block exits here, before any network call: a typo in `allow`
   // would otherwise drop every posting of the type it meant to keep.
