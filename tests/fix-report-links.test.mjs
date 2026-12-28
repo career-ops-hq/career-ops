@@ -491,7 +491,11 @@ test('fixReportLinks leaves an example table above the tracker alone', () => {
     const result = fixReportLinks(lines, join(root, 'data'), root);
     assert.equal(result.lines[4], lines[4], 'the example row is not touched');
     assert.ok(result.lines[8].includes('[1](reports/1-acme.md)'), 'a live report link is kept');
-    assert.ok(!result.lines[9].includes('2-gone'), 'a live dead report link is repaired');
+    // The whole row, not just the absence of the filename: a Report cell that was
+    // emptied instead of repaired to the "no report" marker would pass a check
+    // that only looks for the dead link (coderabbit Minor on #10433).
+    assert.equal(result.lines[9], lines[9].replace('[2](reports/2-gone.md)', '—'),
+      'a live dead report link is repaired in place, and no other cell of the row changes');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
