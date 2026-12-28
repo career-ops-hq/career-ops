@@ -56,6 +56,13 @@ test("a CV Match gap can be answered on the report", { skip: liveServerSkip("MAT
   await edit.waitFor();
   assert.equal(notes().length, 1);
 
+  // Notes are the user's own and stay off paper, saved text included.
+  await page.emulateMedia({ media: "print" });
+  assert.equal(await page.getByText("Not in the fictional CV").isVisible(), true);
+  assert.equal(await page.getByText("Ran two clusters.").isVisible(), false);
+  assert.equal(await edit.isVisible(), false);
+  await page.emulateMedia({ media: "screen" });
+
   // It is still there after a reload, on a phone, and it can be deleted.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
@@ -69,8 +76,16 @@ test("a CV Match gap can be answered on the report", { skip: liveServerSkip("MAT
   await add.waitFor();
   assert.deepEqual(notes(), []);
 
-  // Notes are the user's own and stay off paper.
-  await page.emulateMedia({ media: "print" });
-  assert.equal(await add.isVisible(), false);
+  // A re-score gives the row another report. A draft for the old one is refused and kept.
+  await add.click();
+  await box.fill("Written for the first report.");
+  const tracker = path.join(root, "data/applications.md");
+  const [first, second] = ["031-fixture-notes-co-2026-10-20.md", "032-fixture-notes-co-2026-11-20.md"];
+  fs.copyFileSync(path.join(root, "reports", first), path.join(root, "reports", second));
+  fs.writeFileSync(tracker, fs.readFileSync(tracker, "utf8").replace(`[31](reports/${first})`, `[32](reports/${second})`));
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "This report changed" }).waitFor();
+  assert.equal(await box.inputValue(), "Written for the first report.");
+  assert.deepEqual(notes(), []);
   assert.deepEqual(errors, []);
 });

@@ -5,7 +5,7 @@ import { careerOpsRoot, findApplication, readReport } from "@/lib/career-ops";
 import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import { MAX_NOTE_LENGTH, cvMatchRequirements, formatNote, noteFileName, notesDir, readNoteText } from "@/lib/match-notes.mjs";
+import { MAX_NOTE_LENGTH, cvMatchRequirements, formatNote, matchRevision, noteFileName, notesDir, readNoteText } from "@/lib/match-notes.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,13 +13,14 @@ export const dynamic = "force-dynamic";
 // Save one "What I did" note, or delete it when the text is empty. It writes
 // only documents/notes/: cv.md and the profile change through the intake mode,
 // after the user confirms. The report, company and match come from disk, not
-// from the request.
+// from the request. `revision` is what the page showed: after a re-score the row has
+// another report, and a note written for the old one must not land there.
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ id?: unknown; requirement?: unknown; text?: unknown; before?: unknown }>(req);
+  const body = await readJsonObject<{ id?: unknown; requirement?: unknown; revision?: unknown; text?: unknown; before?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
-  const { id, requirement, text, before } = body;
-  if (typeof id !== "string" || typeof requirement !== "string" || typeof text !== "string" || typeof before !== "string") {
-    return NextResponse.json({ error: "id, requirement, text and before must be strings" }, { status: 400 });
+  const { id, requirement, revision, text, before } = body;
+  if (typeof id !== "string" || typeof requirement !== "string" || typeof revision !== "string" || typeof text !== "string" || typeof before !== "string") {
+    return NextResponse.json({ error: "id, requirement, revision, text and before must be strings" }, { status: 400 });
   }
   const note = text.replace(/\r\n?/g, "\n").trim();
   if (note.length > MAX_NOTE_LENGTH) return NextResponse.json({ error: `A note can be up to ${MAX_NOTE_LENGTH} characters.` }, { status: 413 });
@@ -27,9 +28,10 @@ export async function POST(req: Request) {
   try {
     const report = readReport(id);
     if (!report) return NextResponse.json({ error: "no report for that id" }, { status: 404 });
-    const row = cvMatchRequirements(report.content).find((r) => r.requirement === requirement);
-    if (requirement && !row) {
-      return NextResponse.json({ error: "This report changed. Reload the page and try again." }, { status: 409 });
+    const rows = cvMatchRequirements(report.content);
+    const row = rows.find((r) => r.requirement === requirement);
+    if (revision !== matchRevision(report.file, rows) || (requirement && !row)) {
+      return NextResponse.json({ error: "This report changed. Copy your text, then reload the page." }, { status: 409 });
     }
     const file = path.join(/* turbopackIgnore: true */ notesDir(careerOpsRoot()), noteFileName(report.file, requirement));
     const saved = readNoteText(file);

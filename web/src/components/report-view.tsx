@@ -271,7 +271,7 @@ export async function ReportView({
                         <ReportMarkdown notes={s === cvMatch ? matchNotes : undefined}>{s.content}</ReportMarkdown>
                         {s === cvMatch && matchNotes && (
                           <div className="mt-3 print:hidden">
-                            <MatchNote id={id} requirement="" saved={matchNotes.texts[""] ?? ""} unreadable={matchNotes.unreadable.includes("")} />
+                            <MatchNote id={id} requirement="" revision={matchNotes.revision} saved={matchNotes.texts[""] ?? ""} unreadable={matchNotes.unreadable.includes("")} />
                           </div>
                         )}
                       </article>

@@ -28,7 +28,7 @@ function nodeText(node: ReactNode): string {
 }
 
 /** The saved "What I did" notes of one report, by requirement. */
-export type MatchNotes = { id: string; texts: Record<string, string>; unreadable: string[] };
+export type MatchNotes = { id: string; revision: string; texts: Record<string, string>; unreadable: string[] };
 
 type TableNode = { position?: { start: { line: number } }; children?: unknown[] };
 
@@ -44,6 +44,7 @@ function markdownComponents(fitCol: number, table = "", notes?: MatchNotes) {
         <MatchNoteRow
           id={notes.id}
           requirement={requirement}
+          revision={notes.revision}
           saved={notes.texts[requirement] ?? ""}
           unreadable={notes.unreadable.includes(requirement)}
           columns={cells.length}

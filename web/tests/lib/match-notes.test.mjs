@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import "../helpers/web-ts-alias-loader.mjs";
-import { cvMatchRequirements, formatNote, noteFileName, noteText, notesDir, readMatchNotes, requirementAtLine, tableRequirements } from "../../src/lib/match-notes.mjs";
+import { cvMatchRequirements, formatNote, matchRevision, noteFileName, noteText, notesDir, readMatchNotes, requirementAtLine, tableRequirements } from "../../src/lib/match-notes.mjs";
 
 const adapter = `data:text/javascript,${encodeURIComponent('export const NextResponse = { json: (body, init) => Response.json(body, init) };')}`;
 register(`data:text/javascript,${encodeURIComponent(`
@@ -34,6 +34,7 @@ function fixture(t) {
   });
   return root;
 }
+const revisionOf = (root, report = REPORT) => matchRevision(report, cvMatchRequirements(fs.readFileSync(path.join(root, "reports", report), "utf8")));
 const post = async (body) => {
   const res = await POST(new Request("http://127.0.0.1/api/match-notes", { method: "POST", body: JSON.stringify(body) }));
   return { status: res.status, ...(await res.json()) };
@@ -53,6 +54,9 @@ test("a table with translated headers still gives its first column, by row and b
   const table = "| Anforderung | Nachweis |\n|---|---|\n| Teamleitung | Fiktiv |";
   assert.deepEqual(tableRequirements(table), [{ requirement: "Teamleitung", match: "" }]);
   assert.deepEqual([1, 2, 3, 4].map((line) => requirementAtLine(table, line)), ["", "", "Teamleitung", ""]);
+  // Two rows with one requirement share a note, so only the first offers it.
+  const twice = "| Requirement | Match |\n|---|---|\n| **Lead** | Missing |\n| Lead | Partial |";
+  assert.deepEqual([3, 4].map((line) => requirementAtLine(twice, line)), ["Lead", ""]);
 });
 
 test("each report and requirement has its own readable file name", () => {
@@ -75,7 +79,8 @@ test("the route saves, edits and deletes one note, and intake lists it", async (
   const root = fixture(t);
   const file = path.join(notesDir(root), noteFileName(REPORT, KUBERNETES));
   const cv = fs.readFileSync(path.join(root, "cv.md"), "utf8");
-  const send = (text, before, requirement = KUBERNETES) => post({ id: "7", requirement, text, before });
+  const revision = revisionOf(root);
+  const send = (text, before, requirement = KUBERNETES) => post({ id: "7", requirement, revision, text, before });
 
   assert.equal((await send("Ran two clusters.", "")).status, 200);
   const content = fs.readFileSync(file, "utf8");
@@ -93,20 +98,44 @@ test("the route saves, edits and deletes one note, and intake lists it", async (
 
   assert.equal((await send("Ran three clusters.", "Ran two clusters.")).text, "Ran three clusters.");
   assert.equal((await send("The whole role.", "", "")).status, 200);
-  assert.deepEqual(readMatchNotes(root, REPORT, [{ requirement: KUBERNETES, match: "" }]), {
-    texts: { "": "The whole role.", [KUBERNETES]: "Ran three clusters." }, unreadable: [],
-  });
+  const { texts, unreadable } = readMatchNotes(root, REPORT, [{ requirement: KUBERNETES, match: "" }, { requirement: "constructor", match: "" }]);
+  assert.deepEqual({ ...texts }, { "": "The whole role.", [KUBERNETES]: "Ran three clusters." });
+  assert.equal(texts.constructor, undefined);
+  assert.deepEqual(unreadable, []);
   assert.equal((await send("", "Ran three clusters.")).status, 200);
   assert.equal(fs.existsSync(file), false);
   assert.equal(fs.readFileSync(path.join(root, "cv.md"), "utf8"), cv);
 });
 
+test("a note for the old report is refused after a re-score", async (t) => {
+  const root = fixture(t);
+  const next = "032-fixture-notes-co-2026-11-20.md";
+  const revision = revisionOf(root);
+  fs.copyFileSync(path.join(root, "reports", REPORT), path.join(root, "reports", next));
+  const tracker = path.join(root, "data/applications.md");
+  fs.writeFileSync(tracker, fs.readFileSync(tracker, "utf8").replace(`[31](reports/${REPORT})`, `[32](reports/${next})`));
+  for (const requirement of ["", KUBERNETES]) {
+    assert.equal((await post({ id: "7", requirement, revision, text: "For the old one.", before: "" })).status, 409);
+  }
+  assert.equal(fs.existsSync(path.join(root, "documents")), false);
+  assert.equal((await post({ id: "7", requirement: "", revision: revisionOf(root, next), text: "x", before: "" })).status, 200);
+  // Answers saved into the report leave the CV Match rows, and so the notes, alone.
+  fs.appendFileSync(path.join(root, "reports", next), "\n## H) Application Answers\n\nFictional.\n");
+  assert.equal((await post({ id: "7", requirement: KUBERNETES, revision: revisionOf(root, next), text: "x", before: "" })).status, 200);
+});
+
+test("a relative documents folder starts at the checkout, like intake", () => {
+  assert.equal(notesDir("/data", { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_DOCUMENTS_DIR: "my-docs" }), path.join(codeRoot, "my-docs/notes"));
+  assert.equal(notesDir("/data", { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_DOCUMENTS_DIR: path.resolve("/elsewhere") }), path.resolve("/elsewhere/notes"));
+});
+
 test("the route refuses what it cannot place", async (t) => {
   const root = fixture(t);
-  assert.equal((await post({ id: "7", requirement: "Not in the report", text: "x", before: "" })).status, 409);
-  assert.equal((await post({ id: "999", requirement: "", text: "x", before: "" })).status, 404);
-  assert.equal((await post({ id: 7, requirement: "", text: "x", before: "" })).status, 400);
-  assert.equal((await post({ id: "7", requirement: "", text: "x".repeat(4001), before: "" })).status, 413);
+  const revision = revisionOf(root);
+  assert.equal((await post({ id: "7", requirement: "Not in the report", revision, text: "x", before: "" })).status, 409);
+  assert.equal((await post({ id: "999", requirement: "", revision, text: "x", before: "" })).status, 404);
+  assert.equal((await post({ id: 7, requirement: "", revision, text: "x", before: "" })).status, 400);
+  assert.equal((await post({ id: "7", requirement: "", revision, text: "x".repeat(4001), before: "" })).status, 413);
   assert.equal(fs.existsSync(path.join(root, "documents")), false);
 });
 
@@ -116,6 +145,6 @@ test("a note that cannot be read is reported and never overwritten", async (t) =
   fs.mkdirSync(file, { recursive: true });
   t.mock.method(console, "error", () => {});
   assert.deepEqual(readMatchNotes(root, REPORT, [{ requirement: KUBERNETES, match: "" }]).unreadable, [KUBERNETES]);
-  assert.equal((await post({ id: "7", requirement: KUBERNETES, text: "x", before: "" })).status, 500);
+  assert.equal((await post({ id: "7", requirement: KUBERNETES, revision: revisionOf(root), text: "x", before: "" })).status, 500);
   assert.ok(fs.statSync(file).isDirectory());
 });

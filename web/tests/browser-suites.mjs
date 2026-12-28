@@ -134,7 +134,7 @@ const WINDOWS = process.platform === "win32";
 // detached gives the child a console window of its own, one per suite, and
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
+  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1", CAREER_OPS_DOCUMENTS_DIR: path.join(root, "documents") };
   for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
   // Empty, not deleted: Next fills a missing key from web/.env.local, and an
   // allowlist there would let proxy-gate's foreign requests through.

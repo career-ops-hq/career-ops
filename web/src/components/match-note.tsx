@@ -10,15 +10,21 @@ type NoteProps = {
   id: string;
   /** "" for the note about the whole role. */
   requirement: string;
+  /** The report this note belongs to (matchRevision). */
+  revision: string;
   saved: string;
   unreadable: boolean;
 };
 
 /** One "What I did" note. Saving writes a file under documents/notes/ and nothing else. */
-export function MatchNote({ id, requirement, saved: initial, unreadable }: NoteProps) {
+export function MatchNote({ id, requirement, revision, saved: initial, unreadable }: NoteProps) {
   const t = useT();
-  const [saved, setSaved] = useState(initial);
+  const [shown, setShown] = useState({ revision, saved: initial });
+  const { saved } = shown;
   const [draft, setDraft] = useState<string | null>(null);
+  // A refresh can bring another report. An open draft keeps the report it was written
+  // for: saving it is then refused, and the text stays in the box.
+  if (shown.revision !== revision && draft === null) setShown({ revision, saved: initial });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -43,14 +49,14 @@ export function MatchNote({ id, requirement, saved: initial, unreadable }: NoteP
       const response = await fetch("/api/match-notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id, requirement, text: draft, before: saved }),
+        body: JSON.stringify({ id, requirement, revision: shown.revision, text: draft, before: saved }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || typeof result?.text !== "string") {
         setError(typeof result?.error === "string" ? result.error : t("The note was not saved. Please try again."));
         return;
       }
-      setSaved(result.text);
+      setShown({ revision: shown.revision, saved: result.text });
       setDraft(null);
     } catch {
       setError(t("The note was not saved. Please try again."));
@@ -84,6 +90,7 @@ export function MatchNote({ id, requirement, saved: initial, unreadable }: NoteP
         ref={field}
         value={draft}
         rows={3}
+        readOnly={busy}
         maxLength={MAX_LENGTH}
         aria-label={label}
         placeholder={requirement ? t("What have you done that the report missed? “I haven't done this” is fine too.") : undefined}

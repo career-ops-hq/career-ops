@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { asciiFold } from "./core/ascii-fold.mjs";
+import { resolveCodeRoot } from "./core/code-root.mjs";
 import { loadYaml } from "./core/yaml-document.mjs";
 import { colIndex, parsePipeTable, pipeCells, splitPipeTables } from "./report-tables.mjs";
 import { isLeadSection, splitSections } from "./report-sections.mjs";
@@ -32,6 +33,7 @@ const requirementColumn = (header) => Math.max(0, colIndex(header, ["requirement
 
 /**
  * The requirement on one line of a table, or "" on its header and separator.
+ * Also "" when an earlier row has the same requirement: they share one note.
  *
  * @param {string} table
  * @param {number} line counted from 1
@@ -39,7 +41,10 @@ const requirementColumn = (header) => Math.max(0, colIndex(header, ["requirement
 export function requirementAtLine(table, line) {
   const lines = table.split("\n");
   if (line < 3) return "";
-  return cellText(pipeCells(lines[line - 1] ?? "")[requirementColumn(pipeCells(lines[0]))] ?? "");
+  const column = requirementColumn(pipeCells(lines[0]));
+  const requirement = (/** @type {string | undefined} */ row) => cellText(pipeCells(row ?? "")[column] ?? "");
+  const wanted = requirement(lines[line - 1]);
+  return lines.slice(2, line - 1).some((row) => requirement(row) === wanted) ? "" : wanted;
 }
 
 /**
@@ -70,9 +75,30 @@ export function cvMatchRequirements(report) {
   return table ? tableRequirements(table.text) : [];
 }
 
-/** Where intake.mjs looks, including its own override. @param {string} root @param {NodeJS.ProcessEnv} [env] */
+/**
+ * What a note is tied to: the report file and its CV Match rows. Saving
+ * application answers into the same report does not change it.
+ *
+ * @param {string} reportFile
+ * @param {MatchRow[]} rows
+ */
+export function matchRevision(reportFile, rows) {
+  return createHash("sha256").update(JSON.stringify([reportFile, rows])).digest("hex").slice(0, 16);
+}
+
+/**
+ * Where intake.mjs looks, including its own override. intake.mjs runs from the
+ * checkout and this server from web/, so a relative override starts at the checkout.
+ *
+ * @param {string} root
+ * @param {NodeJS.ProcessEnv} [env]
+ */
 export function notesDir(root, env = process.env) {
-  return path.join(/* turbopackIgnore: true */ env.CAREER_OPS_DOCUMENTS_DIR || path.join(/* turbopackIgnore: true */ root, "documents"), "notes");
+  const override = env.CAREER_OPS_DOCUMENTS_DIR;
+  const documents = override
+    ? path.resolve(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), env), override)
+    : path.join(/* turbopackIgnore: true */ root, "documents");
+  return path.join(/* turbopackIgnore: true */ documents, "notes");
 }
 
 /**
@@ -141,12 +167,12 @@ export function readNoteText(file) {
  * @param {string} root
  * @param {string} reportFile
  * @param {MatchRow[]} rows
- * @returns {{ texts: Record<string, string>, unreadable: string[] }}
+ * @returns {{ revision: string, texts: Record<string, string>, unreadable: string[] }}
  */
 export function readMatchNotes(root, reportFile, rows) {
   const dir = notesDir(root);
   /** @type {Record<string, string>} */
-  const texts = {};
+  const texts = Object.create(null); // a requirement can be any text, even "constructor"
   const unreadable = [];
   for (const requirement of new Set(["", ...rows.map((row) => row.requirement)])) {
     try {
@@ -156,5 +182,5 @@ export function readMatchNotes(root, reportFile, rows) {
       unreadable.push(requirement);
     }
   }
-  return { texts, unreadable };
+  return { revision: matchRevision(reportFile, rows), texts, unreadable };
 }
