@@ -759,14 +759,44 @@ test('a shift named as experience to be gained is the offered shift', () => {
   }
 });
 
-test('a negated gain of experience is not the offered shift', () => {
-  const none = parseShiftFields('').shift_class;
-  for (const text of ['You will not have to gain night shift experience on the job.', "You won't gain experience working night shift."]) {
-    assert.equal(parseShiftFields(text).shift_class, none, text);
-  }
-  assert.equal(parseShiftFields('Day shift. You will not have to gain night shift experience on the job.').shift_class, 'day');
-  // The negation stops at the next gain: the night shift here is offered.
-  assert.equal(parseShiftFields('You will not gain office experience but will gain night shift experience on the job.').shift_class, 'night');
+// Every known sentence about gaining or asking for shift experience, and the class it states.
+const EXPERIENCE_SENTENCES = [
+  // A negated gain offers nothing.
+  ['You will not have to gain night shift experience on the job.', 'not stated'],
+  ["You won't gain experience working night shift.", 'not stated'],
+  ['Day shift. You will not have to gain night shift experience on the job.', 'day'],
+  ['Day shift. You will not gain office experience nor gain night shift experience on the job.', 'day'],
+  ['Day shift. You will not gain office experience or gain night shift experience on the job.', 'day'],
+  // "but" ends the negation, and "not gain only/just" is not one.
+  ['You will not gain office experience but will gain night shift experience on the job.', 'night'],
+  ['You will not gain only night shift experience but also advanced laboratory skills.', 'night'],
+  ['You will not gain just night shift experience but also advanced laboratory skills.', 'night'],
+  // Plain offers.
+  ['You will gain experience working night shift.', 'night'],
+  ['You will gain valuable night shift experience.', 'night'],
+  ['Build experience with rotating shifts.', 'rotating'],
+  ['You will gain up to two years of night shift experience.', 'night'],
+  ['You will gain the required night shift experience.', 'night'],
+  ['You will have to gain night shift experience on the job.', 'night'],
+  ['You will need to gain night shift experience on the job.', 'night'],
+  ['You will have to gain rotating shift experience on the job.', 'rotating'],
+  ['No prior experience is needed, you will gain night shift experience on the job.', 'night'],
+  // Experience asked of the applicant.
+  ['Day shift. You must first gain night shift experience before applying.', 'day'],
+  ['Day shift. You must gain night shift experience to apply.', 'day'],
+  ['Day shift. Candidates must obtain the required night shift experience before applying.', 'day'],
+  ['Day shift. You must acquire the required night shift experience before applying.', 'day'],
+  ['Day shift. Applicants need to first obtain night shift experience.', 'day'],
+  ['Day shift. You need to gain night shift experience on the job before applying.', 'day'],
+  ['Day shift. You must have night shift experience on the job.', 'day'],
+  ['To get hired you need night shift experience.', 'not stated'],
+  ['Must have gained night shift experience.', 'not stated'],
+  ['To get this job, night shift experience is required.', 'not stated'],
+];
+
+test('each known experience sentence states its shift class', () => {
+  const got = EXPERIENCE_SENTENCES.map(([text]) => [text, parseShiftFields(text).shift_class]);
+  assert.deepEqual(got, EXPERIENCE_SENTENCES);
 });
 
 test('a time range named as past experience is not the offered schedule', () => {
