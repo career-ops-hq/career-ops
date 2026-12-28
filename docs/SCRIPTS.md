@@ -1311,7 +1311,7 @@ CAREER_OPS_PIPELINE=data/pipeline.bridge.md node sync-batch-input.mjs
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
 ```
 
-All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next; if one run scored rows from several lanes, run `reconcile-pipeline.mjs` once for each lane's pipeline. A URL already queued or scored in another lane is not queued again, and a run with nothing left to score exits without reconciling. Once that URL is scored, move this lane's row, with the other lane's score and report, by running:
+All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next; if one run scored rows from several lanes, run `reconcile-pipeline.mjs` once for each lane's pipeline. A URL already queued or scored in another lane is not queued again, and a run with nothing left to score reconciles only when it merges results an earlier run left. Once that URL is scored, move this lane's row, with the other lane's score and report, by running:
 
 ```bash
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md node reconcile-pipeline.mjs

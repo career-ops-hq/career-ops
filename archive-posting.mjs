@@ -122,6 +122,11 @@ export function archiveExitCode(failed, { failuresOk = false, storageFailed = 0 
 
 const STORAGE_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENAMETOOLONG', 'ELOOP', 'EBUSY']);
 
+function storageError(err) {
+  err.storage = true;
+  return err;
+}
+
 /** A filesystem fault, which --failures-ok must not hide. */
 export function isStorageError(err) {
   return STORAGE_ERROR_CODES.has(err?.code);
@@ -143,7 +148,7 @@ export async function archiveTargets(browser, targets, archive) {
       if (!browser.isConnected()) throw err;
       results.push({ url, error: err.message });
       failed++;
-      if (isStorageError(err)) storageFailed++;
+      if (err.storage || isStorageError(err)) storageFailed++;
     }
   }
   return { results, failed, storageFailed };
@@ -170,7 +175,7 @@ const HELP_TEXT = `
     --report <num>     Key the capture to a report/tracker number (recommended)
     --pipeline         Archive all pending (- [ ]) entries in data/pipeline.md
     --dry-run          Preview filename without saving
-    --failures-ok      Exit 0 when only some postings failed to archive (a scheduled run)
+    --failures-ok      Exit 0 when postings failed to archive, not their storage (a scheduled run)
     --help             Show this help
 
   OUTPUT
@@ -542,7 +547,11 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
       console.log(`HTTP ${httpStatus} — page may be closed, archiving anyway`);
     }
 
-    mkdirSync(JDS_DIR, { recursive: true });
+    try {
+      mkdirSync(JDS_DIR, { recursive: true });
+    } catch (err) {
+      throw storageError(err);
+    }
 
     await page.emulateMedia({ media: 'screen' });
     const pdfBuffer = await page.pdf({
@@ -558,7 +567,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     const stagedPath = join(JDS_DIR, `.capture-${token}.tmp`);
     let moved = false;
     let filename;
-    const file = await open(stagedPath, 'wx');
+    const file = await open(stagedPath, 'wx').catch(err => { throw storageError(err); });
     try {
       await file.writeFile(pdfBuffer);
       await file.close();
@@ -584,7 +593,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
       }
     } catch (err) {
       await file.close().catch(() => {});
-      throw err;
+      throw storageError(err);
     } finally {
       if (!moved) await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }

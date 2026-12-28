@@ -3,7 +3,7 @@
 // runner exit 65 when an offer this run processed ended failed: a code of its own,
 // so a caller can tell it from a run that broke. Failures left over from earlier
 // runs do not count.
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", offers = 2 }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", offers = 2, inputRows, workerProbe = "" }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -26,7 +26,8 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
     writeFileSync(join(dir, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('042');\n");
     for (const script of ['merge-tracker.mjs', 'verify-pipeline.mjs']) writeFileSync(join(dir, script), '');
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');
-    writeFileSync(join(batchDir, 'batch-input.tsv'), ['id\turl\tsource\tnotes', ...Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://jobs.example.test/acme/${i + 1}\tfixture\t-`), ''].join('\n'));
+    const rows = inputRows ?? Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://jobs.example.test/acme/${i + 1}\tfixture\t-`);
+    writeFileSync(join(batchDir, 'batch-input.tsv'), `${['id\turl\tsource\tnotes', ...rows].join('\n')}\n`);
     writeFileSync(join(batchDir, 'batch-state.tsv'), `${[STATE_HEADER, ...stateRows].join('\n')}\n`);
     // The worker leaves a marker, so every state write after it fails and the
     // final status reaches only the recovery record.
@@ -38,13 +39,13 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
       + (breakMarks === 'first' ? 'for d in "$TMPDIR"/batch-failed.*; do mkdir -p "$d/1"; done\n' : '')
       + (breakMarks === 'removed' ? 'rm -rf "$TMPDIR"/batch-failed.*\n' : '')
       + (breakRecovery ? 'touch "$STUB_DIR/batch/batch-state-recovery.d"\n' : '');
-    writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${marker}exit ${claudeExit}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${workerProbe}${marker}exit ${claudeExit}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\nPATH="$REAL_PATH" exec date "$@"\n', { mode: 0o755 });
     const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, TMPDIR: join(dir, 'tmp') };
     mkdirSync(env.TMPDIR);
     const res = spawnSync(getBash(), [copy, '--parallel', '1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
-    return { status: res.status, out: res.stdout + res.stderr };
+    return { status: res.status, out: res.stdout + res.stderr, overlap: existsSync(join(dir, 'overlap')) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -87,3 +88,12 @@ const outage = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, brea
 const attempted = (outage.out.match(/Failed \(attempt/g) || []).length;
 if (outage.status === 1 && outage.out.includes('=== Stopped:') && attempted < 8) pass('a lost mark does not hide later CLI failures');
 else fail(`lost mark hid the outage: exit ${outage.status}, ${attempted} offers run`);
+
+// Two workers on one id could write its state in one order and its failure mark
+// in the other, so a later failure was lost behind an earlier success.
+const twice = '1\thttps://jobs.example.test/acme/1\tfixture\t-';
+const probe = 'if mkdir "$STUB_DIR/busy" 2>/dev/null; then sleep 3; rmdir "$STUB_DIR/busy"; else touch "$STUB_DIR/overlap"; fi\n';
+const listedTwice = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, inputRows: [twice, twice], workerProbe: probe });
+check('an id listed twice with two workers still reports its failure', listedTwice, 65);
+if (!listedTwice.overlap) pass('an id listed twice never runs on two workers at once');
+else fail('an id listed twice ran on two workers at once');

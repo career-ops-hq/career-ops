@@ -3618,7 +3618,9 @@ main() {
           PARALLEL=1
           echo "=== Rate limited: running the remaining offers on 1 worker. ==="
         fi
-        if (( running < PARALLEL )); then
+        # An id listed twice waits for its own worker: two at once could write
+        # its state and its --fail-on-error mark in different orders.
+        if (( running < PARALLEL )) && [[ " ${pid_ids[*]-} " != *" ${pending_ids[$i]} "* ]]; then
           break
         fi
         sleep 1
