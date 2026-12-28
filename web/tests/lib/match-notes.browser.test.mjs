@@ -81,11 +81,40 @@ test("a CV Match gap can be answered on the report", { skip: liveServerSkip("MAT
   await box.fill("Written for the first report.");
   const tracker = path.join(root, "data/applications.md");
   const [first, second] = ["031-fixture-notes-co-2026-10-20.md", "032-fixture-notes-co-2026-11-20.md"];
-  fs.copyFileSync(path.join(root, "reports", first), path.join(root, "reports", second));
-  fs.writeFileSync(tracker, fs.readFileSync(tracker, "utf8").replace(`[31](reports/${first})`, `[32](reports/${second})`));
+  const links = [`[31](reports/${first})`, `[32](reports/${second})`];
+  const point = (from, to) => fs.writeFileSync(tracker, fs.readFileSync(tracker, "utf8").replace(from, to));
+  fs.writeFileSync(path.join(root, "reports", second), `${fs.readFileSync(path.join(root, "reports", first), "utf8")}\nSecond fictional evaluation.\n`);
+  point(links[0], links[1]);
   await page.getByRole("button", { name: "Save note", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "This report changed" }).waitFor();
   assert.equal(await box.inputValue(), "Written for the first report.");
   assert.deepEqual(notes(), []);
+
+  // A closed editor follows a refresh: to the new report, whose note can be saved,
+  // to a note saved in another tab, and to a report without notes.
+  const refresh = () => page.evaluate(() => window.next.router.refresh());
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await refresh();
+  await page.getByText("Second fictional evaluation.").first().waitFor({ state: "attached" });
+  await add.click();
+  await box.fill("Written for the second report.");
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
+  await edit.waitFor();
+  const [saved] = notes();
+  assert.match(saved, /^032-/);
+  fs.writeFileSync(path.join(dir, saved), "Saved in another tab.\n");
+  await refresh();
+  await page.getByText("Saved in another tab.").waitFor();
+  await edit.click();
+  assert.equal(await box.inputValue(), "Saved in another tab.");
+  await box.fill("Edited after the refresh.");
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
+  await edit.waitFor();
+  assert.match(fs.readFileSync(path.join(dir, saved), "utf8"), /Edited after the refresh\./);
+  point(links[1], links[0]);
+  await refresh();
+  await add.waitFor();
+  assert.equal(await page.getByText("Edited after the refresh.").count(), 0);
+  assert.deepEqual(notes(), [saved]);
   assert.deepEqual(errors, []);
 });

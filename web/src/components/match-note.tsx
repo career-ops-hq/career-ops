@@ -19,12 +19,12 @@ type NoteProps = {
 /** One "What I did" note. Saving writes a file under documents/notes/ and nothing else. */
 export function MatchNote({ id, requirement, revision, saved: initial, unreadable }: NoteProps) {
   const t = useT();
-  const [shown, setShown] = useState({ revision, saved: initial });
+  const [shown, setShown] = useState({ revision, initial, saved: initial });
   const { saved } = shown;
   const [draft, setDraft] = useState<string | null>(null);
-  // A refresh can bring another report. An open draft keeps the report it was written
-  // for: saving it is then refused, and the text stays in the box.
-  if (shown.revision !== revision && draft === null) setShown({ revision, saved: initial });
+  // A refresh can bring another report, or a note saved in another tab. An open draft
+  // keeps what it was written for: saving it is then refused, and the text stays in the box.
+  if (draft === null && (shown.revision !== revision || shown.initial !== initial)) setShown({ revision, initial, saved: initial });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -56,7 +56,7 @@ export function MatchNote({ id, requirement, revision, saved: initial, unreadabl
         setError(typeof result?.error === "string" ? result.error : t("The note was not saved. Please try again."));
         return;
       }
-      setShown({ revision: shown.revision, saved: result.text });
+      setShown({ ...shown, saved: result.text });
       setDraft(null);
     } catch {
       setError(t("The note was not saved. Please try again."));
