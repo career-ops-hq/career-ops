@@ -309,7 +309,7 @@ export function completionOutput(claim, result) {
 
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
-  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
+  const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -492,6 +492,11 @@ async function main() {
   const root = getCareerOpsRoot();
   const args = process.argv.slice(2);
   const manualJobId = requestedJobId(args);
+  const timeoutIndex = args.indexOf("--scan-timeout-minutes");
+  const scanTimeoutMinutes = timeoutIndex < 0 ? undefined : Number(args[timeoutIndex + 1]);
+  if (timeoutIndex >= 0 && (!manualJobId || !Number.isInteger(scanTimeoutMinutes) || scanTimeoutMinutes < 5 || scanTimeoutMinutes > 600)) {
+    throw new Error("Manual scan timeout must be an integer from 5 to 600 minutes.");
+  }
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
   // A start from the page's "Check due jobs now" is not the outside scheduler
@@ -528,7 +533,7 @@ async function main() {
 
       if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
+      const result = executeJob(root, claim.job, manualJobId ? { scanTimeoutMinutes } : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
       return completionOutput(claim, result);
     },

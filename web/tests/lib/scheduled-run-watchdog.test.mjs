@@ -19,8 +19,9 @@ function routeHarness(job = {}, env = {}) {
   const kills = [];
   child.kill = (signal) => kills.push(signal);
   const timers = [];
+  const launches = [];
   const stubs = {
-    spawn: () => child,
+    spawn: (...args) => { launches.push(args); return child; },
     fs: { existsSync: () => true },
     path,
     NextResponse: Response,
@@ -41,7 +42,7 @@ function routeHarness(job = {}, env = {}) {
   const code = stripTypeScriptTypes(routeSource).replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
   const POST = new Function(...Object.keys(stubs), `${code}\nreturn POST;`)(...Object.values(stubs));
   return {
-    child, timers, kills,
+    child, timers, kills, launches,
     start: async () => {
       const response = POST(new Request("http://localhost/api/scheduled-jobs/run", { method: "POST" }), { params: Promise.resolve({ id: ID }) });
       await Promise.resolve();
@@ -60,6 +61,7 @@ for (const [label, job, env, minutes] of [
     const harness = routeHarness(job, env);
     const { response } = await harness.start();
     assert.equal(harness.timers[0].delay, minutes * 60_000 * MAX_ATTEMPTS + 60_000);
+    assert.deepEqual(harness.launches[0][1].slice(1), ["--job", ID, "--scan-timeout-minutes", String(minutes)]);
     assert.deepEqual(harness.kills, []);
     harness.timers[0].callback();
     assert.deepEqual(harness.kills, ["SIGTERM"]);
