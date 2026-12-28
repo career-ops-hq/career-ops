@@ -77,6 +77,24 @@ describe('resolveTrackerTable: where the table stops', () => {
     '  | 9 | 2026-01-09 | Acme | Dev | 9.9/5 | Evaluated |',
   ];
 
+  test('an indented example below does not take the tracker\'s place', () => {
+    // A one-row tracker with an example under it tied on row count, and the
+    // tie-break kept the later table: the tracker resolved to the example.
+    const ONE_ROW = [
+      '| # | Date | Company | Role | Score | Status |',
+      '|---|---|---|---|---|---|',
+      '| 1 | 2026-09-01 | Acme | Dev | 4.0/5 | Evaluated |',
+      '  | # | Date | Company | Role | Score | Status |',
+      '  |---|---|---|---|---|---|',
+      '  | 9 | 2026-01-09 | Example Co | Example Role | 9.9/5 | Hired |',
+    ];
+    const table = resolveTrackerTable(ONE_ROW, { allowIndentation: true });
+    assert.ok(table);
+    assert.equal(table.headerIdx, 0, 'the real header is the tracker, not the indented example');
+    assert.equal(table.rows, 1);
+    assert.equal(table.endIdx, 3);
+  });
+
   test('ends before a second table pasted below the tracker', () => {
     const table = resolveTrackerTable(WITH_EXAMPLE_BELOW, { allowIndentation: true });
     assert.ok(table);

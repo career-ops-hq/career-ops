@@ -382,11 +382,39 @@ function resolveTrackerHeaderTable(lines, options = {}) {
       endIdx = j + 1;
     }
     if (rows === 0) continue;
-    if (!best || rows >= best.rows) {
-      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx };
+    // On a tie the later table wins, because an example sits above the real
+    // header and never below it - unless the candidate is indented and the table
+    // held so far is not: a pasted example is an indented block, so an indented
+    // table below the tracker does not take the tracker's place (a one-row
+    // tracker with an example under it resolved to the example, and the stats
+    // counted its row as the application).
+    const indented = line !== line.trimStart();
+    if (!best || rows > best.rows || (rows === best.rows && (best.indented || !indented))) {
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx, indented };
     }
   }
   return best;
+}
+
+/**
+ * The lines that hold the tracker's rows, and nothing else.
+ *
+ * A reader that loops over every line of the file counts a second table pasted
+ * below the tracker - an example the user added under the real one - as more
+ * applications: one real application scored 4.0/5 was reported with an average of
+ * 7.0 and a top score of 9.9 taken from the example (coderabbit Minor on #10434).
+ * With no table to resolve, every line is a candidate, and the caller's legacy map
+ * reads what it always read.
+ *
+ * @param {string[]} lines
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string[]}
+ */
+export function trackerRowLines(lines, options = {}) {
+  if (!Array.isArray(lines)) return [];
+  const table = resolveTrackerTable(lines, options);
+  if (!table || table.separatorIdx < 0 || !(table.endIdx > table.separatorIdx + 1)) return lines;
+  return lines.slice(table.separatorIdx + 1, table.endIdx);
 }
 
 /**
