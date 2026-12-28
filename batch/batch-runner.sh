@@ -2132,7 +2132,9 @@ process_offer() {
       jd_closed_note="posting closed (fetch-jd): $(head -c 160 "$jd_api_tmp" | tr -c '[:print:]' ' ' | sed 's/^CLOSED_POSTING //; s/  */ /g')"
     elif [[ "$jd_api_rc" -eq 0 ]]; then
       # Count without the ATS header lines: a stub with a long header is still thin.
-      jd_api_words=$( { node "$BATCH_DIR/jd-rescue.mjs" --strip-header "$jd_api_tmp" 2>/dev/null || cat "$jd_api_tmp"; } | wc -w) || jd_api_words=0
+      local jd_api_body
+      jd_api_body=$(node "$BATCH_DIR/jd-rescue.mjs" --strip-header "$jd_api_tmp" 2>/dev/null) || jd_api_body=$(cat "$jd_api_tmp" 2>/dev/null) || jd_api_body=""
+      jd_api_words=$(wc -w <<< "$jd_api_body") || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
       jd_api_words="${jd_api_words:-0}"
       if grep -q 'Job description truncated here: the posting is longer than' "$jd_api_tmp" 2>/dev/null; then
@@ -2180,7 +2182,9 @@ process_offer() {
             try { const o = JSON.parse(d); process.stdout.write(typeof o.text === "string" ? o.text : ""); } catch { /* empty */ }
           });
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
-        be_words=$( { node "$BATCH_DIR/jd-rescue.mjs" --strip-header "$jd_file" 2>/dev/null || cat "$jd_file"; } | wc -w) || be_words=0
+        local be_body
+        be_body=$(node "$BATCH_DIR/jd-rescue.mjs" --strip-header "$jd_file" 2>/dev/null) || be_body=$(cat "$jd_file" 2>/dev/null) || be_body=""
+        be_words=$(wc -w <<< "$be_body") || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
         # Words of invisible characters count in wc -w; the guard strips them (#46).
         if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then

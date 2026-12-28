@@ -20,9 +20,11 @@ check('a delisting note is a header line', stripAtsHeader('Not currently listed 
 for (const [name, text] of [
   ['a block with one other line is description', 'Location: Berlin\nWe are hiring.\n\nBody.'],
   ['a header-like line later in the description stays', 'Intro.\n\nMore.\n\nLocation: Berlin'],
-  ['only one block is removed', 'Intro.'],
+  ['a long labelled paragraph is description', `Location: ${words(20)}\n\nBody.`],
   ['empty text stays empty', ''],
 ]) check(name, stripAtsHeader(text), text);
+check('a long location list is still a header', stripAtsHeader(`Location: ${words(20).replace(/ /g, ' | ')}\n\nBody.`), 'Body.');
+check('only one header block is removed', stripAtsHeader(`${header}\n\nTeam: X\n\nBody.`), 'Team: X\n\nBody.');
 check('a description line after the header stays', stripAtsHeader(`${header}\n\nSalary: 100k`), 'Salary: 100k');
 
 // Every label browser-extract.mjs can write is known here.
@@ -38,6 +40,10 @@ for (const [name, n, rescued] of [['a 76-word description stays thin', 76, false
   const chain = await runRescueChain([() => fromKnownApi(URL_, api(`${header}\n\n${words(n)}`))], { minWords: 80, strippedWords: 0, thin: true });
   check(name, Boolean(chain.found), rescued);
 }
+
+// A page of chrome must not beat an API description that only the header makes longer.
+const better = await runRescueChain([() => fromKnownApi(URL_, api(`${header}\n\n${words(122)}`))], { minWords: 80, strippedWords: 126, thin: false });
+check('the API text is compared with the page in full', Boolean(better.found), true);
 
 const dir = mkdtempSync(join(tmpdir(), 'co-ats-header-'));
 try {
