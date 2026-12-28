@@ -96,6 +96,9 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     const r = await sweep({ lists: { greenhouse: ['down-1', 'down-2'], ashby: ['down-3'] } });
     assert.equal(r.status, 2, describeSpawn(r));
     assert.match(lastLine(r.stderr), /^Error: no board answered \(3 tried\), so nothing was read\./);
+    // The breakdown by cause is still printed, and still in the JSON result.
+    assert.match(r.stderr, /by cause: +3 connection\n/);
+    assert.deepEqual(JSON.parse(r.stdout).unreachableByCause, { connection: 3 });
   });
 
   test('a history board that does not answer counts too', async () => {

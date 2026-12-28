@@ -193,6 +193,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   }
 }
 
+let httpReplies = 0;
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
+export function httpReplyCount() {
+  return httpReplies;
+}
+
 // redirect defaults to 'error': a provider fetch must never follow a 3xx, or a
 // server-side redirect could point the request at a private address after the
 // ip guard already passed the original host (#4079). Callers that really need
@@ -210,12 +216,6 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
  * @param {typeof fetch} [fetchImpl] undici's fetch when a proxy dispatcher is used; global fetch otherwise.
  * @returns {Promise<any>}
  */
-let httpReplies = 0;
-/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
-export function httpReplyCount() {
-  return httpReplies;
-}
-
 async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process.env.CAREER_OPS_HTTP_TIMEOUT_MS), headers = {}, method = 'GET', body = null, redirect = 'error', onResponse, acceptNotModified = false } = {}, consume, dispatcher, allowManualRedirectResponse = false, fetchImpl = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
