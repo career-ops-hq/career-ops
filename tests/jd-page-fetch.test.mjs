@@ -73,6 +73,38 @@ test('ldJsonBlocks still ignores a script whose type is not JSON-LD, character r
   assert.deepEqual(ldJsonBlocks(html), ['{"a":1}', '{"b":2}']);
 });
 
+test('ldJsonBlocks judges the value of the real type attribute, decoded as a browser does', () => {
+  const block = (attrs) => ldJsonBlocks(`<script ${attrs}>{}</script>`).length;
+  // Named references are case-sensitive: &PLUS; is not a +.
+  assert.equal(block('type="application/ld&PLUS;json"'), 0);
+  // `type=` inside another attribute's value is not the type.
+  assert.equal(block(`type="text/plain" data-note='type="application/ld&#43;json"'`), 0);
+  assert.equal(block(`data-note='type="application/ld+json"'`), 0);
+  // A browser keeps the first of two type attributes.
+  assert.equal(block('type="text/plain" type="application/ld+json"'), 0);
+  assert.equal(block(`data-note='type="text/plain"' type="application/ld+json"`), 1);
+  assert.equal(block('TYPE="Application/LD&#X2B;JSON"'), 1);
+  assert.equal(block('type=application/ld+json'), 1);
+  // No space after a quoted value still starts a new attribute, and never exposes its inside.
+  assert.equal(block('id="x"type="application/ld+json"'), 1);
+  assert.equal(block(`id="x"type='application/ld&#x2B;json'`), 1);
+  assert.equal(block('id=""data-note=" type=application/ld+json "'), 0);
+  assert.equal(block('id=""id=" type=application/ld+json "'), 0);
+  assert.equal(block('x="1"y="2 type=text/plain " type="application/ld+json"'), 1);
+  // Only HTML's ASCII whitespace separates attributes: a no-break space is part of a name or value.
+  assert.equal(block('data-\u00a0type="text/plain" type="application/ld+json"'), 1);
+  assert.equal(block('type="\u00a0application/ld+json"'), 0);
+  assert.equal(block('type=" application/ld+json\n"'), 1);
+});
+
+test('a type-shaped decoy next to a real posting does not make the page ambiguous', () => {
+  const posting = { '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>` };
+  const decoy = { '@type': 'JobPosting', title: 'Other Role', description: `<p>${BODY}</p>` };
+  const html = `<script type="text/plain" data-note='type="application/ld&#43;json"'>${JSON.stringify(decoy)}</script>` +
+    `<script type="application/ld+json">${JSON.stringify(posting)}</script>`;
+  assert.match(jdFromPageHtml(html)?.text ?? '', /# Staff Engineer/);
+});
+
 test('jdFromPageHtml refuses a stub JobPosting', () => {
   assert.ok(MIN_PAGE_JD_WORDS >= 50);
   assert.equal(jdFromPageHtml(page('<p>Great role. Apply today.</p>')), null);
