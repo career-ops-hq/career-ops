@@ -209,6 +209,23 @@ func readFileHead(path string, n int) ([]byte, error) {
 	return buf[:read], nil
 }
 
+// foldScoreText turns a score's fullwidth digits, dot and comma (a CJK keyboard,
+// or a paste from Word) into ASCII: the characters foldScoreText() in
+// tracker-parse.mjs folds, and no others. NFKC would also read "4²/5" as 42.
+func foldScoreText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= '\uFF10' && r <= '\uFF19':
+			return r - '\uFF10' + '0'
+		case r == '\uFF0E':
+			return '.'
+		case r == '\uFF0C':
+			return ','
+		}
+		return r
+	}, s)
+}
+
 // ParseApplications reads applications.md and returns parsed applications.
 //
 // The error is returned rather than folded into a nil slice because absent and
@@ -312,10 +329,10 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot,
-		// as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. A decimal comma is read as a dot and
+		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(at("score")); sm != nil {
+		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
@@ -1073,10 +1090,10 @@ var trackerHeaderAliases = map[string]string{
 	"date": "date", "fecha": "date", "datum": "date", "data": "date",
 	"dato": "date", "tanggal": "date", "tarih": "date",
 	"company": "company", "empresa": "company",
-	"firma": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
+	"firma": "company", "företag": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
 	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
-	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"rolle": "role", "roll": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
 	"location": "location", "ort": "location",
 	"score": "score", "punteggio": "score", "puan": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
@@ -1106,7 +1123,7 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			if name, ok := trackerHeaderAliases[norm.NFC.String(strings.ToLower(c))]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two

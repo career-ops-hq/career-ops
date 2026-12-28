@@ -293,6 +293,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 | **Kimi K2.5** | Moonshot AI | API pricing applies | Verified with OpenCode using the Moonshot OpenAI-compatible endpoint. Produces structured Markdown suitable for Career-Ops evaluations. See the verified OpenCode recipe below. |
 
 
+**How the hosted endpoints below are listed.** An entry is documentation, not a recommendation. Listing is free, position cannot be bought, and new entries go at the end of the list. An entry needs all of these:
+
+1. **Someone answers for it.** The company or person that runs it is named, and its public terms and privacy policy are linked.
+2. **The access is explained.** A public page says where the models come from. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-in-the-budget-guide).
+
 > **Standalone evaluator (no CLI config needed):** every OpenAI-compatible provider above (DeepSeek, Qwen, GLM, Together, Groq, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, …) works directly through `node openai-eval.mjs` — just set a base URL, model, and key:
 > ```bash
 > OPENAI_BASE_URL=https://openrouter.ai/api/v1 \
