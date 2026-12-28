@@ -1212,7 +1212,7 @@ export function classifyReply(cand) {
   // After the refusal, only its own clause counts: "we cannot extend an offer if
   // your references do not check out" is conditional, "we cannot make you an
   // offer, but if you reapply we will consider you" is not.
-  const deniedRefusal = /\bnot mean\b[^,;]*$/;
+  const deniedRefusal = /\bnot mean\b(?:(?!\b(?:and|but)\b)[^,;])*$/;
   const refusalClause = (rest) => rest.split(/;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/)[0];
   // The same goes for classifyEmail's phrases: "If you are not selected for this
   // position, we will keep your resume on file" rejects nobody. Only the first
@@ -1273,8 +1273,10 @@ export function classifyReply(cand) {
   const refusesOffer = Boolean(plainRefusal);
   if (refusesOffer) evidence.push(plainRefusal[0]);
   const rejectionPhrases = classifyEmail(`${subject} ${body}`.replace(conditionalClause, '|'));
-  const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
-    && rejectionPhrases.classification === 'rejection';
+  // The full text has to read as a rejection too: cutting a condition can cut the
+  // "not" from "if you worry we are not pursuing other candidates".
+  const hasRejectionPhrases = [rejectionPhrases, classifyEmail(`${subject} ${body}`)]
+    .every(({ phraseStrength, classification }) => phraseStrength === 'strong' && classification === 'rejection');
   if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
   // "We are pursuing other candidates for that role, but we would like to invite
   // you to interview for this one" says both, so a person decides.

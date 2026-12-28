@@ -153,12 +153,14 @@ test('every path in the User Layer table is covered', () => {
     // Files under templates/ are found by name, not by path (tests/backup.test.mjs).
     .filter((row) => !row.startsWith('templates/'))
     // Left out on purpose, as on main: a copy restored later can act on newer
-    // data (MORE_USER_FILES in backup.mjs). data/status-log.tsv, the default
-    // layout's, is under data/ in USER_PATHS.
+    // data (MORE_USER_FILES in backup.mjs). The default layout's
+    // data/status-log.tsv and data/reply-watch-seen.tsv are under data/ in
+    // USER_PATHS.
     .filter((row) => !row.startsWith('batch/tracker-additions/'))
     .filter((row) => row !== 'config/cv-facts.json')
     .filter((row) => row !== 'config/system-overlay.txt')
     .filter((row) => !row.startsWith('status-log.tsv'))
+    .filter((row) => row !== 'reply-watch-seen.tsv')
     .filter((row) => {
       const path = row.replace(/\/?\*.*$/, '').replace(/\/+$/, '');
       return !covered.some((p) => path === p || path.startsWith(`${p}/`));
