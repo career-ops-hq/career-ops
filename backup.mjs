@@ -240,6 +240,7 @@ function installedPackFiles(dataRoot, warnings, failed) {
   }
   const found = [];
   const outside = new Set();
+  const inside = new Set();
   for (const { checkout, rel, message } of recorded.refused) {
     if (within(checkout, recorded.base)) failed.push({ path: rel, error: message });
     else outside.add(checkout);
@@ -247,12 +248,23 @@ function installedPackFiles(dataRoot, warnings, failed) {
   for (const { checkout, abs } of recorded.files) {
     const rel = relative(recorded.base, abs);
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) { outside.add(checkout); continue; }
+    inside.add(abs);
     // Listing a folder would copy everything in it. A symlink is skipped later, with
     // a warning, and a file that cannot be looked up is reported when it is listed.
     let st;
     try { st = lstatSync(abs); } catch { /* listEntry() reports it */ }
     if (st && !st.isFile() && !st.isSymbolicLink()) failed.push({ path: rel.split(sep).join('/'), error: 'templates.lock records this as a pack file, but it is not a regular file; it was not copied' });
     else found.push(rel.split(sep).join('/'));
+  }
+  // templates.mjs moves a file that may be the user's to a .bak name beside the pack's.
+  for (const dir of new Set([...inside].map((abs) => dirname(abs)))) {
+    let names = [];
+    try { names = readdirSync(dir); } catch { /* the files in it are reported when they are listed */ }
+    for (const name of names) {
+      const original = name.replace(/\.bak(\.\d+)?$/, '');
+      if (original === name || !inside.has(join(dir, original))) continue;
+      warnings.push(`${relative(recorded.base, join(dir, name)).split(sep).join('/')} is a set-aside copy, not a pack file, and is not copied. Save it somewhere else if you need it.`);
+    }
   }
   for (const { checkout, id } of recorded.pending) {
     if (within(checkout, recorded.base)) warnings.push(`template pack "${id}" was not completely installed, so this backup may hold a mix of its versions. Run the same templates.mjs add command again with --force to finish it, then back up again.`);
