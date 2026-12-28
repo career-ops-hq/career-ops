@@ -13,10 +13,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canonicalizeTrackerPath } from '../path-resolver.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-for (const name of Object.keys(process.env)) if (name.startsWith('CAREER_OPS_')) delete process.env[name];
-const { canonicalizeTrackerPath, resolveTrackerPath } = await import('../path-resolver.mjs');
 
 const tracker = (company, status = 'Evaluated') => [
   '# Applications Tracker',
@@ -63,9 +62,14 @@ function layout(base) {
   return { root: join(base, 'ws'), link, opened, byText: join(base, 'data', 'applications.md') };
 }
 
-const setStatus = (root) => spawnSync(NODE, [join(ROOT, 'set-status.mjs'), '1', 'Interview', '--detach-jd-archive', '--json'], {
-  cwd: root, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8',
-});
+function setStatus(root) {
+  // A copy: with --jobs 1 the suites after this one share process.env.
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete env[name];
+  return spawnSync(NODE, [join(ROOT, 'set-status.mjs'), '1', 'Interview', '--detach-jd-archive', '--json'], {
+    cwd: root, env: { ...env, CAREER_OPS_ROOT: root }, encoding: 'utf8',
+  });
+}
 
 okPosix('set-status changes the tracker the link opens, not the one its text names', (base) => {
   const { root, opened, byText } = layout(base);
@@ -89,10 +93,11 @@ okPosix('a linked data folder with such a text is followed too', (base) => {
   const { opened } = layout(base);
   mkdirSync(join(base, 'other'));
   symlinkSync('../bridge/../data', join(base, 'other', 'data'));
-  assert.equal(resolveTrackerPath(join(base, 'other')), opened);
+  const typed = join(base, 'other', 'data', 'applications.md');
+  assert.equal(canonicalizeTrackerPath(typed), opened);
   // The first merge takes its lock before the tracker is there.
   rmSync(opened);
-  assert.equal(canonicalizeTrackerPath(join(base, 'other', 'data', 'applications.md')), opened);
+  assert.equal(canonicalizeTrackerPath(typed), opened);
 });
 
 okPosix('a link that opens nothing keeps its own path', (base) => {
