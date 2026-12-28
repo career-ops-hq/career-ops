@@ -130,6 +130,8 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'If you have questions, reply here. Unfortunately, you were not selected for this position.',
     'Unfortunately, we cannot extend an offer, but please contact us before Friday.',
     'We cannot extend an offer, so please return your badge by Friday.',
+    'If you would like more detail, please call us, and we cannot extend an offer.',
+    'If you have questions, feel free to call, but unfortunately we cannot extend an offer.',
     'We looked at whether your profile fits and decided to move forward with other candidates.',
     'If you would like to know why you were not selected for this position, reply to this email.',
     'Please let us know if you have any questions as we have decided to move forward with other candidates.',
@@ -178,6 +180,13 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'If after the final review by our hiring team you are not selected for this position, we will write to you.',
     'If we have decided to move forward with other candidates, you will hear from us.',
     'We cannot send you an offer letter, however, until Monday.',
+    `We cannot extend an offer${' '.repeat(301)}until your references are checked.`,
+    `We cannot extend an offer for the ${'very '.repeat(80)}senior role until your references are checked.`,
+    'If your references and background checks fail, we cannot extend an offer.',
+    'If your references, your background check, and your visa fail, we cannot extend an offer.',
+    'If your references fail, please understand and accept that we cannot extend an offer.',
+    'If you have questions, please call us, but if your references fail we cannot extend an offer.',
+    'If you have questions, we cannot extend an offer.',
   ]) {
     const undecided = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(undecided.suggestedTrackerUpdate, 'Needs Review', body);
@@ -247,6 +256,8 @@ test('splitSentences keeps abbreviations and wrapped lines, and runs in linear t
 
 test('repeated refusals classify in linear time', () => {
   const startedAt = performance.now();
-  classifyReply({ from: 'hr@acme.com', subject: 'Acme', body_snippet: 'We cannot send an offer by email and '.repeat(40000) });
+  for (const text of ['We cannot send an offer by email and ', 'If we cannot send an offer ']) {
+    classifyReply({ from: 'hr@acme.com', subject: 'Acme', body_snippet: text.repeat(40000) });
+  }
   assert.ok(performance.now() - startedAt < 10000);
 });

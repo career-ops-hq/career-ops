@@ -932,8 +932,8 @@ const FRENCH_SENTENCE_END_RE = /[!?;]|(?<!(?:^|[\s(])(?:mme|mlle|mm|mr|dr|pr|me|
 // `window`, when given, caps how far after the match the sentence is read
 // (`clauseAfter`); liveFrenchInvite() reads only the end of `prefix`. So one
 // very long sentence of refusals costs the same as a short one.
-// The first value in a sorted list that is at least `at`, or Infinity.
-function firstFrom(sorted, at) {
+// How many values in a sorted list are less than `at`.
+function countBelow(sorted, at) {
   let lo = 0;
   let hi = sorted.length;
   while (lo < hi) {
@@ -941,8 +941,14 @@ function firstFrom(sorted, at) {
     if (sorted[mid] < at) lo = mid + 1;
     else hi = mid;
   }
-  return lo < sorted.length ? sorted[lo] : Infinity;
+  return lo;
 }
+
+// The first value in a sorted list that is at least `at`, or Infinity.
+const firstFrom = (sorted, at) => sorted[countBelow(sorted, at)] ?? Infinity;
+
+// The last value in a sorted list that is less than `at`, or -1.
+const lastBefore = (sorted, at) => sorted[countBelow(sorted, at) - 1] ?? -1;
 
 function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTENCE_END_RE)].map((m) => m.index), window = Infinity, marks = null) {
   let lo = 0;
@@ -1202,24 +1208,27 @@ export function classifyReply(cand) {
   const offerLimit = new RegExp('\\b(?:until|unless|before|without|via)\\b'
     + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular|next|this|coming)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
     + '|today|tonight|tomorrow|end|week|month|\\d+(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
-    + '|january|february|march|april|may|june|july|august|september|october|november|december)\\b');
+    + '|january|february|march|april|may|june|july|august|september|october|november|december)\\b', 'g');
 
   // A refusal under a condition ("If we are unable to extend an offer, we will
   // let you know.") has not happened, so it goes to review too. "Should" is a
   // condition only before its subject: "you should know that we cannot make you
   // an offer" is a refusal.
-  const offerCondition = /\b(?:if|unless|in case|whether|should (?:we|i|it|they|the|our))\b/;
+  const offerCondition = /\b(?:if|unless|in case|whether|should (?:we|i|it|they|the|our))\b/g;
   // After the refusal, only its own clause counts: "we cannot extend an offer if
   // your references do not check out" is conditional, "we cannot make you an
   // offer, but if you reapply we will consider you" is not.
-  const deniedRefusal = /\bnot mean\b(?:(?!\b(?:and|but)\b)[^,;])*$/;
-  const refusalClause = (rest) => rest.split(/;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/)[0];
+  const refusalEnd = /;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/g;
   // A limit can follow a comma ("no offer, however, until Monday"), but not a new
   // request: "we cannot extend an offer, but please contact us before Friday".
-  const limitClause = (rest) => rest.split(/;|\b(?:and|but|so|please)\b/)[0];
-  // Each refusal is read with this much text on either side, so an email that
-  // repeats one stays linear.
-  const REFUSAL_WINDOW = 300;
+  const limitEnd = /;|\b(?:and|but|so|please)\b/g;
+  // "This does not mean we cannot extend an offer" denies the refusal.
+  const denial = /\bnot mean\b/g;
+  const denialEnd = /[,;]|\b(?:and|but)\b/g;
+  // "If you would like more detail, please call us, but we cannot extend an
+  // offer": the condition belongs to the request, and the refusal stands alone.
+  const request = /\b(?:please|feel free|let us know|do not hesitate|don't hesitate)\b/g;
+  const newRefusal = /(?:;|\b(?:and|but)\b)\s*(?:(?:however|unfortunately|sadly|at this time),?\s+)?we\b/g;
   // The same goes for classifyEmail's phrases: "If you are not selected for this
   // position, we will keep your resume on file" rejects nobody. The condition runs
   // to the end of its clause, to a new statement ("if you have questions as we have
@@ -1274,20 +1283,30 @@ export function classifyReply(cand) {
     || checkFrench(FRENCH_OFFER, negated);
   const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
   const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
+  // Each pattern is located once per sentence, so an email that repeats a refusal
+  // stays linear.
   const refusals = sentences.flatMap(sentence => {
-    const conditionAt = sentence.search(offerCondition);
-    return [...sentence.matchAll(negatedOffer)].map(({ 0: phrase, index }) => ({
-      phrase,
-      underCondition: conditionAt !== -1 && conditionAt < index,
-      before: sentence.slice(Math.max(0, index - REFUSAL_WINDOW), index),
-      after: sentence.slice(index + phrase.length, index + phrase.length + REFUSAL_WINDOW),
-    }));
+    const found = [...sentence.matchAll(negatedOffer)];
+    if (found.length === 0) return [];
+    const [conditions, refusalEnds, limits, limitEnds, denials, denialEnds, requests, newRefusals] = [
+      offerCondition, refusalEnd, offerLimit, limitEnd, denial, denialEnd, request, newRefusal,
+    ].map(pattern => [...sentence.matchAll(pattern)].map(match => match.index));
+    return found.map(({ 0: phrase, index }) => {
+      const end = index + phrase.length;
+      const condition = lastBefore(conditions, index);
+      const requested = lastBefore(requests, index);
+      const standsAlone = condition < requested && requested < lastBefore(newRefusals, index);
+      return {
+        phrase,
+        plain: (condition === -1 || standsAlone)
+          && lastBefore(denials, index) <= lastBefore(denialEnds, index)
+          && firstFrom(conditions, end) >= firstFrom(refusalEnds, end)
+          && firstFrom(limits, end) >= firstFrom(limitEnds, end),
+      };
+    });
   });
   // One plain refusal decides it, even beside a limited or conditional one.
-  const plainRefusal = refusals.find(({ underCondition, before, after }) => !underCondition
-    && !deniedRefusal.test(before)
-    && !offerCondition.test(refusalClause(after))
-    && !offerLimit.test(limitClause(after)));
+  const plainRefusal = refusals.find(({ plain }) => plain);
   const refusesOffer = Boolean(plainRefusal);
   if (refusesOffer) evidence.push(plainRefusal.phrase);
   const rejectionPhrases = classifyEmail(`${subject} ${body}`.replace(conditionalClause, '|'));
