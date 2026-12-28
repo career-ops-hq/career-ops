@@ -416,6 +416,53 @@ function resolvePluginArg(token) {
  * @param {string} file - Path, for the error message only.
  * @returns {object} Parsed config; {} for an absent file.
  */
+/**
+ * Why a parsed config cannot record an activation, or null when it can. One
+ * rule, used by the writer and by the preflight the CLI commands run before
+ * they commit anything, so the two cannot disagree about what is writable.
+ * @param {any} cfg
+ * @param {string} [file]
+ * @returns {string|null}
+ */
+export function pluginsMappingProblem(cfg, file = 'config/plugins.yml') {
+  if (cfg == null || typeof cfg !== 'object' || Array.isArray(cfg)) {
+    return `${file} does not contain a YAML mapping — refusing to overwrite it. Nothing was changed.`;
+  }
+  if (cfg.plugins == null) return null;
+  if (typeof cfg.plugins !== 'object' || Array.isArray(cfg.plugins)) {
+    return `${file}: plugins is not a YAML mapping — refusing to overwrite it. Nothing was changed. `
+      + 'Make it a mapping of plugin ids, or delete the key, and re-run.';
+  }
+  return null;
+}
+
+/**
+ * Fail before a command commits anything it cannot undo.
+ *
+ * `enable --confirm` writes the consent pin, `remove` moves the plugin's files
+ * aside and drops its lock entry, and `add` installs. Each of those ends by
+ * recording the activation in config/plugins.yml, so a config that cannot take
+ * that record has to stop the command first: otherwise the pin or the install
+ * survives a fatal error while the operator is told nothing was changed, and
+ * the retry the message suggests is refused because the directory is already
+ * there.
+ *
+ * Throws the same messages the writer would, so a caller prints one reason.
+ * @param {string} root
+ */
+export function assertConfigWritable(root) {
+  const file = path.join(root, 'config', 'plugins.yml');
+  let raw = null;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const cfg = parsePluginConfig(raw, file);
+  const problem = pluginsMappingProblem(cfg, file);
+  if (problem) throw new Error(problem);
+}
+
 export function parsePluginConfig(raw, file) {
   // Absent is not unreadable: no file means a first enable, which is the whole
   // point of the function. Only an existing-but-unparseable file is a refusal.
@@ -494,12 +541,8 @@ export function setPluginEnabled(root, id, on, settings) {
   // wrote the array back without it: the command reported success and the file
   // still said `plugins: []`. Only a mapping can hold plugins, so anything else
   // is refused the same way an unparseable file is, before the write.
-  if (cfg.plugins != null && (typeof cfg.plugins !== 'object' || Array.isArray(cfg.plugins))) {
-    throw new Error(
-      `${file}: plugins is not a YAML mapping — refusing to overwrite it. Nothing was changed. `
-      + 'Make it a mapping of plugin ids, or delete the key, and re-run.',
-    );
-  }
+  const problem = pluginsMappingProblem(cfg, file);
+  if (problem) throw new Error(problem);
   if (!cfg.plugins) cfg.plugins = {};
   // The same for one plugin's own entry: a list there would be spread into
   // numeric keys instead of being replaced.
@@ -731,6 +774,9 @@ function cmdEnable(args) {
     console.log(`\n  This grants the capabilities above. To confirm, run:\n    node plugins.mjs enable ${id} --confirm\n`);
     return;
   }
+  // Before the consent pin: a config that cannot record the activation must
+  // stop the command while nothing has been written, not after the pin.
+  assertConfigWritable(ROOT);
   const tree = hashPluginTree(m.dir);
   writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
@@ -790,6 +836,9 @@ function cmdRemove(args) {
   // first moved to a dot-named sibling, which discovery skips: from then on
   // the plugin cannot be found or loaded, the pin is no longer needed, and the
   // lock entry and the real delete can follow in any order of failure.
+  // Before anything is moved or unpinned: a remove that cannot record the
+  // disable is not a remove, and half of one leaves the operator to finish it.
+  assertConfigWritable(ROOT);
   const dir = path.join(DATA_ROOT, 'plugins.local', id);
   const hidden = path.join(DATA_ROOT, 'plugins.local', `.removing-${id}`);
   const hasDir = existsSync(dir);
@@ -866,10 +915,13 @@ async function cmdAdd(args) {
     console.log("⚠️  Not in the career-ops registry — you are installing this author's code with your privileges.");
   }
 
-  // A torn lock throws from writeLockEntry after the clone. Checking it first
-  // keeps a refused install from leaving a half-installed plugin directory.
+  // A torn lock throws from writeLockEntry after the clone, and a config that
+  // cannot record the activation throws from the same place: checking both
+  // first keeps a refused install from leaving a half-installed directory that
+  // the next add refuses because it already exists.
   try {
     readLockForUpdate(DATA_ROOT, ROOT);
+    assertConfigWritable(ROOT);
   } catch (err) {
     console.error(`✗ ${err.message}`);
     process.exit(1);

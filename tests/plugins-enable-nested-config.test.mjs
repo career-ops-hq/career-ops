@@ -70,3 +70,31 @@ test('enabling one plugin keeps the others in the same file', async (t) => {
   assert.match(saved, /keep-me:/, 'the other plugin survives the merge');
   assert.match(saved, /demo:/, 'and the new one is added');
 });
+
+test('the preflight refuses a plugins list before a command writes anything', async (t) => {
+  // enable --confirm writes the consent pin, remove moves the plugin's files
+  // aside and drops its lock entry, and both end by recording the activation in
+  // config/plugins.yml. The preflight is what stops them before that write is
+  // known to be impossible, so a fatal error cannot leave the pin or the
+  // removal behind.
+  const { assertConfigWritable } = await load();
+
+  const refused = fixture('plugins: []\n');
+  t.after(refused.cleanup);
+  assert.throws(() => assertConfigWritable(refused.dir), /plugins is not a YAML mapping/);
+  assert.equal(readFileSync(refused.file, 'utf8'), 'plugins: []\n', 'and nothing is written');
+
+  const scalar = fixture('plugins: demo\n');
+  t.after(scalar.cleanup);
+  assert.throws(() => assertConfigWritable(scalar.dir), /plugins is not a YAML mapping/);
+
+  const broken = fixture('plugins: [unclosed\n');
+  t.after(broken.cleanup);
+  assert.throws(() => assertConfigWritable(broken.dir), /not valid YAML/);
+
+  for (const [label, yamlText] of [['absent', null], ['empty mapping', 'plugins: {}\n'], ['null', 'plugins:\n']]) {
+    const ok = fixture(yamlText);
+    t.after(ok.cleanup);
+    assert.doesNotThrow(() => assertConfigWritable(ok.dir), `${label} is writable`);
+  }
+});
