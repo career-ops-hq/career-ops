@@ -824,9 +824,6 @@ export async function fillSession(
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
   const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
-  if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
-    return { steps: [], navigated: !!s.moved, movedNow: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }, ...aboutMove()] };
-  }
   // One fill or drive at a time on this page: the first to finish would take the
   // block off under the other.
   // An AI drive that is just ending can find the form in another frame. This fill keeps
@@ -836,13 +833,17 @@ export async function fillSession(
   // The earlier one may have left a page that no longer answers.
   const held = await heldFill(id);
   if (held) return held;
-  let ready = false;
+  let ready = run.ended;
+  const wall: ApplyIssue[] = [];
   try {
-    ready = run.ended || !prepare || await prepare();
+    if (!ready && (!prepare || await prepare())) {
+      ready = !formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) && !(await pageHasPassword(s.page));
+      if (!ready) wall.push({ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE });
+    }
   } finally {
     if (!ready) await endDrive(s.page, run);
   }
-  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: aboutMove() };
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutMove()] };
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the
