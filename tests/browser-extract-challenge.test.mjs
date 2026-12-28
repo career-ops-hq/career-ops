@@ -55,8 +55,8 @@ const URL_ = 'https://careers.example.com/jobs/1';
 const CHALLENGE_BODY = `Humans only\n\n${'Please wait while we check that your browser can reach careers.example.com securely. '.repeat(9)}\nRay ID: 8f2c0a1b2c3d4e5f`;
 const JD_BODY = `Senior Platform Engineer\n\n${'You will own the infrastructure that runs our payments platform, from provisioning to deployment. '.repeat(5)}`;
 
-function extract(status, pageTitle, h1, body) {
-  const raw = { title: h1, text: body, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: body, pageTitle };
+function extract(status, pageTitle, h1, body, jobPostings) {
+  const raw = { title: h1, text: body, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: body, pageTitle, jobPostings };
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), URL_], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
     env: { ...process.env, FAKE_PAGE: JSON.stringify({ status, url: URL_, raw }) },
@@ -90,6 +90,15 @@ try {
     pass('a posting served with a 403 under its own title is still emitted, in the same { url, title, text } shape');
   } else {
     fail(`a 403 posting: exit ${posting.status}, stdout ${JSON.stringify(posting.stdout.slice(0, 160))}, error ${JSON.stringify(posting.error)}`);
+  }
+
+  // Batch saves what this script prints as the posting's JD.
+  const record = (id) => ({ title: 'Engineer', description: JD_BODY, url: `https://careers.example.com/jobs/${id}` });
+  for (const [records, refused] of [[[record(1)], false], [[record(1), record(2)], true], [[record(2)], true]]) {
+    const r = extract(200, 'Engineer', 'Engineer', JD_BODY, records);
+    const ok = refused ? r.status === 1 && r.stdout === '' && r.error?.code === 'ambiguous' : r.status === 0 && JSON.parse(r.stdout).text !== '';
+    if (ok) pass(`JobPosting records for ${records.map((x) => x.url.split('/').pop())} on /jobs/1 are ${refused ? 'refused as ambiguous' : 'read'}`);
+    else fail(`JobPosting records ${JSON.stringify(records.map((x) => x.url))}: exit ${r.status}, stdout ${JSON.stringify(r.stdout.slice(0, 120))}, error ${JSON.stringify(r.error)}`);
   }
 } catch (e) {
   fail(`browser-extract challenge test crashed: ${e.message}`);

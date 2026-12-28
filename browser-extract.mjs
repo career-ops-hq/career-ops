@@ -1584,7 +1584,8 @@ function namedByUrl(url) {
   pathOnly.search = '';
   const params = [...url.searchParams].filter(([key, value]) => value && POSTING_PARAM_RE.test(key))
     .flatMap(([, value]) => value.toLowerCase().match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [value.toLowerCase()]);
-  return { params, ids: [...postingIds(pathOnly), ...params] };
+  const path = postingIds(pathOnly);
+  return { path, params, ids: [...path, ...params] };
 }
 
 /** Whether both URLs name one Greenhouse job, whose id is unique across boards. @param {string} fromUrl @param {string} toUrl */
@@ -1596,12 +1597,39 @@ function sameGreenhouseJob(fromUrl, toUrl) {
   return Boolean(from && to) && from.id === to.id && (!from.board || !to.board || from.board.toLowerCase() === to.board.toLowerCase());
 }
 
+// The segment a job's id follows, /jobs/100001, and the words that say a number is not a job's.
+const JOB_SEGMENT_RE = /^(?:jobs?|job[-_]?(?:details?|postings?|openings?)|positions?|postings?|vacanc(?:y|ies)|requisitions?|openings?|opportunit(?:y|ies)|roles?)$/;
+const OWNER_WORD = '(?:company|employer|organi[sz]ation|org|client|customer|tenant|account|brand|site|store|branch|department|dept|division|team|location|region|category)';
+const OWNER_SEGMENT_RE = new RegExp(`^${OWNER_WORD}[-_]?\\d+$`);
+const OWNER_LABEL_RE = new RegExp(`^${OWNER_WORD}$`);
+
+/**
+ * Whether a URL's path holds an id beside `ids` that may be another job's. In
+ * /company-12345/jobs/100001 the first number is not: it is labelled as something
+ * else, or stands before the segment that the posting's own id follows. In
+ * /jobs/999999/100001 nothing says which of the two is the job.
+ * @param {string[]} ids @param {URL} url
+ */
+function addsJobId(ids, url) {
+  const { path, params } = namedByUrl(url);
+  if (path.every((id) => ids.includes(id))) return false;
+  const segments = decodedPath(url).toLowerCase().split('/').filter(Boolean);
+  const isOwn = (/** @type {string} */ segment) => ids.some((id) => segment === id || segment.startsWith(`${id}-`) || (segment.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? []).includes(id));
+  const jobs = segments.findIndex((segment) => JOB_SEGMENT_RE.test(segment));
+  const jobIsNamed = jobs !== -1 && (segments.slice(jobs + 1).some(isOwn) || params.some((id) => ids.includes(id)));
+  return segments.some((segment, i) => {
+    const added = (segment.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? []).some((id) => !ids.includes(id));
+    if (!added || OWNER_SEGMENT_RE.test(segment) || (i > 0 && OWNER_LABEL_RE.test(segments[i - 1]))) return false;
+    return !(jobIsNamed && i < jobs);
+  });
+}
+
 /**
  * Whether `toUrl` is shown to be the posting `fromUrl` names, for text that is
  * saved under `fromUrl` after a redirect. Every id in the posting's path and
  * posting parameters must be in the landing's, on the same host: on another, the
  * same number can be another employer's job, so there both must name one Greenhouse
- * job. A URL without an id, a bare slug, only counts at the same path and query,
+ * job. Nor may the landing's path add an id that can be another job's (addsJobId()). A URL without an id, a bare slug, only counts at the same path and query,
  * give or take a language. Stricter than the absence of
  * namesAnotherPosting(): there a slug can lead anywhere. Pure — exported for tests.
  */
@@ -1619,6 +1647,7 @@ export function staysOnPosting(fromUrl, toUrl) {
   const path = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(/\/+$/, '').replace(LOCALE_PREFIX_RE, '');
   const { ids } = namedByUrl(from);
   if (ids.length > 0) {
+    if (addsJobId(ids, to)) return false;
     const landed = new Set(namedByUrl(to).ids);
     // An id too short for JOB_ID_PATTERN, `?id=42`: /jobs/42 and /jobs/42-engineer name it too.
     const isLong = (/** @type {string} */ id) => new RegExp(`^(?:${JOB_ID_PATTERN})$`, 'i').test(id);
@@ -1659,16 +1688,19 @@ export function closesPosting(fromUrl, toUrl) {
 
 /**
  * Whether a page loaded as `loadedUrl` has since routed itself to another posting,
- * `shownUrl`. Only a different id says so: a page may also tidy its address, to a
- * slug without the id say, and stay on the posting.
+ * `shownUrl`. Only a different id says so, in place of the posting's or added to the
+ * path: a page may also tidy its address, to a slug without the id say, and stay on
+ * the posting.
  * @param {string} loadedUrl @param {string} shownUrl
  */
 function routedToAnotherPosting(loadedUrl, shownUrl) {
   if (!URL.canParse(loadedUrl) || !URL.canParse(shownUrl)) return false;
   const [loaded, shown] = [new URL(loadedUrl), new URL(shownUrl)];
   if (postingParamChanged(loaded, shown)) return true;
-  const [before, after] = [namedByUrl(loaded).ids, namedByUrl(shown).ids];
-  return before.some((id) => !after.includes(id)) && after.some((id) => !before.includes(id));
+  const { ids: before } = namedByUrl(loaded);
+  const { ids: after } = namedByUrl(shown);
+  if (before.length === 0) return false; // it named none to begin with
+  return addsJobId(before, shown) || (after.some((id) => !before.includes(id)) && before.some((id) => !after.includes(id)));
 }
 
 /** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
@@ -1680,16 +1712,19 @@ function postingParamChanged(from, to) {
   });
 }
 
+/** @param {URL} url */
+function decodedPath(url) {
+  try { return decodeURIComponent(url.pathname); } catch { return url.pathname; } // a stray %: as written
+}
+
 /**
  * A URL's path and query, decoded, without tracking parameters. Not the host or
  * port, which can carry a digit run too.
  * @param {URL} url
  */
 function postingAddress(url) {
-  let path = url.pathname;
-  try { path = decodeURIComponent(path); } catch { /* a stray %: as written */ }
   const query = [...url.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key)).map((pair) => pair.join('='));
-  return `${path}?${query.join('&')}`.toLowerCase();
+  return `${decodedPath(url)}?${query.join('&')}`.toLowerCase();
 }
 
 /** @param {URL} url @returns {string[]} */
@@ -2344,6 +2379,9 @@ async function main() {
       : await readPostingPage(page, url, { maxChars, timeout });
     if (read.failure) {
       console.error(JSON.stringify(read.failure));
+      process.exitCode = 1;
+    } else if (read.ambiguous) {
+      console.error(JSON.stringify({ error: 'the page describes several jobs, or another one', code: 'ambiguous', url }));
       process.exitCode = 1;
     } else if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(read.raw.anchors, read.finalUrl, max)));

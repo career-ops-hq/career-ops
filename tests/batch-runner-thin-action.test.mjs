@@ -63,6 +63,7 @@ if (!bash || !detect || !act) {
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
       "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
       "else if (m === 'challenge') { console.error(JSON.stringify({ error: 'CAPTCHA page', code: 'bot_challenge' })); process.exitCode = 1; }",
+      "else if (m === 'ambiguous') { console.error(JSON.stringify({ error: 'several jobs', code: 'ambiguous' })); process.exitCode = 1; }",
       "else { console.error(JSON.stringify({ error: 'navigation error', code: 'navigation_error' })); process.exitCode = 1; }",
       '',
     ].join('\n'));
@@ -171,6 +172,9 @@ if (!bash || !detect || !act) {
       if (/^skip=1 retryable=0 .*bot challenge.*paste the JD/.test(r.out)) pass(`browser-extract: bot_challenge is terminal (curl exit ${curl})`);
       else fail(`browser-extract bot_challenge + curl ${curl}: ${r.out}`);
     }
+    const several = run({ action: 'browser-extract', mode: 'ambiguous', curl: 28 });
+    if (/^skip=1 retryable=0 .*several jobs.*paste the JD/.test(several.out) && several.jd === '') pass('browser-extract: ambiguous is terminal and saves no JD');
+    else fail(`browser-extract ambiguous: ${several.out}`);
     const goneAfterTimeout = run({ action: 'browser-extract', mode: 'unavailable', curl: 28 });
     if (/^skip=1 retryable=0 /.test(goneAfterTimeout.out)) pass('browser-extract: unavailable stays terminal after a curl timeout');
     else fail(`browser-extract unavailable + curl 28: ${goneAfterTimeout.out}`);

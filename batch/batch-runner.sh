@@ -2218,6 +2218,10 @@ process_offer() {
             # Terminal: only a person can pass it, so another try meets it again.
             jd_thin_note="browser-extract: a CAPTCHA or bot challenge was served instead of the posting — paste the JD text or use the employer's posting URL"
             ;;
+          ambiguous)
+            # Terminal: the page would describe the same jobs again.
+            jd_thin_note="browser-extract: the page describes several jobs, or another one — paste the JD text or use the employer's posting URL"
+            ;;
         esac
       fi
       rm -f "$be_out" "$be_err"
