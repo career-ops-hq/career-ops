@@ -209,6 +209,23 @@ func readFileHead(path string, n int) ([]byte, error) {
 	return buf[:read], nil
 }
 
+// foldScoreText turns a score's fullwidth digits, dot and comma (a CJK keyboard,
+// or a paste from Word) into ASCII: the characters foldScoreText() in
+// tracker-parse.mjs folds, and no others. NFKC would also read "4²/5" as 42.
+func foldScoreText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= '\uFF10' && r <= '\uFF19':
+			return r - '\uFF10' + '0'
+		case r == '\uFF0E':
+			return '.'
+		case r == '\uFF0C':
+			return ','
+		}
+		return r
+	}, s)
+}
+
 // ParseApplications reads applications.md and returns parsed applications.
 //
 // The error is returned rather than folded into a nil slice because absent and
@@ -238,9 +255,10 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	// This matches the Node tracker tooling, which became header-aware in #954.
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
+	tableWidth := trackerTableWidth(lines, cols)
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "# ") || reSeparatorRow.MatchString(line) || strings.HasPrefix(line, "| #") {
 			continue
 		}
@@ -253,7 +271,9 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			continue
 		}
 
-		fields := splitTrackerRow(line)
+		// The untrimmed line: in a tab-delimited row a tab at the end opens an
+		// empty last cell, and trimming it would leave the row one cell short.
+		fields := splitTrackerRow(rawLine)
 		// A complete row has a cell for every column the header maps, as
 		// parseTrackerRow in tracker-parse.mjs requires. The guard was a fixed 8,
 		// which got both directions wrong: a tracker narrower than that (a
@@ -264,6 +284,14 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		if len(fields) < width {
 			continue
 		}
+		// Complete only with its empty last cells, and holding a cell too many: a
+		// stray tab in Notes moved every later column. parseTrackerRow folds that
+		// cell back into Notes and set-status.mjs writes at the folded place, so
+		// the row is not guessed at here. With Notes last nothing has moved.
+		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
+			continue
+		}
+		fields = foldNotesPipes(fields, cols, tableWidth)
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
 		// characters, so a cell of `3<US>2` would sanitize to `32` and the write
 		// would land on whichever row genuinely holds 32. Sanitization still
@@ -303,10 +331,10 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot,
-		// as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. A decimal comma is read as a dot and
+		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(at("score")); sm != nil {
+		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
@@ -854,13 +882,23 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // tracker-parse.mjs trackerRowSeparator. In a pipe table a tab is note text that
 // set-status.mjs --note keeps verbatim, not a column delimiter.
 // test-fixtures/tracker-row-split-parity.json pins both readers to one table.
+//
+// Pass the line as read from the file: in a tab-delimited row a tab at the end
+// opens an empty last cell. Two shapes are trimmed at both ends, so the tab there
+// opens no cell: a tab right after the opening pipe, and a row with a second pipe.
+// tracker-parse.mjs reads no cell behind a closing pipe and keeps a stray one in
+// its cell, so set-status.mjs could not address a row complete only with that tab.
 func splitTrackerRow(line string) []string {
-	line = strings.TrimSpace(line)
+	spaceNotTab := func(r rune) bool { return r != '\t' && unicode.IsSpace(r) }
+	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), spaceNotTab)
 	var fields []string
 	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
-		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.TrimLeftFunc(line, spaceNotTab), "\t") ||
+			strings.Contains(line, "|") {
+			line = strings.TrimSpace(line)
+		}
 		for _, p := range strings.Split(line, "\t") {
 			fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
 		}
@@ -868,6 +906,7 @@ func splitTrackerRow(line string) []string {
 		// Pure pipe format. Only the two outer pipes come off: in a row ending in
 		// `||` the first of them closes an empty last cell, which parseTrackerRow
 		// keeps and the width guard counts.
+		line = strings.TrimSpace(line)
 		line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 		for _, p := range strings.Split(line, "|") {
 			fields = append(fields, strings.TrimSpace(p))
@@ -1053,10 +1092,10 @@ var trackerHeaderAliases = map[string]string{
 	"date": "date", "fecha": "date", "datum": "date", "data": "date",
 	"dato": "date", "tanggal": "date", "tarih": "date",
 	"company": "company", "empresa": "company",
-	"firma": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
+	"firma": "company", "företag": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
 	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
-	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"rolle": "role", "roll": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
 	"location": "location", "ort": "location",
 	"score": "score", "punteggio": "score", "puan": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
@@ -1086,7 +1125,7 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			if name, ok := trackerHeaderAliases[norm.NFC.String(strings.ToLower(c))]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two
@@ -1120,6 +1159,52 @@ func trackerRowWidth(cols map[string]int) int {
 		}
 	}
 	return width
+}
+
+// trackerTableWidth is how many columns the table has: the cells of the header
+// cols came from, counting a column no field reads (a user's own Contact). With no
+// header it is the width of cols.
+func trackerTableWidth(lines []string, cols map[string]int) int {
+	for _, line := range lines {
+		if detectTrackerColumns([]string{line}) != nil {
+			return len(splitTrackerRow(line))
+		}
+	}
+	return trackerRowWidth(cols)
+}
+
+// foldNotesPipes joins the extra cells of a row wider than its table back into
+// Notes, as parseTrackerRow in tracker-parse.mjs does: a pipe typed into a note
+// splits it and moves every column to its right.
+//
+// A row with one of the cells below right of Notes is returned as it is. A status
+// write is addressed and checked with them, and set-status.mjs then writes by
+// position in the unfolded line, so folding here would let a write through that is
+// refused today and would replace the wrong cell. Company and Role say whose
+// unfinished repair a retry finishes (ownedBy).
+//
+// So is a row whose URL cell would come out of the fold with no link though it has
+// one now: the extra cell was most likely typed after the URL. A note with a link
+// after its pipe and no posting URL looks the same, and stays split too.
+func foldNotesPipes(fields []string, cols map[string]int, tableWidth int) []string {
+	notesAt, ok := cols["notes"]
+	extra := len(fields) - tableWidth
+	if !ok || extra <= 0 {
+		return fields
+	}
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
+		if at, ok := cols[name]; ok && at > notesAt {
+			return fields
+		}
+	}
+	end := notesAt + extra + 1
+	folded := append([]string{}, fields[:notesAt]...)
+	folded = append(folded, strings.Join(fields[notesAt:end], " | "))
+	folded = append(folded, fields[end:]...)
+	if at, ok := cols["url"]; ok && trackerPostingURL(folded[at]) == "" && trackerPostingURL(fields[at]) != "" {
+		return fields
+	}
+	return folded
 }
 
 // resolveTrackerColumns returns the header-detected column map, falling back to

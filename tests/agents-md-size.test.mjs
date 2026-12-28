@@ -30,7 +30,7 @@ const MOVED = [
   ['### First Run — Onboarding', 'modes/_onboarding.md'],
   ['### TSV Format for Tracker Additions', 'modes/_tracker-tsv.md'],
   ['### Output Language vs Market Modes', 'modes/_markets.md'],
-  ['## Offer Verification -- MANDATORY', 'modes/_offer-verification.md'],
+  ['## Offer Verification', 'modes/_offer-verification.md'],
   ['### LinkedIn JD loading guard (#4121)', 'modes/_offer-verification.md'],
   ['### Aggregator Listings -- Confirm at the Employer', 'modes/_offer-verification.md'],
   ['## Community asks', 'modes/_community-asks.md'],
@@ -83,6 +83,12 @@ test('every modes/_*.md file AGENTS.md points to exists and ships with updates',
   }
 });
 
+// A headless Pi worker given a plain prompt may never open modes/_headless.md,
+// so this ban has to stay in the file every session loads.
+test('AGENTS.md itself bans evaluations and other restricted workers headless under Pi', () => {
+  assert.match(section('## Headless / Batch Mode'), /never run evaluations, research, cover letters or CV PDFs headless under Pi\b/);
+});
+
 test('the router sends a first run to the onboarding steps', () => {
   const router = read('.agents/skills/career-ops/SKILL.md');
   assert.match(router, /onboardingNeeded[^\n]*`modes\/_onboarding\.md`/);
@@ -94,7 +100,7 @@ test('the router stops on dataRootError before it reads the onboarding steps', (
 });
 
 test('every quoted AGENTS.md section a mode file cites is an AGENTS.md heading', () => {
-  // Citations drop heading suffixes such as "(IMPORTANT)" or "-- MANDATORY", so a
+  // Citations drop heading suffixes such as "(#4121)" or "(the Hired Wall)", so a
   // name matches a heading it equals or starts, up to a word boundary.
   const headings = [...agents.matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) => title.trim());
   const isHeading = (name) => headings.some((h) => h === name || h.startsWith(`${name} `));

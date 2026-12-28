@@ -209,14 +209,16 @@ if (
 // The unit tests above would still all pass if the wiring in doctor.mjs were
 // deleted, so drive the real CLI and assert the key it emits. spawnSync keeps
 // this honest: it is the doctor a user actually runs, not a re-import.
+// The browser check is skipped: nothing here is about it, and a launch can take
+// tens of seconds on a busy machine. The timeout only stops a hang.
 function doctorOn(dir, { json = true, env = {} } = {}) {
   const args = [join(ROOT, 'doctor.mjs'), '--target', dir];
   if (json) args.push('--json');
   const res = spawnSync(process.execPath, args, {
     cwd: dir,
     encoding: 'utf8',
-    timeout: 30_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_CLI: 'claude', ...env },
+    timeout: 90_000,
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_CLI: 'claude', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1', ...env },
   });
   if (res.error) return { error: res.error };
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };

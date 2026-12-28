@@ -34,7 +34,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'careerpuck', 'comeet', 'csod', 'darwinbox', 'deel', 'gem', 'homerun',
   'inhire', 'inrecruiting', 'jazzhr', 'jobvite', 'join', 'keka', 'kula', 'manatal', 'mokahr','oraclecloud', 'paycom',
-  'paylocity', 'personio', 'pinpoint', 'polymer',
+  'paylocity', 'peopleforce', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'varbi', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -42,7 +42,7 @@ const HTTPS_VENDORS = new Set([
 // Vendors whose provider reads the board from the tenant subdomain alone, so
 // every posting on one board reduces to the same origin.
 const TENANT_ORIGIN_VENDORS = new Set([
-  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
+  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'peopleforce', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
   'turbohire', 'varbi', 'zoho-recruit',
 ]);

@@ -370,6 +370,7 @@
 #   ashby            employmentType
 #   himalayas        employmentType ("Full Time", "Contractor", ...)
 #   kula             employmentType
+#   larajobs         employment
 #   lever            categories.commitment (free text per employer;
 #                    "Permanent" does not give the hours, so it stays unknown)
 #   personio         employment_type_slug and schedule_slug (careers page),
@@ -958,6 +959,8 @@ title_filter:
 # same value scan-ats-full.mjs logs as the board name on fetch errors).
 # `positive_extra` keywords are ADDITIVE to (never a replacement for)
 # title_filter.positive above, and the global `negative` list still applies.
+# They match the way title_filter.positive does: case, accents and spacing
+# are folded, and AND-groups and `word:`/`stem:` prefixes work.
 #
 # v1 keeps matching simple and explicit: a literal slug list, no
 # company-type inference and no domain heuristics. A company not listed in
@@ -1485,6 +1488,7 @@ search_queries:
 #   velorahr        <tenant>.career.velorahr.com/<slug>-<siteId>   (Velora HR career site, any path under it; the site id ending the first path segment is required)
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   manatal         (www.)careers-page.com/<slug>       (Manatal career page, any path under it; reads the public Career Page API)
+#   peopleforce     <tenant>.peopleforce.io             (PeopleForce careers page, any path; reads the public /careers.json feed; descriptions opt-in)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
@@ -1758,6 +1762,13 @@ search_queries:
 # - name: Example Manatal Co
 #   careers_url: https://www.careers-page.com/exampleco   # any careers-page.com/<slug> page
 #   max_pages: 50          # optional page cap (100 jobs/page, default 50, max 500)
+#   enabled: true
+#
+# - name: Example PeopleForce Co
+#   careers_url: https://exampleco.peopleforce.io/careers   # any <tenant>.peopleforce.io page
+#   peopleforce:
+#     fetchDetails: true   # optional; one extra request per vacancy for its description
+#     detailLimit: 25      # 1..100, default 25
 #   enabled: true
 #
 # - name: Example Darwinbox Co
@@ -2742,6 +2753,7 @@ search_queries:
 #   channel: jobforjunior # handle without the @ (5-32 letters, digits, underscores)
 #   since_days: 30        # optional window; pages are walked back until it (default 30)
 #   max_pages: 10         # optional page cap (20 posts/page, default 10, max 10)
+#   post_link_fallback: true  # optional: use the post's t.me permalink as url only when it has no link at all or only links to the channel itself (url then points to the post, not the employer; posts with a form/shortener/homepage/social-footer link stay dropped)
 #   enabled: true
 #
 # - name: Himalayas
@@ -2826,7 +2838,7 @@ search_queries:
 #   provider: jobspresso
 #   enabled: true
 #
-# - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
+# - name: LaraJobs                        # Laravel / PHP jobs employers post on the board (one request)
 #   provider: larajobs
 #   enabled: true
 #
@@ -4054,12 +4066,17 @@ tracked_companies:
 
   - name: Kula
     careers_url: https://careers.kula.ai/hire
-    notes: "Recruiting software. The vendor's own careers site, read through its public RSS feed."
+    notes: "California, United States HQ, office in India. AI recruiting platform: applicant tracking, sourcing and analytics."
     enabled: false
 
   - name: Manatal
     careers_url: https://www.careers-page.com/manatal
-    notes: "Recruiting software. The vendor's own career page, read through its public Career Page API."
+    notes: "Bangkok, Thailand HQ, office in Singapore. Applicant tracking and recruitment CRM software for recruiting agencies and HR teams."
+    enabled: false
+
+  - name: PeopleForce
+    careers_url: https://team.peopleforce.io/careers
+    notes: "Kyiv, Ukraine HQ, offices in London and Warsaw. HR management and recruiting software for small and mid-size companies."
     enabled: false
 
   - name: Qase
@@ -4287,8 +4304,8 @@ tracked_companies:
 
   # -- Africa (employers on already-supported ATS) --
   #
-  # The scanner ships 74 providers and a regional section for the UK, the
-  # Nordics, Iberia, Türkiye and Indonesia — and none for Africa. That gap is
+  # The scanner ships regional sections for the UK, the Nordics, Iberia,
+  # Türkiye and Indonesia, and none for Africa. That gap is
   # not a missing provider: these employers already publish through Greenhouse
   # and Ashby, whose public zero-auth APIs the scanner has always read.
   #
@@ -4582,7 +4599,12 @@ job_boards:
   # a bare employer name and a title. That bare name must not read as a role
   # such as "Product Owner" or "QA". Hashtag-first title selection skips the
   # matched employer name and recognized employer metadata, plus tags and bare
-  # links. Each post still needs an ATS or board vacancy link. Measured
+  # links. Each post still needs an ATS or board vacancy link, unless the entry
+  # sets `post_link_fallback: true` — then an attributable post with no link
+  # at all or only links to the channel itself keeps its t.me permalink as
+  # url (the url points to the post, not the employer; posts linking to a
+  # form, shortener, homepage or social footer stay dropped, as do digests
+  # with several vacancy links). Measured
   # 2026-09-03: HR-curated channels pass 32-77% of posts, community channels of
   # free-text posts pass almost none.
 

@@ -59,7 +59,7 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
 ### Full or focused evaluation
 
 Open **Evaluation options** below the pasted-URL form, or select sections when
-confirming **Score shortlist**. Full evaluation is the default. **Essentials**
+confirming **Score shortlist** or **Score this** on one shortlist item. Full evaluation is the default. **Essentials**
 keeps a short job summary; you can also choose optional sections individually.
 Your selection is remembered in this browser.
 

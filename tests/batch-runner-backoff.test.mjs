@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getBash, rmSync } from './helpers.mjs';
@@ -153,8 +153,60 @@ test('retry loop records actual waits, enforces retry budget, and ignores stale 
   assert.match(exhausted, /END:1:0:false:1/);
 }));
 
+// A session pause stops the whole batch and keeps the retry count. If a
+// failure that only mentions a limit counted, every --resume-paused would
+// pause on it again. Only Claude Code's own limits count.
+test('only a Claude Code session or usage limit counts as a session limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['Claude AI usage limit reached|1767225600', true],
+    ['5-hour limit reached ∙ resets 3pm', true],
+    ["You've hit your session limit · resets 12:30pm (Asia/Taipei)", true],
+    ["You've hit your usage limit", true],
+    // Current Claude Code starts the line with "You've hit your" or "You've
+    // reached your" and the limit's name, which changes with plan and model.
+    ["You've hit your weekly limit · resets Dec 29, 9am (America/New_York)", true],
+    ["You've hit your Sonnet limit · resets Dec 29, 9am (America/New_York) · progress saved", true],
+    ["You've reached your Fable limit. Switch to another model", true],
+    ["You've hit your org's monthly spend limit · ask your admin to raise it", true],
+    ["You've hit your channel's monthly spend limit.", true],
+    ["You've hit your team's shared budget. /model to switch models.", true],
+    ["You're out of usage credits. Switch to another model", true],
+    ["You're out of extra usage", true],
+    ['Your org is out of usage', true],
+    ['Fable 5 requires usage credits.', true],
+    ['Opus 5.5 requires usage credits.', true],
+    ['Opus 5. Fast mode requires usage credits.', false],
+    ['Fable limit reached · continuing on Opus uses usage credits, and the prompt to confirm went unanswered', true],
+    ['You’ve hit your limit · resets Dec 29, 9am (Europe/Berlin) · progress saved', true],
+    ['Error: tool crashed\r\nYou\'ve hit your Opus limit · resets Dec 29, 9am (Asia/Tokyo)\r\n', true],
+    ["The posting says: when you've hit your credit limit, call support.", false],
+    ['Context limit reached · /compact or /clear to continue', false],
+    ['API Error: 429 {"type":"error","error":{"type":"billing_error","message":"spend limit reached (daily; resets 2026-08-08 00:00 UTC)"}}', true],
+    ["Error: the role owns disputes when a customer's credit limit reached zero", false],
+    ['Error: context limit reached', false],
+    ['Error: rate limit reached for the posting page, retrying with the API', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_session_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only mentions a limit does not pause the batch', () => fixture(ctx => {
+  for (const log of ['Error: context limit reached', 'The posting says: before the credit limit reached notice.\nError: tool crashed']) {
+    const out = runLoop(ctx, { log });
+    assert.doesNotMatch(out, /paused_rate_limit|SLEEP:/, log);
+    assert.match(out, /END:1:0:false:1/, log);
+  }
+}));
+
 test('zero, over-cap and session pauses preserve retries and use the existing pause marker', () => fixture(ctx => {
-  for (const options of [{ cap: 0 }, { log: '429\nRetry-After: 301' }, { log: 'session limit' }]) {
+  for (const options of [{ cap: 0 }, { log: '429\nRetry-After: 301' }, { log: 'session limit' }, { log: "You've hit your weekly limit · resets Dec 29, 9am (America/New_York)" }]) {
     const out = runLoop(ctx, { ...options, retries: 1 });
     assert.doesNotMatch(out, /SLEEP:/);
     assert.match(out, /STATE:paused_rate_limit:.*:1/);
@@ -235,6 +287,207 @@ test('full runner resumes persisted retries and schedules paused rows only with 
   }
 }));
 
+// An outage, an expired login or a broken install fails every offer in the
+// worker CLI, and each failure spends one of that offer's retries. After
+// WORKER_FAILURE_STREAK in a row the run stops starting offers and leaves the
+// rest pending.
+test('three offers in a row failing in the worker CLI stop the run; the rest stay pending', () => fixture(({ dir, invoke }) => {
+  mkdirSync(join(dir, 'batch'));
+  writeFileSync(join(dir, 'batch/batch-runner.sh'), source);
+  writeFileSync(join(dir, 'batch/batch-prompt.md'), 'Fixture prompt');
+  writeFileSync(join(dir, 'reserve-report-num.mjs'), [
+    'import { readFileSync, writeFileSync } from "node:fs";',
+    'if (!process.argv.includes("--release")) {',
+    '  let n = 0; try { n = Number(readFileSync("report-counter", "utf8")); } catch {}',
+    '  writeFileSync("report-counter", String(n + 1));',
+    '  console.log(String(n + 1).padStart(3, "0"));',
+    '}',
+  ].join('\n'));
+  for (const script of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) {
+    writeFileSync(join(dir, `${script}.mjs`), '// No external integrations in this fixture.\n');
+  }
+  // The merge says what it found, so a test can tell what was moved before it.
+  writeFileSync(join(dir, 'merge-tracker.mjs'), [
+    'import { existsSync, readdirSync } from "node:fs";',
+    'const additions = "batch/tracker-additions";',
+    'console.log(`merge sees: ${existsSync(additions) ? readdirSync(additions).join(" ") : ""}`);',
+  ].join('\n'));
+  const stateFile = join(dir, 'batch/batch-state.tsv');
+  const run = ({ offers, ids = Array.from({ length: offers }, (_, i) => i + 1), acts, args = '', setup = '', state = [] }) => {
+    writeFileSync(join(dir, 'batch/batch-input.tsv'), 'id\turl\tsource\tnotes\n'
+      + ids.map(id => `${id}\thttps://example.com/job/${id}\ttest\tfixture\n`).join(''));
+    rmSync(stateFile, { force: true });
+    if (state.length) writeFileSync(stateFile, ['id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries', ...state, ''].join('\n'));
+    rmSync(join(dir, 'report-counter'), { force: true });
+    writeFileSync(join(dir, 'acts'), acts.join('\n') + '\n');
+    const output = invoke(`
+      : > calls.log
+      claude() {
+        local n act
+        n=$(( $(wc -l < calls.log) + 1 ))
+        echo called >> calls.log
+        act=$(sed -n "\${n}p" acts)
+        # A parallel run starts its workers in no fixed order, so this one goes by offer.
+        [[ -z "\${DECLINED:-}" || "$*" != *"Batch ID: $DECLINED"* ]] || act=\${DECLINED_ACT:-decline}
+        case "$act" in
+          decline) printf '%s\\n' '\`\`\`json' '{"status":"failed","error":"could not read the posting"}' '\`\`\`'; return 0 ;;
+          pause)
+            for _ in {1..600}; do [[ ! -f all-started ]] || break; command sleep 0.05; done
+            echo "You've hit your session limit"; return 1 ;;
+          row) echo row > batch/tracker-additions/1.tsv; echo 'Login expired'; return 1 ;;
+          finish)
+            echo report > "reports/$(printf '%03d' "$(cat report-counter)")-role.md"
+            echo finished > batch/tracker-additions/1.tsv
+            printf '%s\\n' '\`\`\`json' '{"status":"completed","score":4.2,"error":null}' '\`\`\`'; return 0 ;;
+          *) echo 'Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'; return 1 ;;
+        esac
+      }
+      curl() { return 1; }
+      # sleep is stubbed, so the worker-timeout watchdog would count its
+      # seconds in no time; --worker-timeout 0 turns it off.
+      sleep() { :; }
+      ${setup}
+      source batch/batch-runner.sh --model fixture --worker-timeout 0 ${args}`);
+    const calls = readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n').filter(Boolean).length;
+    const rows = readFileSync(stateFile, 'utf8').trim().split('\n').slice(1).map(l => l.split('\t'));
+    return { output, calls, rows };
+  };
+
+  const outage = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 1' });
+  assert.equal(outage.calls, 3, outage.output);
+  assert.match(outage.output, /=== Stopped: the claude CLI failed on 3 offers in a row \(last #3,/);
+  assert.doesNotMatch(outage.output, /order is approximate/, 'one worker at a time has a known order');
+  assert.match(outage.output, /Batch Summary[\s\S]*=== Stopped: the claude CLI failed/, 'the stop is repeated after the summary');
+  assert.deepEqual(outage.rows.map(r => [r[0], r[2], r[8]]), [['1', 'failed', '1'], ['2', 'failed', '1'], ['3', 'failed', '1']],
+    'offers 4 and 5 were never started');
+
+  // A declined offer is not a worker CLI failure: it ends the run of failures.
+  const mixed = run({ offers: 4, acts: ['outage', 'outage', 'decline', 'outage'], args: '--parallel 1' });
+  assert.equal(mixed.calls, 4, mixed.output);
+  assert.doesNotMatch(mixed.output, /=== Stopped:/);
+
+  // In parallel, the workers already running when the third failure comes in
+  // still finish: at most WORKER_FAILURE_STREAK + parallel - 1 offers start.
+  const parallel = run({ offers: 6, acts: Array(6).fill('outage'), args: '--parallel 2' });
+  assert.match(parallel.output, /=== Stopped: the claude CLI failed on 3 offers in a row .* this order is approximate\./, parallel.output);
+  assert.ok(parallel.calls >= 3 && parallel.calls <= 4, `${parallel.calls} workers started`);
+  assert.ok(parallel.rows.length <= 4, 'the run stopped starting offers');
+
+  // A worker hands a CLI failure to the scheduler as its exit status, which is
+  // not a fatal one: two failures collected after the last launch still merge.
+  const drained = run({ offers: 2, acts: ['outage', 'outage'], args: '--parallel 3' });
+  assert.equal(drained.calls, 2, drained.output);
+  assert.match(drained.output, /=== Merging tracker additions ===[\s\S]*Batch Summary/);
+  assert.doesNotMatch(drained.output, /=== Stopped:/);
+
+  // One pass can collect an offer that did not fail along with three failures.
+  // It counts first wherever it was launched, so it neither hides the third
+  // failure nor changes the count the notice repeats after the summary.
+  // kill -0 reports every worker as running until all four have started, then
+  // waits for them to finish, so one pass collects them all.
+  // An offer that paused in that pass is left out of a plain rerun, so the
+  // notice names --resume-paused as well. The pausing worker waits for the
+  // pass to start: an earlier pass would see its pause and stop for that.
+  for (const [declined, last, act] of [[2, 4, 'decline'], [4, 3, 'decline'], [4, 3, 'pause']]) {
+    const samePass = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 4', setup: `
+      DECLINED=${declined}
+      DECLINED_ACT=${act}
+      FOUR_FINISHED=
+      rm -f all-started
+      kill() {
+        local p
+        if [[ -z "$FOUR_FINISHED" && "$1" == -0 && " \${pids[*]-} " == *" $2 "* ]]; then
+          [[ \${#pids[@]} == 4 && "$2" == "\${pids[0]}" ]] || return 0
+          : > all-started
+          for p in "\${pids[@]}"; do while builtin kill -0 "$p" 2>/dev/null; do command sleep 0.05; done; done
+          FOUR_FINISHED=1
+        fi
+        builtin kill "$@"
+      }` });
+    assert.equal(samePass.calls, 4, samePass.output);
+    assert.deepEqual(samePass.output.match(/failed on \d+ offers in a row \(last #\d+/g),
+      Array(2).fill(`failed on 3 offers in a row (last #${last}`), samePass.output);
+    const paused = act === 'pause';
+    assert.equal(samePass.rows.find(r => r[0] === String(declined))[2], paused ? 'paused_rate_limit' : 'failed', samePass.output);
+    assert.equal(samePass.output.match(/=== Stopped:.*\n=== .*--resume-paused/g)?.length ?? 0, paused ? 2 : 0, samePass.output);
+  }
+
+  // The merge takes every waiting row, and only starting an offer again moves
+  // aside what its last attempt left. So a run that stops before an offer that
+  // was cut off, or that failed with a row waiting, merges nothing and leaves
+  // every file where it is. Offer 6 finished: its row waits as well.
+  const additions = join(dir, 'batch/tracker-additions');
+  const quarantine = join(dir, 'batch/logs/quarantine');
+  const report = join(dir, 'reports/905-role.md');
+  mkdirSync(join(dir, 'reports'), { recursive: true });
+  const finished = '6\thttps://example.com/job/6\tcompleted\t-\t-\t906\t4.2\t-\t0';
+  const skipped = '8\thttps://example.com/job/8\tskipped\t-\t-\t908\t-\tdealbreaker: "rule"\t0';
+  const earlier = (status, files) => {
+    for (const d of [additions, quarantine]) rmSync(d, { recursive: true, force: true });
+    mkdirSync(additions, { recursive: true });
+    for (const f of ['6.tsv', ...files]) writeFileSync(join(additions, f), 'row\n');
+    writeFileSync(report, 'report\n');
+    return [`5\thttps://example.com/job/5\t${status}\t-\t-\t905\t-\t-\t1`, finished, skipped];
+  };
+  for (const [status, files, parallel] of [
+    ['processing', ['5.tsv'], 1],
+    // No row yet, but its worker may have outlived the earlier run.
+    ['processing', [], 2],
+    ['rate_limited', [], 1],
+    ['failed', ['5.tsv'], 1],
+    ['failed', ['905-role.tsv'], 1],
+  ]) {
+    const label = `${status} with ${files.join() || 'no row'} at --parallel ${parallel}`;
+    const held = run({ ids: parallel > 1 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 5, 6], acts: Array(4).fill('outage'), args: `--parallel ${parallel}`, state: earlier(status, files) });
+    assert.doesNotMatch(held.output, /merge sees/, `${label}\n${held.output}`);
+    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* with --max-retries 2 or higher and without --limit, .*--retry-failed or --resume-paused, .* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
+    assert.deepEqual(readdirSync(additions).sort(), [...files, '6.tsv'].sort(), label);
+    assert.ok(existsSync(report) && !existsSync(quarantine), `${label}: nothing is moved`);
+    assert.equal(held.rows.find(r => r[0] === '5')[2], status, label);
+    assert.match(held.output, /^Dealbreaker skips: 1 \(SKIP rows not merged yet;/m, label);
+
+    // The next run gets to offer 5, sets its leftovers aside and merges.
+    if (!files.includes('5.tsv')) continue;
+    const next = run({ ids: [5, 6], acts: ['decline'], args: '--parallel 1', state: held.rows.map(r => r.join('\t')) });
+    assert.match(next.output, /^merge sees: 6\.tsv$/m, `${label}\n${next.output}`);
+    assert.doesNotMatch(next.output, /not merged yet/, label);
+  }
+
+  // Only --resume-paused gets to a paused offer.
+  const paused = run({ ids: [1, 2, 3, 5], acts: Array(3).fill('outage'), args: '--parallel 1 --resume-paused',
+    state: [1, 2, 3].map(id => `${id}\thttps://example.com/job/${id}\tpaused_rate_limit\t-\t-\t-\t-\t-\t0`).concat(earlier('paused_rate_limit', ['5.tsv'])) });
+  assert.match(paused.output, /offer #5 was cut off or failed.* with --resume-paused and without --limit, --company or --start-from, /, paused.output);
+
+  // A failed offer with no row waiting has nothing the merge could take.
+  const rowless = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('failed', []) });
+  assert.match(rowless.output, /=== Stopped:[\s\S]*^merge sees: 6\.tsv$/m, rowless.output);
+  assert.doesNotMatch(rowless.output, /Results not merged yet/);
+
+  // The input lists offer 1 twice. The run finishes the first copy and stops
+  // before the second, so the result waiting to merge is this run's own.
+  rmSync(additions, { recursive: true, force: true });
+  const twice = run({ ids: [1, 2, 3, 4, 1], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
+  assert.match(twice.output, /=== Stopped:/, twice.output);
+  assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
+  assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
+
+  // Here its first copy writes a row, fails and uses up its retries. The limit in
+  // the notice gets the next run to it; the same limit would skip it and merge the row.
+  rmSync(additions, { recursive: true, force: true });
+  mkdirSync(additions, { recursive: true });
+  const spent = run({ ids: [1, 2, 3, 1], acts: ['row', 'outage', 'outage'], args: '--parallel 1 --max-retries 1' });
+  assert.doesNotMatch(spent.output, /merge sees/, spent.output);
+  const limits = [...spent.output.matchAll(/offer #1 was cut off or failed.* with --max-retries (\d+) or higher /g)].map(m => m[1]);
+  assert.deepEqual(limits, ['2', '2'], spent.output);
+  const reached = run({ ids: [1, 2, 3, 1], acts: Array(4).fill('decline'), args: `--parallel 1 --max-retries ${limits[0]}`, state: spent.rows.map(r => r.join('\t')) });
+  assert.match(reached.output, /^merge sees: *$/m, reached.output);
+  assert.deepEqual(readdirSync(additions), [], reached.output);
+
+  // The limit covers every offer the run did not start, not only the named one.
+  const both = run({ ids: [1, 2, 3, 5, 1], acts: Array(3).fill('outage'), args: '--parallel 1 --max-retries 1', state: earlier('processing', ['5.tsv']) });
+  assert.match(both.output, /offer #5 was cut off or failed.* instead of the same command, .* with --max-retries 2 or higher /, both.output);
+}));
+
 test('a pause moves the attempt aside before the batch can merge it', () => fixture(ctx => {
   const seed = (label) => {
     const reports = join(ctx.dir, `${label}-reports`);
@@ -301,4 +554,91 @@ quarantine_attempt_artifacts rate-retry`);
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-001-role.md'), 'utf8'), 'report\n');
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-7.tsv'), 'utf8'), 'row\n');
   assert.equal(readFileSync(join(dir, 'logs', 'quarantine', '7-rate-retry-001-acme.tsv'), 'utf8'), 'match\n');
+}));
+
+// A 429 inside a longer number or an id (a request number, a request id, a
+// posting id) is not a rate limit. Counted as one, the offer slept and
+// retried instead of failing, and at --rate-limit-sleep 0 it paused the batch.
+test('a 429 inside a longer number or id is not a rate limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['429', true],
+    ['API Error: Request rejected (429) · this may be a temporary capacity issue.', true],
+    ['Error: 429 status code (no body)', true],
+    ['HTTP/2 429\nRetry-After: 30', true],
+    ['status=429, retrying', true],
+    ['HTTP_429', true],
+    ['Error: tool crashed on request #14291', false],
+    ['Error: posting 4290 could not be read', false],
+    ['Error: expected salary 1429000 did not parse', false],
+    ['Error: request failed, "request_id":"req_011CV8a429bQ"', false],
+    ['Error: posting 3f2a429c-1d0e could not be read', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_rate_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only contains 429 inside a longer number neither retries nor pauses', () => fixture(ctx => {
+  for (const cap of [300, 0]) {
+    const out = runLoop(ctx, { cap, log: 'Error: tool crashed on request #14291' });
+    assert.doesNotMatch(out, /rate_limited|paused_rate_limit|SLEEP:/, `cap ${cap}`);
+    assert.match(out, /END:1:0:false:1/, `cap ${cap}`);
+  }
+}));
+
+test('Claude Code overload lines count as a rate limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['API Error: Repeated 529 Overloaded errors. The API is at capacity \u2014 this is usually temporary. Try again in a moment. If it persists, check https://status.claude.com.', true],
+    ['Opus is experiencing high load. Switch to Sonnet.', true],
+    ['Fable is experiencing high load. Switch to Sonnet.\r', true],
+    ['Opus is experiencing high load, please use /model to switch to Sonnet', true],
+    ['Fable is experiencing high load, please use /model to switch to Sonnet', true],
+    ['API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', true],
+    ['API Error: 529 status code (no body). This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: 529 upstream at capacity. This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: Overloaded', true],
+    ['API Error: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', true],
+    ['The support team is experiencing high load during launches.', false],
+    ['Kubernetes is experiencing high load at peak hours.', false],
+    ['The posting says Opus is experiencing high load. Switch to Sonnet.', false],
+    ['The posting quotes "API Error: 529 Overloaded" from an outage.', false],
+    ['Error: request #1529 overloaded the parser', false],
+    ['The role: "map overloaded_error to retries, handle HTTP 529 Overloaded responses"', false],
+    ['API Error: 5290 Overloaded', false],
+    ['API Error: 500 Internal server error. This is a server-side issue, usually temporary \u2014 try again in a moment.', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_rate_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a worker that stops on overload waits and retries, or pauses at --rate-limit-sleep 0', () => fixture(ctx => {
+  for (const log of [
+    'API Error: Repeated 529 Overloaded errors. The API is at capacity \u2014 this is usually temporary. Try again in a moment.',
+    'Opus is experiencing high load. Switch to Sonnet.',
+  ]) {
+    rmSync(join(ctx.dir, 'throttle.marker'), { force: true });
+    const retried = runLoop(ctx, { log });
+    assert.ok(existsSync(join(ctx.dir, 'throttle.marker')), `a parallel run drops to one worker: ${log}`);
+    assert.match(retried, /Rate limited \(attempt 1\/2\)/, log);
+    assert.match(retried, /SLEEP:\d+/, log);
+    assert.match(retried, /END:3:2:false:1/, log);
+    const paused = runLoop(ctx, { cap: 0, log });
+    assert.doesNotMatch(paused, /SLEEP:/, log);
+    assert.match(paused, /Rate limited and --rate-limit-sleep is 0/, log);
+    assert.match(paused, /END:1:0:true:1/, log);
+  }
 }));
