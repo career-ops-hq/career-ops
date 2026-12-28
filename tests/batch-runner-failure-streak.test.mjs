@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { rmSync } from './helpers.mjs';
 import { withFailureStreakRunner } from './helpers/batch-failure-streak.mjs';
@@ -9,7 +9,7 @@ import { withFailureStreakRunner } from './helpers/batch-failure-streak.mjs';
 // worker CLI, and each failure spends one of that offer's retries. After
 // WORKER_FAILURE_STREAK in a row the run stops starting offers and leaves the
 // rest pending.
-test('three offers in a row failing in the worker CLI stop the run; the rest stay pending', () => withFailureStreakRunner(({ run }) => {
+test('three offers in a row failing in the worker CLI stop the run; the rest stay pending', () => withFailureStreakRunner(({ dir, run }) => {
   const outage = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 1' });
   assert.equal(outage.calls, 3, outage.output);
   assert.match(outage.output, /=== Stopped: the claude CLI failed on 3 offers in a row \(last #3,/);
@@ -68,6 +68,13 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     assert.equal(samePass.rows.find(r => r[0] === String(declined))[2], paused ? 'paused_rate_limit' : 'failed', samePass.output);
     assert.equal(samePass.output.match(/=== Stopped:.*\n=== .*--resume-paused/g)?.length ?? 0, paused ? 2 : 0, samePass.output);
   }
+
+  // That pause left its marker behind. The next run clears it instead of
+  // stopping for it.
+  assert.ok(existsSync(join(dir, 'batch/batch-runner.paused')));
+  const next = run({ offers: 2, acts: ['decline', 'decline'], args: '--parallel 1' });
+  assert.equal(next.calls, 2, next.output);
+  assert.doesNotMatch(next.output, /Batch paused/);
 }));
 
 test('a run that stops before the second copy of an offer merges what the first one finished, not what it left', () => withFailureStreakRunner(({ dir, run }) => {
