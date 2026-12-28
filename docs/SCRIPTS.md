@@ -1311,13 +1311,13 @@ CAREER_OPS_PIPELINE=data/pipeline.bridge.md node sync-batch-input.mjs
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
 ```
 
-All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next; if one run scored rows from several lanes, run `reconcile-pipeline.mjs` once for each lane's pipeline. A URL already queued or scored in another lane is not queued again, and a run with nothing left to score exits without reconciling. Once that URL is scored, move this lane's row, with the other lane's score and report, by running:
+All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next; if one run scored rows from several lanes, run `reconcile-pipeline.mjs` once for each lane's pipeline. A URL already queued or scored in another lane is not queued again, and a run with nothing left to score reconciles only when it merges results an earlier run left. Once that URL is scored, move this lane's row, with the other lane's score and report, by running:
 
 ```bash
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md node reconcile-pipeline.mjs
 ```
 
-A lane that scores against its own profile needs `CAREER_OPS_PROFILE` set on the `batch-runner.sh` command too (the runner does not read `.env`), and its own checkout, so another profile's results are not reused for it.
+A lane that scores against its own profile needs `CAREER_OPS_PROFILE` set on the `batch-runner.sh` command too (the runner does not read `.env`), and its own checkout and data root, so another profile's results are not reused or replaced. Checkouts that share one `CAREER_OPS_ROOT` share the tracker and the reports.
 
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
