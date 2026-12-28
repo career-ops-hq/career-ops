@@ -119,25 +119,28 @@ test("a needs-review row follows the newest attempt, and unreadable ledgers keep
       text: "", steps: [], startedAt: holdAt, endedAt: holdAt + 1,
     }]));
   }, { posting, holdAt });
-  const rowText = async (status, startedAt, error) => {
+  // A batch attempt newer than the browser hold ends it, and the review link with it.
+  const rowText = async (status, startedAt, error, { held = false } = {}) => {
     fs.writeFileSync(path.join(batch, "batch-state.tsv"), [
       "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries",
       `1\t${posting}\t${status}\t${startedAt}\t-\t-\t-\t${error}\t0`,
     ].join("\n"));
     await page.goto(`${origin.origin}/pipeline`);
     const row = page.locator("li").filter({ hasText: "Fixture Alpha" });
-    await row.getByRole("link", { name: "Needs review", exact: true }).waitFor();
+    const review = row.getByRole("link", { name: "Needs review", exact: true });
+    await row.getByText(held ? "Held for review." : status === "failed" ? "Scoring failed." : "Not scored yet").waitFor();
+    assert.equal(await review.count(), held ? 1 : 0);
     return row.innerText();
   };
 
   const failed = await rowText("failed", "2026-12-03T00:00:00Z", "worker exited 1");
-  assert.match(failed, /Scoring failed\. Open Needs review to continue\./);
-  assert.doesNotMatch(failed, /score the shortlist/);
+  assert.match(failed, /Scoring failed\. Save it and score the shortlist to retry\./);
+  assert.doesNotMatch(failed, /Open Needs review/);
   const health = await page.getByRole("list", { name: "Pipeline health" }).innerText();
   assert.match(health, /scan-runs\.tsv could not be read/);
   assert.match(health, /portal-health\.tsv could not be read/);
 
-  const held = await rowText("needs_confirmation", "2026-12-01T00:00:00Z", "Which agency?");
+  const held = await rowText("needs_confirmation", "2026-12-01T00:00:00Z", "Which agency?", { held: true });
   assert.match(held, /Held for review\./);
   assert.doesNotMatch(held, /Which agency/);
 
