@@ -3003,6 +3003,9 @@ check_evidence_freshness() {
 # offer, or a `rate_limited` one, which keeps that status while its retry runs.
 # A run without filters picks up such an offer and merges at its end. One that
 # has left the input file never finishes, so it counts only if its row is waiting.
+# A paused offer counts as unfinished here too: mark_paused_rate_limit() writes
+# `paused_rate_limit`, and the next run skips that offer unless --resume-paused
+# is given, so its waiting row would be merged by a run that never started it.
 merge_leftover_results() {
   local tsv found=false id report_num listed
   for tsv in "$TRACKER_DIR"/*.tsv; do
@@ -3023,7 +3026,7 @@ merge_leftover_results() {
     done
   done < <(awk -F '\t' '
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
-    $3 == "processing" || $3 == "rate_limited" {
+    $3 == "processing" || $3 == "rate_limited" || $3 == "paused_rate_limit" {
       print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
