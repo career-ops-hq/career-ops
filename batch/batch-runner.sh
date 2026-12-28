@@ -3578,6 +3578,8 @@ main() {
       # failed CLI as WORKER_CLI_FAILED_RC. The lost mark wins, so
       # --fail-on-error never reports a clean run.
       {
+        # Forked from the parent, which may hold an earlier worker's lost mark.
+        OUTCOME_LOST=0
         process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
         if [[ "${OUTCOME_LOST:-0}" == "1" ]]; then exit 70; fi
         if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
