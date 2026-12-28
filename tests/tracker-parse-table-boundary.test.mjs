@@ -1,0 +1,108 @@
+/**
+ * tracker-parse-table-boundary.test.mjs — the resolver's edges.
+ *
+ * `resolveTrackerTable` decides which table in the file is the tracker and where
+ * it starts and stops. Three edges were wrong, and each one showed up as a
+ * writer touching the wrong cell or a reader counting the wrong rows:
+ *
+ *   - an indented table's separator kept its indentation, so `allowIndentation`
+ *     on its own resolved nothing and the caller fell back to the legacy map;
+ *   - a header with a column the map does not name (`Contact`) was parsed before
+ *     the reader knew the header's width, so the probe read a row as unreadable
+ *     that the ordinary reader reads correctly;
+ *   - the table had no end, so a caller scanning the file for rows read a second
+ *     table pasted below the tracker as part of it.
+ *
+ * Plus the padding of an empty cell: `|   |` became `|   X   |` because the two
+ * whitespace runs of one cell are the same run.
+ */
+
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { resolveTrackerTable, resolveTrackerHeader, replaceTrackerCell } from '../tracker-parse.mjs';
+
+const INDENTED = [
+  '  | # | Company | Role | Score | Status |',
+  '  |---|---|---|---|---|',
+  '  | 1 | Acme | Dev | 4.0/5 | Evaluated |',
+];
+
+// A header that names a column the schema does not map, the way a user who
+// added a Contact column writes it.
+const WIDE_HEADER = [
+  '| Notes | # | Company | Role | Score | Status | Contact |',
+  '|---|---|---|---|---|---|---|',
+  '| hello | 1 | Acme | Dev | 4 | New | Pat |',
+];
+
+describe('resolveTrackerTable: an indented table under allowIndentation alone', () => {
+  test('resolves the separator even though its indentation is kept', () => {
+    const table = resolveTrackerTable(INDENTED, { allowIndentation: true });
+    assert.ok(table, 'an indented block resolves');
+    assert.equal(table.rows, 1);
+    assert.equal(table.separatorIdx, 1);
+  });
+
+  test('resolves the same table through the header helper', () => {
+    const map = resolveTrackerHeader(INDENTED, { allowIndentation: true });
+    assert.ok(map, 'the header resolves');
+    assert.equal(map.company, 2);
+    assert.equal(map.status, 5);
+  });
+});
+
+describe('resolveTrackerTable: a header wider than the map', () => {
+  test('counts the row it can read once it knows the header width', () => {
+    const table = resolveTrackerTable(WIDE_HEADER, {});
+    assert.ok(table, 'the table resolves');
+    assert.equal(table.rows, 1, 'the unmapped Contact cell does not make the row unreadable');
+  });
+
+  test('reads the number and company from their own cells', () => {
+    const table = resolveTrackerTable(WIDE_HEADER, {});
+    assert.equal(table.map.contact, undefined, 'the map stays as the schema defines it');
+    assert.equal(table.map.num, 2);
+    assert.equal(table.map.company, 3);
+  });
+});
+
+describe('resolveTrackerTable: where the table stops', () => {
+  const WITH_EXAMPLE_BELOW = [
+    '| # | Date | Company | Role | Score | Status |',
+    '|---|---|---|---|---|---|',
+    '| 1 | 2026-09-01 | Acme | Dev | 4.0/5 | Evaluated |',
+    '| 2 | 2026-09-02 | Beta | Dev | 3.0/5 | Evaluated |',
+    '  | # | Date | Company | Role | Score | Status |',
+    '  |---|---|---|---|---|---|',
+    '  | 9 | 2026-01-09 | Acme | Dev | 9.9/5 | Evaluated |',
+  ];
+
+  test('ends before a second table pasted below the tracker', () => {
+    const table = resolveTrackerTable(WITH_EXAMPLE_BELOW, { allowIndentation: true });
+    assert.ok(table);
+    assert.equal(table.rows, 2, 'the two live rows are the table');
+    assert.equal(table.endIdx, 4, 'the table stops at the first line that is not one of its rows');
+  });
+});
+
+describe('replaceTrackerCell: an empty cell keeps its width', () => {
+  const MAP = { '#': 1, company: 2, role: 3, score: 4, status: 5, pdf: 6, report: 7 };
+  const ROW = '| 1 | Acme | Dev | 4.0/5 | Evaluated |   | [1](reports/1.md) |';
+
+  test('does not copy the padding to both sides of the new value', () => {
+    const out = replaceTrackerCell(ROW, MAP, 6, '✅', {});
+    assert.equal(out, '| 1 | Acme | Dev | 4.0/5 | Evaluated | ✅ | [1](reports/1.md) |');
+  });
+
+  test('a second pass writes the same line', () => {
+    const once = replaceTrackerCell(ROW, MAP, 6, '✅', {});
+    const twice = replaceTrackerCell(once, MAP, 6, '✅', {});
+    assert.equal(twice, once, 'the cell does not grow on every writer pass');
+  });
+
+  test('a padded cell keeps its padding around the value', () => {
+    const padded = '| 1 | Acme | Dev | 4.0/5 | Evaluated |  ✅  | [1](reports/1.md) |';
+    const out = replaceTrackerCell(padded, MAP, 6, '—', {});
+    assert.equal(out, '| 1 | Acme | Dev | 4.0/5 | Evaluated |  —  | [1](reports/1.md) |');
+  });
+});
