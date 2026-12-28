@@ -1311,6 +1311,8 @@ CAREER_OPS_PIPELINE=data/pipeline.bridge.md node sync-batch-input.mjs
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md batch/batch-runner.sh
 ```
 
+All lanes share the queue and state files under `batch/`. The batch run also scores rows another lane left pending, and reconciles only this lane's pipeline, so finish and reconcile one lane before you start the next. A URL already queued or scored in another lane is not queued again.
+
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
 Defaults are unchanged, so a single-lane setup needs none of this. Note that the remaining outputs (`data/scan-runs.tsv`, `data/portal-health.tsv`, `data/applications.md`) are still shared across lanes, so `stats.mjs` and the other analytics scripts pool lanes together.
