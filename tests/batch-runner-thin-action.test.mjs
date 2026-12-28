@@ -60,6 +60,7 @@ if (!bash || !detect || !act) {
       `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
       "else if (m === 'noplaywright') { console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' })); process.exitCode = 1; }",
       "else if (m === 'unavailable') { console.error(JSON.stringify({ error: 'gone', code: 'unavailable' })); process.exitCode = 1; }",
+      "else if (/^gone\\d+$/.test(m)) { console.error(JSON.stringify({ error: 'gone', code: 'unavailable', status: Number(m.slice(4)) })); process.exitCode = 1; }",
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
       "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
       "else if (m === 'challenge') { console.error(JSON.stringify({ error: 'CAPTCHA page', code: 'bot_challenge' })); process.exitCode = 1; }",
@@ -178,6 +179,15 @@ if (!bash || !detect || !act) {
     const goneAfterTimeout = run({ action: 'browser-extract', mode: 'unavailable', curl: 28 });
     if (/^skip=1 retryable=0 /.test(goneAfterTimeout.out)) pass('browser-extract: unavailable stays terminal after a curl timeout');
     else fail(`browser-extract unavailable + curl 28: ${goneAfterTimeout.out}`);
+    // Closure text on a server's error page can be about the outage, whatever curl got.
+    for (const [mode, retryable] of [['gone503', 1], ['gone500', 1], ['gone429', 1], ['gone404', 0], ['gone200', 0], ['unavailable', 0]]) {
+      for (const [curl, http] of [[28, ''], [22, '503'], [0, '']]) {
+        const r = run({ action: 'browser-extract', mode, curl, http });
+        const said = retryable ? r.out.includes(`HTTP ${mode.slice(4)} page`) : true;
+        if (r.out.startsWith(`skip=1 retryable=${retryable} `) && said && r.jd === '') pass(`browser-extract: ${mode} is ${retryable ? 'retryable' : 'terminal'} (curl exit ${curl})`);
+        else fail(`browser-extract ${mode} + curl ${curl}: ${r.out}`);
+      }
+    }
     const thinAfterTimeout = run({ action: 'browser-extract', mode: 'short', curl: 28 });
     if (/^skip=1 retryable=1 .*curl exit 28/.test(thinAfterTimeout.out)) pass('browser-extract: a near-empty page after a curl timeout stays retryable');
     else fail(`browser-extract short + curl 28: ${thinAfterTimeout.out}`);

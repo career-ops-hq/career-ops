@@ -152,3 +152,17 @@ test('a tenant whose retry budget is spent is not waited for again; the other bo
   assert.match(beside.out, /try 2 of 4[^\n]*: beta\n/, beside.out);
   assert.match(beside.pipeline, /beta\.wd5/, beside.out);
 });
+
+test('a board queued before its tenant spent the budget is not waited for either', () => {
+  const page = { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: 'Platform Engineer', externalPath: `/job/Pune/Platform-Engineer_R-${i}`, locationsText: 'Pune', postedOn: 'Posted Today', bulletFields: [`R-${i}`] })) }) };
+  const busy = { status: 429, ok: false, retryAfter: null, cfMitigated: null, body: '' };
+  // `first` is refused and queued; then `second`, of the same tenant, spends the budget.
+  const options = { browser: true, tenants: { first: 'acme', second: 'acme' }, retries: 3, env: { CAREER_OPS_WORKDAY_RETRY_BUDGET_MS: '1' } };
+  const alone = scan({ ...options, boards: ['first', 'second'], failsOnce: { acme: [busy, page, busy, busy, busy] } });
+  assert.match(alone.out, /skipped for the rest of this run/, alone.out);
+  assert.doesNotMatch(alone.out, /try 2 of 4/, alone.out);
+  assert.match(alone.out, /❌[^]*first/, 'it is still reported as not read');
+  const beside = scan({ ...options, boards: ['first', 'second', 'beta'], failsOnce: { acme: [busy, page, busy, busy, busy], beta: busy } });
+  assert.match(beside.out, /try 2 of 4[^\n]*: beta\n/, beside.out);
+  assert.match(beside.pipeline, /beta\.wd5/, beside.out);
+});

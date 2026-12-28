@@ -73,7 +73,7 @@ import { portalTopLevelTypos } from './validate-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
-import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl, resetWorkdayBreaker, resetWorkdayRetryBudgets } from './providers/workday.mjs';
+import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl, resetWorkdayBreaker, resetWorkdayRetryBudgets, workdayTenantSkipped } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
@@ -6445,7 +6445,7 @@ async function main() {
         // retriedTargets already holds every board in it. A Chromium that did
         // not start is a setup problem no wait changes.
         if (retryable && browserSession.started && isRetryableInBrowser(err)) {
-          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
+          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry, workdayBudgetKey: err.workdayBudgetKey });
         }
       } else if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
@@ -6929,6 +6929,8 @@ async function main() {
         policy: browserRetry,
         log: (line) => process.stderr.write(`${line}\n`),
         describe: (count, round, rounds, waitS, names) => `scan: reading ${count} refused board(s) in a headless browser, try ${round} of ${rounds}${waitS > 0 ? ` in ${waitS}s` : ''}: ${names}`,
+        // Another board of the same tenant may have spent its budget meanwhile.
+        isSpent: ({ workdayBudgetKey }) => workdayTenantSkipped(workdayBudgetKey),
         beforeRetry: ({ company, entry }) => {
           // Every board keeps its own tries (browser_retry): refusals from other
           // tenants must not use one up without a request.

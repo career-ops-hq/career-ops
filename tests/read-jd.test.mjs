@@ -496,9 +496,20 @@ test('a rendered page whose JobPosting records name several jobs, or another one
   assert.equal((await read([record(999999)])).code, 'ambiguous');
   assert.equal((await read([record(999999)], 'This job is no longer available')).code, 'ambiguous');
   assert.equal((await read([record(100003), record(100003)])).ok, true, 'one job, given twice');
+  // On a server's error page neither the closure text nor the records are final.
+  const outage = { status: 503, jobPostings: [record(100003), record(999999)], at: [[0, 'This job is no longer available']] };
+  const down = (await inBrowser([C], { gamma: () => outage }, { retries: 0 })).results[C];
+  assert.deepEqual([down.code, down.status], ['http_error', 503]);
+  const back = (await inBrowser([C], { gamma: (n) => (n === 1 ? outage : readable()) }, { retries: 1 })).results[C];
+  assert.equal(back.ok, true, 'read on the next try');
   const { postingsAreAmbiguous } = await import('../lib/jd-page-fetch.mjs');
   const short = 'https://careers.gamma.example/jobs?id=42';
-  for (const [url, id, ambiguous] of [[C, '100003-engineer', false], [C, 'engineer-100003', false], [C, '1000031-engineer', true], [C, '999999-engineer-100003', true], [C, 'r999999-engineer-100003', true], [C, '100003-iso-27001-auditor', false], [C, 'iso-27001-auditor-100003', true], [C, '24-7-support-100003', false], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
+  for (const [url, id, ambiguous] of [[C, '100003-engineer', false], [C, 'engineer-100003', false], [C, '1000031-engineer', true], [C, '999999-engineer-100003', true], [C, 'r999999-engineer-100003', true], [C, '100003-iso-27001-auditor', false], [C, 'iso-27001-auditor-100003', true],
+    ...[['engineer-100003', '100003-engineer', false], ['100003-engineer', 'engineer-100003', false], ['engineer-100003', '100003-iso-27001-auditor', false],
+      ['engineer-100003', 'r999999-engineer-100003', true], ['engineer-100003', '999999-engineer-100003', true], ['engineer-100003', 'engineer-999999', true],
+      ['iso-27001-auditor', '100003-iso-27001-auditor', true], ['iso-27001-auditor', 'iso-27001-consultant', true], ['engineer-42', '42-engineer', true],
+      ['00000000-1111-4222-8333-444444444444', '00000000-1111-4222-8333-555555555555', true]].map(([asked, named, ambiguous]) => [`https://careers.gamma.example/jobs/${asked}`, named, ambiguous]),
+    [C, '24-7-support-100003', false], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
     [short, '42-engineer#jobposting-1', false], [short, '43-engineer#jobposting-42', true], ['https://careers.gamma.example/#/jobs/42', '#/jobs/42-engineer', false], ['https://careers.gamma.example/#/jobs/42', '#/jobs/43-engineer', true],
     ['https://careers.gamma.example/jobs#?jobId=42', '42-engineer', false], ['https://careers.gamma.example/jobs/2024', '/2024-engineering/jobs/2044', true]]) {
     assert.equal(postingsAreAmbiguous([record(id)], url), ambiguous, `${id} for ${url}`);

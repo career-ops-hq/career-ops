@@ -194,6 +194,7 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
       breaker.hosts.clear();
       return out;
     } catch (err) {
+      if (err && typeof err === 'object') err.workdayBudgetKey = budgetKey;
       if (err?.status === 429 && !err.workdayBreakerOpen) noteRateLimited(key, err);
       if (err?.retryBudgetExhausted && !state.skipped) {
         state.skipped = true;
@@ -202,6 +203,14 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
       throw err;
     }
   });
+}
+
+/**
+ * Whether a tenant's retry budget is spent, so that nothing more is sent to it.
+ * `key`: the `workdayBudgetKey` its errors carry.
+ */
+export function workdayTenantSkipped(key) {
+  return Boolean(tenantRetryState.get(key)?.skipped);
 }
 
 // Delay between successive pages *within one tenant's own pagination loop*

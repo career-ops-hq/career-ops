@@ -92,6 +92,13 @@ try {
     fail(`a 403 posting: exit ${posting.status}, stdout ${JSON.stringify(posting.stdout.slice(0, 160))}, error ${JSON.stringify(posting.error)}`);
   }
 
+  // The status goes with a closure notice from an error page: batch retries that one.
+  for (const [status, reported] of [[503, 503], [500, 500], [200, undefined], [404, undefined]]) {
+    const r = extract(status, 'Engineer', 'Engineer', 'This job is no longer available.');
+    if (r.status === 1 && r.error?.code === 'unavailable' && r.error.status === reported) pass(`closure text on HTTP ${status} is unavailable, ${reported ? 'with' : 'without'} the status`);
+    else fail(`closure text on HTTP ${status}: exit ${r.status}, error ${JSON.stringify(r.error)}`);
+  }
+
   // Batch saves what this script prints as the posting's JD.
   const record = (id) => ({ title: 'Engineer', description: JD_BODY, url: `https://careers.example.com/jobs/${id}` });
   for (const [records, refused] of [[[record(1)], false], [[record(1), record(2)], true], [[record(2)], true]]) {

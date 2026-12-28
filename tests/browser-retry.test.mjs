@@ -97,3 +97,23 @@ test('Eightfold leaves a refusal to a caller that waits it out itself, and still
   assert.equal(callers.waits, 0);
   assert.ok(callers.requests < own.requests, `${callers.requests} of ${own.requests}`);
 });
+
+test('an item that will not be asked again is dropped before the wait; the others keep all their tries', async () => {
+  const pass = async (names) => {
+    const slept = [];
+    const tries = {};
+    let clock = 0;
+    const refuse = (name) => queue.push(rateLimitedItem({ name }, Object.assign(new Error('429'), { status: 429 }), clock));
+    const queue = [];
+    names.forEach(refuse);
+    const { rounds } = await retryRateLimitedBoards({
+      queue, policy: resolveBrowserRetry(undefined), now: () => clock,
+      sleep: async (ms) => { slept.push(ms); clock += ms; },
+      isSpent: ({ company }) => company.name === 'spent' && tries.spent === 1,
+      runBoard: async ({ name }) => { tries[name] = (tries[name] ?? 0) + 1; refuse(name); },
+    });
+    return { slept, tries, rounds };
+  };
+  assert.deepEqual(await pass(['spent']), { slept: [], tries: { spent: 1 }, rounds: 1 });
+  assert.deepEqual(await pass(['spent', 'other']), { slept: [30_000, 60_000, 120_000], tries: { spent: 1, other: 4 }, rounds: 4 });
+});

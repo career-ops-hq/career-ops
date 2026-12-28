@@ -2296,8 +2296,11 @@ export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url:
   if (failure?.code === 'empty_text' && documentStatus >= 400) {
     return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl }, retryAfter: read.retryAfter };
   }
+  // A closure notice on the server's own error page: the status goes with it, so a
+  // caller can tell an outage's wording from a closed posting.
+  const refusal = failure?.code === 'unavailable' && (documentStatus === 429 || documentStatus >= 500) ? { ...failure, status: documentStatus } : failure;
   const ambiguous = postingsAreAmbiguous(raw.jobPostings ?? [], url);
-  return { ...(failure ? { failure } : { result }), documentUrl, documentStatus, retryAfter: read.retryAfter, ambiguous };
+  return { ...(refusal ? { failure: refusal } : { result }), documentUrl, documentStatus, retryAfter: read.retryAfter, ambiguous };
 }
 
 async function main() {

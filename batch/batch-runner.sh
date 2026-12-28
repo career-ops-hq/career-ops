@@ -2167,7 +2167,7 @@ process_offer() {
       # compact JSON on stdout, a failure is exit 1 with a JSON error on stderr.
       # A near-empty or taken-down page is a failure there, so the word floor
       # below only has to stop a login wall or an error page full of navigation.
-      local be_out be_err be_words=0 be_code=""
+      local be_out be_err be_words=0 be_code="" be_status=""
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
       if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
@@ -2193,8 +2193,10 @@ process_offer() {
         be_code=$(node -e '
           let d = "";
           process.stdin.on("data", (c) => d += c);
-          process.stdin.on("end", () => { try { process.stdout.write(String(JSON.parse(d).code || "")); } catch { /* none */ } });
+          process.stdin.on("end", () => { try { const o = JSON.parse(d); process.stdout.write(`${o.code || ""} ${o.status || ""}`); } catch { /* none */ } });
         ' < "$be_err" 2>/dev/null) || be_code=""
+        be_status="${be_code#* }"
+        be_code="${be_code%% *}"
         echo "    🎭 Browser extract failed${be_code:+ ($be_code)}"
         # Allowlist of transient failures worth another try. Everything else
         # (unavailable, URL or validation errors, an unknown code) is a verdict
@@ -2207,6 +2209,16 @@ process_offer() {
           empty_text|navigation_error|rate_limited|http_error)
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
+            ;;
+          unavailable)
+            # Closed is terminal, unless the browser too got a server error: its
+            # wording ("no longer available") can be the outage's, not the posting's.
+            case "$be_status" in
+              429|5[0-9][0-9])
+                jd_thin_retryable=1
+                jd_thin_note="browser-extract: closure text on an HTTP $be_status page — retryable"
+                ;;
+            esac
             ;;
           sign_in_required)
             # Terminal: a sign-in wall (LinkedIn's, logged out) came back in
