@@ -96,11 +96,13 @@ test('a scan and a capture create nothing through a link that has no file', { sk
   }
 });
 
-test('a link to a missing folder creates no file of that name', { skip: skip || skipOnWindows }, () => {
+const skipSlash = process.platform === 'win32' && 'Windows drops the slash at the end of the link';
+test('a link to a missing folder creates no file of that name', { skip: skip || skipSlash }, () => {
   const root = mkdtempSync(join(base, 'slash-'));
   symlinkSync('store/', join(root, 'cv.md'));
   for (const [name, write] of Object.entries(WRITERS)) assert.throws(() => write(join(root, 'cv.md'), 'lost\n'), { code: 'ENOENT' }, name);
   assert.deepEqual(readdirSync(root), ['cv.md']);
+  assert.equal(userFileWriteTarget(join(root, 'cv.md')), join(root, 'store'), 'a lock can still be named');
 });
 
 // Windows opens store/cv.md here, because it drops `missing/..` as text.
