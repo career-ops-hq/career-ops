@@ -36,7 +36,9 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import {
+  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator,
+} from './tracker-parse.mjs';
 import {
   rebuildRow, resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
@@ -123,14 +125,19 @@ try {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+// set-status.mjs, followup-cadence.mjs, close-stale.mjs and the dashboard all read
+// a row whose cells are tab-separated or that is indented; this reader skipped
+// them, so a rendered PDF was reported as "No tracker row links report #N" and
+// its flag stayed ❌. The write below keeps whichever layout the row already uses.
+const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, PARSE_OPTIONS);
 if (colmap.pdf == null) {
   failWith(EXIT_USAGE, 'no-pdf-column', 'Tracker has no PDF column — cannot mark a PDF ready');
 }
 
 const rows = [];
 for (let i = 0; i < lines.length; i++) {
-  const row = parseTrackerRow(lines[i], colmap);
+  const row = parseTrackerRow(lines[i], colmap, PARSE_OPTIONS);
   if (row) rows.push({ ...row, lineIdx: i });
 }
 if (rows.length === 0) {
@@ -163,11 +170,13 @@ const alreadyReady = target.pdf.trim() === '✅';
 const changed = !alreadyReady;
 
 if (changed && !flags.dryRun) {
-  const parts = lines[target.lineIdx].split('|').map(s => s.trim());
+  const rowLine = lines[target.lineIdx];
+  const parts = splitTrackerCells(rowLine).map(s => s.trim());
   while (parts.length <= colmap.pdf) parts.push('');
   parts[colmap.pdf] = '✅';
+  const rebuilt = rebuildRow(parts, trackerRowSeparator(rowLine));
   // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
-  lines[target.lineIdx] = lines[target.lineIdx].endsWith('\r') ? rebuildRow(parts) + '\r' : rebuildRow(parts);
+  lines[target.lineIdx] = rowLine.endsWith('\r') ? rebuilt + '\r' : rebuilt;
   try {
     writeFileAtomic(APPS_FILE, lines.join('\n'));
   } catch (err) {

@@ -822,3 +822,49 @@ if (process.platform === 'win32') {
     }
   }
 }
+
+// A tab-separated row is a live application the other tracker writers read; the
+// PDF flag follows the same rule here instead of leaving its rendered PDF ❌.
+{
+  const TAB_TRACKER = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-01-01 | Acme | ML Eng | 4.5/5 | Evaluated | ❌ | [1](reports/1-acme.md) | |',
+    '| 2\t2026-01-02\tBeta Corp\tSenior Engineer\t4.0/5\tEvaluated\t❌\t[2](reports/2-beta.md)\t |',
+    '',
+  ].join('\n');
+  const work = mkdtempSync(join(tmpdir(), 'cops-sync-tab-'));
+  try {
+    const tracker = join(work, 'applications.md');
+    const pdfIndex = join(work, 'pdf-index.tsv');
+    writeFileSync(tracker, TAB_TRACKER);
+    writeFileSync(pdfIndex, [
+      '# report\tpdf\thtml\tformat\tdate',
+      '1\toutput/1-acme-cv.pdf\toutput/1-acme.html\ta4\t2026-01-01',
+      '2\toutput/2-beta-cv.pdf\toutput/2-beta.html\ta4\t2026-01-02',
+      '',
+    ].join('\n'));
+    mkdirSync(join(work, 'output'), { recursive: true });
+    for (const pdf of ['1-acme-cv.pdf', '2-beta-cv.pdf']) writeFileSync(join(work, 'output', pdf), '%PDF-1.4\n');
+
+    execFileSync(NODE, [join(ROOT, 'sync-pdf-flags.mjs')], {
+      encoding: 'utf-8',
+      timeout: 30000,
+      cwd: work,
+      env: { ...process.env, CAREER_OPS_ROOT: work, CAREER_OPS_TRACKER: tracker, CAREER_OPS_PDF_INDEX: pdfIndex },
+    });
+
+    const after = readFileSync(tracker, 'utf-8');
+    const row = after.split('\n').find(l => /Beta Corp/.test(l)) || '';
+    const cells = row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('\t').map(s => s.trim());
+    if (cells.length === 9 && cells[6] === '✅' && cells[7] === '[2](reports/2-beta.md)' && cells[8] === '') {
+      pass('sync-pdf-flags marks a tab-separated row and keeps its layout');
+    } else {
+      fail(`tab-separated row not marked: row=${JSON.stringify(row)} cells=${JSON.stringify(cells)}`);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}

@@ -492,3 +492,35 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
     rmSync(sb.dir, { recursive: true, force: true });
   }
 }
+
+// A row whose cells are tab-separated is a live application: set-status.mjs,
+// followup-cadence.mjs, close-stale.mjs, reserve-report-num.mjs and the dashboard
+// all read one. This reader split on '|' alone, the row came out short of the
+// header width and was skipped, so a rendered PDF was reported as
+// "No tracker row links report #N" and its flag stayed ❌.
+{
+  const TAB_TRACKER = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/1-acme.md) | |',
+    '| 2\t2026-12-02\tBeta Corp\tSenior Engineer\t4.2/5\tEvaluated\t❌\t[2](reports/2-beta.md)\t |',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(TAB_TRACKER);
+  try {
+    const res = runMarkPdfReady(['2', '--json'], sb);
+    const row = readTracker(sb).split('\n').find(l => /Beta Corp/.test(l)) || '';
+    // Read the row back the way the shared reader does: the cells are the tabs.
+    const cells = row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('\t').map(s => s.trim());
+    if (res.code === 0 && cells.length === 9 && cells[6] === '✅'
+      && cells[7] === '[2](reports/2-beta.md)' && cells[8] === '') {
+      pass('a tab-separated row is found by its report number and keeps its own layout');
+    } else {
+      fail(`tab-separated row not marked: code=${res.code} stdout=${res.stdout.trim()} stderr=${res.stderr.trim()}\nrow=${JSON.stringify(row)}\ncells=${JSON.stringify(cells)}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}

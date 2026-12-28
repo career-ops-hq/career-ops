@@ -46,12 +46,17 @@ export { OWNERLESS_GRACE_MS } from './lib/dir-lock.mjs';
  * tolerating extra columns like a custom Location).
  *
  * @param {string[]} parts - Trimmed cells from `line.split('|').map(s => s.trim())`.
+ * @param {string} [separator] - The row's own cell separator: '|', or '\t' for a
+ *   row whose cells are tab-separated, so the rebuild keeps that layout.
  * @returns {string} The rebuilt `| a | b | … |` row.
  */
-export function rebuildRow(parts) {
+export function rebuildRow(parts, separator = '|') {
   const cells = parts.slice(1);
+  // The last element is the padding after the closing pipe, never a cell: drop it
+  // so the row is not rebuilt with one empty cell too many. A tab-separated row
+  // keeps its own empty last cell, which sits before that padding.
   if (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
-  return '| ' + cells.join(' | ') + ' |';
+  return '| ' + cells.join(separator === '|' ? ' | ' : separator) + ' |';
 }
 
 /**

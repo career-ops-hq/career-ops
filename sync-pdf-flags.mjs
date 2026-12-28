@@ -25,7 +25,9 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import {
+  extractTrackerReportLinks, resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator,
+} from './tracker-parse.mjs';
 import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -283,10 +285,14 @@ export async function syncTrackerPdfFlags(options = {}) {
   // close() is idempotent, so the early close on a write failure stays.
   try {
     const lines = content.split('\n');
-    const colmap = resolveColumns(lines);
+    // Same options set-status.mjs, followup-cadence.mjs, close-stale.mjs and the
+    // dashboard read with: a row whose cells are tab-separated or that is indented
+    // is a live application, and skipping it left its rendered PDF unflagged.
+    const parseOptions = { allowTabs: true, allowIndentation: true };
+    const colmap = resolveColumns(lines, parseOptions);
 
     for (let i = 0; i < lines.length; i++) {
-      const row = parseTrackerRow(lines[i], colmap);
+      const row = parseTrackerRow(lines[i], colmap, parseOptions);
       if (!row) continue;
 
       // The flag answers "does this row's report have a rendered CV?", so it
@@ -309,11 +315,12 @@ export async function syncTrackerPdfFlags(options = {}) {
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
-          const parts = lines[i].split('|').map(s => s.trim());
+          const rowLine = lines[i];
+          const parts = splitTrackerCells(rowLine).map(s => s.trim());
           // parts includes leading empty string, so its length is at least colmap max + 1
           while (parts.length <= colmap.pdf) parts.push('');
           parts[colmap.pdf] = '✅';
-          lines[i] = rebuildRow(parts) + (lines[i].endsWith('\r') ? '\r' : '');
+          lines[i] = rebuildRow(parts, trackerRowSeparator(rowLine)) + (rowLine.endsWith('\r') ? '\r' : '');
           updated++;
           if (!flags.json && !flags.dryRun) {
             console.log(`✅ #${row.num} ${row.company} — ${row.role}: PDF flag updated to ✅`);
