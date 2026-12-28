@@ -66,14 +66,14 @@ if (${diskFull}) {
 }
 `);
     const out = join(dir, 'digests');
-    const sweep = (extra = [], env = {}) => {
+    const sweep = (extra = [], env = {}, status = 0) => {
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'),
         '--ats', 'greenhouse', '--md-out', out, '--json', ...extra], {
         cwd: dir, encoding: 'utf8', timeout: 120000,
         // Each override outranks CAREER_OPS_ROOT, so an inherited one would reach real files.
         env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...env },
       });
-      assert.equal(result.status, 0, describeSpawn(result));
+      assert.equal(result.status, status, describeSpawn(result));
       return JSON.parse(result.stdout);
     };
     run({ sweep, out, dir });
@@ -225,4 +225,12 @@ test('a continued sweep names the date window it searched', () => {
       rmSync(digest);
     }
   }, { boards: 120, fail: true });
+});
+
+test('a sweep where every board failed fails the run and writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep([], {}, 2);
+    assert.equal(summary.unreachableBoards, 1);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { fail: true });
 });

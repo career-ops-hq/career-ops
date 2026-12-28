@@ -93,6 +93,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { everyTargetFailed, exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
 import { boardKey, boardRestorer, DEAD_BOARD_MISSES, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { clearUnreachableBoard, formatCauseCounts, isRetiringFailure, loadUnreachableBoards, recordUnreachableBoard, saveUnreachableBoards } from './unreachable-boards.mjs';
@@ -3388,7 +3389,9 @@ async function main() {
   // loaded, since
   // "0 jobs" would read as a finished search.
   const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
-  if (opts.mdOut && !opts.dryRun && (offers.length || searched)) {
+  // A sweep that read no board found nothing out: it must not report zero matches.
+  const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: Math.max(0, totalCompaniesScanned - totalErrors) });
+  if (opts.mdOut && !opts.dryRun && !nothingRead && (offers.length || searched)) {
     try {
       mkdirSync(opts.mdOut, { recursive: true });
       assertNotSymlink(opts.mdOut);
@@ -3420,7 +3423,7 @@ async function main() {
       reportError = err.message;
       console.error(`⚠️  Could not write markdown digest: ${err.message}`);
     }
-  } else if (opts.mdOut && !opts.dryRun && !stoppedByOutage) {
+  } else if (opts.mdOut && !opts.dryRun && !stoppedByOutage && !nothingRead) {
     reportError = 'a company list or seed portfolio could not be loaded, so the search was incomplete';
     log(`No markdown digest: ${reportError}`);
   }
@@ -3432,6 +3435,8 @@ async function main() {
     const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
     if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
   }
+
+  if (nothingRead) exitIfEveryTargetFailed({ attempted: totalCompaniesScanned, read: 0, unit: 'board', thing: 'board' });
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
@@ -3541,7 +3546,7 @@ if (isMainModule(import.meta.url)) {
     }, EXIT_BACKSTOP_MS).unref();
   };
   main()
-    .then(() => exitWhenDrained(0))
+    .then(() => exitWhenDrained(process.exitCode ?? 0))
     .catch(err => {
       console.error('Fatal:', err.message);
       exitWhenDrained(1);
