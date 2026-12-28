@@ -70,7 +70,9 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
       'echo "start $id live $peak" >> "$FIXTURE_DIR/starts.log"',
       'sleep 1',
       'rm -f "$FIXTURE_DIR/live/$id"',
-      'exit 1',
+      // Exit 0 with no report: the offer fails on the missing report, not in the CLI. Three CLI failures in a row would
+      // stop the run before offers 4 to 6 start.
+      'exit 0',
     ].join('\n') + '\n');
     chmodSync(join(binDir, 'claude'), 0o755);
     chmodSync(join(binDir, 'curl'), 0o755);

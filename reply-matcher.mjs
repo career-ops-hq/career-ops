@@ -573,7 +573,9 @@ function canonicalStatus(raw) {
 }
 
 function companyKey(raw) {
-  return normalizeStr(normalizeChinese(String(raw ?? ''))).replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  // Same Unicode form as checkCompanyMatch(): NFC precomposes what NFD splits,
+  // so two tracker rows for one employer in different forms share one key.
+  return normalizeStr(normalizeChinese(String(raw ?? ''))).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function sameCompany(a, b) {
@@ -1227,6 +1229,15 @@ export function classifyReply(cand) {
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
   const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  // A cancelled interview, with nothing offered instead, is for the user to read:
+  // the interview words below would suggest Interview.
+  if (invite.calledOff) {
+    return {
+      type: 'Unknown',
+      evidence: ['interview called off, nothing else invites'],
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil

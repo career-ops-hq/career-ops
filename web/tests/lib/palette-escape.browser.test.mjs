@@ -17,6 +17,7 @@ test("Escape in the Search palette closes only the palette, not the dialog under
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("https://api.github.com/**", (route) => route.fulfill({ json: { total_count: 0, items: [] } }));
   const combobox = page.getByRole("combobox", { name: "Jump to a page or application" });
   const bugDialog = page.getByRole("dialog", { name: /Report a bug/ });
   const bugOpener = page.getByRole("button", { name: "Report a bug", exact: true });
