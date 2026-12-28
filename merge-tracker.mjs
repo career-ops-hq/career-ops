@@ -175,6 +175,19 @@ function putBackUnlessNewer(from, to) {
 // through CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / .career-ops-data.
 const CAREER_OPS_CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 
+// The offer rows of every batch-state.tsv in `paths`; a missing file has none.
+function* batchStateRows(paths) {
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    for (const line of readFileSync(path, 'utf-8').split(/\r?\n/)) {
+      if (!line.trim() || line.startsWith('id\t')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 6) continue;
+      yield { id: cols[0], status: cols[2], reportNum: cols[5] };
+    }
+  }
+}
+
 // Cross-check against batch-state.tsv (found 2026-07-30): a worker can write
 // a well-formed tracker TSV even when its own JSON result said "failed" --
 // e.g. two workers that fabricated a placeholder score (0.0/5, "Suspicious")
@@ -186,27 +199,29 @@ const CAREER_OPS_CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 // well-formed the TSV itself looks in isolation.
 function reportNumbersWithStatus(paths, wanted) {
   const nums = new Set();
-  for (const path of paths) {
-    if (!existsSync(path)) continue;
-    for (const line of readFileSync(path, 'utf-8').split(/\r?\n/)) {
-      if (!line.trim() || line.startsWith('id\t')) continue;
-      const cols = line.split('\t');
-      if (cols.length < 6) continue;
-      const status = cols[2];
-      const reportNum = cols[5];
-      if (status === wanted && reportNum && reportNum !== '-') {
-        // Digits only, positive, safe: parseInt would accept "12abc" and
-        // 9007199254740992, and an unsafe number in the occupied set makes
-        // reserveReportNumbers throw "No safe report-number range remains".
-        const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
-        if (Number.isSafeInteger(n) && n > 0) nums.add(n);
-      }
+  for (const { status, reportNum } of batchStateRows(paths)) {
+    if (status === wanted && reportNum && reportNum !== '-') {
+      // Digits only, positive, safe: parseInt would accept "12abc" and
+      // 9007199254740992, and an unsafe number in the occupied set makes
+      // reserveReportNumbers throw "No safe report-number range remains".
+      const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
+      if (Number.isSafeInteger(n) && n > 0) nums.add(n);
     }
   }
   return nums;
 }
 function loadFailedReportNumbers(paths) {
   return reportNumbersWithStatus(paths, 'failed');
+}
+// The offers whose every state row says "failed". A batch worker names its TSV
+// after the offer's id, which ties a row to its offer when the row links no
+// report: a worker that skips a posting for a hard rule writes no report.
+function loadFailedOfferIds(paths) {
+  const failed = new Set();
+  const other = new Set();
+  for (const { id, status } of batchStateRows(paths)) (status === 'failed' ? failed : other).add(id);
+  for (const id of other) failed.delete(id);
+  return failed;
 }
 
 /**
@@ -485,6 +500,7 @@ export async function mergeTracker(options = {}) {
   const MERGED_DIR = join(ADDITIONS_DIR, 'merged');
   const BATCH_STATE_FILES = options.batchStateFile ? [options.batchStateFile] : resolveBatchStatePaths(DATA_ROOT);
   const FAILED_REPORT_NUMBERS = loadFailedReportNumbers(BATCH_STATE_FILES);
+  const FAILED_OFFER_IDS = loadFailedOfferIds(BATCH_STATE_FILES);
   // Read only to explain a skip, never to lift one. Before #4391, a failed
   // worker's released number could be handed to the next offer, so one number
   // carries both a "failed" and a "completed" row. The guard still has to hold
@@ -2276,6 +2292,12 @@ export async function mergeTracker(options = {}) {
         if (COMPLETED_REPORT_NUMBERS.has(reportNum)) {
           console.warn(`   batch-state.tsv also has a "completed" row for #${reportNum}: the number was likely reused after a failure by an older batch runner. If this report is the completed offer's, set report_num to "-" on the failed row and re-run.`);
         }
+        skipped++;
+        refusedAdditions.push(file);
+        continue;
+      }
+      if (FAILED_OFFER_IDS.has(basename(file, '.tsv'))) {
+        console.warn(`⚠️  Skipping ${file}: offer #${basename(file, '.tsv')} is marked "failed" in batch-state.tsv — refusing to merge the row its failed attempt left. Run the batch again to retry the offer, with a higher --max-retries if its tries are used up, or delete the file.`);
         skipped++;
         refusedAdditions.push(file);
         continue;

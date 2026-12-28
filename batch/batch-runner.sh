@@ -2976,8 +2976,8 @@ merge_leftover_results() {
 # that keeps its results from merging. The merge takes every waiting row, and
 # only starting an offer again moves aside what its last attempt left. So the
 # merge waits for an offer that is unfinished, for the reason given above
-# merge_leftover_results, and for one that failed with a row waiting: a skip row
-# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# merge_leftover_results, and for one that failed with a row waiting:
+# merge-tracker.mjs refuses <id>.tsv, but not every row under another name.
 # Nothing is moved: a status can be out of date, and the next run sorts it out.
 unstarted_offer_holding_merge() {
   local id report_num tsv
