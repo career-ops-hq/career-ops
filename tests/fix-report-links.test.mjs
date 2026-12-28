@@ -500,3 +500,34 @@ test('fixReportLinks leaves an example table above the tracker alone', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// A tracker written as an indented block loses the selection to a flush-left
+// example above it. The repair stays inside the selected table - that is the fix
+// for the example's cells being rewritten - but the tracker's own dead links were
+// then left alone with nothing in the output saying so (coderabbit Minor on
+// #10433). They are listed for a human now, and not rewritten.
+test('fixReportLinks lists the rows of a table it did not select', () => {
+  const root = makeRoot();
+  try {
+    report(root, '1-acme.md');
+    const lines = [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|------|---------|------|-------|--------|-----|--------|-------|',
+      '| 8 | 2026-01-08 | Example Co | Coordinator | 9.1/5 | Hired | ✅ | — | example |',
+      '| 9 | 2026-01-09 | Example Co | Coordinator | 9.9/5 | Hired | ✅ | — | example |',
+      '',
+      '  | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '  |---|------|---------|------|-------|--------|-----|--------|-------|',
+      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-gone.md) | note 2 |',
+    ];
+    const result = fixReportLinks(lines, join(root, 'data'), root);
+    const listed = result.skipped.filter((s) => s.num === 2);
+    assert.equal(result.changed.length, 0, 'nothing outside the selected table is rewritten');
+    assert.equal(result.lines[10], lines[10], 'the indented tracker row is untouched');
+    assert.equal(listed.length, 1, 'the row is listed for review');
+    assert.match(listed[0].reason, /not selected as the tracker/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

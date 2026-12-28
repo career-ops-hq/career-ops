@@ -132,6 +132,30 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
     out[i] = next;
     changed.push(info);
   }
+  // Rows of a table that was not selected are outside this repair, which is
+  // right - the selected table's map must not rewrite another table's cells - but
+  // silent. A tracker written as an indented block loses to a flush-left example
+  // above it, and its dead links were then left alone with no line of output
+  // saying so. The rows that read in their own layout are listed instead, so the
+  // ambiguous case is visible for a human to settle (coderabbit Minor on #10433).
+  if (table) {
+    for (let i = 0; i < lines.length; i++) {
+      if (i >= rowStart && i < rowEnd) continue;
+      const line = lines[i];
+      if (!line.trimStart().startsWith('|')) continue;
+      if (line === line.trimStart() && !line.includes('\t')) continue;
+      const row = parseTrackerRow(line, headerColumns ?? COLS, PARSE_OPTIONS);
+      if (!row) continue;
+      const link = findDeadReportLink(row.report, trackerDir, dataRoot, { stat: options.stat });
+      if (link === null) continue;
+      skipped.push({
+        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
+        link: firstLinkTarget(row.report),
+        reason: 'this row is in a table that was not selected as the tracker, so its report link was not inspected',
+      });
+    }
+  }
+
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };
 }
 
