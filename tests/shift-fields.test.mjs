@@ -911,3 +911,9 @@ test('a summary with deeply repeated aliases is checked without walking every re
   for (let i = 1; i <= 40; i++) body += `a${i}: &a${i} [*a${i - 1}, *a${i - 1}]\n`;
   assert.notEqual(writeShiftFields(`## Machine Summary\n\n\`\`\`yaml\n${body}\`\`\`\n`, parseShiftFields('Night shift.')), null);
 });
+
+test('flexible shifts alone do not read as rotating', () => {
+  assert.equal(parseShiftFields('Flexible shifts available.').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Day shift position with flexible shifts.').shift_class, 'day');
+  assert.equal(parseShiftFields('Rotating shifts.').shift_class, 'rotating');
+});
