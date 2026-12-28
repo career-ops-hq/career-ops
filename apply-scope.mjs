@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { chromiumSandboxStatus, withWindowPosition } from './lib/browser-launch.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { isReservedReportName } from './lib/output-names.mjs';
 import { pathIsInsideCanonical } from './tracker-utils.mjs';
 
 export class ApplyScopeError extends Error {
@@ -130,12 +131,23 @@ export function locateApplyReport(dataRoot, ref, io) {
   if (!Number.isInteger(wanted) || wanted < 0) return { ok: false, reason: 'missing' };
   const reportsDir = resolveInsideProject(dataRoot, 'reports');
   const names = io.list(reportsDir);
-  const match = names.find((name) => {
+  // Count only real reports. `NNN-RESERVED.md` is the reservation sentinel
+  // reserve-report-num.mjs leaves beside the report until `--release`, and a
+  // stray `NNN-acme-2026-01-01.md.bak` is a backup, not a report: counting
+  // either made one report read as two and refused a number that named one.
+  const matches = names.filter((name) => {
+    if (isReservedReportName(name) || !/\.md$/i.test(name)) return false;
     const parsed = /^(\d+)-/.exec(name);
     return parsed != null && Number(parsed[1]) === wanted;
   });
-  if (!match) return { ok: false, reason: 'missing' };
-  return { ok: true, path: resolveInsideProject(dataRoot, join('reports', match)) };
+  if (matches.length === 0) return { ok: false, reason: 'missing' };
+  // Two reports can carry one number (verify-pipeline.mjs Check 9 warns about
+  // exactly that). Picking the first would draft application answers from
+  // another role's evaluation, so the number names nothing until the caller
+  // says which file it meant — the same refusal `tracker.mjs delete --num` and
+  // set-status.mjs apply to a shared number.
+  if (matches.length > 1) return { ok: false, reason: 'ambiguous', candidates: matches };
+  return { ok: true, path: resolveInsideProject(dataRoot, join('reports', matches[0])) };
 }
 
 function printUsage() {
