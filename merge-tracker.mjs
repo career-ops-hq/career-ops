@@ -1220,6 +1220,21 @@ export async function mergeTracker(options = {}) {
     return { added: true };
   }
 
+  // Fold stray Notes pipes against the physical header width, including its
+  // unmapped columns, just as parseTrackerRow does. Both readers and rebuilds
+  // must use these cells or the copied raw tail shifts user-owned columns.
+  function splitAppCells(line) {
+    const parts = line.split('|').map(s => s.trim());
+    const closed = line.trimEnd().endsWith('|');
+    const width = HEADER_WIDTH ?? (Math.max(...Object.values(COLMAP)) + 2);
+    const extra = parts.length - (width - (closed ? 0 : 1));
+    if (COLMAP.notes != null && extra > 0) {
+      parts.splice(COLMAP.notes, extra + 1,
+        parts.slice(COLMAP.notes, COLMAP.notes + extra + 1).join(' | '));
+    }
+    return parts;
+  }
+
   // Build a tracker row string matching the detected layout. Every field
   // career-ops knows about is placed at ITS OWN detected index, and any column
   // the header declares but career-ops has no value for becomes '—'.
@@ -1245,12 +1260,12 @@ export async function mergeTracker(options = {}) {
     // overwrite only the fields career-ops owns. New rows pass no `raw` and keep
     // the plain '—' fill.
     if (o.raw) {
-      const prev = String(o.raw).split('|').map(s => s.trim());
+      const prev = splitAppCells(String(o.raw));
       for (let i = 0; i < cells.length; i++) {
         if (prev[i + 1] !== undefined) cells[i] = prev[i + 1];
       }
-      // A row can run wider than its header. Those cells are the user's too, and
-      // no field of ours claims them, so the rebuild has no reason to drop them.
+      // Without Notes there is no prose column to fold into; preserve any
+      // remaining surplus cells rather than dropping user data.
       const closed = String(o.raw).trimEnd().endsWith('|');
       cells.push(...prev.slice(cells.length + 1, closed ? -1 : undefined));
     }
@@ -1330,7 +1345,7 @@ export async function mergeTracker(options = {}) {
    * @returns {object|null} Parsed tracker row, or null for non-data rows.
    */
   function parseAppLine(line) {
-    const parts = line.split('|').map(s => s.trim());
+    const parts = splitAppCells(line);
     const maxIdx = Math.max(...Object.values(COLMAP));
     if (parts.length <= maxIdx) return null;
     const num = parseInt(parts[COLMAP.num]);
