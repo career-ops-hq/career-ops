@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -1182,7 +1183,9 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 			m.discardCustomText = ""
 		case "backspace", "ctrl+h":
 			if len(m.discardCustomText) > 0 {
-				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-1]
+				// Drop the last UTF-8 rune so multi-byte characters delete cleanly.
+				_, size := utf8.DecodeLastRuneInString(m.discardCustomText)
+				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-size]
 			}
 		default:
 			if len(msg.Runes) > 0 {
