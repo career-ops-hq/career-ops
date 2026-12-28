@@ -96,10 +96,16 @@ test("a skip can say why, and undo takes the reason back", { skip: liveServerSki
   await page.getByRole("alert").filter({ hasText: "the reason was not saved" }).waitFor();
 
   // An undo that leaves the reason behind stays on screen for another try, and a
-  // finished undo also clears the message about the reason.
+  // finished undo also clears the message about the reason. The held lock makes the
+  // server's own removal fail.
+  await page.unrouteAll({ behavior: "wait" });
+  assert.equal(stored().length, 1);
+  const lock = path.join(root, "data/learning/.lock");
+  fs.mkdirSync(lock);
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "The skip reason could not be removed" }).waitFor();
-  await page.unrouteAll({ behavior: "wait" });
+  assert.equal(stored().length, 1);
+  fs.rmdirSync(lock);
   await page.getByRole("button", { name: "Retry undo", exact: true }).click();
   await skipButton(left).waitFor();
   assert.equal(await page.getByRole("alert").filter({ hasText: /reason/ }).count(), 0);
