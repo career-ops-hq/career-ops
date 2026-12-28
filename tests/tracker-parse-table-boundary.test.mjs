@@ -95,6 +95,42 @@ describe('resolveTrackerTable: where the table stops', () => {
     assert.equal(table.endIdx, 3);
   });
 
+  test('a larger indented example below does not displace the tracker', () => {
+    // Three example rows against one live row: the row count alone would pick the
+    // example, and every reader that slices by this boundary would then work on
+    // example rows.
+    const LARGER_EXAMPLE = [
+      '| # | Date | Company | Role | Score | Status |',
+      '|---|---|---|---|---|---|',
+      '| 1 | 2026-09-01 | Acme | Dev | 4.0/5 | Evaluated |',
+      '  | # | Date | Company | Role | Score | Status |',
+      '  |---|---|---|---|---|---|',
+      '  | 9 | 2026-01-09 | Example Co | Dev | 9.9/5 | Hired |',
+      '  | 8 | 2026-01-08 | Example Co | Dev | 8.8/5 | Hired |',
+      '  | 7 | 2026-01-07 | Example Co | Dev | 7.7/5 | Hired |',
+    ];
+    const table = resolveTrackerTable(LARGER_EXAMPLE, { allowIndentation: true });
+    assert.ok(table);
+    assert.equal(table.headerIdx, 0, 'the live tracker is the table, not the larger example');
+    assert.equal(table.rows, 1);
+    assert.equal(table.endIdx, 3);
+  });
+
+  test('an unreadable row inside the table does not end it', () => {
+    // A placeholder or half-filled row must not hide the applications after it.
+    const WITH_BAD_ROW = [
+      '| # | Date | Company | Role | Score | Status |',
+      '|---|---|---|---|---|---|',
+      '| 1 | 2026-09-01 | Acme | Dev | 4.0/5 | Evaluated |',
+      '| 8 | incomplete |',
+      '| 2 | 2026-09-02 | Beta | Dev | 3.0/5 | Evaluated |',
+    ];
+    const table = resolveTrackerTable(WITH_BAD_ROW, {});
+    assert.ok(table);
+    assert.equal(table.rows, 2, 'both readable rows count');
+    assert.equal(table.endIdx, 5, 'the table runs to the last table line');
+  });
+
   test('ends before a second table pasted below the tracker', () => {
     const table = resolveTrackerTable(WITH_EXAMPLE_BELOW, { allowIndentation: true });
     assert.ok(table);
