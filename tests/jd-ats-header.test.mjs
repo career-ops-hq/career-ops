@@ -24,6 +24,12 @@ for (const [name, text] of [
   ['empty text stays empty', ''],
 ]) check(name, stripAtsHeader(text), text);
 check('a long location list is still a header', stripAtsHeader(`Location: ${words(20).replace(/ /g, ' | ')}\n\nBody.`), 'Body.');
+for (const [name, line] of [
+  ['middle dots', `Location: ${words(20).replace(/ /g, ' · ')}`],
+  ['semicolons', `Location: ${words(20).replace(/ /g, '; ')}`],
+  ['slashes', `Location: ${words(20).replace(/ /g, ' / ')}`],
+  ['a travel note', `Travel required: Yes (${words(20)})`],
+]) check(`a long header line with ${name} is still a header`, stripAtsHeader(`${line}\n\nBody.`), 'Body.');
 check('only one header block is removed', stripAtsHeader(`${header}\n\nTeam: X\n\nBody.`), 'Team: X\n\nBody.');
 check('a description line after the header stays', stripAtsHeader(`${header}\n\nSalary: 100k`), 'Salary: 100k');
 
