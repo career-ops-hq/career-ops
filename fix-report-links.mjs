@@ -23,7 +23,9 @@
 import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
+import {
+  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, splitTrackerCells, trackerRowSeparator,
+} from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -42,13 +44,20 @@ const NO_REPORT = '—';
 export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   const COLS = resolveColumns(lines);
   if (COLS.report == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
+  // A row whose cells are tab-separated, or that is indented, is a live
+  // application: verify-pipeline.mjs reports its dead Report link, set-status
+  // and the dashboard read it. Reading with the pipe-only split here made this
+  // repair blind to it - "0 dead report link(s) found" over a row the checker
+  // had just named - so the tool that exists to fix what Check 3 reports never
+  // reached the row.
+  const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
 
   const out = lines.slice();
   const changed = [];
   const skipped = [];
   const inspectionErrors = [];
   for (let i = 0; i < lines.length; i++) {
-    const row = parseTrackerRow(lines[i], COLS);
+    const row = parseTrackerRow(lines[i], COLS, PARSE_OPTIONS);
     if (!row) continue; // header, separator, non-row, or a row missing cells
 
     const firstLink = firstLinkTarget(row.report);
@@ -79,14 +88,19 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     const info = { num: row.num, company: row.company, role: row.role, link, cell: row.report, line: i + 1 };
 
-    // Replace just this cell in the raw (untrimmed) split, keeping its padding,
-    // so no other byte of the line moves. parseTrackerRow trims the same split.
-    const parts = lines[i].split('|');
-    const raw = parts[COLS.report];
+    // Replace just this cell in the raw (untrimmed) cells, keeping its padding,
+    // so no other byte of the line moves. parseTrackerRow trims the same cells.
+    // The row's own separator is used, so a tab-separated row stays one.
+    const cells = splitTrackerCells(lines[i]);
+    const separator = trackerRowSeparator(lines[i]);
+    const closed = lines[i].trimEnd().endsWith('|');
+    const raw = cells[COLS.report] ?? '';
     const lead = raw.match(/^\s*/)[0];
     const trail = raw.match(/\s*$/)[0];
-    parts[COLS.report] = `${lead}${NO_REPORT}${trail}`;
-    out[i] = parts.join('|');
+    cells[COLS.report] = `${lead}${NO_REPORT}${trail}`;
+    const body = closed ? cells.slice(1, -1) : cells.slice(1);
+    const tail = closed ? `|${cells[cells.length - 1]}` : '';
+    out[i] = `${cells[0]}|${body.join(separator)}${tail}`;
     changed.push(info);
   }
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };

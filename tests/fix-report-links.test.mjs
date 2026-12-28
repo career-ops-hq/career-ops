@@ -380,3 +380,44 @@ test('a symlinked tracker FILE: links resolve from the link\'s own folder, not o
   assert.doesNotMatch(v.out, /Report not found/, v.out);
   assert.match(v.out, /All report links valid/, v.out);
 }));
+
+// A row whose cells are tab-separated, or that is indented, is a live
+// application: verify-pipeline.mjs (Check 3) names its dead Report link and
+// set-status and the dashboard read it. This repair read the tracker with the
+// pipe-only split, so it reported "0 dead report link(s) found" over a row the
+// checker had just flagged: the tool that exists to fix what Check 3 reports
+// never reached it.
+test('a tab-separated row with a dead link is repaired, and keeps its tabs', withRoot((root) => {
+  const tabRow = '| 2\t2026-07-15\tBeta Corp\tCoordinator\t3.2/5\tApplied\t❌\t' + DEAD + '\tnote 2 |';
+  writeTracker(root, [...HEADER, row(1, 'Acme', '[1](../reports/001-acme.md)'), tabRow]);
+  report(root, '001-acme.md');
+
+  const preview = run(root, ['--dry-run']);
+  assert.equal(preview.status, 0, describeSpawn(preview));
+  assert.match(preview.out, /#2 .*Beta Corp/, `dry-run must name the tab row: ${preview.out}`);
+
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[5], '| 2\t2026-07-15\tBeta Corp\tCoordinator\t3.2/5\tApplied\t❌\t—\tnote 2 |');
+  assert.equal(after[4], row(1, 'Acme', '[1](../reports/001-acme.md)'), 'the other row is untouched');
+}));
+
+test('an indented row with a dead link is repaired, and keeps its indent', withRoot((root) => {
+  writeTracker(root, [...HEADER, '  ' + row(3, 'Gamma', DEAD)]);
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[4], '  ' + row(3, 'Gamma', '—'), 'the row keeps its leading spaces and every other cell');
+}));
+
+test('a row whose dead link sits in a tab cell with a pipe in Notes is repaired in place', withRoot((root) => {
+  // No closing pipe: with one, three pipes make the line ambiguous with a pipe
+  // row and trackerRowSeparator reads it as pipes.
+  const tabRow = '| 4\t2026-07-15\tDelta\tCoordinator\t3.2/5\tApplied\t❌\t' + DEAD + '\tasked about C|C++';
+  writeTracker(root, [...HEADER, tabRow]);
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[4], '| 4\t2026-07-15\tDelta\tCoordinator\t3.2/5\tApplied\t❌\t—\tasked about C|C++');
+}));
