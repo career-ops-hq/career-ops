@@ -2000,9 +2000,6 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
 }
 
-/** Lowercase words of a title, without punctuation. */
-const titleWords = (value) => String(value ?? '').toLowerCase().match(/[\p{L}\p{N}+#]+/gu)?.join(' ') ?? '';
-
 /** Whether the posting's URL carries the job's id, as `?gh_jid=8411390` does. */
 function urlCarriesJobId(postingUrl, id) {
   return /^\d{5,}$/.test(String(id)) && URL.canParse(postingUrl)
@@ -2012,32 +2009,25 @@ function urlCarriesJobId(postingUrl, id) {
 /**
  * Whether a framed Greenhouse job is the posting of the page around it. A page
  * can also frame another job, an open application say, so being the only frame
- * proves nothing. Any of these does: the posting's URL carries the job's id,
- * Greenhouse says the job is published at that URL, or the page is titled as the
- * job is. A job that Greenhouse publishes under another posting of the same site
- * never is. Pure: exported for tests.
+ * proves nothing, and nor does a shared title: two openings can have the same
+ * one. Either of these does: the posting's URL carries the job's id, or
+ * Greenhouse says the job is published at that URL. Pure: exported for tests.
  *
- * @param {{ postingUrl: string, id: string, job: any, titles: string[] }} subject
- *   `job`: the per-job endpoint's answer. `titles`: the page's heading and title.
+ * @param {{ postingUrl: string, id: string, job: any }} subject
+ *   `job`: the per-job endpoint's answer.
  */
-export function framedJobIsPosting({ postingUrl, id, job, titles }) {
+export function framedJobIsPosting({ postingUrl, id, job }) {
   if (urlCarriesJobId(postingUrl, id)) return true;
   const published = typeof job?.absolute_url === 'string' ? job.absolute_url : '';
-  if (URL.canParse(published) && URL.canParse(postingUrl)) {
-    const [there, here] = [new URL(published), new URL(postingUrl)];
-    const host = (url) => url.hostname.replace(/^www\./, '');
-    if (host(there) === host(here)) {
-      const path = (url) => postingAddress(url).replace(/\/+(?=\?)/, '');
-      if (path(there) === path(here)) return true;
-      if (namesAnotherPosting(postingUrl, published)) return false;
-    }
-  }
-  const wanted = titleWords(job?.title);
-  // "Quant Engineer | Acme": the whole title, or a part between separators.
-  return wanted !== '' && titles.some((title) => {
-    const parts = String(title ?? '').split(/\s+[-\u2013\u2014|\u00b7\u2022:]\s+|\s*\|\s*/);
-    return parts.some((_, from) => parts.slice(from).some((__, length) => titleWords(parts.slice(from, from + length + 1).join(' ')) === wanted));
-  });
+  if (!URL.canParse(published) || !URL.canParse(postingUrl)) return false;
+  // Tracking parameters, a trailing slash and `www.` may differ. A fragment may
+  // too, unless it is the route of a single-page site (#/jobs/1).
+  const address = (/** @type {URL} */ url) => [
+    url.hostname.replace(/^www\./, ''),
+    postingAddress(url).replace(/\/+(?=\?)/, ''),
+    /^#!?\//.test(url.hash) ? url.hash : '',
+  ].join('\n');
+  return address(new URL(published)) === address(new URL(postingUrl));
 }
 
 /** The one Greenhouse job a page embeds in an iframe, or null. */
@@ -2107,7 +2097,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   if (embedded) {
     const { apiUrl, parts } = resolveAtsApi(embedded);
     const json = await fetchGreenhouseJson(apiUrl, timeout);
-    const job = json && framedJobIsPosting({ postingUrl: url, id: parts.id, job: json, titles: [raw.title, raw.pageTitle, raw.jsonLdTitle] })
+    const job = json && framedJobIsPosting({ postingUrl: url, id: parts.id, job: json })
       ? withApiTextClosure(normalizeGreenhouseJob(json, embedded, maxChars), embedded, 'greenhouse') : null;
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
     if (job && job.text.length > result.text.length) {

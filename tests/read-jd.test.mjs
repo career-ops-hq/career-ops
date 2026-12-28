@@ -495,15 +495,17 @@ test('pass 1: a CAPTCHA in an error page or an API answer is not sent to the bro
 
 test('a framed Greenhouse job counts only when it is this posting', async () => {
   const { framedJobIsPosting } = await import('../browser-extract.mjs');
-  const is = (postingUrl, job, titles = [], id = '8411390') => framedJobIsPosting({ postingUrl, id, job: { title: 'Quant Engineer', ...job }, titles });
+  const is = (postingUrl, job) => framedJobIsPosting({ postingUrl, id: '8411390', job: { title: 'Quant Engineer', ...job } });
   const pretty = 'https://careers.gamma.example/jobs/quant-engineer';
   assert.equal(is('https://careers.gamma.example/job/?gh_jid=8411390', {}), true);
   assert.equal(is('https://careers.gamma.example/job/?gh_jid=84113901', {}), false, 'whole ids');
   assert.equal(is(pretty, { absolute_url: `${pretty}/?utm_source=x` }), true);
-  for (const title of ['Quant Engineer', 'Quant Engineer | Gamma', 'Gamma \u2013 Quant Engineer - Careers']) assert.equal(is(pretty, {}, [title]), true, title);
-  for (const title of ['', 'Careers', 'Senior Quant Engineer', 'Quant', 'Quant Engineer Intern | Gamma']) assert.equal(is(pretty, {}, [title]), false, title);
-  assert.equal(is(C, { absolute_url: 'https://careers.gamma.example/jobs/100009' }, ['Quant Engineer']), false, 'published as another posting');
-  assert.equal(is(pretty, { title: '' }, ['']), false);
+  assert.equal(is(`${pretty}?utm_campaign=y#apply`, { absolute_url: pretty.replace('careers.', 'www.careers.') }), true);
+  for (const absolute_url of [undefined, '', `${pretty}-new-york`, 'https://careers.gamma.example/jobs/100009', 'https://job-boards.greenhouse.io/gamma/jobs/8411390']) {
+    assert.equal(is(pretty, { absolute_url }), false, `published at ${absolute_url}`);
+  }
+  const route = (n) => `https://careers.gamma.example/careers#/jobs/${n}`;
+  assert.deepEqual([is(route(1), { absolute_url: route(1) }), is(route(1), { absolute_url: route(2) })], [true, false], 'a single-page route');
   // Another job in the frame neither lends its text nor closes this posting.
   const frames = ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'];
   for (const content of [`<p>${JD}</p>`, '<p>This role is closed. We are no longer accepting applications.</p>']) {
@@ -513,6 +515,16 @@ test('a framed Greenhouse job counts only when it is this posting', async () => 
     const own = await inBrowser([C], { gamma: () => ({ title: 'Quant Engineer', at: [[0, JD]], frames }) }, { retries: 0 });
     assert.equal(own.results[C].ok, true);
     assert.notEqual(own.results[C].title, 'Open application');
+  }
+  // Nor does one under the same title: a sibling's page, or Greenhouse's own.
+  const london = 'https://careers.gamma.example/jobs/quant-engineer-london';
+  for (const absolute_url of ['https://careers.gamma.example/jobs/quant-engineer-new-york', 'https://job-boards.greenhouse.io/acme/jobs/123']) {
+    for (const content of [`<p>${JD}</p>`, '<p>This role is closed. We are no longer accepting applications.</p>']) {
+      const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 123, title: 'Quant Engineer', content, absolute_url, location: { name: 'New York' } }), { status: 200 }) });
+      const { results } = await inBrowser([london], { gamma: () => ({ title: 'Quant Engineer', at: [[0, 'Apply below']], frames }) }, { retries: 0 });
+      assert.equal(results[london].code, 'empty_text', `${absolute_url}: ${JSON.stringify(results[london])}`);
+      assert.equal(calls.length, 1);
+    }
   }
 });
 
@@ -765,10 +777,30 @@ test('prefetch: a posting cut short is not saved, and an old cut capture is read
 
 test('prefetch: what counts as a saved JD', async () => {
   const { holdsJdText } = await import('../lib/capture-readiness.mjs');
-  const no = ['', '  \n', 'Home Products Pricing Careers Contact '.repeat(20), 'Home\nCareers\nWe use cookies to improve this site. Accept all', 'Sign in to view this job. Join LinkedIn to see who you know at Acme.', 'Page not found. Try our home page.'];
-  const yes = [JD, 'By hand.', 'Requirements\n- Go\n- Kubernetes', `Sign in to save this job.\n${JD}`, '\u30a8\u30f3\u30b8\u30cb\u30a2\u3092\u52df\u96c6\u3057\u307e\u3059\u3002'];
+  const no = ['', '  \n', 'Home Products Pricing Careers Contact '.repeat(20), 'Home\nCareers\nWe use cookies to improve this site. Accept all', 'Sign in to view this job. Join LinkedIn to see who you know at Acme.', 'Page not found. Try our home page.', '## Careers\n- Home\n- Contact'];
+  const yes = [JD, 'By hand.', 'Requirements\n- Go\n- Kubernetes', '## Responsibilities\n- Build APIs', '**Requirements:**\n- Go', '### **What you will do**\n- Build APIs', `Sign in to save this job.\n${JD}`, '\u30a8\u30f3\u30b8\u30cb\u30a2\u3092\u52df\u96c6\u3057\u307e\u3059\u3002'];
   for (const text of no) assert.equal(holdsJdText(text), false, text);
   for (const text of yes) assert.equal(holdsJdText(text), true, text);
+});
+
+test('a capture with a NUL character is no capture, and its text is saved without it', async () => {
+  const jds = mkdtempSync(join(tmpdir(), 'capture-nul-'));
+  try {
+    const { captureName } = await import('../capture-jd.mjs');
+    const { hasCapture, findReadableCapture } = await import('../lib/capture-readiness.mjs');
+    const { saveJd } = await import('../prefetch-jds.mjs');
+    const text = 'Responsibi\u0000lities\n- Build APIs';
+    for (const ext of ['.md', '.html']) {
+      writeFileSync(join(jds, captureName({ company: 'Alpha', role: 'Engineer', url: A, date: '2026-01-01' }).replace(/\.md$/, ext)), text);
+    }
+    assert.equal(hasCapture(jds, A), false);
+    const file = await saveJd(jds, { url: A, company: 'Alpha', role: 'Engineer' }, { text });
+    assert.match(readFileSync(join(jds, file), 'utf-8'), /^Responsibilities$/m);
+    assert.equal(hasCapture(jds, A), true);
+    assert.equal(findReadableCapture(jds, A).filename, file);
+  } finally {
+    rmSync(jds, { recursive: true, force: true });
+  }
 });
 
 test('capture-jd --find prints a readable copy before an empty one', async () => {

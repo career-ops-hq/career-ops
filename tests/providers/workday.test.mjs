@@ -982,6 +982,19 @@ try {
     else fail(`workday keyword dead-tenant relabel: expected status 404, got ${JSON.stringify(err.status)}`);
   }
 
+  // A challenged 403 says nothing about the board: no careers-page probe, on
+  // either path, and the challenge is what the caller gets.
+  for (const keywords of [undefined, ['Engineer', 'Data']]) {
+    let probes = 0;
+    const walled = Object.assign(new Error('HTTP 403 in the browser (CAPTCHA page)'), { status: 403, code: 'bot_challenge' });
+    const got = await workday.fetch({ ...entry, ...(keywords && { keywords }) }, mkWorkdayCtx(
+      async () => { throw walled; },
+      { fetchText: async () => { probes++; return 'https://community.workday.com/maintenance-page'; } },
+    )).catch((err) => err);
+    if (got === walled && probes === 0) pass(`workday.fetch() does not probe the careers page after a challenged 403 (${keywords ? 'keywords' : 'whole board'})`);
+    else fail(`workday challenged 403: ${probes} probe(s), got ${got?.message}`);
+  }
+
   // fetch() dead-board detection — a page-0 401/403 followed by a careers
   // page redirecting to Workday's own outage page is also relabeled as a
   // synthetic 404 (a per-board signal: a restricted/retired board redirects

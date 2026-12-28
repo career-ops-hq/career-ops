@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'], retries = 1 }) {
+function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'], retries = 1, provider = 'workday', extra = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -22,7 +22,7 @@ function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha
       'rate_limit_retry:', '  rounds: 0', ...(browser === undefined ? [] : [`  browser: ${browser}`]),
       'browser_retry:', `  retries: ${retries}`, '  base_delay_s: 0',
       'tracked_companies:',
-      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.wd5.myworkdayjobs.com/Jobs`, '    enabled: true']), '',
+      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.${provider === 'workday' ? 'wd5.myworkdayjobs.com/Jobs' : 'eightfold.ai/careers'}`, '    enabled: true', ...extra]), '',
     ].join('\n'));
     const at = (name) => pathToFileURL(join(dir, name)).href;
     writeFileSync(join(dir, 'chromium.mjs'), `
@@ -120,4 +120,12 @@ test('a server error or a timeout in the browser gets the retry too; a 404 or a 
   assert.match(gone.pipeline, /beta\.wd5/);
   const walled = scan({ browser: true, failsOnce: { alpha: { ...http(429), cfMitigated: 'challenge' } } });
   assert.equal(walled.browser.filter((l) => l === 'request alpha').length, 1, walled.browser.join('\n') + walled.out);
+});
+
+test('after a challenge nothing more is asked of that board: no probe, no other API, no next query', () => {
+  const captcha = { status: 403, ok: false, retryAfter: null, cfMitigated: null, body: '<title>Access to this page has been denied</title>' };
+  for (const [provider, extra] of [['workday', []], ['eightfold', []], ['eightfold', ['    eightfold:', '      queries: [engineer, designer]']]]) {
+    const r = scan({ browser: true, provider, extra, boards: ['alpha'], failsOnce: { alpha: captcha } });
+    assert.equal(r.browser.filter((l) => l === 'request alpha').length, 1, `${provider} ${extra}: ${r.browser.join('\n')}${r.out}`);
+  }
 });

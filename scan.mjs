@@ -58,7 +58,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
-import { makeHttpCtx } from './providers/_http.mjs';
+import { isBotChallenge, makeHttpCtx } from './providers/_http.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, isRetryableInBrowser, rateLimitedItem, resolveBrowserRetry, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
@@ -6385,7 +6385,11 @@ async function main() {
     };
     if (browserSession) {
       const session = browserSession;
-      const observed = (send) => (url, opts = {}) => {
+      // A challenge ends this try of the board: whatever the provider would ask
+      // next (another keyword, a posting's details) gets the same answer unsent.
+      /** @type {any} */ let challenge = null;
+      const observed = (send) => async (url, opts = {}) => {
+        if (challenge) throw challenge;
         observation.requests++;
         return send(url, {
           ...opts,
@@ -6395,6 +6399,7 @@ async function main() {
             if (response.status >= 200 && response.status < 300) observation.successfulResponses++;
           },
         }).catch((/** @type {any} */ err) => {
+          if (isBotChallenge(err)) challenge = err;
           // A board refused from its first request waits by browser_retry alone:
           // the provider's own retries would multiply every one of those tries.
           // Once it has answered, they stay, so a refusal midway loses no pages.

@@ -11,7 +11,7 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isBotChallenge, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 
@@ -300,6 +300,8 @@ function resolveMaxPages(entry) {
 const WORKDAY_MAINTENANCE_MARKER = 'community.workday.com/maintenance-page';
 const WORKDAY_OUTAGE_REDIRECT_RE = /^https:\/\/[a-z0-9.-]+\.myworkday\.com\/wday\/drs\/outage(?:[/?]|$)/i;
 const CONFIRMED_DEAD_API_STATUSES = new Set([422, 401, 403]);
+// A challenged 403 is about the client, not the board: it starts no probe.
+const mayBeDeadBoard = (/** @type {any} */ err) => CONFIRMED_DEAD_API_STATUSES.has(err?.status) && !isBotChallenge(err);
 
 /**
  * A page-0 CXS failure with one of these statuses is worth the one extra
@@ -1436,7 +1438,7 @@ export default {
         try {
           result = await runQuery({}, term, `keyword "${term}" `);
         } catch (err) {
-          if (keywordScope.length === 0 && CONFIRMED_DEAD_API_STATUSES.has(err.status)
+          if (keywordScope.length === 0 && mayBeDeadBoard(err)
             && await confirmDeadViaCareersPage(ep, ctx)) {
             const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
             notFound.status = 404;
@@ -1483,7 +1485,7 @@ export default {
       try {
         root = await runQuery({}, searchText, queryLabel);
       } catch (err) {
-        if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx)) {
+        if (mayBeDeadBoard(err) && await confirmDeadViaCareersPage(ep, ctx)) {
           const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
           notFound.status = 404;
           throw notFound;

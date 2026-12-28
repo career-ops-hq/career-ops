@@ -71,7 +71,7 @@
 // bug — the same request succeeds from a residential IP. A browser-like
 // User-Agent is sent to reduce (not eliminate) the friction.
 
-import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isBotChallenge, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
@@ -559,10 +559,10 @@ export default {
     // A body that is not JSON is a verdict about the response, not a transient
     // failure: it must not spend the board's retry budget.
     const isTransientError = (/** @type {any} */ e) => !(e instanceof SyntaxError) && isRetryableError(e);
-    // A Cloudflare challenge (cf-mitigated: challenge, even when served as a
-    // 429) is not throttling: waiting never clears it, so the walk stops.
+    // A bot challenge (cf-mitigated: challenge or a CAPTCHA, even when served as
+    // a 429) is not throttling: waiting never clears it, so the walk stops.
     // Nor is a refusal the caller waits out itself (scan.mjs, browser pass).
-    const isWaitable = (/** @type {any} */ e) => !isCloudflareChallenge(e) && !e?.retriedByCaller && (e?.status === 429 || isTransientError(e));
+    const isWaitable = (/** @type {any} */ e) => !isBotChallenge(e) && !e?.retriedByCaller && (e?.status === 429 || isTransientError(e));
     // The page delay the walk is currently running at.
     const pacingMs = () => (api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor;
     // The status that ended a walk with pages already read (kept as partial).
@@ -628,7 +628,7 @@ export default {
                   // A 429 that fetchJsonWithRetry recovers from never reaches the
                   // walk's catch, so every one is counted here: each still means
                   // "slow down".
-                  if (e?.status === 429 && !isCloudflareChallenge(e)) slowDown();
+                  if (e?.status === 429 && !isBotChallenge(e)) slowDown();
                   if (!isTransientError(e)) return false;
                   // fetchJsonWithRetry clamps Retry-After to maxDelayMs * 4 and would
                   // retry earlier than the host asked, on any status that sends one
@@ -666,7 +666,8 @@ export default {
             // _http.mjs's isRetryableError agrees), so it is a safe point to switch
             // APIS ONCE rather than to give up: before this, every PCSX tenant read
             // as the WAF case (module header) and the board silently returned zero postings.
-            if (!(api === 'v2' && pagesReadTotal === 0 && /** @type {any} */ (err)?.status === 403)) throw err;
+            // A challenged 403 announces nothing: it is the final answer.
+            if (isBotChallenge(err) || !(api === 'v2' && pagesReadTotal === 0 && /** @type {any} */ (err)?.status === 403)) throw err;
             let pcsxJson = null;
             try {
               pcsxJson = await request('pcsx');
@@ -678,7 +679,7 @@ export default {
               // misses. Any other probe failure (a 429, a 5xx, a network error) is
               // its own problem, and reporting the v2 403 in its place would read
               // as a deterministic block when the tenant is only busy or down.
-              if ([403, 404, 410].includes(/** @type {any} */ (probeErr)?.status)) throw err;
+              if (!isBotChallenge(probeErr) && [403, 404, 410].includes(/** @type {any} */ (probeErr)?.status)) throw err;
               throw probeErr;
             }
             const page0 = normalizePcsxPage(pcsxJson);

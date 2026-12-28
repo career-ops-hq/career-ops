@@ -976,6 +976,19 @@ export function isCloudflareChallenge(err) {
 }
 
 /**
+ * Whether a failed request met a wall only a person can pass: a Cloudflare
+ * challenge, or the `bot_challenge` lib/browser-session.mjs reports for a CAPTCHA
+ * page too. Its status says nothing about the board, so no probe or retry may
+ * follow from it.
+ *
+ * @param {any} err
+ * @returns {boolean}
+ */
+export function isBotChallenge(err) {
+  return err?.code === 'bot_challenge' || isCloudflareChallenge(err);
+}
+
+/**
  * Whether a failed request is worth retrying: 429, any 5xx, or a transport
  * error (no status — DNS, connection reset, or an abort that did not spend
  * this request's own timer). A 4xx other than 429 is the server telling us
@@ -993,14 +1006,14 @@ export function isCloudflareChallenge(err) {
  * A Cloudflare challenge (`cf-mitigated: challenge`, kept as err.cfMitigated
  * by fetchInContext) is not retried either, even as a 429 or 503: the client
  * is being challenged, not throttled, and the same request is challenged
- * again (#7182).
+ * again (#7182). Nor is a CAPTCHA page the browser met (isBotChallenge()).
  *
  * @param {any} err - A thrown value: an Error with an optional `.status`, or anything else.
  * @returns {boolean}
  */
 export function isRetryableError(err) {
   const status = err?.status;
-  if (isCloudflareChallenge(err)) return false;
+  if (isBotChallenge(err)) return false;
   // The caller has its own waits for this one (scan.mjs, browser pass).
   if (err?.retriedByCaller) return false;
   if (status === 429) return true;

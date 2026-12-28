@@ -267,6 +267,8 @@ if (isRefusedRedirectError(transportFailure) === false) {
     globalThis.fetch = realFetch;
   }
 
+  if ([429, 503, undefined].every((status) => isRetryableError({ status, code: 'bot_challenge' }) === false)) pass('isRetryableError() is false for a CAPTCHA page the browser met, whatever its status');
+  else fail('isRetryableError() would retry a bot_challenge');
   if (isRetryableError({ status: 503, cfMitigated: 'challenge' }) === false) pass('isRetryableError(challenged 503) is false');
   else fail('isRetryableError(challenged 503) should be false: a retry gets the same challenge');
 }
