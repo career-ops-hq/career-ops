@@ -802,7 +802,7 @@ test('state file: a save never replaces a file it cannot read; a missing or empt
     rmSync(file);
     mkdirSync(file);
     assert.equal(readIndexState(root).consent, null);
-    await assert.rejects(save(), /\.career-ops-index\.json could not be read \(E[A-Z]+\), so it was left as it is\. Check that you can open it, then try again$/);
+    await assert.rejects(save(), /\.career-ops-index\.json could not be read \(E[A-Z]+\), so it was left as it is\. Check that it is a file you can open, then try again$/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -853,7 +853,7 @@ test('state file: a no is refused when the unreadable file cannot be kept or rep
     // A folder in the file's place, with something in it.
     mkdirSync(file, { recursive: true });
     writeFileSync(join(file, 'mine.txt'), 'mine');
-    await assert.rejects(sayNo(), /could not be read \(\w+\), so it was left as it is/);
+    await assert.rejects(sayNo(), /could not be read \(\w+\), so it was left as it is\. Check that it is a file you can open/);
     assert.equal(readFileSync(join(file, 'mine.txt'), 'utf-8'), 'mine');
     assert.deepEqual(readdirSync(data), ['.career-ops-index.json']);
     rmSync(file, { recursive: true });
@@ -865,7 +865,11 @@ test('state file: a no is refused when the unreadable file cannot be kept or rep
     assert.equal(readFileSync(file, 'utf-8'), yes);
 
     // The new file cannot be put in place.
-    await failing('renameSync', (_, to) => to === file, 'EIO', () => assert.rejects(sayNo(), /EIO/));
+    const refusedRename = () => failing('renameSync', (_, to) => to === file, 'EIO', () => assert.rejects(sayNo(), /EIO/));
+    // Removing the second name fails too, as on Windows while a program holds the file: still the first error.
+    await failing('rmSync', (name) => String(name).includes('.bak-'), 'EPERM', refusedRename);
+    for (const name of readdirSync(data)) if (name.includes('.bak-')) rmSync(join(data, name));
+    await refusedRename();
     assert.equal(readFileSync(file, 'utf-8'), yes);
     assert.ok(!readdirSync(data).some((name) => name.includes('.bak-')), 'no second name left');
 
