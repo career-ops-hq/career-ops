@@ -401,6 +401,81 @@ try {
     if (savedOverride === undefined) delete process.env.CAREER_OPS_PROFILE;
     else process.env.CAREER_OPS_PROFILE = savedOverride;
   }
+  // An active profile inside the data root is backed up at its own relative path.
+  const activeRoot = join(tmp, 'active-profile-root');
+  const activeDest = join(tmp, 'backup', 'active-profile');
+  const activeText = 'cv:\n  template: mine\n';
+  put(activeRoot, 'cv.md', 'cv');
+  put(activeRoot, 'config/alternate.yml', activeText);
+  put(activeRoot, 'templates/cv-template.mine.html', 'active variant');
+  process.env.CAREER_OPS_PROFILE = join(activeRoot, 'config', 'alternate.yml');
+  try {
+    const activeRun = b.runBackup({ dataRoot: activeRoot, dest: activeDest });
+    assert.equal(readFileSync(join(activeDest, 'config', 'alternate.yml'), 'utf8'), activeText);
+    assert.equal(readFileSync(join(activeDest, 'templates', 'cv-template.mine.html'), 'utf8'), 'active variant');
+    assert.deepEqual(activeRun.failed, []);
+    assert.ok(!activeRun.warnings.some((w) => w.includes('CAREER_OPS_PROFILE')));
+
+    // Covered directories must not count the active profile twice, and a shared
+    // name prefix alone must not hide a profile outside that directory.
+    for (const profileRel of ['data/profile.yml', 'database/profile.yml']) {
+      const countedRoot = join(tmp, `counted-${profileRel.split('/')[0]}`);
+      const countedDest = join(tmp, 'backup', `counted-${profileRel.split('/')[0]}`);
+      put(countedRoot, 'cv.md', 'cv');
+      put(countedRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(countedRoot, profileRel);
+      const expectedBytes = Buffer.byteLength('cv') + Buffer.byteLength(activeText);
+      for (const dryRun of [true, false]) {
+        const countedRun = b.runBackup({ dataRoot: countedRoot, dest: countedDest, dryRun });
+        assert.equal(countedRun.found, 2, `${profileRel}: found (dryRun=${dryRun})`);
+        assert.equal(countedRun.copied, 2, `${profileRel}: copied (dryRun=${dryRun})`);
+        assert.equal(countedRun.unchanged, 0, `${profileRel}: unchanged (dryRun=${dryRun})`);
+        assert.equal(countedRun.bytes, expectedBytes, `${profileRel}: bytes (dryRun=${dryRun})`);
+        assert.deepEqual(countedRun.failed, []);
+        if (dryRun) assert.equal(existsSync(countedDest), false);
+      }
+      assert.equal(readFileSync(join(countedDest, profileRel), 'utf8'), activeText);
+      const unchangedRun = b.runBackup({ dataRoot: countedRoot, dest: countedDest });
+      assert.equal(unchangedRun.found, 2);
+      assert.equal(unchangedRun.copied, 0);
+      assert.equal(unchangedRun.unchanged, 2);
+      assert.equal(unchangedRun.bytes, 0);
+    }
+
+    // Selecting a normally excluded file must not bypass the exclusions.
+    put(activeRoot, 'config/.env', activeText);
+    process.env.CAREER_OPS_PROFILE = join(activeRoot, 'config', '.env');
+    const excludedDest = join(tmp, 'backup', 'excluded-profile');
+    const excludedRun = b.runBackup({ dataRoot: activeRoot, dest: excludedDest });
+    assert.equal(existsSync(join(excludedDest, 'config', '.env')), false);
+    assert.deepEqual(excludedRun.failed, []);
+
+    // Explicit profile entries must not bypass excluded ancestor directories.
+    for (const profileRel of ['.env.private/profile.yml', 'config/cache.tmp/profile.yml']) {
+      put(activeRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(activeRoot, profileRel);
+      const ancestorDest = join(tmp, 'backup', `excluded-${profileRel.split('/')[0]}`);
+      const ancestorRun = b.runBackup({ dataRoot: activeRoot, dest: ancestorDest });
+      assert.equal(existsSync(join(ancestorDest, profileRel)), false);
+      assert.deepEqual(ancestorRun.failed, []);
+    }
+
+    // A profile under a linked parent still follows the normal skip-and-warn policy.
+    if (canLink) {
+      symlinkSync(join(activeRoot, 'config'), join(activeRoot, 'linked-config'));
+      process.env.CAREER_OPS_PROFILE = join(activeRoot, 'linked-config', 'alternate.yml');
+      const linkedDest = join(tmp, 'backup', 'linked-profile');
+      const linkedRun = b.runBackup({ dataRoot: activeRoot, dest: linkedDest });
+      assert.equal(existsSync(join(linkedDest, 'linked-config', 'alternate.yml')), false);
+      assert.ok(linkedRun.warnings.some((w) => w.includes('alternate.yml') && w.includes('symlink')));
+      assert.deepEqual(linkedRun.failed, []);
+    }
+  } finally {
+    if (savedOverride === undefined) delete process.env.CAREER_OPS_PROFILE;
+    else process.env.CAREER_OPS_PROFILE = savedOverride;
+  }
+  pass('backs up the active in-root profile without bypassing exclusions or symlink policy');
+
   // Without an override, a profile elsewhere (the process-wide data root) is not consulted,
   // even when that profile selects the variant.
   const noOvRoot = join(tmp, 'no-ov-root');
