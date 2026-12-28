@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'] }) {
+function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'], retries = 1 }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -20,7 +20,7 @@ function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha
     writeFileSync(join(dir, 'portals.yml'), [
       'title_filter:', '  positive: [Engineer]',
       'rate_limit_retry:', '  rounds: 0', ...(browser === undefined ? [] : [`  browser: ${browser}`]),
-      'browser_retry:', '  retries: 1', '  base_delay_s: 0',
+      'browser_retry:', `  retries: ${retries}`, '  base_delay_s: 0',
       'tracked_companies:',
       ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.wd5.myworkdayjobs.com/Jobs`, '    enabled: true']), '',
     ].join('\n'));
@@ -70,13 +70,20 @@ globalThis.fetch = async () => new Response('challenge', { status: 429, headers:
   }
 }
 
-test('three tenants refusing in a row stop the round, and the boards cut off go first in the next', () => {
+test('refusals from other tenants never cost a board one of its own tries', () => {
   const boards = ['alpha', 'beta', 'gamma', 'delta', 'omega'];
   const r = scan({ browser: true, boards, refusedInBrowser: boards });
   const asked = r.browser.filter((l) => l.startsWith('request ')).map((l) => l.slice(8));
-  assert.equal(new Set(asked.slice(0, 3)).size, 3, r.out);
-  assert.equal(new Set(asked.slice(0, 5)).size, 5, 'the second round starts with the two that were not asked');
-  assert.equal(asked.length, 6, `three requests in each of the two rounds: ${asked}`);
+  for (const name of boards) {
+    assert.equal(asked.filter((n) => n === name).length, 2, `${name}: a first try and one retry: ${asked}\n${r.out}`);
+  }
+  assert.equal(new Set(asked.slice(0, 5)).size, 5, `every board is asked before any is asked again: ${asked}`);
+});
+
+test('retries: 0 still asks a board that comes after three refusals', () => {
+  const r = scan({ browser: true, retries: 0, boards: ['alpha', 'beta', 'gamma', 'delta'], refusedInBrowser: ['alpha', 'beta', 'gamma'] });
+  assert.equal(r.browser.filter((l) => l.startsWith('request ')).length, 4, r.browser.join('\n') + r.out);
+  assert.match(r.pipeline, /delta\.wd5\.myworkdayjobs\.com/, r.out);
 });
 
 test('browser: true reads both refused boards with one browser', () => {

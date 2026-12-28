@@ -6317,7 +6317,7 @@ async function main() {
         // retriedTargets already holds every board in it. A Chromium that did
         // not start is a setup problem no wait changes.
         if (retryable && browserSession.started && isRetryableInBrowser(err)) {
-          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry, unsent: err?.workdayBreakerOpen === true });
+          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
         }
       } else if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
@@ -6798,14 +6798,11 @@ async function main() {
         log: (line) => process.stderr.write(`${line}\n`),
         describe: (count, round, rounds, waitS, names) => `scan: reading ${count} refused board(s) in a headless browser, try ${round} of ${rounds}${waitS > 0 ? ` in ${waitS}s` : ''}: ${names}`,
         beforeRetry: ({ company, entry }) => {
+          // Every board keeps its own tries (browser_retry): refusals from other
+          // tenants must not use one up without a request.
+          resetWorkdayBreaker();
           retriedTargets.add(company);
           forgetFailure(company, entry);
-        },
-        // Refusals from several tenants in a row stop Workday for the rest of a
-        // round, not of the pass: after the wait, the boards it cut off go first.
-        beforeRound: (pending) => {
-          resetWorkdayBreaker();
-          pending.sort((a, b) => Number(b.unsent ?? false) - Number(a.unsent ?? false));
         },
         runBoard: async (company) => { await tasks[targets.indexOf(company)](); },
       });
