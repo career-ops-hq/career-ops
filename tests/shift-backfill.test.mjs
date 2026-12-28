@@ -125,3 +125,14 @@ withWorkspace('--file and --jd resolve against the data root, not the working fo
   assert.equal(run.status, 0, describeSpawn(run));
   assert.match(run.stdout, /written/);
 });
+
+withWorkspace('a summary that cannot be rewritten fails the run and is left untouched', ({ root, r1 }) => {
+  writeFileSync(r1, '## Machine Summary\n\n```yaml\n{score: 4}\n```\n');
+  const jdFile = join(root, 'night.md');
+  writeFileSync(jdFile, NIGHT);
+  const before = readFileSync(r1, 'utf8');
+  const run = cli(['--apply', '--file', r1, '--jd', jdFile], root);
+  assert.equal(run.status, 1, describeSpawn(run));
+  assert.match(run.stderr, /report left untouched/);
+  assert.equal(readFileSync(r1, 'utf8'), before);
+});
