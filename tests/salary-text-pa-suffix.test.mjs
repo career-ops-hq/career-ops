@@ -27,6 +27,11 @@ expect("£30,000 p.a.", { min: 30000, max: 30000 });
 expect("$100,000 PAYE", null);
 expect("100,000 Papa", null);
 
+const started = performance.now();
+compensationPeriod(`9${' '.repeat(100_000)}PAYE`);
+const took = performance.now() - started;
+took < 1000 ? pass("a long run of spaces is read quickly") : fail(`a long run of spaces took ${Math.round(took)} ms`);
+
 for (const [raw, want] of [
   ["9,000 CAD pa", "annual"],
   ["£30,000pa", "annual"],
