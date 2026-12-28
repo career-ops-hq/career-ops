@@ -22,6 +22,7 @@
     "merge": "node merge-tracker.mjs",
     "reconcile": "node reconcile-pipeline.mjs",
     "pdf": "node generate-pdf.mjs",
+    "pdf:verify": "node verify-pdf.mjs",
     "jd:similarity": "node jd-similarity.mjs",
     "skill-proof": "node skill-proof.mjs",
     "img-to-pdf": "node img-to-pdf.mjs",
@@ -126,6 +127,7 @@
     "@google/generative-ai": "^0.24.1",
     "dotenv": "^18.0.4",
     "js-yaml": "^5.3.0",
+    "parse5": "8.1.1",
     "pdfjs-dist": "6.5.438",
     "playwright": "1.65.2",
     "undici": "^8.13.1"

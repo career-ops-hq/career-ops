@@ -19,7 +19,7 @@ function salaryFrame(start) {
     url: () => "https://jobs.example/apply",
     locator(selector) {
       return {
-        count: async () => 0,
+        count: async () => (selector.includes("password") ? 0 : 1),
         first() {
           return {
             getAttribute: async (name) => (name === "type" ? "text" : null),
