@@ -111,8 +111,9 @@ equal(fresh.epoch, 0, 'a new operation has no epoch');
 equal(fresh.owner, null, 'a new operation has no owner');
 
 // 3. The normal path is queued → claimed → running → prepared → committing → committed.
-const happyPath = ['claimed', 'running', 'prepared', 'committing', 'committed'];
-let current = fresh;
+// `claimed` is only reachable through claim(), which also takes an epoch.
+const happyPath = ['running', 'prepared', 'committing', 'committed'];
+let current = claim(fresh, { owner: 'pid:4242@2026-12-28T10:00:00Z', now: NOW }).operation;
 let pathOk = true;
 for (const next of happyPath) {
   const stepped = transition(current, next, { now: NOW });
@@ -131,6 +132,10 @@ equal(back.ok, false, 'committed cannot go back to running');
 equal(back.error, 'illegal-transition:committed->running', 'the refusal names the illegal edge');
 equal(transition(fresh, 'prepared').ok, false, 'queued cannot jump straight to prepared');
 equal(transition(fresh, 'bogus').ok, false, 'an unknown state is refused');
+equal(transition(fresh, 'claimed').ok, false, 'queued cannot be moved to claimed without a claim');
+equal(transition(fresh, 'claimed').error, 'illegal-transition:queued->claimed', 'the claim edge is not a plain transition');
+const retryRecord = { ...fresh, state: 'retry_wait' };
+equal(transition(retryRecord, 'claimed').ok, false, 'retry_wait cannot be moved to claimed without a claim');
 
 // 5. A claim bumps epoch and attempt, and refuses a second live claim.
 const claimed = claim(fresh, { owner: 'pid:4242@2026-12-28T10:00:00Z', now: NOW });
@@ -223,11 +228,15 @@ equal(parseOperation(JSON.stringify({ ...current2, v: 99 })).error, 'unknown-ver
 const { policyDigest: _dropped, ...missingField } = current2;
 check(parseOperation(JSON.stringify(missingField)).error.startsWith('missing-fields:'), 'a record missing a field is named as such');
 equal(parseOperation(JSON.stringify({ ...current2, state: 'zombie' })).error, 'unknown-state:zombie', 'an unknown state is refused on read');
+equal(parseOperation(JSON.stringify({ ...current2, attempt: '0' })).error, 'invalid-fields:attempt', 'a stringly-typed attempt is refused on read');
+equal(parseOperation(JSON.stringify({ ...current2, epoch: 1.5 })).error, 'invalid-fields:epoch', 'a fractional epoch is refused on read');
+equal(parseOperation(JSON.stringify({ ...current2, id: 'f'.repeat(64) })).error, 'identity-mismatch', 'a record whose id does not match its fields is refused');
 equal(loadOperation({ readFile: memoryFs().readFile, path }).error, 'not-found', 'a missing manifest is not-found');
 
 // 11. Recovery picks the action from the state, and never re-evaluates.
 equal(recoveryAction(current).action, 'none', 'committed needs no recovery');
-equal(recoveryAction({ state: 'prepared' }).action, 'replay', 'prepared replays its intent');
+equal(recoveryAction({ state: 'prepared', intent: { resultDigest: 'sha256:x' } }).action, 'replay', 'prepared replays its intent');
+equal(recoveryAction({ state: 'prepared', intent: null }).action, 'verify', 'prepared without a recorded intent is verified, not applied again');
 equal(recoveryAction({ state: 'committing' }).action, 'verify', 'committing is verified before anything else is written');
 equal(recoveryAction({ state: 'running' }).action, 'verify', 'an interrupted attempt is verified, not retried blindly');
 equal(recoveryAction({ state: 'unknown' }).action, 'verify', 'an unknown external outcome is verified');
