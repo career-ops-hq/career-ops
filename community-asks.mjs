@@ -38,6 +38,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { join, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { isBareDateName, isReservedReportName } from './lib/output-names.mjs';
 
 export const STAR_URL = 'https://github.com/career-ops-hq/career-ops';
 export const MANIFESTO_URL = 'https://career-ops.org/manifesto?utm_source=ask';
@@ -147,6 +148,8 @@ export function unattendedReason(env = process.env) {
 
 /**
  * Number of evaluation reports (`{###}-{slug}.md`) in a reports directory.
+ * A reserved number (`{###}-RESERVED.md`) is not a report yet, and a scan digest
+ * (`{YYYY-MM-DD}.md`) never is one, so both are left out.
  *
  * @param {string} reportsDir
  * @returns {number}
@@ -154,7 +157,8 @@ export function unattendedReason(env = process.env) {
 export function countReports(reportsDir) {
   try {
     return readdirSync(reportsDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && REPORT_FILE.test(entry.name)).length;
+      .filter((entry) => entry.isFile() && REPORT_FILE.test(entry.name)
+        && !isReservedReportName(entry.name) && !isBareDateName(entry.name)).length;
   } catch {
     return 0;
   }

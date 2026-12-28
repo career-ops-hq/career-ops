@@ -60,7 +60,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
-import { findColumn } from './process-quality.mjs';
+import { findColumn, splitTableRow } from './process-quality.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -304,17 +304,15 @@ export function parseActiveInterviewsWithLines(content) {
   }
   if (tableLineIdxs.length < 2) return [];
 
-  const splitRow = line =>
-    line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   const isSeparatorRow = cells => cells.every(cell => /^:?-+:?$/.test(cell));
 
-  const header = splitRow(lines[tableLineIdxs[0]]);
+  const header = splitTableRow(lines[tableLineIdxs[0]]);
   const colCount = header.length;
   if (colCount === 0) return [];
 
   const rows = [];
   for (const idx of tableLineIdxs.slice(1)) {
-    const cells = splitRow(lines[idx]);
+    const cells = splitTableRow(lines[idx]);
     if (isSeparatorRow(cells)) continue;
     if (cells.length !== colCount) continue;
 
