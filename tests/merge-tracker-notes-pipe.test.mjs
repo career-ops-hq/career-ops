@@ -152,3 +152,85 @@ test('Notes left of # with a pipe keeps its row number reserved and sorted', asy
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a numeric-prefix row number stays reserved instead of folding into Notes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tracker-notes-num-prefix-'));
+  const followups = process.env.CAREER_OPS_FOLLOWUPS;
+  process.env.CAREER_OPS_FOLLOWUPS = join(root, 'data', 'follow-ups.md');
+  try {
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
+    const tracker = join(root, 'data', 'applications.md');
+    writeFileSync(tracker, [
+      '# Applications Tracker', '',
+      '| Date | Company | Role | Score | Status | PDF | Report | Notes | # |',
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 2026-12-01 | Fixture Co | Platform Lead | 3.5/5 | Applied | ❌ | — | note | 42draft | keep-me |',
+      '| 2026-12-02 | Pipe Co | SRE | 3.4/5 | Applied | ❌ | — | asked about C|C++ | 10 |',
+      '',
+    ].join('\n'));
+    writeFileSync(join(root, 'batch', 'tracker-additions', '42-new-co.tsv'), [
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
+      '42\t2026-12-20\tNew Co\tStaff Engineer\tEvaluated\t4.4/5\t❌\t—\tnew note\thttps://jobs.new-co.example/42',
+      '',
+    ].join('\n'));
+    const code = await mergeTracker({
+      appsFile: tracker, dataRoot: root,
+      batchStateFile: join(root, 'batch', 'batch-state.tsv'),
+      logger: { log() {}, warn() {}, error() {} },
+    });
+    assert.equal(code, 0);
+    const dataRows = readFileSync(tracker, 'utf8').split('\n').filter((line) => line.startsWith('| 2026-'));
+    assert.equal(dataRows.length, 3);
+    assert.ok(dataRows[0].includes('Pipe Co'), `expected #10 sorted first: ${dataRows[0]}`);
+    assert.ok(dataRows[1].includes('Fixture Co'), `expected #42draft sorted second: ${dataRows[1]}`);
+    assert.ok(dataRows[2].includes('New Co'), `expected #43 sorted third: ${dataRows[2]}`);
+    assert.equal(cellsOf(dataRows[1])[8], '42draft', `expected 42draft preserved: ${dataRows[1]}`);
+    assert.equal(cellsOf(dataRows[1])[9], 'keep-me', `expected trailing cell preserved: ${dataRows[1]}`);
+    assert.equal(cellsOf(dataRows[0])[9], '10', `expected ordinary number preserved: ${dataRows[0]}`);
+    assert.equal(cellsOf(dataRows[2])[8], '43', `expected collision fallback #43 instead of reusing 42: ${dataRows[2]}`);
+  } finally {
+    if (followups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = followups;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a URL-shaped note fragment folds back when the declared URL cell is empty', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tracker-notes-url-fragment-'));
+  const followups = process.env.CAREER_OPS_FOLLOWUPS;
+  process.env.CAREER_OPS_FOLLOWUPS = join(root, 'data', 'follow-ups.md');
+  try {
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
+    const tracker = join(root, 'data', 'applications.md');
+    const noteUrl = 'https://jobs.x.example/n';
+    writeFileSync(tracker, [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+      '|---|---|---|---|---|---|---|---|---|---|',
+      `| 7 | 2026-12-01 | Fixture Co | Platform Lead | 3.5/5 | Applied | ❌ | — | asked about C|${noteUrl} |  |`,
+      '',
+    ].join('\n'));
+    writeFileSync(join(root, 'batch', 'tracker-additions', '8-fixture-co.tsv'), [
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
+      '8\t2026-12-20\tFixture Co\tPlatform Lead\tEvaluated\t4.4/5\t❌\t—\tnewer evaluation\t',
+      '',
+    ].join('\n'));
+    const code = await mergeTracker({
+      appsFile: tracker, dataRoot: root,
+      batchStateFile: join(root, 'batch', 'batch-state.tsv'),
+      logger: { log() {}, warn() {}, error() {} },
+    });
+    assert.equal(code, 0);
+    const row = readFileSync(tracker, 'utf8').split('\n').find((line) => /^\| 7 \|/.test(line));
+    const cells = cellsOf(row);
+    assert.equal(cells.length, 10, `expected row width preserved: ${row}`);
+    assert.match(cells[8], /asked about C \/ https:\/\/jobs\.x\.example\/n/);
+    assert.equal(cells[9], '', `expected empty URL cell preserved: ${row}`);
+  } finally {
+    if (followups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = followups;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

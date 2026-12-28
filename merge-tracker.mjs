@@ -1260,11 +1260,23 @@ export async function mergeTracker(options = {}) {
     // folding shifts aligned columns right and corrupts the posting key (#10331).
     const looksLikeUrl = (v) => /^https?:\/\//i.test(extractCellUrl(v));
     const looksLikeDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '').trim());
-    const looksLikeNum = (v) => /^\d+$/.test(String(v ?? '').trim());
+    // Match parseAppLine and usedNumbers, which accept numeric-prefix cells
+    // like `42draft` via bare parseInt(..., 10) while ignoring 0 and NaN.
+    const looksLikeNum = (v) => {
+      const n = parseInt(v, 10);
+      return !Number.isNaN(n) && n !== 0;
+    };
     const urlIdx = COLMAP.url;
     if (urlIdx != null && urlIdx !== notesAt) {
-      if (looksLikeUrl(parts[urlIdx]) && !looksLikeUrl(folded[urlIdx])) return parts;
-      if (isUnsetUrlCell(parts[urlIdx]) && !isUnsetUrlCell(folded[urlIdx]) && !looksLikeUrl(folded[urlIdx])) return parts;
+      // Allow folding when a URL-shaped Notes fragment sits in the raw URL
+      // slot and the real URL cell shifted into place is empty/unset, while
+      // still blocking folds that would push a non-URL declared cell (such as
+      // Contact) into the URL column.
+      if ((looksLikeUrl(parts[urlIdx]) || isUnsetUrlCell(parts[urlIdx]))
+        && !looksLikeUrl(folded[urlIdx])
+        && !isUnsetUrlCell(folded[urlIdx])) {
+        return parts;
+      }
     }
     for (const [key, matches] of [
       ['score', looksLikeScoreCell],
