@@ -158,7 +158,8 @@ describe('links that are never closed', () => {
   test('the work grows with the cell, not with the square of the links', () => {
     const { links, reads } = counted(MANY);
     assert.deepEqual(links, []);
-    assert.ok(reads < 10 * MANY.length, `${reads} characters read in a cell of ${MANY.length}`);
+    // Fewer reads than characters would mean the count itself is broken.
+    assert.ok(reads >= MANY.length && reads < 10 * MANY.length, `${reads} characters read in a cell of ${MANY.length}`);
   });
 
   test('a valid link inside a broken one is still found', () => {

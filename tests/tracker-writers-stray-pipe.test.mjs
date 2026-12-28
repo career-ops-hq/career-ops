@@ -7,7 +7,8 @@
  * other columns they wrote one place off: `set-status.mjs 7 Applied` replaced
  * the score, exited 0 and logged the change.
  *
- * Child-process tests on disposable data roots; fictional data only.
+ * Disposable data roots; fictional data only. All run the script as a child
+ * process, except the one that hands sync-pdf-flags its own logger.
  */
 
 import { describe, test } from 'node:test';
@@ -276,6 +277,9 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
     const unclear = `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ${report} | hi | pending | ask Sam |`;
     const typo = `| 8 | 2026-12-01 | Beta | Engineer | 4/5 | Evaluated | [8](../reports/007-acme.md) | hi | ❌ |`;
     const root = mkdtempSync(join(tmpdir(), 'career-ops-stray-pipe-'));
+    // In this process, so a workspace set in the caller's shell must not win.
+    const env = Object.entries(process.env).filter(([key]) => key.startsWith('CAREER_OPS_'));
+    for (const [key] of env) delete process.env[key];
     try {
       for (const dir of ['data', 'reports', 'output']) mkdirSync(join(root, dir));
       const appsFile = join(root, 'data', 'applications.md');
@@ -292,6 +296,7 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
       assert.match(errors[0], NOTICE);
       assert.match(errors[1], /#8 Beta .* links report 7/);
     } finally {
+      Object.assign(process.env, Object.fromEntries(env));
       rmSync(root, { recursive: true, force: true });
     }
   });
