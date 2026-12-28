@@ -362,6 +362,7 @@ export function resolveColumns(lines, options) {
 // on it.
 const COLMAP_WIDTH = new WeakMap();
 
+const hasLink = (v) => parseMarkdownLinks(v).length > 0;
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
@@ -374,7 +375,7 @@ const FITS = {
   score: isScore,
   status: (v) => !isTick(v) && !isScore(v) && !isLink(v),
   pdf: isTick,
-  report: (v) => parseMarkdownLinks(v).length > 0 || reportNumberFromTarget(v) != null,
+  report: (v) => [v, ...parseMarkdownLinks(v).map((l) => l.target)].some((t) => reportNumberFromTarget(t) != null),
   url: isLink,
 };
 // A cell with something in it that would be missed.
@@ -395,8 +396,11 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  *
  * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
  * not certain: a link in a split note, or the job link with a cell typed after it.
- * Both are read as a split note. A link right behind the note stays in it whatever
- * else is in the row: scripts discard rows and delete files by what a link names.
+ * Both are read as a split note. Scripts discard rows and replace cells by what a
+ * link names, so two more rules keep a link where it is. One that may be the last
+ * piece of the note stays there, whatever else is in the row. And a labelled one
+ * that names no report, like `[cv](…)`, never counts as a cell that doesn't fit a
+ * split note: it could be the PDF, the report or the job link.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
@@ -415,16 +419,17 @@ function readExtraCells(parts, line, colmap) {
   if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [], odd: 0 };
 
   const counts = Array.from({ length: extra + 1 }, (_, n) => n);
-  const odd = counts.map((n) => Object.keys(FITS).filter((k) => {
-    const v = String(parts[colmap[k] + n] ?? '').trim();
-    return colmap[k] > notesAt && !isUnsetUrlCell(v) && !FITS[k](v);
-  }).length);
+  // The cells that don't fit their column when `n` pieces are joined.
+  const misfits = counts.map((n) => Object.keys(FITS).filter((k) => colmap[k] > notesAt)
+    .map((k) => [k, String(parts[colmap[k] + n] ?? '').trim()])
+    .filter(([k, v]) => !isUnsetUrlCell(v) && !FITS[k](v)).map(([, v]) => v));
+  const odd = misfits.map((cells, n) => cells.filter((v) => n < extra || !hasLink(v) || FITS.report(v)).length);
   const fits = odd.includes(0);
   const possible = counts.filter((n) => odd[n] < 2 || !fits);
-  const nextToNote = String(parts[notesAt + extra] ?? '').trim();
-  const linked = FITS.url(nextToNote) || FITS.report(nextToNote);
+  const lastPiece = String(parts[notesAt + extra] ?? '').trim();
+  const linked = isLink(lastPiece) || hasLink(lastPiece) || FITS.report(lastPiece);
   const joined = possible.length === 1 && possible[0] === extra - 1 && !linked ? extra - 1 : extra;
-  return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: odd[joined] };
+  return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: misfits[joined].length };
 }
 
 function joinNotes(parts, notesAt, joined, joiner) {

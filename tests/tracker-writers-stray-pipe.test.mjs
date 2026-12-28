@@ -413,11 +413,28 @@ describe('a link that may be a piece of the note is not the link of the row', ()
       ['Notes | URL | PDF', 'see | https://acme.test/faq | ❌ | pending'],
       ['Notes | URL | Location | PDF', 'see | https://acme.test/faq | not available |  | yes'],
       ['Notes | Report | URL', 'see | [9](reports/009-bolt.md) | https://acme.test/faq | not available'],
+      ['Notes | URL | PDF | Report', 'see | also | https://acme.test/faq | ❌ | [7](../reports/007-acme.md) | draft'],
+      // The link is in its own cell here: a CV or a report kept online is not the job link.
+      ['Notes | PDF | URL', 'sent CV | ✅ | [cv](https://acme.test/faq) | acme.test/jobs/1'],
+      ['Notes | Report | URL', 'early |  | [7](https://acme.test/faq) | not available'],
     ]) {
       const header = `| # | Date | Company | Role | Score | Status | ${columns} |`;
       const tracker = [header, header.replace(/[^|]+/g, '---'), `${start} ${end} |`].join('\n');
       assert.deepEqual(trackerLivenessTargets(tracker).targets, [], columns);
       assert.deepEqual(planExpiredDiscards(tracker, new Set(['https://acme.test/faq']), {}), [], columns);
+    }
+  });
+
+  test('fix-report-links does not take the link of another cell for a dead report link', () => {
+    const start = '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Applied |';
+    for (const [columns, end] of [
+      ['Notes | PDF | Report', 'early |  | [cv](../output/7.pdf) | 7'],
+      ['Notes | PDF | Report', 'sent CV | ✅ | [cv](../output/7.pdf) | TBD'],
+      ['PDF | Notes | URL | Report', '❌ | early |  | [careers](acme.test/jobs/1) | TBD'],
+    ]) {
+      const row = `${start} ${end} |`;
+      const { rows } = run('fix-report-links.mjs', [], `| # | Date | Company | Role | Score | Status | ${columns} |`, [row]);
+      assert.deepEqual(rows, [row]);
     }
   });
 

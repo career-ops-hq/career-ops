@@ -115,6 +115,9 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.equal(cells(oneLink, null), null);
     assert.equal(cells(' called |  | ask Sam |', null), null);
     assert.equal(cells(` called | ${JOB} | ask Sam |`, null), null);
+    const pdfLast = '| # | Date | Company | Role | Score | Status | Report | Notes | PDF |';
+    const cv = START.replace(' ✅ |', '') + ' C|C++ | [cv](output/1.pdf) |';
+    assert.equal(splitTrackerRow(cv, resolveColumns([pdfLast]), null), null);
     assert.ok(cells(` C|C++ | ${JOB} |`, null));
     assert.ok(cells(` called | ${JOB} |`, null));
   });
