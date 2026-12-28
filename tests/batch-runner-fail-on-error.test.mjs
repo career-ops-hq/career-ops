@@ -89,6 +89,8 @@ const twice = '1\thttps://jobs.example.test/acme/1\tfixture\t-';
 const probe = 'if mkdir "$STUB_DIR/busy" 2>/dev/null; then sleep 3; rmdir "$STUB_DIR/busy"; else touch "$STUB_DIR/overlap"; fi\n';
 const listedTwice = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, inputRows: [twice, twice], workerProbe: probe });
 check('an id listed twice with two workers still reports its failure', listedTwice, 65);
+if (listedTwice.out.includes('ERROR: 1 offer(s) failed')) pass('an id listed twice counts as one failed offer');
+else fail(`an id listed twice was miscounted: ${JSON.stringify(listedTwice.out.match(/ERROR: \d+ offer\(s\) failed/)?.[0])}`);
 if (!listedTwice.overlap) pass('an id listed twice never runs on two workers at once');
 else fail('an id listed twice ran on two workers at once');
 
