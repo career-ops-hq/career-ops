@@ -58,6 +58,7 @@ test('reset time parses to the moment the line names, or null', () => {
   const t = parseResetMs(LIMIT, now);
   assert.equal(t, Date.UTC(2026, 11, 17, 15, 0));
   assert.equal(parseResetMs('resets Dec 22, 3:30pm (America/Chicago)', now), Date.UTC(2026, 11, 22, 21, 30));
+  assert.equal(parseResetMs('Claude usage limit reached. Your limit will reset at 3pm (UTC).', now), t, '"reset at" wording');
   assert.equal(parseResetMs('resets 9am (UTC)', now), Date.UTC(2026, 11, 18, 9, 0), 'an earlier hour is tomorrow');
   assert.equal(parseResetMs('Claude AI usage limit reached|' + (now / 1000 + 600), now), now + 600_000);
   const local = new Date(now);
