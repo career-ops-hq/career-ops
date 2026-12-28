@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>यह अनुवाद अंग्रेज़ी README से पीछे हो सकता है। दोनों में अंतर हो तो <a href="README.md">अंग्रेज़ी संस्करण</a> ही अद्यतन है।</sub></p>
+
 <details>
 <summary><strong>2.0 में नया · career-ops Map।</strong> आपका स्कैन अब दसियों हज़ार कंपनियों की लाखों जॉब पोस्टिंग में खोज सकता है। <em>देखें (33&nbsp;s)</em></summary>
 <br>
@@ -42,7 +45,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;<a href="https://github.com/santifer"><strong>@santifer</strong></a> द्वारा बनाया गया,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders">900+ योगदानकर्ताओं</a> के साथ</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;<a href="https://github.com/santifer"><strong>@santifer</strong></a> द्वारा बनाया गया,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders">1000+ योगदानकर्ताओं</a> के साथ</p>
 
 <p align="center">
 <strong>महीनों तक CV भेजता रहा, जवाब में सिर्फ़&nbsp;खामोशी।</strong><br>
@@ -329,7 +332,7 @@ npm i -g @santifer/career-ops
 
 जिन CLI में `/career-ops` चलता है, उनमें इसके आगे कुछ न लिखें तो कमांड मेन्यू खुल जाता है। आम भाषा में माँगना हर समर्थित CLI में चलता है। Claude Code plugin में कमांड `/career-ops:career-ops` है।
 
-सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है (browser वाले भारी mode के लिए Playwright tools भी चाहिए)। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
+सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है (browser वाले भारी mode के लिए Playwright tools भी चाहिए)। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
 
 ### रोज़ काम आने वाले कमांड
 
@@ -354,6 +357,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | पोर्टल्स स्कैन करके नए ऑफ़र ढूँढता है |
 | [`discover`](modes/discover.md) | कंपनियों के नामों की लिस्ट से उनके स्कैन होने लायक ATS बोर्ड ढूँढता है। डिफ़ॉल्ट रूप से सिर्फ़ प्रीव्यू दिखाता है; `portals.yml` में तभी जोड़ता है जब `--write` दिया हो (zero-token) |
 | [`pipeline`](modes/pipeline.md) | इनबॉक्स (`data/pipeline.md`) में रुके योग्य URL एक-एक करके निपटाता है (standard और premium tier साफ़ बेमेल पोस्टिंग छोड़ सकते हैं) |
+| [`liveness`](modes/liveness.md) | इनबॉक्स के रुके URL और tracker की खुली पंक्तियों में बंद हो चुकी पोस्टिंग खोजता है। आपकी पुष्टि के बिना कुछ नहीं बदलता |
 | [`capture`](modes/capture.md) | किसी पोस्टिंग को बिना मूल्यांकन किए इनबॉक्स में दर्ज करता है (JD टेक्स्ट भी, अगर आपके पास हो)। "इसे बाद के लिए रखो" के लिए |
 | [`triage`](modes/triage.md) | पूरे मूल्यांकन से पहले `modes/_brief.md` के आधार पर एक तेज़ go/no-go स्कोर देता है (कोई फ़ाइल नहीं लिखता) |
 | [`batch`](modes/batch.md) | कई headless workers एक साथ चलाकर बहुत सारी पोस्टिंग का मूल्यांकन करता है (Claude के साथ समानांतर, दूसरे CLI के साथ एक-एक करके) |
@@ -449,7 +453,7 @@ career-ops **50,000+ कंपनियों** की रजिस्ट्र�
 **Automation:** n8n, Zapier, Make.com
 **European:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**खोजे जाने वाले जॉब बोर्ड:** 55+ प्रोवाइडर मॉड्यूल ATS API, बोर्ड-व्यापी फ़ीड, XML/RSS फ़ीड, markdown फ़ीड और लोकल पार्सर कवर करते हैं। पूरी तालिका के लिए [Supported job boards](docs/SUPPORTED_JOB_BOARDS.md) देखें।
+**खोजे जाने वाले जॉब बोर्ड:** 190+ प्रोवाइडर मॉड्यूल ATS API, बोर्ड-व्यापी फ़ीड, XML/RSS फ़ीड, markdown फ़ीड और लोकल पार्सर कवर करते हैं। पूरी तालिका के लिए [Supported job boards](docs/SUPPORTED_JOB_BOARDS.md) देखें।
 
 डिफ़ॉल्ट रूप से `node scan.mjs` (यानी `npm run scan`) हर ATS फ़ीड जो लौटाती है उस पर भरोसा करता है। कुछ कंपनियाँ भूमिका बंद होने के बाद भी पुरानी पोस्टिंग अपने सार्वजनिक API में छोड़ देती हैं, इसलिए वे समाप्त एंट्रियाँ `pipeline.md` में लीक हो सकती हैं। API पास के बाद Playwright चलाने और समाप्त पोस्टिंग को पाइपलाइन में पहुँचने से पहले हटाने के लिए `--verify` दें:
 
@@ -576,6 +580,17 @@ Go डैशबोर्ड TUI, Node.js स्क्रिप्ट और AI �
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## career-ops बनाने में मदद करने वाली कंपनियाँ
+
+career-ops मुफ़्त है। ये कंपनियाँ अपने बनाए प्रोडक्ट हमें देकर मदद करती हैं। इससे उन्हें रोडमैप में कोई दखल नहीं मिलता।
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## Also Open Source

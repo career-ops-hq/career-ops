@@ -82,7 +82,7 @@ import { join, dirname, basename, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
-import { findCaptureForReport } from './jd-capture.mjs';
+import { findCaptureForReport, companyNameFromReport } from './jd-capture.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import {
@@ -614,8 +614,10 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
   const classification = classifyReportsByTrackerState(trackerPath, statesPath);
   const trackerCaptures = mapTrackerCaptureLinks(trackerPath, jdsDir);
 
+  // `._<name>` is the metadata file macOS keeps beside each file on a disk
+  // without extended attributes (exFAT), not a report.
   const files = readdirSync(reportsDir)
-    .filter((f) => f.endsWith('.md') && !/^\d+-RESERVED\.md$/.test(f))
+    .filter((f) => f.endsWith('.md') && !f.startsWith('._') && !/^\d+-RESERVED\.md$/.test(f))
     .sort();
 
   for (const file of files) {
@@ -635,7 +637,13 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
     const meta = parseReportFilename(file);
     let capture = null;
     if (meta && existsSync(jdsDir)) {
-      capture = findCaptureForReport(jdsDir, meta.reportNum, { companySlug: meta.companySlug });
+      // The report's own slug is the folded spelling, which cannot say which
+      // letters it replaced; the frontmatter carries the name the capture was
+      // named from, so both spellings of the same employer resolve.
+      capture = findCaptureForReport(jdsDir, meta.reportNum, {
+        companySlug: meta.companySlug,
+        companyName: companyNameFromReport(content),
+      });
     }
     if (capture !== null) continue;
 

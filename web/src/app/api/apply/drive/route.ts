@@ -94,7 +94,7 @@ export async function POST(req: Request) {
             cvPath = null;
             cvResolveError = error instanceof Error ? error.message.slice(0, 160) : "Could not resolve the résumé.";
           }
-          // Snapshot first. Finalizing replaces s.fields and reassigns positional ids.
+          // Snapshot first: finalizing replaces s.fields.
           const beforeFields = Array.isArray(s.fields) ? s.fields.slice() : [];
           const fin = await finalizeDrivenSession(s.id, cliId);
           if (fin && "unsupported" in fin) {
