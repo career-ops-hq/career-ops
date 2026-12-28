@@ -37,7 +37,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import {
-  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, trackerRowCells, rebuildTrackerRow,
+  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, replaceTrackerCell,
 } from './tracker-parse.mjs';
 import {
   resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
@@ -171,19 +171,16 @@ const changed = !alreadyReady;
 
 if (changed && !flags.dryRun) {
   const rowLine = lines[target.lineIdx];
-  // The reader's own cells, so a pipe typed into Notes is folded where the
-  // reader folded it and the flag lands on the PDF column, not on the note's
-  // tail. The row keeps its separator and its closing-pipe style.
-  const layout = trackerRowCells(rowLine, colmap, PARSE_OPTIONS);
-  if (!layout) {
+  // One cell, in the reader's own index space, so a pipe typed into Notes is
+  // replaced where the reader folded it and the flag lands on the PDF column,
+  // not on the note's tail. Everything else on the line - the indentation, the
+  // padding inside the other cells, the row's separator, its closing-pipe style
+  // and the CR of a CRLF tracker - comes back exactly as it was.
+  const rebuilt = replaceTrackerCell(rowLine, colmap, colmap.pdf, '✅', PARSE_OPTIONS);
+  if (rebuilt === null) {
     failWith(EXIT_NOT_FOUND, 'row-unreadable', `Row #${target.num} could not be read back in this tracker's layout`);
   }
-  const cells = layout.cells.slice();
-  while (cells.length <= colmap.pdf) cells.push('');
-  cells[colmap.pdf] = '✅';
-  const rebuilt = rebuildTrackerRow(cells, rowLine);
-  // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
-  lines[target.lineIdx] = rowLine.endsWith('\r') ? rebuilt + '\r' : rebuilt;
+  lines[target.lineIdx] = rebuilt;
   try {
     writeFileAtomic(APPS_FILE, lines.join('\n'));
   } catch (err) {

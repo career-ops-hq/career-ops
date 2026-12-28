@@ -594,3 +594,32 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
     rmSync(sb.dir, { recursive: true, force: true });
   }
 }
+
+// The row is the user's, so the rewrite keeps it byte for byte apart from the
+// one cell: an indented row stays indented, and the padding inside every cell
+// stays where it was (the table's alignment lives in those spaces).
+{
+  const PADDED = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/1-acme.md) | ok |',
+    '  | 2\t2026-12-02\t  Beta Corp  \tAnalyst\t4.1/5\tEvaluated\t❌\t[2](reports/2-beta.md)\tsecond |',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(PADDED);
+  try {
+    const res = runMarkPdfReady(['2', '--json'], sb);
+    const lines = readTracker(sb).split('\n');
+    const row = lines.find(l => /Beta Corp/.test(l)) || '';
+    const expected = '  | 2\t2026-12-02\t  Beta Corp  \tAnalyst\t4.1/5\tEvaluated\t✅\t[2](reports/2-beta.md)\tsecond |';
+    if (res.code === 0 && row === expected) {
+      pass('an indented tab row keeps its indentation and every cell\'s padding');
+    } else {
+      fail(`indentation or padding moved: code=${res.code}\nexpected=${JSON.stringify(expected)}\nactual  =${JSON.stringify(row)}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}

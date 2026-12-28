@@ -414,6 +414,9 @@ export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // highest index only when it did not (the legacy layout, a bare colmap).
   const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
   const expected = physical + (closed ? 2 : 1);
+  // spans[i] is the range of raw parts that became cell i, so a writer can
+  // replace one cell in the RAW text and leave every other byte alone.
+  let spans = parts.map((_, i) => [i, i + 1]);
   if (notesAt != null && parts.length > expected) {
     const trailing = physical - notesAt;
     const tailStart = parts.length - (closed ? 1 : 0) - trailing;
@@ -423,9 +426,52 @@ export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = fals
         parts.slice(notesAt, tailStart).join(' | '),
         ...parts.slice(tailStart),
       ];
+      spans = [
+        ...parts.slice(0, notesAt).map((_, i) => [i, i + 1]),
+        [notesAt, tailStart],
+        ...parts.slice(tailStart).map((_, i) => [tailStart + i, tailStart + i + 1]),
+      ];
     }
   }
-  return { cells, closed };
+  return { cells, closed, spans };
+}
+
+/**
+ * Replace one cell of a tracker row and leave every other byte of the line as
+ * it was.
+ *
+ * The cell index is the reader's (`trackerRowCells`), so a pipe folded into
+ * Notes is replaced as the whole Notes cell rather than the fragment to the
+ * right of the pipe. Everything the rebuild does not have to touch is copied
+ * from the raw line: the indentation before the opening pipe, the padding
+ * inside the other cells, the row's own separator and its closing-pipe style.
+ *
+ * @param {string} line - The row to rewrite.
+ * @param {Object<string,number>} colmap - From resolveColumns().
+ * @param {number} index - Cell index, in the reader's index space.
+ * @param {string} value - New cell text, untrimmed as given.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string|null} The rewritten line, or null when the row cannot be read
+ *   in this layout (the caller must then leave it alone).
+ */
+export function replaceTrackerCell(line, colmap, index, value, options = {}) {
+  const layout = trackerRowCells(line, colmap, options);
+  if (!layout || !layout.spans[index]) return null;
+  const separator = options.allowTabs && trackerRowSeparator(line) === '\t' ? '\t' : '|';
+  const raw = options.allowTabs ? splitTrackerCells(line) : line.split('|');
+  const [start, end] = layout.spans[index];
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const body = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const closed = body.trimEnd().endsWith('|');
+  // Keep the cell's own padding: the raw cell that was there had it, and the
+  // table's alignment lives in those spaces.
+  const lead = (raw[start] ?? '').match(/^\s*/)[0];
+  const trail = (raw[end - 1] ?? '').match(/\s*$/)[0];
+  const parts = [...raw.slice(0, start), `${lead}${value}${trail}`, ...raw.slice(end)];
+  const prefix = parts[0];
+  const after = closed ? parts[parts.length - 1] : '';
+  const cells = closed ? parts.slice(1, -1) : parts.slice(1);
+  return `${prefix}|${cells.join(separator)}${closed ? `|${after}` : ''}${cr}`;
 }
 
 /**

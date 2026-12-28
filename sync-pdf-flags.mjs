@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import {
-  extractTrackerReportLinks, resolveColumns, parseTrackerRow, trackerRowCells, rebuildTrackerRow,
+  extractTrackerReportLinks, resolveColumns, parseTrackerRow, replaceTrackerCell,
 } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -290,6 +290,15 @@ export async function syncTrackerPdfFlags(options = {}) {
     // is a live application, and skipping it left its rendered PDF unflagged.
     const parseOptions = { allowTabs: true, allowIndentation: true };
     const colmap = resolveColumns(lines, parseOptions);
+    // A tracker with no PDF column has nothing to flag. Without this the loop
+    // below wrote to cells[undefined], the rebuild dropped it, and the run still
+    // reported the row as updated.
+    if (colmap.pdf == null) {
+      if (flags.json) console.log(JSON.stringify({ updated: 0, unchanged: 0, ...(flags.dryRun ? { dryRun: true } : {}), skipped: 'no-pdf-column' }));
+      else console.log('No PDF column in this tracker — nothing to sync.');
+      transaction.close();
+      return 0;
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const row = parseTrackerRow(lines[i], colmap, parseOptions);
@@ -316,15 +325,12 @@ export async function syncTrackerPdfFlags(options = {}) {
       if (hasPdf) {
         if (row.pdf !== '✅') {
           const rowLine = lines[i];
-          // The reader's cells: a pipe typed into Notes is folded where the
-          // reader folded it, and the row keeps its separator and closing-pipe
-          // style, so the next read still sees a complete row.
-          const layout = trackerRowCells(rowLine, colmap, parseOptions) ?? { cells: [], closed: true };
-          const cells = layout.cells.slice();
-          // cells includes the leading empty string, so its length is at least colmap max + 1
-          while (cells.length <= colmap.pdf) cells.push('');
-          cells[colmap.pdf] = '✅';
-          lines[i] = rebuildTrackerRow(cells, rowLine) + (rowLine.endsWith('\r') ? '\r' : '');
+          // One cell, in the reader's own index space: a pipe typed into Notes is
+          // replaced where the reader folded it, and the indentation, padding,
+          // separator and closing-pipe style all come back as they were.
+          const rebuilt = replaceTrackerCell(rowLine, colmap, colmap.pdf, '✅', parseOptions);
+          if (rebuilt === null) continue;
+          lines[i] = rebuilt;
           updated++;
           if (!flags.json && !flags.dryRun) {
             console.log(`✅ #${row.num} ${row.company} — ${row.role}: PDF flag updated to ✅`);

@@ -868,3 +868,40 @@ if (process.platform === 'win32') {
     rmSync(work, { recursive: true, force: true });
   }
 }
+
+// A tracker with no PDF column has nothing to flag. The loop used to write to
+// cells[undefined], the rebuild dropped it, and the run still counted the row as
+// updated - a reported change that never happened.
+{
+  const work = mkdtempSync(join(tmpdir(), 'cops-sync-nopdf-'));
+  try {
+    const tracker = join(work, 'applications.md');
+    const pdfIndex = join(work, 'pdf-index.tsv');
+    writeFileSync(tracker, [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | Report | Notes |',
+      '|---|------|---------|------|-------|--------|--------|-------|',
+      '| 1 | 2026-01-01 | Acme | ML Eng | 4.5/5 | Evaluated | [1](reports/1-acme.md) | |',
+      '',
+    ].join('\n'));
+    writeFileSync(pdfIndex, '# report\tpdf\thtml\tformat\tdate\n1\toutput/1-acme-cv.pdf\toutput/1-acme.html\ta4\t2026-01-01\n');
+    mkdirSync(join(work, 'output'), { recursive: true });
+    writeFileSync(join(work, 'output', '1-acme-cv.pdf'), '%PDF-1.4\n');
+    const before = readFileSync(tracker, 'utf-8');
+
+    const result = spawnSync(NODE, [join(ROOT, 'sync-pdf-flags.mjs'), '--json'], {
+      encoding: 'utf-8',
+      timeout: 30000,
+      cwd: work,
+      env: { ...process.env, CAREER_OPS_ROOT: work, CAREER_OPS_TRACKER: tracker, CAREER_OPS_PDF_INDEX: pdfIndex },
+    });
+    const payload = (() => { try { return JSON.parse(result.stdout); } catch { return null; } })();
+    if (result.status === 0 && payload?.skipped === 'no-pdf-column' && readFileSync(tracker, 'utf-8') === before) {
+      pass('a tracker with no PDF column reports nothing to sync and changes nothing');
+    } else {
+      fail(`no-PDF-column tracker: status=${result.status} payload=${JSON.stringify(payload)} changed=${readFileSync(tracker, 'utf-8') !== before}`);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
