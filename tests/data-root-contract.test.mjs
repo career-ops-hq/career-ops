@@ -35,13 +35,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { trackedFiles } from '../lib/mjs-files.mjs';
-import { listTree } from '../lib/walk-tree.mjs';
+import { walkTree } from '../lib/walk-tree.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const lines = (...l) => l.join('\n');
@@ -61,11 +61,12 @@ function sandbox(t, prefix, files = {}) {
   return dir;
 }
 
-/** Every top-level entry (so an empty directory or a link shows) and every file under `dir`, relative, sorted. */
+/** Every entry under `dir` (files, directories and links, so an empty directory shows), relative, sorted. */
 function listing(dir) {
-  const files = listTree(dir, { allowNestedCheckouts: true })
-    .map((file) => file.slice(dir.length + 1).split('\\').join('/'));
-  return [...new Set([...readdirSync(dir), ...files])].sort();
+  const found = [];
+  const add = (abs) => found.push(abs.slice(dir.length + 1).split('\\').join('/'));
+  walkTree(dir, { allowNestedCheckouts: true, onFile: add, onDir: add, onSkip: add });
+  return found.sort();
 }
 
 // Any career-ops or model variable the developer has exported would pick a file
@@ -510,6 +511,14 @@ function misrootedPaths(src) {
     return Boolean(sys) && !USER_MODE_FILES.test(`${sys[1]}/${sys[2].replace(/['"`,\s]+/g, '').replace(/^\/+/, '')}`);
   });
 }
+
+test('the working-directory snapshot shows an empty directory and a broken link inside a seeded one', (t) => {
+  const dir = sandbox(t, 'cwd', { 'data/seeded.md': '' });
+  mkdirSync(join(dir, 'data', 'empty'));
+  // A junction needs no privilege on Windows; other platforms ignore the type.
+  symlinkSync(join(dir, 'missing'), join(dir, 'data', 'link'), 'junction');
+  assert.deepEqual(listing(dir), ['data', 'data/empty', 'data/link', 'data/seeded.md']);
+});
 
 test('the convention check flags each spelling and passes the data root', () => {
   const flagged = (src) => misrootedPaths(src).length;
