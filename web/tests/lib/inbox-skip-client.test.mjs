@@ -136,3 +136,17 @@ for (const body of [null, {}, { ok: false }, { ok: true }, { ok: true, done: tru
     await assert.rejects(queueInboxSkip(new Map(), url, false, async () => Response.json(body)), /Could not confirm/);
   });
 }
+
+test("a reason travels with the skip, and a reason that was not saved is reported", async () => {
+  const reason = { text: "Agency", picks: ["company_culture"], company: "Fixture Alpha", role: "Engineer" };
+  const bodies = [];
+  const request = async (_endpoint, options) => {
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    return Response.json({ ok: true, done: body.done, ...(body.reason ? { reasonFailed: true } : {}) });
+  };
+  const chains = new Map();
+  assert.deepEqual(await queueInboxSkip(chains, url, true, request, reason), { reasonFailed: true });
+  assert.deepEqual(await queueInboxSkip(chains, url, false, request), { reasonFailed: false });
+  assert.deepEqual(bodies, [{ url, done: true, reason }, { url, done: false }]);
+});

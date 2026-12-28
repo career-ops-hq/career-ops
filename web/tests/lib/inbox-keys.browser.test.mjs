@@ -82,7 +82,7 @@ test("an unscored needs-review row keeps its review link and row-level Skip", { 
   assert.equal(await skip.count(), 1, "an unscored review row keeps its Skip button");
   const [response] = await Promise.all([
     page.waitForResponse(response => response.url() === `${origin.origin}/api/inbox/skip` && response.request().method() === "POST"),
-    skip.click(),
+    skip.click().then(() => page.getByRole("button", { name: "Skip without reason", exact: true }).click()),
   ]);
   assert.equal(response.ok(), true);
   await row.waitFor({ state: "hidden" });

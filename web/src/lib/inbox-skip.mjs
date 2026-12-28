@@ -25,7 +25,7 @@ const unlocked = (_pipelinePath, run) => run();
  * @param {string} url posting URL or `local:jds/` reference
  * @param {boolean} done
  * @param {{ lockModule?: string, timeoutMs?: number }} [options]
- * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
+ * @returns {Promise<{ ok: true, text: string, target: string, matched: number, changed: number }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
  */
 export async function setInboxSkip(pipelinePath, url, done, options = {}) {

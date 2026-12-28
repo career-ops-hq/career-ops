@@ -11,11 +11,12 @@ import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, eligibilityFromLocation, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { orderInbox } from "@/lib/core/inbox-rank.mjs";
-import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
+import { inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
 import { FacetChips } from "./facet-chips";
 import { TriageRow, type RowScore } from "./triage-row";
 import { ShortlistTray, type ShortItem } from "./shortlist-tray";
+import type { SkipAnswer, SkipPick } from "./skip-reason-panel";
 import { cn } from "@/lib/cn";
 import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "@/lib/inbox-skip-client.mjs";
@@ -41,10 +42,13 @@ export function InboxTriage({
   inbox,
   ages = {},
   triage,
+  skipPicks = [],
 }: {
   inbox: InboxJob[];
   ages?: Record<string, AwaitingAge>;
   triage?: TriageProfile;
+  /** Quick picks for "Why skip?", from the core's templates/discard-reasons.yml. */
+  skipPicks?: SkipPick[];
 }) {
   const router = useRouter();
   // Stable references: the hooks below depend on them, and a fresh [] per render
@@ -78,6 +82,9 @@ export function InboxTriage({
     else setDefaultSaveFailed(true);
   };
 
+  // the row whose "Why skip?" panel is open
+  const [askingSkip, setAskingSkip] = useState<string | null>(null);
+
   // persisted triage state + ephemeral selection/undo
   const [shortlist, setShortlist] = useState<ShortItem[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
@@ -85,6 +92,8 @@ export function InboxTriage({
   const [cursor, setCursor] = useState(-1);
   const [undo, setUndo] = useState<UndoNotice | null>(null);
   const [writeError, setWriteError] = useState("");
+  // the skipped posting whose reason was not saved
+  const [unsavedReason, setUnsavedReason] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [hasCli, setHasCli] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -250,8 +259,12 @@ export function InboxTriage({
 
   const isShortlisted = (url: string) => shortlist.some((s) => s.url === url);
 
-  const persistSkip = async (url: string, done: boolean) => {
-    await queueInboxSkip(skipChain.current, url, done);
+  const persistSkip = async (url: string, done: boolean, reason: Parameters<typeof queueInboxSkip>[4] = null) => {
+    const { reasonFailed } = await queueInboxSkip(skipChain.current, url, done, undefined, reason);
+    // Failing here keeps the undo on screen, so it can be tried again.
+    if (reasonFailed && !done) throw new Error(t("The skip reason could not be removed. Please try again."));
+    if (reasonFailed) setUnsavedReason(url);
+    if (!done) setUnsavedReason((current) => current === url ? null : current);
     router.refresh();
   };
   const handleUndo = async (notice: UndoNotice) => {
@@ -273,11 +286,14 @@ export function InboxTriage({
     if (isShortlisted(job.url) || !canScoreInboxJob(scoreByUrl.get(job.url))) return;
     setShortlist((s) => [...s, { url: job.url, company: job.company, role: job.role }]);
   };
-  const skip = (job: InboxJob) => {
+  const skip = (job: InboxJob, answer: SkipAnswer | null) => {
+    setAskingSkip(null);
     setWriteError("");
+    setUnsavedReason(null);
+    const reason = answer && { ...answer, company: job.company, role: job.role };
     setSelected((current) => selectionWithout(current, job.url));
     setHidden((h) => (h.includes(job.url) ? h : [...h, job.url]));
-    const actions = createInboxSkipActions((done) => persistSkip(job.url, done), () => {
+    const actions = createInboxSkipActions((done) => persistSkip(job.url, done, done ? reason : null), () => {
       setHidden((h) => h.filter((u) => u !== job.url));
       setUndo((current) => current?.fn === notice.fn && !current.busy ? null : current);
       setWriteError(t("Could not skip {company}. Please try Skip again.", { company: inboxName(job).company }));
@@ -355,10 +371,10 @@ export function InboxTriage({
   };
 
   const keyActions = useRef({
-    save, skip, skipSelected, selectedSize: selected.size, visible, cursor, capped, orderedLength: ordered.length, scoreByUrl,
+    save, askSkip: setAskingSkip, skipSelected, selectedSize: selected.size, visible, cursor, capped, orderedLength: ordered.length, scoreByUrl,
   });
   useLayoutEffect(() => {
-    keyActions.current = { save, skip, skipSelected, selectedSize: selected.size, visible, cursor, capped, orderedLength: ordered.length, scoreByUrl };
+    keyActions.current = { save, askSkip: setAskingSkip, skipSelected, selectedSize: selected.size, visible, cursor, capped, orderedLength: ordered.length, scoreByUrl };
   });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -416,8 +432,7 @@ export function InboxTriage({
         return;
       }
       if (command === "skip") {
-        current.skip(row.job);
-        setCursor(cursorAfterRemoval(index, index));
+        current.askSkip(row.job.url);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -455,6 +470,7 @@ export function InboxTriage({
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
+      {unsavedReason && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{t("The posting was skipped, but the reason was not saved.")}</p>}
       {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
       <div hidden={inbox.length === 0}>
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}
@@ -525,7 +541,11 @@ export function InboxTriage({
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}
               onSave={() => save(e.job)}
-              onSkip={() => skip(e.job)}
+              askingSkip={askingSkip === e.job.url}
+              skipPicks={skipPicks}
+              onAskSkip={() => setAskingSkip((url) => url === e.job.url ? null : e.job.url)}
+              onCancelSkip={() => setAskingSkip(null)}
+              onSkip={(answer) => skip(e.job, answer)}
             />
           ))}
         </ul>
@@ -572,7 +592,7 @@ export function InboxTriage({
         anyActive={anyFacet}
         onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
       />
-      <p className="mt-3 text-xs text-faint max-sm:hidden">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
+      <p className="mt-3 text-xs text-faint max-sm:hidden">{t("j and k move. s saves. x skips and asks why. Shift+X skips the checked rows.")}</p>
       </div>
 
       {/* undo toast (sits above the tray) */}

@@ -26,6 +26,10 @@ test("Inbox Undo remains retryable after failure", { skip: liveServerSkip("INBOX
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const row = (company) => page.locator("li").filter({ hasText: company });
+  const skipRow = async (company) => {
+    await row(company).getByTitle("Skip — hide from the inbox").click();
+    await page.getByRole("button", { name: "Skip without reason", exact: true }).click({ noWaitAfter: true });
+  };
   const undo = () => page.getByRole("button", { name: "Undo", exact: true });
   const retry = () => page.getByRole("button", { name: "Retry undo", exact: true });
   const writeAlerts = () => page.getByRole("alert").filter({ hasText: /Could not skip|Some jobs could not be restored|Fixture .* busy/ });
@@ -52,7 +56,7 @@ test("Inbox Undo remains retryable after failure", { skip: liveServerSkip("INBOX
     await gate;
     await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Fixture pipeline busy" }) });
   });
-  await row("Fixture Alpha").getByTitle("Skip — hide from the inbox").click({ noWaitAfter: true });
+  await skipRow("Fixture Alpha");
   await undo().focus();
   await page.keyboard.press("Enter");
   const pending = page.getByRole("button", { name: "Undoing…", exact: true });
@@ -74,10 +78,10 @@ test("Inbox Undo remains retryable after failure", { skip: liveServerSkip("INBOX
   assert.equal(await retry().count(), 0);
 
   // The last Skip refreshes the inbox to zero rows. Its Undo must stay mounted.
-  await row("Fixture Alpha").getByTitle("Skip — hide from the inbox").click();
+  await skipRow("Fixture Alpha");
   await until(() => fs.readFileSync(pipeline, "utf8").includes("[x] https://example.com/fixture-alpha"));
   await page.setViewportSize({ width: 390, height: 844 });
-  await row("Fixture Beta").getByTitle("Skip — hide from the inbox").click();
+  await skipRow("Fixture Beta");
   await until(() => fs.readFileSync(pipeline, "utf8").includes("[x] https://example.com/fixture-beta"));
   await page.getByText("Your inbox is empty.", { exact: true }).waitFor();
   assert.equal(await undo().isVisible(), true);
@@ -114,7 +118,7 @@ test("Inbox Undo remains retryable after failure", { skip: liveServerSkip("INBOX
       await route.continue();
     });
     try {
-      await row("Fixture Alpha").getByTitle("Skip — hide from the inbox").click();
+      await skipRow("Fixture Alpha");
       await undo().click();
       releaseSkip();
       await until(() => undoRequests === 1);
