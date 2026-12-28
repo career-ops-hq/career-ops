@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { atomicWrite, captureJd, captureName, commitCapture, deriveLabels, appendPendingRow, urlAlreadyPresent, today } from '../capture-jd.mjs';
+import { atomicWrite, captureBody, captureJd, captureName, commitCapture, deriveLabels, appendPendingRow, urlAlreadyPresent, today } from '../capture-jd.mjs';
 import { captureIdentity, findCaptureForUrl } from '../jd-capture.mjs';
 import { ensureToken, createServer, startEvaluation, isLoopbackHost } from '../capture-server.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
@@ -621,6 +621,26 @@ test('JD output refuses a pre-existing symlink without changing its target or pi
   assert.equal(lstatSync(output).isSymbolicLink(), true);
   assert.deepEqual(readdirSync(jds), [path.basename(output)]);
   assert.match(failure?.message || '', /refus.*symlink/i);
+});
+
+test('a capture without a row keeps the file already on disk and goes beside it', async () => {
+  const input = { url: 'https://acme.test/jobs/beside', company: 'Acme', role: 'Engineer', date: '2026-11-12', text: 'by hand' };
+  const withFile = (text) => {
+    const root = scratch();
+    mkdirSync(path.join(root, 'jds'), { recursive: true });
+    const file = path.join(root, 'jds', captureName(input));
+    writeFileSync(file, captureBody({ ...input, text }));
+    return { root, file };
+  };
+  const { root, file } = withFile('the full listed description');
+  const result = await captureJd({ ...input, dataRoot: root });
+  assert.equal(result.appended, true);
+  assert.match(readFileSync(file, 'utf8'), /the full listed description/);
+  assert.equal(path.basename(result.capture), path.basename(file).replace(/\.md$/, '-2.md'));
+  assert.match(readFileSync(result.capture, 'utf8'), /by hand/);
+  const same = withFile('by hand');
+  assert.equal((await captureJd({ ...input, dataRoot: same.root })).capture, same.file, 'the same capture is not written twice');
+  assert.equal(readdirSync(path.join(same.root, 'jds')).length, 1);
 });
 
 test('pipeline atomic writing retains intentional symlink semantics', async (t) => {

@@ -15,16 +15,18 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { jdHtmlToText } from './browser-extract.mjs';
-import { atomicWrite, captureBody, captureName, deriveLabels, today, withCaptureLock } from './capture-jd.mjs';
+import { atomicWrite, captureBody, captureName, deriveLabels, freeCaptureName, today, withCaptureLock } from './capture-jd.mjs';
 import { detectNonContentMarker } from './check-jd-archive.mjs';
 import { findCaptureForUrl, validateCaptureUrl } from './jd-capture.mjs';
 import { snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
+import { isCaptchaPage } from './lib/challenge-page.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { hasJdHeading, isCaptchaPage, wordCount } from './lib/jd-parse.mjs';
+import { isTruncatedJd } from './lib/jd-page-fetch.mjs';
+import { hasJdHeading, wordCount } from './lib/jd-parse.mjs';
 import { entryPosting, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { loadBrowserRetry, readJdPlain, readJdsInBrowser, worthBrowser } from './lib/read-jd.mjs';
 import { getDataRoot, resolvePipelinePath } from './path-resolver.mjs';
@@ -64,14 +66,14 @@ const CHROME_LINE_MAX_WORDS = 40;
 const SENTENCE_END_RE = /[.!?](?=["')\]]*(?:\s|$))|[\u3002\uff01\uff1f\u0964]/;
 
 /**
- * Whether a saved text can be a JD: not empty, a wall, or only page chrome
- * (menus, a cookie banner). Lenient on purpose, since a short JD saved by hand
+ * Whether a saved text can be a JD: not empty, cut short, a wall, or only page
+ * chrome (menus, a cookie banner). Lenient on purpose, since a short JD saved by hand
  * counts: a job section or one sentence outside the chrome is enough.
  */
 export function holdsJdText(raw, ext = '.md') {
   const source = String(raw).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const text = (/^\.html$/i.test(ext) ? jdHtmlToText(source) : source.replace(CAPTURE_HEADER_RE, '')).trim();
-  if (!text || isCaptchaPage({ text })) return false;
+  if (!text || isTruncatedJd(text) || isCaptchaPage({ text })) return false;
   if (text.length <= WALL_MAX_CHARS && detectNonContentMarker(text)) return false;
   return hasJdHeading(text) || text.split('\n').some((line) => SENTENCE_END_RE.test(line)
     && !(CHROME_LINE_RE.test(line) && wordCount(line) <= CHROME_LINE_MAX_WORDS));
@@ -79,7 +81,8 @@ export function holdsJdText(raw, ext = '.md') {
 
 /**
  * Whether the posting has a capture an evaluation can read: modes/pipeline.md
- * skips one that is empty or holds only page chrome. archive-posting.mjs writes
+ * skips one that is empty or holds only page chrome, and the web app refuses one
+ * that was cut short. archive-posting.mjs writes
  * its PDF under the final name, so one still being written, or cut off by a
  * crash, is not a capture. The text of a PDF is not checked here.
  */
@@ -94,14 +97,6 @@ function hasCapture(jdsDir, url) {
       return false;
     }
   });
-}
-
-/** `name`, or its first free `-2`, `-3`... form: a capture that was no JD is left as it is. */
-function freeName(jdsDir, name) {
-  const taken = (candidate) => lstatSync(join(jdsDir, candidate), { throwIfNoEntry: false })?.isFile() ?? false;
-  let free = name;
-  for (let n = 2; taken(free); n++) free = name.replace(/\.md$/, `-${n}.md`);
-  return free;
 }
 
 /** Pending postings without a saved JD, one per URL, in file order. */
@@ -137,7 +132,7 @@ export async function saveJd(jdsDir, job, { title = '', text }, date = today()) 
     // No better than the copy on disk: do not add another one on every run.
     if (!holdsJdText(text) && findCaptureForUrl(jdsDir, job.url)) return null;
     mkdirSync(jdsDir, { recursive: true });
-    const file = freeName(jdsDir, name);
+    const file = freeCaptureName(jdsDir, name);
     atomicWrite(join(jdsDir, file), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
     return file;
   });
@@ -176,7 +171,10 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
   };
   const saved = [];
   const failed = [];
-  const settle = (pass) => async (job, read) => {
+  const settle = (pass) => async (job, answer) => {
+    // Saved, the start of a posting would pass for all of it.
+    const read = answer.ok && isTruncatedJd(answer.text)
+      ? { ok: false, code: 'truncated', reason: 'the posting is too long to save whole: paste the JD instead' } : answer;
     if (read.ok) {
       let file;
       try {

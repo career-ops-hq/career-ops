@@ -7126,11 +7126,12 @@ async function main() {
   // it previews the offers with a URL the pipeline takes.
   let addedOffers = dryRun ? verifiedOffers.filter(offer => offerPostingUrl(offer)) : [];
   if (!dryRun && verifiedOffers.length > 0) {
-    // Before the rows: a scan stopped in between leaves a spare file, where the
-    // other order leaves a row whose listed JD no later scan would save.
-    if (config.save_descriptions === true) await saveListedDescriptions(verifiedOffers, date);
     pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     await appendToScanHistory(verifiedOffers, date);
+    // After the rows, and only for the ones this scan added: another scan may
+    // have added a posting first, from another revision of its description. A scan
+    // stopped in between saves no JD, and prefetch-jds.mjs can still read it.
+    if (config.save_descriptions === true) await saveListedDescriptions(addedOffers, date);
   }
   // The rest is a duplicate by now, or has no URL the pipeline takes.
   const unsafeOffers = verifiedOffers.filter(offer => !offerPostingUrl(offer));

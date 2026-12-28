@@ -14,7 +14,7 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([n
 const FULL = 'You will design build and operate the services behind our platform. '.repeat(20);
 const job = (n, description) => ({ title: 'Engineer', url: `https://builtin.com/job/role/${n}`, company: `Acme ${n}`, location: 'Remote', description });
 
-function scan(setting, args = []) {
+function scan(setting, args = [], duringFetch = '') {
   const dir = mkdtempSync(join(tmpdir(), 'save-descriptions-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -23,7 +23,8 @@ function scan(setting, args = []) {
     const jobs = [job(1, `<h2>Role</h2><p>${FULL}</p>`), job(2, 'A short teaser of the role.'), job(3, `${FULL}and more...`)];
     writeFileSync(join(dir, 'preload.mjs'), `
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};
-provider.fetch = async () => ${JSON.stringify(jobs)};
+import { writeFileSync } from 'node:fs';
+provider.fetch = async () => { ${duringFetch} return ${JSON.stringify(jobs)}; };
 provider.enrichDate = async () => {};
 globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
 `);
@@ -44,6 +45,12 @@ test('save_descriptions: true saves the full description only, as text', () => {
   assert.equal(files.length, 1);
   assert.match(files[0], /job\/role\/1\n[\s\S]*Acme 1[\s\S]*design build and operate/);
   assert.doesNotMatch(files[0], /<h2>|<p>/);
+});
+
+test('a posting another scan added first does not get this scan\'s description', () => {
+  const row = '# Pipeline\n\n## Pending\n\n- [ ] https://builtin.com/job/role/1 | Acme 1 | Engineer\n\n## Processed\n';
+  const files = scan(['save_descriptions: true'], [], `writeFileSync('data/pipeline.md', ${JSON.stringify(row)});`);
+  assert.deepEqual(files, []);
 });
 
 test('a posting moved to a rediscovered URL does not take the old description along', async () => {

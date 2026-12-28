@@ -173,6 +173,11 @@ test('a partial JobPosting gets the sections the page shows; a complete one is u
   const card = `<main><p>${intro}</p><h2>Requirements</h2><p>${duties}</p><h3>Related jobs</h3><p>${intro.slice(-200)}</p></main>`;
   assert.match(withMissingSections(intro, card), /\n\nRequirements\nYou will own/, 'a related job that repeats the ending does not hide the sections');
   assert.equal(withMissingSections(intro, '<main><h2>Requirements</h2><p>unrelated</p></main>'), intro, 'no overlap, nothing added');
+  const mentions = `You will meet their requirements. ${intro}`;
+  const after = (text) => `<main><p>${text}</p><h2>Requirements</h2><p>${duties}</p></main>`;
+  assert.match(withMissingSections(mentions, after(mentions)), /\n\nRequirements\nYou will own/, 'a word in a sentence is not the section');
+  const has = `Requirements\n${intro}`;
+  assert.equal(withMissingSections(has, after(intro)), has, 'a section already there is not added twice');
 });
 
 // ── pass 2 ──────────────────────────────────────────────────────────────────
@@ -405,6 +410,21 @@ test('a blocked page is reported instead of saving the short API description', a
   }
 });
 
+test('pass 1: a denial page served as HTTP 200 is a challenge, not a JD', async () => {
+  const denial = `<h2>What you can do</h2><p>${'Contact support with the reference number shown below. '.repeat(20)}</p>`;
+  const url = 'https://careers.alpha.example/job';
+  stubFetch({ '/job': () => html(`<title>Access to this page has been denied</title><main>${denial}</main>`) });
+  const captcha = await readJdPlain(url);
+  assert.equal(captcha.code, 'bot_challenge');
+  assert.equal(worthBrowser(captcha), false, 'only a person can pass it');
+  stubFetch({ '/job': () => html(`<title>Just a moment...</title><main>${denial}</main>`) });
+  const cloudflare = await readJdPlain(url);
+  assert.equal(cloudflare.code, 'bot_challenge');
+  assert.equal(worthBrowser(cloudflare), true, 'a browser may simply open it');
+  stubFetch({ '/job': () => html(posting(JD, '<form>Please verify that you are human before you apply</form>')) });
+  assert.equal((await readJdPlain(url)).ok, true, 'a posting whose form has such a check');
+});
+
 test('a 429 page whose body is a CAPTCHA is not retried', async () => {
   const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 429, title: 'Acme careers', at: [[0, 'Please verify that you are human to continue']] }) });
   assert.equal(results[A].code, 'bot_challenge');
@@ -621,6 +641,31 @@ test('prefetch: an empty or chrome-only capture is read again and left in place'
     const job = { url: site(4), company: 'Company 4', role: 'Engineer' };
     assert.ok(await saveJd(jds, job, { text: 'Home Careers' }));
     assert.equal(await saveJd(jds, job, { text: 'Home Careers' }), null, 'no pile of copies that are no better');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: a posting cut short is not saved, and an old cut capture is read again', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-cut-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const jds = join(dataRoot, 'jds');
+    mkdirSync(jds);
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n${[1, 2].map((n) => `- [ ] ${site(n)} | Company ${n} | Engineer`).join('\n')}\n`);
+    const { captureBody, captureName } = await import('../capture-jd.mjs');
+    const { capJdText } = await import('../lib/jd-page-fetch.mjs');
+    const labels = { company: 'Company 2', role: 'Engineer', url: site(2), date: '2026-01-01' };
+    writeFileSync(join(jds, captureName(labels)), captureBody({ ...labels, text: capJdText(JD, 300) }));
+    const calls = stubFetch({ [site(1)]: () => html(posting(JD.repeat(30))), [site(2)]: () => html(posting(JD)) });
+    const { session, seen } = fakeBrowser({});
+    const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browserOptions: { session } });
+    assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[site(1), 'truncated']]);
+    assert.deepEqual([r.saved.map((s) => s.url), r.already], [[site(2)], 0]);
+    assert.equal(findCaptureForUrl(jds, site(1)), null, 'nothing holds its place');
+    assert.equal(calls.length, 2);
+    assert.equal(seen.launches, 0);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

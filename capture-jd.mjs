@@ -522,6 +522,18 @@ async function capturePasted(input) {
 }
 
 /**
+ * `name`, or its first free `-2`, `-3`... form, so a capture never replaces one
+ * already on disk. findCaptureForUrl() finds every form. Hold the capture lock.
+ */
+export function freeCaptureName(jdsDir, name) {
+  const taken = (candidate) => lstatSync(path.join(jdsDir, candidate), { throwIfNoEntry: false })?.isFile() ?? false;
+  const ext = path.extname(name);
+  let free = name;
+  for (let n = 2; taken(free); n++) free = `${name.slice(0, -ext.length)}-${n}${ext}`;
+  return free;
+}
+
+/**
  * Run `fn` as the only writer of URL captures in `jdsDir`. prefetch-jds.mjs and
  * scan.mjs check for a capture and write theirs inside it, so neither can put its
  * copy over one captured by hand at the same moment. Take it inside the pipeline
@@ -752,8 +764,15 @@ export async function captureJd(input = {}) {
     appendPendingRowUnlocked(pipelinePath, row, url, () => {
       if (!text.trim()) return;
       mkdirSync(jdsDir, { recursive: true });
+      // Without a row, a file under this name is an earlier capture: it stays, and
+      // this one goes beside it, unless they are the same.
+      const body = captureBody({ url, company, role, date, text });
       capturePath = path.join(jdsDir, name);
-      atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
+      const existing = lstatSync(capturePath, { throwIfNoEntry: false });
+      if (!existing?.isFile() || readFileSync(capturePath, 'utf-8') !== body) {
+        capturePath = path.join(jdsDir, freeCaptureName(jdsDir, name));
+        atomicWrite(capturePath, body, { followSymlinks: false });
+      }
       files.push(capturePath);
     });
   const appended = await withPipelineLock(pipelinePath, () => (text.trim() ? withCaptureLock(jdsDir, append) : append()));
