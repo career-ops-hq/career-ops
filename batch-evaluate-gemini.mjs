@@ -20,7 +20,7 @@ import { execFileSync } from 'child_process';
 import { rejectPrivateOrInvalid, checkUrlLiveness, LIVENESS_CONTEXT_OPTIONS } from './liveness-browser.mjs';
 import { isClosureEvidence } from './liveness-core.mjs';
 import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
-import { formatPipelineRow, parsePipelineEntry, pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, formatPipelineRow, parsePipelineEntry, pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -440,9 +440,30 @@ async function verifyPostingLiveness(browser, url) {
   }
 }
 
+/**
+ * The file a `local:jds/{name}.md` reference names, under the data root's
+ * `jds/` folder. The reference form has no path separator (LOCAL_JD_REF), so
+ * it can only ever name one file in that folder.
+ *
+ * @param {string} ref
+ * @returns {string|null} null when the value is not a cached-JD reference.
+ */
+export function localJdPath(ref) {
+  if (!LOCAL_JD_REF.test(String(ref ?? ''))) return null;
+  return join(DATA_ROOT, 'jds', String(ref).slice('local:jds/'.length));
+}
+
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
   const entry = parsePipelineEntry(line);
-  if (!entry || entry.checked || entry.expired || !/^https?:\/\//i.test(entry.cells[0])) return { line, processed: false };
+  if (!entry || entry.checked || entry.expired) return { line, processed: false };
+
+  // A row whose first cell is a cached-JD reference (`local:jds/{file}.md`) is
+  // a real offer: capture-jd.mjs writes one for a pasted JD, and
+  // modes/pipeline.md says to read the local file. It has no posting URL, so
+  // there is nothing to scrape and nothing to check for liveness.
+  const localRef = entryLocalRef(entry);
+  const localRow = localRef !== null && entry.cells[0] === localRef;
+  if (!localRow && !/^https?:\/\//i.test(entry.cells[0])) return { line, processed: false };
 
   const [url, company, title] = entry.cells;
   let companyHint = company || 'Unknown';
@@ -450,7 +471,7 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
 
   console.log(`\n========================================`);
   console.log(`🔄 Processing [${idx}]: ${companyHint} - ${titleHint}`);
-  console.log(`🔗 URL: ${url}`);
+  console.log(`🔗 ${localRow ? 'JD' : 'URL'}: ${url}`);
 
   async function resolveDeadPosting() {
     // Neither model output nor a failed scrape proves closure. Verify the URL
@@ -468,13 +489,28 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
   let reservedNumbers = [];
   try {
     let jdText;
-    try {
-      jdText = await scrapeUrl(browser, url);
-    } catch {
-      return await resolveDeadPosting();
-    }
-    if (!jdText || jdText.length < 100) {
-      return await resolveDeadPosting();
+    if (localRow) {
+      // Read the capture. A reference whose file is missing or thin is a real
+      // failure of this offer, not a closed posting: there is no URL to check
+      // and no evidence the posting went away, so the row stays Pending.
+      const jdPath = localJdPath(localRef);
+      try {
+        jdText = readFileSync(jdPath, 'utf-8');
+      } catch (err) {
+        throw new Error(`cached JD ${localRef} could not be read (${err?.code ?? err?.message ?? 'error'})`);
+      }
+      if (!jdText || jdText.trim().length < 100) {
+        throw new Error(`cached JD ${localRef} holds no usable job description`);
+      }
+    } else {
+      try {
+        jdText = await scrapeUrl(browser, url);
+      } catch {
+        return await resolveDeadPosting();
+      }
+      if (!jdText || jdText.length < 100) {
+        return await resolveDeadPosting();
+      }
     }
 
     // Posting integrity gate (#46): the model reads the guard's cleaned text, never
@@ -531,9 +567,13 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     const filename = `${num}-${companySlug}-${today}.md`;
     const reportPath = join(PATHS.reports, filename);
 
+    // A capture has no posting URL. check-jd-archive.mjs reads this exact
+    // wording as "no posting", and merge-tracker.mjs takes the row's identity
+    // from the `JD:` note below instead (#7854).
+    const urlHeader = localRow ? 'N/A (no posting)' : url;
     const reportContent = `# Evaluation: ${company} — ${role}\n
 **Date:** ${today}
-**URL:** ${url}
+**URL:** ${urlHeader}
 **Archetype:** ${archetype}
 **Score:** ${score}
 **Legitimacy:** ${legitimacy}
@@ -557,7 +597,9 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
         role: tsvSafe(role),
         score: normalizedTrackerScore(score),
         reportFile: filename,
-        notes: 'Batch Gemini evaluation',
+        // A pasted JD's reference is its identity, the same clause the web
+        // writes (web/src/lib/report-persist.mjs, #7854).
+        notes: localRow ? `Batch Gemini evaluation; JD: ${localRef}` : 'Batch Gemini evaluation',
         via: null,
         url: isPostingUrl(url) ? tsvSafe(url) : '',
       }),

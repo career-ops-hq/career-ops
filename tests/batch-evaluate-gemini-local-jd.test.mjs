@@ -1,0 +1,158 @@
+// tests/batch-evaluate-gemini-local-jd.test.mjs — a Pending row that names a
+// cached job description (`local:jds/{file}.md`, written by capture-jd.mjs for
+// a pasted JD) is an offer like any other.
+//
+// modes/pipeline.md documents the reference: "`local:` prefix: Read the local
+// file." The Gemini batch evaluator did not: processOffer required the first
+// cell to start with http(s), so every cached-JD row came back
+// `{processed: false}` with no outcome. summarizeBatch() counts a result
+// without an outcome as a failure, so one pasted JD made every batch run exit 1
+// while the row itself was never evaluated and never left Pending.
+//
+// The run below drives the exported processOffer with hand-built stubs: no
+// Playwright, no model, no network. It asserts what a user gets out of the run:
+// the offer is evaluated from the capture, the report says it has no posting
+// URL, and the tracker addition carries the JD reference that merge-tracker
+// uses as the row's identity (#7854).
+//
+// Run:  node --test tests/batch-evaluate-gemini-local-jd.test.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const MODULE = pathToFileURL(join(ROOT, 'batch-evaluate-gemini.mjs')).href;
+
+const JD_TEXT = [
+  'Senior Product Manager, Payments',
+  'Acme Payments is hiring a Senior Product Manager to own our checkout platform.',
+  'Requirements: 6+ years of product management, payments or fintech experience,',
+  'a track record of shipping APIs, and strong written communication.',
+].join('\n');
+
+const ROW = '- [ ] local:jds/pasted-pm.md | Acme Payments | Senior Product Manager';
+
+const MODEL_REPLY = [
+  '# Evaluation: Acme Payments — Senior Product Manager',
+  '',
+  '## A) Role Summary',
+  'Owns the checkout platform.',
+  '',
+  '## G) Posting Legitimacy',
+  'High Confidence',
+  '',
+  '---SCORE_SUMMARY---',
+  'COMPANY: Acme Payments',
+  'ROLE: Senior Product Manager',
+  'SCORE: 4.2/5',
+  'ARCHETYPE: Product',
+  'LEGITIMACY: High Confidence',
+  '---END_SUMMARY---',
+].join('\n');
+
+/**
+ * Run processOffer in a child process under a throwaway data root.
+ *
+ * The module reads its paths at import time (getCareerOpsRoot()), so the root
+ * has to be in place before the import, which a child gives us.
+ */
+function runOffer({ writeCapture = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'cops-local-jd-'));
+  mkdirSync(join(dir, 'jds'), { recursive: true });
+  mkdirSync(join(dir, 'reports'), { recursive: true });
+  writeFileSync(join(dir, 'pipeline.md'), ['# Pipeline', '', '## Pending', ROW, ''].join('\n'));
+  if (writeCapture) writeFileSync(join(dir, 'jds', 'pasted-pm.md'), JD_TEXT);
+
+  const script = `
+    const mod = await import(${JSON.stringify(MODULE)});
+    const seen = { evaluate: null, liveness: 0 };
+    const evaluate = async (text) => { seen.evaluate = text; return ${JSON.stringify(MODEL_REPLY)}; };
+    const liveness = async () => { seen.liveness += 1; return { status: 'active' }; };
+    const row = ${JSON.stringify(ROW)};
+    const result = await mod.processOffer(null, row, 1, evaluate, liveness);
+    process.stdout.write('<<<OUT>>>' + JSON.stringify({ result, seen }) + '<<<END>>>');
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 120_000,
+    env: {
+      ...process.env,
+      CAREER_OPS_ROOT: dir,
+      CAREER_OPS_DATA_DIR: '',
+      CAREER_OPS_TRACKER: '',
+      GEMINI_API_KEY: '',
+    },
+  });
+  const out = run.stdout ?? '';
+  const body = out.slice(out.indexOf('<<<OUT>>>') + 9, out.indexOf('<<<END>>>'));
+  let parsed = null;
+  try { parsed = JSON.parse(body); } catch { /* asserted by the caller */ }
+
+  const reportsDir = join(dir, 'reports');
+  const additionsDir = join(dir, 'batch', 'tracker-additions');
+  const read = (p) => (existsSync(p) ? readFileSync(p, 'utf-8') : null);
+  const reports = existsSync(reportsDir) ? readdirSync(reportsDir).filter((f) => f.endsWith('.md')) : [];
+  const additions = existsSync(additionsDir) ? readdirSync(additionsDir).filter((f) => f.endsWith('.tsv')) : [];
+  return {
+    dir,
+    status: run.status,
+    stderr: run.stderr ?? '',
+    parsed,
+    reports,
+    additions,
+    reportText: reports.length === 1 ? read(join(reportsDir, reports[0])) : null,
+    additionText: additions.length === 1 ? read(join(additionsDir, additions[0])) : null,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('a cached-JD row is evaluated from the capture instead of being skipped', (t) => {
+  const run = runOffer();
+  t.after(run.cleanup);
+  assert.ok(run.parsed, `the child printed a result (stderr: ${run.stderr.slice(0, 800)})`);
+
+  const { result, seen } = run.parsed;
+  assert.equal(result.processed, true, 'the offer is evaluated, not skipped');
+  assert.equal(result.line, ROW.replace('- [ ]', '- [x]'), 'the row is marked done');
+
+  assert.equal(seen.liveness, 0, 'a capture is not a URL: no liveness check is attempted');
+  assert.match(String(seen.evaluate), /Senior Product Manager, Payments/,
+    'the model is given the captured JD text');
+});
+
+test('the report and the tracker addition carry the capture, not a missing URL', (t) => {
+  const run = runOffer();
+  t.after(run.cleanup);
+  assert.equal(run.reports.length, 1, `one report is written (stderr: ${run.stderr.slice(0, 800)})`);
+  assert.equal(run.additions.length, 1, 'one tracker addition is written');
+
+  assert.match(run.reportText, /^\*\*URL:\*\* N\/A \(no posting\)$/m,
+    'a capture has no posting URL, so the header says so instead of leaving it blank');
+  assert.match(run.reportText, /Senior Product Manager, Payments/,
+    'the report keeps the JD it evaluated');
+
+  assert.match(run.additionText, /\treport\tnotes\n/, 'the addition carries a notes column');
+  assert.match(run.additionText, /JD: local:jds\/pasted-pm\.md/,
+    'merge-tracker identifies the row by its JD reference (#7854)');
+  assert.doesNotMatch(run.additionText, /^url\t/m,
+    'an empty URL cell is omitted rather than written blank');
+});
+
+test('a capture that is missing or too thin fails the offer and leaves it pending', (t) => {
+  const run = runOffer({ writeCapture: false });
+  t.after(run.cleanup);
+  assert.ok(run.parsed, `the child printed a result (stderr: ${run.stderr.slice(0, 800)})`);
+
+  const { result } = run.parsed;
+  assert.equal(result.processed, false);
+  assert.equal(result.outcome, 'failed', 'a run cannot report success for an offer it did not evaluate');
+  assert.match(result.reason, /pasted-pm\.md/);
+  assert.equal(run.reports.length, 0, 'no report is written for an offer with no JD');
+  assert.equal(run.additions.length, 0, 'no tracker addition is written for an offer with no JD');
+});
