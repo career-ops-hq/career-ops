@@ -238,7 +238,11 @@ export function parseAmount(raw) {
   }
   // A trailing parenthetical with no digits is a note ("(note: negotiable)",
   // "(Spain)"), never part of the figure.
-  s = s.replace(/\s*\([^()\d]*\)\s*$/, '').trim();
+  const note = s.match(/\s*\([^()\d]*\)\s*$/)?.[0] ?? '';
+  s = s.slice(0, s.length - note.length).trim();
+  // "$80,000/yr - $100 (per hour)": the note is the period of the second bound,
+  // so the "/yr" of the first one stays and the range is not read.
+  const mixed = !['', 'annual'].includes(compensationPeriod(note) ?? '');
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
   // It may appear on either side of a trailing currency token ("60k CAD per
@@ -253,7 +257,7 @@ export function parseAmount(raw) {
   // range can carry the marker ("$80K/yr - $100K/yr").
   const stripAnnual = (value) => value.replace(
     /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi,
-    '',
+    (marker, offset, text) => (mixed && text.slice(offset + marker.length).trim() ? marker : ''),
   ).trim();
   s = stripAnnual(s);
   // Nordic spellings (#6620): a "kr"/"kr." marker, an Indian "Rs"/"Rs."

@@ -25,3 +25,5 @@ expect("45.000 €/Jahr - 55.000 €/Jahr", { min: 45000, max: 55000 });
 expect("$90,000 a year - $95,000", { min: 90000, max: 95000 });
 expect("$40/hr - $50/hr", null);
 expect("$40/hr - $100K/yr", null);
+expect("$80,000/yr - $100 (per hour)", null);
+expect("$80,000/yr - $100,000/yr (gross)", { min: 80000, max: 100000 });
