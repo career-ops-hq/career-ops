@@ -91,9 +91,11 @@ try {
   });
   const sandbox = mkdtempSync(join(tmpdir(), 'gmail-digest-'));
   const cwd = process.cwd();
+  const originalPipeline = process.env.CAREER_OPS_PIPELINE;
   let jobs, filtered, multipart, admitted, labeled;
   try {
     process.chdir(sandbox);
+    process.env.CAREER_OPS_PIPELINE = '';
     const ingest = (parts, { admitJobs, dryRun = true } = {}) => gmail.ingest({
       dryRun, dataRoot: sandbox, settings: {}, log: () => {}, admitJobs,
       env: { GMAIL_CLIENT_ID: 'x', GMAIL_CLIENT_SECRET: 'y', GMAIL_REFRESH_TOKEN: 'z' },
@@ -155,6 +157,8 @@ try {
     if (first[0]?.title === 'Data Analyst' && retry[0]?.url === job) pass('a compact digest remains retryable until its admitted role is saved');
     else fail(`compact digest leads = ${JSON.stringify({ first, retry })}`);
   } finally {
+    if (originalPipeline === undefined) delete process.env.CAREER_OPS_PIPELINE;
+    else process.env.CAREER_OPS_PIPELINE = originalPipeline;
     process.chdir(cwd);
     rmSync(sandbox, { recursive: true, force: true });
   }
