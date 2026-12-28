@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as awaitedModule from '../lib/jd-page-fetch.mjs';
 import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, sameDocument, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
+import { ldJsonBlocks } from '../lib/jd-parse.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +48,28 @@ test('jdFromPageHtml leaves prose that merely mentions &lt; alone', () => {
   const found = jdFromPageHtml(page(`<p>${BODY} Latency must stay &lt; 50 ms.</p>`));
   assert.ok(found);
   assert.match(found.text, /Latency must stay < 50 ms\./);
+});
+
+test('jdFromPageHtml reads a JobPosting whose script type spells the + as a character reference (Built In)', () => {
+  const posting = { '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Staff Engineer', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' } };
+  const crumbs = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [] };
+  // Built In wraps the posting in an @graph and writes the media type as ld&#x2B;json.
+  for (const plus of ['&#x2B;', '&#x2b;', '&#43;', '&#043;', '&plus;']) {
+    const html = `<html><head><script type="application/ld${plus}json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [posting] })}</script>` +
+      `<script type="application/ld${plus}json">${JSON.stringify(crumbs)}</script></head><body><main>Staff Engineer Remote</main></body></html>`;
+    const found = jdFromPageHtml(html);
+    assert.ok(found, `ld${plus}json must be read as JSON-LD`);
+    assert.equal(found.method, 'ld+json');
+    assert.match(found.text, /production services/);
+  }
+});
+
+test('ldJsonBlocks still ignores a script whose type is not JSON-LD, character reference or not', () => {
+  const html = '<script type="application/ld&#x2B;json">{"a":1}</script>' +
+    '<script type="application/ld+json">{"b":2}</script>' +
+    '<script type="application/ld&#x2B;jsonx">{"c":3}</script>' +
+    '<script type="application/json">{"d":4}</script>';
+  assert.deepEqual(ldJsonBlocks(html), ['{"a":1}', '{"b":2}']);
 });
 
 test('jdFromPageHtml refuses a stub JobPosting', () => {
