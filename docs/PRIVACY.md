@@ -236,9 +236,10 @@ still hold a value.
 > `cv.md`. By default it is `.pii-token-map.json` in the data root (gitignored),
 > which is the folder a CLI agent works in: set `PII_TOKEN_MAP` to a path
 > outside it (`status` warns while it is inside), and use the same value for
-> `scrub`, `status` and `restore`. `restore` keeps the map while a file it
-> tokenized is missing or was skipped: correct the path and run `restore` again,
-> or delete the map yourself once you no longer need it.
+> `scrub`, `status` and `restore`. `restore` keeps the map while a file that
+> `scrub` tokenized is missing or was skipped: put the file back or correct its
+> path and run `restore` again, or delete the map yourself once you no longer
+> need it.
 
 ---
 

@@ -557,19 +557,19 @@ async function main() {
       ]);
       const mapTokens = Object.keys(map).filter(isTokenKey);
       const unrestored = mapTokens.filter((t) => !allRestored.has(t));
-      if (unrestored.length > 0) {
+      if (refused.size > 0) {
+        console.warn(
+          `[privacy] WARNING: ${refused.size} tokenized file(s) skipped (${[...refused].join(', ')}); ` +
+            `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
+            `Correct the path and run restore again. Delete the token map only if you no longer need it: tokens left in a file cannot be restored without it.`
+        );
+      } else if (unrestored.length > 0) {
         console.warn(
           `[privacy] WARNING: ${unrestored.length} token map entry(ies) not restored; retaining ${TOKEN_MAP_NAME}`
         );
       } else if (absentTokenized.length > 0) {
         console.warn(
           `[privacy] WARNING: ${absentTokenized.length} tokenized file(s) absent (${absentTokenized.join(', ')}); retaining ${TOKEN_MAP_NAME}`
-        );
-      } else if (refused.size > 0) {
-        console.warn(
-          `[privacy] WARNING: ${refused.size} tokenized file(s) skipped (${[...refused].join(', ')}); ` +
-            `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
-            `Correct the path and run restore again, or delete the token map if you no longer need it.`
         );
       } else if (!hasUnresolved) {
         try {
