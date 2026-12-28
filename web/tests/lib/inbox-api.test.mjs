@@ -314,6 +314,28 @@ test("inbox POST rejects stale delete or toggle when identical request text shif
   });
 });
 
+test("inbox POST refuses to delete an open copy in place of the finished item the page showed", async () => {
+  for (const request of ["evaluate Acme", "investigate → result: missing data"]) {
+    await withTempRoot(async ({ inboxPath }) => {
+      const open = `- [ ] 2026-12-05 06:00 — ${request}`;
+      writeFileSync(inboxPath, `# Agent Inbox\n\n- [x] 2026-12-05 06:00 — ${request} → result: done\n${open}\n`);
+      const [shown] = (await (await getInbox()).json()).items;
+      const payload = {
+        action: "delete",
+        id: shown.id,
+        done: shown.done,
+        expectExact: shown.request,
+        expectTimestamp: shown.timestamp,
+      };
+      assert.equal((await postJson(payload)).status, 200);
+      // The open copy is item 1 now, with the same request and minute.
+      assert.equal((await postJson(payload)).status, 409);
+      assert.equal(readFileSync(inboxPath, "utf8"), `# Agent Inbox\n\n${open}\n`);
+      assert.equal((await postJson({ ...payload, done: false })).status, 200);
+    });
+  }
+});
+
 test("inbox POST preserves flag-shaped exact-request, expect, and result operands", async () => {
   await withTempRoot(async ({ inboxPath }) => {
     writeFileSync(inboxPath, "# Agent Inbox\n\n- [ ] 2026-12-05 06:00 — --help\n");
