@@ -488,8 +488,23 @@ const PERCENT_CLAIM_PATTERNS = [
   /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
 ];
 
+// A grade point average: "GPA 3.9", "GPA: 3.9/4.0", "3.9 GPA". No pattern read
+// one, so a CV that said 4.0 passed against a source that says 3.9. A figure in
+// front of the word needs its decimals, because "Top 10 GPA" is a rank. The
+// scale is not compared: a CV may state one that the source leaves out.
+const GPA_WORD = String.raw`(?:C?GPA|grade[^\S\n]point[^\S\n]average)`;
+const GPA_KIND = String.raw`(?:(?:cumulative|overall|major|weighted|unweighted|undergraduate|graduate)[^\S\n]+)?`;
+const GPA_CLAIM_PATTERNS = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])${GPA_WORD}(?:[^\S\n]*\([^()\n]{1,30}\))?[^\S\n]*(?:[:=|–—-][^\S\n]*|of[^\S\n]+)?\d{1,2}(?:[.,]\d{1,3})?(?![.,]?\p{N}|\p{L}|%)`, 'giu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.,/])\d{1,2}[.,]\d{1,3}(?:[^\S\n]?/[^\S\n]?\d{1,3}(?:[.,]\d{1,2})?)?[^\S\n]+${GPA_KIND}${GPA_WORD}(?![\p{L}\p{N}])`, 'giu'),
+];
+// The same score in a source that leaves the word out: "BSc, 3.9/4.0".
+const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(?:4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
+const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
+
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
+  ...GPA_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
@@ -526,6 +541,8 @@ const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b
 function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
+  // The figure leads or closes the match; one in between is a note, "(4.0 scale)".
+  if (new RegExp(GPA_WORD, 'i').test(raw)) return gpaKey(/^\d{1,2}[.,]\d{1,3}|\d{1,2}(?:[.,]\d{1,3})?$/.exec(raw)[0]);
   const claim = normalizeClaim(raw);
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
@@ -4500,6 +4517,7 @@ export function sourceMetricClaims(text, options) {
   // spells it out; the document side is left as it was.
   for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
   for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
+  for (const match of metricText(text).matchAll(GPA_SCORE_RE)) claims.add(gpaKey(match[1]));
   return claims;
 }
 
