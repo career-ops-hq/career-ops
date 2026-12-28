@@ -93,7 +93,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { everyTargetFailed, exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
+import { everyTargetFailed } from './lib/scan-exit.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
 import { boardKey, boardRestorer, DEAD_BOARD_MISSES, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { clearUnreachableBoard, formatCauseCounts, isRetiringFailure, loadUnreachableBoards, recordUnreachableBoard, saveUnreachableBoards } from './unreachable-boards.mjs';
@@ -3389,7 +3389,7 @@ async function main() {
   // loaded, since
   // "0 jobs" would read as a finished search.
   const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
-  // A sweep that read no board found nothing out: it must not report zero matches.
+  // A sweep that read no board found nothing out: a digest must not report zero matches.
   const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: Math.max(0, totalCompaniesScanned - totalErrors) });
   if (opts.mdOut && !opts.dryRun && !nothingRead && (offers.length || searched)) {
     try {
@@ -3436,7 +3436,7 @@ async function main() {
     if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
   }
 
-  if (nothingRead) exitIfEveryTargetFailed({ attempted: totalCompaniesScanned, read: 0, unit: 'board', thing: 'board' });
+  if (nothingRead && opts.mdOut && !opts.dryRun) log(`No markdown digest: every board failed (${totalErrors} of ${totalCompaniesScanned}).`);
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
@@ -3546,7 +3546,7 @@ if (isMainModule(import.meta.url)) {
     }, EXIT_BACKSTOP_MS).unref();
   };
   main()
-    .then(() => exitWhenDrained(process.exitCode ?? 0))
+    .then(() => exitWhenDrained(0))
     .catch(err => {
       console.error('Fatal:', err.message);
       exitWhenDrained(1);

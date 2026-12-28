@@ -136,3 +136,19 @@ test("a digest error does not hide an incomplete search", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a sweep where every board failed is a failed run, not a success with zero matches", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-fullscan-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive:\n    - Platform\n", "utf8");
+    const run = (summary) => executeJob(temp, { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" }, {
+      spawnFn: () => ({ status: 0, stdout: JSON.stringify(summary), stderr: "" }),
+    });
+    const failed = run({ companiesScanned: 3, unreachableBoards: 3, postingsKept: 0 });
+    assert.equal(failed.state, "failed");
+    assert.match(failed.message, /Every board failed \(3 of 3\)/);
+    assert.equal(run({ companiesScanned: 3, unreachableBoards: 2, postingsKept: 0 }).state, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

@@ -383,6 +383,11 @@ export function executeJob(root, job, options = {}) {
           if (parsed?.stoppedByOutage === true) {
             return outageStoppedResult(startedAt, attempt, parsed);
           }
+          // A sweep that read no board is a failed run, not a success with zero matches.
+          if (parsed && parsed.stoppedEarly !== true && parsed.companiesScanned > 0 && parsed.unreachableBoards >= parsed.companiesScanned) {
+            lastError = `Every board failed (${parsed.companiesScanned} of ${parsed.companiesScanned}), so no board could be read.`;
+            continue;
+          }
           if (parsed && parsed.stoppedEarly !== true) {
             const rolesFound = extractRolesFound(engine, result.stdout || "");
             return {
