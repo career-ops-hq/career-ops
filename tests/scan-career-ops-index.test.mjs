@@ -549,7 +549,7 @@ test('index: a state file that is not valid stays as it is, the message says wha
     assert.equal(no.result.status, 0, describeSpawn(no.result));
     assert.equal(no.savedState.consent, 'no');
     assert.ok(no.result.stderr.includes(INDEX_OFF_LINE), no.result.stderr);
-    assert.match(no.result.stderr, /could not be read\. It was kept as .*\.career-ops-index\.json\.bak-\d+ \(safe to delete\)\.$/m);
+    assert.match(no.result.stderr, /could not be read\. It was kept as .*\.career-ops-index\.json\.bak-\d+; delete it if you don't need it\.$/m);
     assert.deepEqual(no.indexRequests, []);
   }
   const scan = runScan({ state, index: 'on', args: ['--json'] });
