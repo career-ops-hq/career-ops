@@ -170,3 +170,10 @@ test('a salary range that is rejected does not suppress the small range beside i
     assert.deepEqual([p?.min, p?.max, p?.period], [30, 35, null], text);
   }
 });
+
+test('a range from zero does not stand as the salary beside a small range', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  const parsed = parseCompText('USD 30-35; $0-2K');
+  assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 35, true]);
+});
+
