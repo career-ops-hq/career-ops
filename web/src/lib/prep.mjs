@@ -29,7 +29,7 @@ export const MAX_TASK_TEXT = 300;
  * the same bytes the viewer sends. Measured, not derived from the task limits
  * below, because a character can take 1 to 6 bytes once encoded and escaped,
  * and the keys (company slugs, `file::text` ticks) count toward it too.
- * 8 MiB is about 25,000 full-length ASCII tasks, or 9,000 in CJK.
+ * 8 MiB is about 22,500 full-length ASCII tasks, or 8,600 in CJK.
  */
 export const PROGRESS_STATE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -42,10 +42,10 @@ export const PROGRESS_EDIT_BYTES = 1024 * 1024;
  * existed), so a state the GET returns can always be saved again. Pass the
  * saved state's progressBytes, not the file size, so pretty-printing never
  * grows the allowance.
- * @param {number} existingFileBytes progressBytes of the saved state, 0 when there is none
+ * @param {number} savedStateBytes progressBytes of the saved state, 0 when there is none
  */
-export function progressStateLimit(existingFileBytes) {
-  return Math.max(PROGRESS_STATE_MAX_BYTES, existingFileBytes);
+export function progressStateLimit(savedStateBytes) {
+  return Math.max(PROGRESS_STATE_MAX_BYTES, savedStateBytes);
 }
 
 /**

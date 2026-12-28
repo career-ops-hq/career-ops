@@ -48,9 +48,11 @@ export async function GET() {
 // with it. A saved state may weigh up to 8 MiB (measured as the compact JSON
 // the viewer sends), or as much as the progress already on disk when that was
 // saved before this limit and is bigger; the body cap adds room for one edit
-// on top. Whatever the GET returns therefore fits the next PUT, and the body is
-// still counted as it arrives. Over the limit, the save is refused rather than
-// trimmed, so nothing is silently dropped.
+// on top. The route itself therefore takes any state the GET returns, and the
+// body is still counted as it arrives. Next's proxy in front buffers only
+// about 10 MiB of body (proxyClientMaxBodySize, see lib/jd-upload.mjs), so a
+// body past that is cut short before this route sees it. Over the limit, the
+// save is refused rather than trimmed, so nothing is silently dropped.
 
 // 8 for the usual limit, one decimal for a larger grandfathered one.
 const mib = (bytes: number) => {

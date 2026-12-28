@@ -1,8 +1,10 @@
 // /api/prep-progress receives the whole progress object on every edit, so it
 // takes a saved state up to PROGRESS_STATE_MAX_BYTES (measured as compact
-// UTF-8 JSON), or the size of the file already on disk when that is larger,
-// plus room for one edit, rather than the 1 MiB default: any state the GET
-// returns saves again, and anything over is refused without a write.
+// UTF-8 JSON), or the compact size of the saved state when that is larger,
+// plus room for one edit, rather than the 1 MiB default: the route takes any
+// state the GET returns, and anything over is refused without a write. (Next's
+// proxy in front buffers only about 10 MiB of body, so a larger one never
+// reaches the route whole.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
