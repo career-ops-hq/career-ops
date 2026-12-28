@@ -77,6 +77,41 @@ test('reads the server retry hint from RetryInfo and Retry-After', () => {
   assert.equal(parseRetryDelayMs('soon'), undefined);
 });
 
+test('reads all HTTP date forms as UTC and preserves a real zero delay', () => {
+  const now = Date.UTC(2026, 0, 1);
+  for (const date of [
+    'Thu, 01 Jan 2026 00:00:10 GMT',
+    'Thursday, 01-Jan-26 00:00:10 GMT',
+    'Thu Jan  1 00:00:10 2026',
+  ]) {
+    assert.equal(parseRetryDelayMs(date, now), 10_000, date);
+  }
+  assert.equal(parseRetryDelayMs('Thu, 01 Jan 2026 00:00:00 GMT', now), 0);
+  assert.equal(parseRetryDelayMs('0', now), 0);
+});
+
+for (const retryAfter of ['-1', '12, 24', '2026-01-01']) {
+  test(`withLlmRetry: malformed Retry-After "${retryAfter}" falls back to backoff`, async () => {
+    const error = Object.assign(geminiError(429), { headers: new Headers({ 'retry-after': retryAfter }) });
+    const waits = [];
+    await assert.rejects(withLlmRetry(async () => { throw error; }, {
+      attempts: 3,
+      baseMs: 2000,
+      random: () => 0.5,
+      sleep: async (ms) => { waits.push(ms); },
+    }), { status: 429 });
+    assert.deepEqual(waits, [1000, 2000]);
+  });
+}
+
+test('a malformed Gemini RetryInfo delay does not shadow a valid Retry-After', () => {
+  const error = geminiError(429, [
+    { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: 'Wed, 31 Dec 2025 23:59:59 GMT' },
+  ]);
+  error.headers = new Headers({ 'retry-after': '12' });
+  assert.equal(classifyLlmFailure(error).retryAfterMs, 12_000);
+});
+
 test('backoff is capped, jittered, and clamps the server hint', () => {
   const max = () => 0.999999;
   assert.equal(retryDelayMs(1, { baseMs: 1000, capMs: 8000, random: max }), 999);
