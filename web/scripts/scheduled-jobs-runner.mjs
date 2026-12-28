@@ -19,6 +19,7 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { validCheckpoint, checkpointCompatible, changedFilterKeys, filterFingerprints } from "../../lib/ats-checkpoint.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
@@ -395,7 +396,14 @@ export function executeJob(root, job, options = {}) {
             const checkpoint = readFullCheckpoint(root);
             const partial = checkpoint?.partialSave;
             const thisRun = partial?.runId === scanRunId;
-            const available = Boolean(checkpoint?.current) && hasResumableCheckpointShape(root);
+            const available = Boolean(checkpoint?.current)
+              && validCheckpoint(checkpoint)
+              && checkpointCompatible(checkpoint, {
+                ats: command.args[command.args.indexOf("--ats") + 1].split(","),
+                limit: Number(command.args[command.args.indexOf("--limit") + 1]),
+                includeUndated: false,
+              })
+              && changedFilterKeys(checkpoint, filterFingerprints(loadYaml(fs.readFileSync(tempPortals, "utf8")))).length === 0;
             return stoppedSweepResult(
               startedAt,
               attempt,

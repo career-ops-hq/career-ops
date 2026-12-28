@@ -36,8 +36,26 @@ import {
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { filterFingerprints } from "../../../lib/ats-checkpoint.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+test("importing the scheduler does not load scanner dotenv settings into its parent", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-runner-import-"));
+  try {
+    fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_CHECKPOINT_IMPORT_TEST=loaded\n");
+    const env = { ...process.env, CAREER_OPS_ROOT: temp };
+    delete env.CAREER_OPS_CHECKPOINT_IMPORT_TEST;
+    const runner = pathToFileURL(path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs")).href;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e",
+      `await import(${JSON.stringify(runner)}); process.stdout.write(process.env.CAREER_OPS_CHECKPOINT_IMPORT_TEST || 'unset');`,
+    ], { env, encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "unset");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
 
 test("scheduled-jobs store starts empty and never seeds candidate-specific targeting", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-store-"));
@@ -1006,6 +1024,9 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
         writeCheckpoint(temp, {
           version: 1,
           current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+          ats: ["greenhouse", "lever", "ashby", "workday"],
+          limit: 150,
+          filters: filterFingerprints(yaml.load(fs.readFileSync(opts.env.CAREER_OPS_PORTALS, "utf8"))),
           savedAt: "2020-01-01T00:00:00.000Z",
           partialSave: { saved: true, postingsKept: 2, runId: opts.env.CAREER_OPS_SCAN_RUN },
         });
@@ -1022,6 +1043,8 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     writeCheckpoint(temp, {
       version: 1,
       current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+      ats: ["greenhouse", "lever", "ashby", "workday"],
+      limit: 150,
       savedAt: new Date().toISOString(),
       partialSave: { saved: true, postingsKept: 9, runId: "1999-1-00000000-0000-4000-8000-000000000000" },
     });
@@ -1039,7 +1062,7 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(stale.resumable, true);
     assert.equal(completionOutput({ job }, stale).status, "stopped");
 
-    writeCheckpoint(temp, { version: 1, current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 } });
+    writeCheckpoint(temp, { version: 1, ats: ["greenhouse", "lever", "ashby", "workday"], limit: 150, current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 } });
     attempts = 0;
     const unfinished = executeJob(temp, job, {
       spawnFn: () => {
@@ -1053,6 +1076,32 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(unfinished.message, "Sweep stopped before it finished. The next run continues this sweep.");
     assert.equal(unfinished.resumable, true);
     assert.equal(completionOutput({ job }, unfinished).status, "stopped");
+
+    for (const mismatch of [
+      { ats: ["lever"] },
+      { ats: ["lever", "greenhouse", "ashby", "workday"] },
+      { limit: 50 },
+      { includeUndated: true },
+      { shuffle: true },
+      { current: { name: "greenhouse", resumeAt: 40, datasetLen: 100, retries: [-1] } },
+      { parked: null },
+      { parked: { greenhouse: null } },
+      { filters: { title_filter: "different" } },
+    ]) {
+      writeCheckpoint(temp, {
+        version: 1,
+        ats: ["greenhouse", "lever", "ashby", "workday"],
+        limit: 150,
+        current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+        ...mismatch,
+      });
+      const incompatible = executeJob(temp, job, {
+        spawnFn: () => ({ status: 0, stdout: "", stderr: "", error: timedOut }),
+      });
+      assert.equal(incompatible.resumable, false, JSON.stringify(mismatch));
+      assert.equal(incompatible.message, "Sweep stopped before it finished.");
+      assert.throws(() => completionOutput({ job }, incompatible), /Sweep stopped before it finished/);
+    }
 
     attempts = 0;
     const unsaved = executeJob(temp, job, {
