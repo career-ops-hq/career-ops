@@ -99,6 +99,78 @@ test('an absent plugins.lock is still pinned on first load', () => {
   }
 });
 
+for (const bundledPlugins of [[], null, 'invalid', 1]) {
+  test(`malformed bundled map blocks admission: ${JSON.stringify(bundledPlugins)}`, () => {
+    const root = freshRoot();
+    try {
+      const dir = join(root, 'plugins', 'demo');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'manifest.json'), '{}');
+      const file = join(root, 'plugins.lock');
+      const body = JSON.stringify({ lockfileVersion: 1, plugins: {}, bundledPlugins });
+      writeFileSync(file, body);
+      assert.equal(lockGate({ id: 'demo', dir, version: '1.0.0', hooks: [], allowedHosts: [], requiredEnv: [] }, root).load, false);
+      assert.equal(readFileSync(file, 'utf8'), body);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test('stale re-pin cannot replace a newer installation record', () => {
+  const root = freshRoot();
+  try {
+    const prior = { source: 'local', sha: 'a'.repeat(40), integrity: 'old' };
+    const replacement = { source: 'local', sha: 'b'.repeat(40), integrity: 'new' };
+    writeLockEntry(root, 'demo', prior);
+    removeLockEntry(root, 'demo');
+    writeLockEntry(root, 'demo', replacement);
+    assert.throws(() => writeLockEntry(root, 'demo', prior, root, { expected: prior }), /stale re-pin refused/);
+    assert.deepEqual(readLock(root).plugins.demo, replacement);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('automatic re-pin refuses loading after its record is replaced', () => {
+  const root = freshRoot();
+  try {
+    const dir = join(root, 'plugins.local', 'demo');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'manifest.json'), '{}');
+    const replacement = { source: 'local', sha: 'b'.repeat(40), integrity: 'replacement' };
+    const manifest = {
+      id: 'demo', dir, hooks: [], allowedHosts: [], requiredEnv: [],
+      get version() {
+        writeLockEntry(root, 'demo', replacement);
+        return '1.0.0';
+      },
+    };
+    assert.equal(lockGate(manifest, root).load, false);
+    assert.deepEqual(readLock(root).plugins.demo, replacement);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test('bundled fallback preserves the local pin through registry rollback', () => {
+  const root = freshRoot();
+  try {
+    const local = join(root, 'plugins.local', 'demo');
+    const bundled = join(root, 'plugins', 'demo');
+    mkdirSync(local, { recursive: true });
+    mkdirSync(bundled, { recursive: true });
+    mkdirSync(join(root, 'plugins-registry'));
+    writeFileSync(join(local, 'manifest.json'), '{}');
+    writeFileSync(join(bundled, 'manifest.json'), '{"version":"3.0.0"}');
+    const manifest = { id: 'demo', dir: local, version: '1.0.0', hooks: [], allowedHosts: ['local.example'], requiredEnv: [] };
+    const original = { source: 'local', repo: 'https://github.com/example/career-ops-plugin-demo', sha: 'a'.repeat(40), version: '1.0.0', ...hashPluginTree(local), consent: consentSurface(manifest) };
+    writeLockEntry(root, 'demo', original);
+    const registry = join(root, 'plugins-registry', 'demo.json');
+    const pin = sha => writeFileSync(registry, JSON.stringify({ id: 'demo', repo: original.repo, sha, supersedesBundled: true }));
+    pin('b'.repeat(40));
+    assert.deepEqual([...resolveSuccessorIds(root)], []);
+    assert.equal(lockGate({ ...manifest, dir: bundled, version: '3.0.0', allowedHosts: [] }, root).load, true);
+    assert.deepEqual(readLock(root).plugins.demo, JSON.parse(JSON.stringify(original)));
+    pin(original.sha);
+    assert.deepEqual([...resolveSuccessorIds(root)], ['demo']);
+    assert.equal(lockGate(manifest, root).load, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 for (const installedSha of ['a'.repeat(40), 'b'.repeat(40), undefined]) {
   test(`automatic re-pin preserves successor provenance: ${installedSha ?? 'no sha'}`, () => {
     const root = freshRoot();
