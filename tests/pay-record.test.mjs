@@ -175,5 +175,7 @@ test('a range from zero does not stand as the salary beside a small range', asyn
   const { parseCompText } = await import('../lib/comp-fields.mjs');
   const parsed = parseCompText('USD 30-35; $0-2K');
   assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 35, true]);
+  // A positive salary range still keeps the small equipment range out of the pay.
+  assert.notEqual(parseCompText('Equipment $30-35; Base salary $0.5K-2K')?.min, 30);
 });
 
