@@ -46,6 +46,8 @@ test("C++ and C# do not turn into C", () => {
   assert.equal(cvUploadName({ fullName: "Jane Doe", role: "Senior C++ Developer" }), "Jane-Doe-Senior-Cpp-Developer-CV.pdf");
   assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C# / F# Engineer" }), "Jane-Doe-CSharp-FSharp-Engineer-CV.pdf");
   assert.equal(cvUploadName({ fullName: "Jane Doe", role: "C Developer #2" }), "Jane-Doe-C-Developer-2-CV.pdf");
+  assert.equal(fileWords("SRE ++ DevOps, SOC#2"), "SRE-DevOps-SOC-2");
+  assert.equal(fileWords("Senior_C#_Developer, C/C++"), "Senior-CSharp-Developer-C-Cpp");
 });
 
 test("names in non-Latin scripts keep their letters", () => {
