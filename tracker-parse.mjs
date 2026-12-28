@@ -457,11 +457,11 @@ export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = fals
 export function replaceTrackerCell(line, colmap, index, value, options = {}) {
   const layout = trackerRowCells(line, colmap, options);
   if (!layout || !layout.spans[index]) return null;
-  const separator = options.allowTabs && trackerRowSeparator(line) === '\t' ? '\t' : '|';
-  const raw = options.allowTabs ? splitTrackerCells(line) : line.split('|');
-  const [start, end] = layout.spans[index];
   const cr = line.endsWith('\r') ? '\r' : '';
-  const body = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const body = cr ? line.slice(0, -1) : line;
+  const separator = options.allowTabs && trackerRowSeparator(body) === '\t' ? '\t' : '|';
+  const raw = options.allowTabs ? splitTrackerCells(body) : body.split('|');
+  const [start, end] = layout.spans[index];
   const closed = body.trimEnd().endsWith('|');
   // Keep the cell's own padding: the raw cell that was there had it, and the
   // table's alignment lives in those spaces.
