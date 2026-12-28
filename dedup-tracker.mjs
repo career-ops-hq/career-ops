@@ -37,7 +37,7 @@ import {
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
-  trackerRowCells, replaceTrackerCell, isSeparatorRow,
+  trackerRowCells, replaceTrackerCell, resolveTrackerTable,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -615,11 +615,13 @@ function setRowCell(lineIdx, colIndex, value) {
 // Parse all entries
 const entries = [];
 
-// Rows start after the header's separator line: an indented example table above
-// the tracker is not part of it, and reading one as a row let a merge keep the
-// example and delete the application it matched.
-const separatorIdx = lines.findIndex((line) => isSeparatorRow(line));
-for (let i = Math.max(separatorIdx + 1, 0); i < lines.length; i++) {
+// Rows start after the separator of the table the tracker actually is, not the
+// first separator in the file: an example table above the real header is not part
+// of the tracker, and reading one as a row let a merge keep the example and delete
+// the application it matched.
+const trackerTable = resolveTrackerTable(lines, PARSE_OPTIONS);
+const rowStart = trackerTable && trackerTable.separatorIdx >= 0 ? trackerTable.separatorIdx + 1 : 0;
+for (let i = rowStart; i < lines.length; i++) {
   if (!lines[i].trimStart().startsWith('|')) continue;
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {
@@ -765,6 +767,20 @@ for (const [company, companyEntries] of groups) {
     // Keep the one with highest score
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
+    // The row as it is now, before this cluster writes anything: the status
+    // promotion below happens first, so a snapshot taken later would keep it and
+    // restore a row the merge never validated.
+    const keeperBefore = keeper.lineIdx !== undefined ? lines[keeper.lineIdx] : null;
+    // What a rewrite of this row must not change: the identity the cluster was
+    // built on, plus the fields the merge sets itself.
+    const identityOf = (row) => (row ? [row.num, row.company, row.role].join('\u0000') : null);
+    const keeperIdentity = identityOf(keeper);
+    const rowStillReads = (lineIdx, expect) => {
+      const parsed = parseAppLine(lines[lineIdx]);
+      if (!parsed) return false;
+      if (identityOf(parsed) !== keeperIdentity) return false;
+      return Object.entries(expect).every(([key, value]) => String(parsed[key] ?? '') === String(value ?? ''));
+    };
 
     // A second report belongs in Notes. Without that column, keep the group
     // intact before promoting status or redirecting the removed rows' history.
@@ -908,14 +924,15 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
-        const before = lines[lineIdx];
         setRowCell(lineIdx, COLMAP.notes, mergedNotes);
-        // The merged Notes can carry a pipe of their own, and a row whose pipes
-        // outnumber its cells stops reading as a tab row on the next read. The
-        // donor is removed a few lines below, so an unreadable keeper would take
-        // the application with it: put the row back and leave both alone.
-        if (!parseAppLine(lines[lineIdx])) {
-          lines[lineIdx] = before;
+        // The merged Notes can carry pipes of their own, and a row whose pipes
+        // outnumber its cells stops reading as a tab row on the next read - or
+        // reads with its other cells shifted. The donor is removed a few lines
+        // below, so a keeper that no longer says who it is would take the
+        // application with it: put the row back as it was before this cluster and
+        // leave both rows alone.
+        if (!rowStillReads(lineIdx, { notes: mergedNotes })) {
+          if (keeperBefore !== null) lines[lineIdx] = keeperBefore;
           console.warn(`⚠️  Skipping merge into #${keeper.num}: the merged Notes would not read back in this row's layout`);
           continue;
         }
@@ -935,7 +952,16 @@ for (const [company, companyEntries] of groups) {
       const donor = cluster.slice(1).find(e => e.lineIdx !== undefined && normalizeUrl(e.url));
       if (donor) {
         const donorCells = trackerRowCells(lines[donor.lineIdx], COLMAP, PARSE_OPTIONS);
-        setRowCell(keeper.lineIdx, COLMAP.url, donorCells ? (donorCells.cells[COLMAP.url] ?? '') : '');
+        const donorCell = donorCells ? (donorCells.cells[COLMAP.url] ?? '') : '';
+        const keeperLineBefore = lines[keeper.lineIdx];
+        setRowCell(keeper.lineIdx, COLMAP.url, donorCell);
+        // A URL carrying a pipe changes how the row splits, so the keeper is read
+        // back before its donor is removed.
+        if (!rowStillReads(keeper.lineIdx, { url: donor.url })) {
+          lines[keeper.lineIdx] = keeperLineBefore;
+          console.warn(`⚠️  Not copying the posting URL from #${donor.num}: it would not read back in #${keeper.num}'s layout`);
+          continue;
+        }
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }

@@ -12,7 +12,7 @@
 // keeps the row's own separator and closing-pipe style, so a merged keeper stays
 // the row the user wrote.
 import { pass, fail, run, formatRunFailure, NODE } from './helpers.mjs';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseTrackerRow, resolveColumns } from '../tracker-parse.mjs';
@@ -105,5 +105,60 @@ function readable(md) {
     pass('a pipe in a tab row’s Notes does not move the cells the merge writes');
   } else {
     fail(`merge misplaced a cell on a tab row with a pipe in Notes: ${JSON.stringify(parsed.map(r => r && { num: r.num, report: r.report, notes: r.notes, pdf: r.pdf }))}`);
+  }
+}
+
+// An example table above the real header is not part of the tracker. Read as a
+// row it can match a live application and, with a higher score, be kept over it:
+// the merge then deletes the real row and keeps the example.
+{
+  const EXAMPLE = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    // Status Evaluated, like the live row: a more advanced status would keep the
+    // two apart on report identity and hide the defect.
+    '| 9 | 2026-01-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Evaluated | ✅ | — | example |',
+    '',
+    HEADER, SEP,
+    PIPE(1, 'Acme Corp', '4.0/5', 'live'),
+    '',
+  ].join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'dedup-example-'));
+  const tracker = join(dir, 'applications.md');
+  writeFileSync(tracker, EXAMPLE);
+  const out = run(NODE, ['dedup-tracker.mjs'], {
+    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md') },
+  });
+  const md = readFileSync(tracker, 'utf-8');
+  if (out !== null && md.includes('| 1 | 2026-09-01 | Acme Corp') && md.includes('| 9 | 2026-01-09 | Acme Corp')) {
+    pass('an example row above the header is never kept over the live application');
+  } else {
+    fail(`example row was treated as the keeper: ${JSON.stringify(md.split('\n').filter(l => l.includes('Acme Corp')))}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// Merged Notes that carry enough pipes to shift a tab row's cells must not be
+// committed with the donor already removed: the merge is skipped and both rows
+// stay, because a keeper that no longer reads is the application lost.
+{
+  // A tab row reads while it holds at most two pipes (its opening and its
+  // closing one). The keeper's Notes are empty; the donor's carry a pipe, and the
+  // merge puts that pipe into the keeper, which flips the separator detector.
+  const keeperNotes = '';
+  const donorNotes = 'd|e';
+  const { md } = runDedup([
+    PIPE(1, 'Theta Ltd', '4.0/5', donorNotes),
+    TAB(2, 'Theta Ltd', '4.2/5', keeperNotes),
+  ]);
+  const rows = dataRows(md);
+  const parsed = readable(md).filter(Boolean);
+  const keeper = parsed.find(r => r.num === 2);
+  const keptBoth = rows.length === 2;
+  const keeperReads = keeper && keeper.company === 'Theta Ltd' && keeper.role === 'Fullstack Engineer';
+  if (keptBoth && keeperReads) {
+    pass('a merge whose Notes would shift the keeper’s cells is skipped, and both rows stay');
+  } else {
+    fail(`keeper corrupted or donor removed: rows=${JSON.stringify(rows)} parsed=${JSON.stringify(parsed.map(r => r && { num: r.num, company: r.company, role: r.role }))}`);
   }
 }
