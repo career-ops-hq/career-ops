@@ -33,6 +33,7 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
 import { getCareerOpsRoot } from "./path-resolver.mjs";
+import { resolveWorkspaceRootFor } from "./tracker-utils.mjs";
 import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -43,7 +44,8 @@ const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 // required the tracker workspace, and the two could not both be satisfied.
 // getCareerOpsRoot() returns the checkout when no external root is configured,
 // so the default install is unchanged.
-const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
+const WORKSPACE_ROOT = resolveWorkspaceRootFor(getCareerOpsRoot());
+const OUTPUT_ROOT = resolve(WORKSPACE_ROOT, "output");
 
 function lstatOrNull(targetPath) {
   try {
@@ -167,7 +169,7 @@ export function safeOutputPath(raw) {
  */
 function outputRootStaysInWorkspace() {
   try {
-    const workspace = resolveCanonicalWithMissingTail(getCareerOpsRoot());
+    const workspace = resolveCanonicalWithMissingTail(resolveWorkspaceRootFor(getCareerOpsRoot()));
     const root = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
     const rel = relative(workspace, root);
     return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -755,6 +757,7 @@ Usage:
                   {NNN}-{company}-cover-{candidate}-{date}.pdf
   --max-pages     Preferred letter length in pages (default: ${DEFAULT_COVER_MAX_PAGES})
   --strict-pages  Fail instead of warning when the letter is longer than --max-pages
+  --allow-ask     Approve one ask-first entry id for this document (repeatable)
 `;
 
 /**
@@ -782,6 +785,7 @@ export function parseCoverArgs(argv) {
         report:         { type: "string" },
         "max-pages":    { type: "string" },
         "strict-pages": { type: "boolean" },
+        "allow-ask":    { type: "string", multiple: true },
         help:           { type: "boolean", short: "h" },
       },
       strict: true,
@@ -811,6 +815,9 @@ export function parseCoverArgs(argv) {
   if (values.out !== undefined && values.out.trim() === "") {
     return { ok: false, error: 'Invalid --out "". Give a path inside output/, e.g. --out output/acme-cover.pdf.' };
   }
+  if (values["allow-ask"]?.some(id => !id.trim())) {
+    return { ok: false, error: "--allow-ask requires a non-empty entry id." };
+  }
   const maxPagesInput = values["max-pages"];
   const maxPages = maxPagesInput === undefined ? DEFAULT_COVER_MAX_PAGES : Number(maxPagesInput);
   if (!Number.isInteger(maxPages) || maxPages < 1) {
@@ -823,6 +830,7 @@ export function parseCoverArgs(argv) {
       report: values.report,
       maxPages,
       strictPages: Boolean(values["strict-pages"]),
+      allowAsk: values["allow-ask"] ?? [],
     },
   };
 }
@@ -897,6 +905,9 @@ async function main() {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
       targetIsHtml: true,
+      allowAsk: args.allowAsk,
+      sourcePaths: [join(WORKSPACE_ROOT, "cv.md"), join(WORKSPACE_ROOT, "article-digest.md")],
+      configPath: join(WORKSPACE_ROOT, "config", "cv-facts.json"),
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase

@@ -73,8 +73,10 @@ function runChild(body, f) {
       ...process.env,
       CAREER_OPS_ROOT: f.dataRoot,
       CAREER_OPS_DATA_DIR: '',
-      CAREER_OPS_TRACKER: '',
+      CAREER_OPS_TRACKER: f.tracker || '',
       CAREER_OPS_PDF_INDEX: '',
+      // Synthetic PDF bytes isolate workspace guards from PDF validation.
+      CAREER_OPS_PDF_VERIFY: 'off',
     },
   });
   assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
@@ -110,8 +112,14 @@ test('the cover letter resolves output/ under the data root, not the checkout or
   } finally { cleanup(f); }
 });
 
-test('the cover letter PDF renders into the data root through the generate-pdf guard', () => {
+for (const splitTracker of [false, true]) test(`the cover letter PDF renders through the generate-pdf guard (split tracker: ${splitTracker})`, () => {
   const f = fixture();
+  let workspace;
+  if (splitTracker) {
+    workspace = fixture();
+    f.tracker = join(workspace.dataRoot, 'data', 'applications.md');
+  }
+  const outputWorkspace = workspace?.dataRoot || f.dataRoot;
   try {
     const got = runChild(`
       const { safeOutputPath } = await load('generate-cover-letter.mjs');
@@ -139,16 +147,17 @@ test('the cover letter PDF renders into the data root through the generate-pdf g
       );
       console.log('RESULT ' + JSON.stringify({ outputPath: result.outputPath }));
     `, f);
-    const expected = join(f.dataRoot, 'output', PROBE);
-    assert.equal(got.outputPath, expected, 'the PDF was not written to the data root output/');
+    const expected = join(outputWorkspace, 'output', PROBE);
+    assert.equal(got.outputPath, expected, 'the PDF was not written to the tracker workspace output/');
     assert.ok(readFileSync(expected, 'latin1').startsWith('%PDF'), 'no PDF bytes at the data root path');
 
     // The manifest lives in the data root and records the PDF relative to it.
-    const manifest = readFileSync(join(f.dataRoot, 'data', 'pdf-index.tsv'), 'utf-8');
+    const manifest = readFileSync(join(outputWorkspace, 'data', 'pdf-index.tsv'), 'utf-8');
     assert.ok(manifest.split('\n').some((row) => row.split('\t')[1] === `output/${PROBE}`),
       `no data-root-relative manifest row for the cover letter:\n${manifest}`);
 
     assert.ok(!existsSync(join(ROOT, 'output', PROBE)), 'wrote the cover letter into the checkout output/');
     assert.ok(!existsSync(join(f.decoyCwd, 'output')), 'created output/ in the cwd');
-  } finally { cleanup(f); }
+    if (splitTracker) assert.ok(!existsSync(join(f.dataRoot, 'output', PROBE)), 'wrote into the decoy data root');
+  } finally { cleanup(f); if (workspace) cleanup(workspace); }
 });
