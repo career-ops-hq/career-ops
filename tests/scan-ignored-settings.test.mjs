@@ -167,12 +167,14 @@ test('the seniority_boost warning names the scan mode that does read it (#10409)
   assert.match(lines[0], /modes\/scan\.md step 6/);
 });
 
-test('the full sweep names the mode for title_filter_full.seniority_boost too', () => {
+test('title_filter_full.seniority_boost keeps the no-reader message', () => {
+  // Step 6 reads `title_filter`, not `title_filter_full`, so the mode is not a
+  // reader of this one and saying so would be false reassurance.
   const lines = [];
   warnIgnoredSettings(['title_filter_full.seniority_boost'], 'scan-ats-full.mjs', (line) => lines.push(line));
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /scan-ats-full\.mjs does not read it/);
-  assert.match(lines[0], /\/career-ops scan mode/);
+  assert.match(lines[0], /no scan path reads it/);
+  assert.doesNotMatch(lines[0], /career-ops scan mode/);
 });
 
 test('a setting another scan script reads keeps its own message', () => {
