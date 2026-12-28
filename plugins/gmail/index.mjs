@@ -165,12 +165,14 @@ export default {
       }
 
       const seed = parseRoleAtCompany(subject);
-      const body = getMessageBody(msg.payload);
+      const htmlParts = [];
+      const body = getMessageBody(msg.payload, seed?.role ? undefined : htmlParts);
       // Keyed by posting, not exact URL: the plain-text part links the same job
       // without the HTML part's tracking params and carries no link text.
       const linkTexts = new Map();
-      if (!seed?.role) {
-        for (const [url, text] of extractLinkTexts(body)) {
+      for (const html of htmlParts) {
+        for (const [url, text] of extractLinkTexts(html)) {
+          if (!isCleanUrl(url)) continue;
           const key = postingKey(url);
           if (!linkTexts.has(key)) linkTexts.set(key, text);
         }

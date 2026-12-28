@@ -3,7 +3,8 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
-import { HTML_TAG_RE, stripHtmlComments, visibleText } from '../../providers/_html-to-text.mjs';
+import { decodeEntities } from '../../providers/_html-entities.mjs';
+import { HTML_TAG_RE } from '../../providers/_html-to-text.mjs';
 import { fragmentPostingId } from '../../url-key.mjs';
 
 /**
@@ -35,26 +36,38 @@ export function extractUrls(body) {
 export function extractLinkTexts(body) {
   const texts = new Map();
   if (!body) return texts;
-  // stripHtmlComments leaves an unterminated comment in place.
-  const html = stripHtmlComments(body).split('<!--', 1)[0];
+  // Match whole tags so a quoted ">" or "<!--" stays inside its attribute.
+  const tags = new RegExp(`<!--|${HTML_TAG_RE.source}`, 'gi');
   const attrs = /\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
   let url = '';
+  let parts = [];
   let start = 0;
-  for (const match of html.matchAll(HTML_TAG_RE)) {
+  for (let match; (match = tags.exec(body));) {
     const tag = match[0];
-    if (/^<a[\s>]/i.test(tag)) {
+    if (url) parts.push(body.slice(start, match.index));
+    if (tag === '<!--') {
+      const end = body.indexOf('-->', tags.lastIndex);
+      if (end < 0) break;
+      tags.lastIndex = end + 3;
+    } else if (/^<(script|style)[\s/>]/i.test(tag)) {
+      const close = /^<script/i.test(tag) ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      close.lastIndex = tags.lastIndex;
+      if (!close.test(body)) break;
+      tags.lastIndex = close.lastIndex;
+    } else if (/^<a[\s>]/i.test(tag)) {
       url = '';
+      parts = [];
       for (const [, name, double, single, bare] of tag.matchAll(attrs)) {
         if (name.toLowerCase() !== 'href') continue;
         url = (double ?? single ?? bare).replace(/&amp;/g, '&');
         break;
       }
-      start = match.index + tag.length;
     } else if (url && /^<\/a\s*>$/i.test(tag)) {
-      const text = visibleText(html.slice(start, match.index)).slice(0, 200);
+      const text = decodeEntities(parts.join(' ')).replace(/\s+/g, ' ').trim().slice(0, 200);
       if (text && !texts.has(url)) texts.set(url, text);
       url = '';
     }
+    start = tags.lastIndex;
   }
   return texts;
 }
@@ -336,12 +349,14 @@ function decodePartText(part) {
  * Recursively decode a Gmail message payload's body parts to text: base64url,
  * then each part's declared transfer encoding.
  * @param {any} payload
+ * @param {string[]} [htmlParts] Collect each HTML part separately for link titles.
  * @returns {string}
  */
-export function getMessageBody(payload) {
+export function getMessageBody(payload, htmlParts) {
   if (!payload) return '';
   let body = decodePartText(payload);
-  for (const part of payload.parts || []) body += getMessageBody(part);
+  if (body && /^text\/html(?:;|$)/i.test(payload.mimeType)) htmlParts?.push(body);
+  for (const part of payload.parts || []) body += getMessageBody(part, htmlParts);
   return body;
 }
 

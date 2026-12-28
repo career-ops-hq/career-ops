@@ -34,6 +34,19 @@ try {
   );
   if (attrs.size === 1 && attrs.get(url) === 'Engineer') pass('only the actual href supplies the destination');
   else fail('another attribute supplied the link destination');
+  const nested = extractLinkTexts(`<a href="${url}"><span title="Experience > 5 years">Engineer</span></a>`);
+  if (nested.get(url) === 'Engineer') pass('quoted angle brackets in nested tags stay out of the title');
+  else fail(`nested attribute leaked into the title: ${nested.get(url)}`);
+  const quoted = extractLinkTexts(`<a title="<!--" href="${url}">Engineer</a><a href="${url}/2">Analyst</a>`);
+  if (quoted.get(url) === 'Engineer' && quoted.get(url + '/2') === 'Analyst') pass('a quoted comment opener leaves both links visible');
+  else fail('a comment opener in an attribute hid a link');
+  for (const tag of ['script', 'style']) {
+    const hidden = extractLinkTexts(
+      `<${tag}>/* <a href="${url}">Hidden</a> */</${tag}><a href="${url}">Data <${tag}>hidden</${tag}>Analyst</a>`
+    );
+    if (hidden.get(url) === 'Data Analyst') pass(`${tag} blocks supply neither links nor title text`);
+    else fail(`${tag} content leaked into the title: ${hidden.get(url)}`);
+  }
   const styled = `<span class="${'x'.repeat(2500)}">Engineer</span>`;
   const long = extractLinkTexts(`<a href="${url}">${styled}</a><a href="${url}/2">${'x'.repeat(201)}</a>`);
   if (long.get(url) === 'Engineer' && long.get(url + '/2') === 'x'.repeat(200)) pass('only visible text is capped at 200 characters');
@@ -54,7 +67,8 @@ console.log('\ngmail: a digest alert titles its plain-text links from the HTML p
 try {
   const job = 'https://www.jobagent.ch/mail/job/0001/aa';
   const html = `<a href="${job}?utm_medium=email&amp;lang=fr-ch">Data Analyst 80% | Zürich | Acme AG</a>`;
-  const digest = {
+  const part = (mimeType, text) => ({ mimeType, body: { data: b64(text) } });
+  const digest = (parts) => ({
     id: 'digest',
     payload: {
       mimeType: 'multipart/alternative',
@@ -62,26 +76,37 @@ try {
         { name: 'Subject', value: 'Abonnement de recherche "analyst" (1 nouvel emploi)' },
         { name: 'Authentication-Results', value: 'mx.google.com; dmarc=pass (p=REJECT) header.from=x28.ch' },
       ],
-      // The plain part comes first and links the job without the tracking params.
-      parts: [
-        { mimeType: 'text/plain', body: { data: b64(`Data Analyst 80%\n${job}?lang=fr-ch`) } },
-        { mimeType: 'text/html', body: { data: b64(html) } },
-      ],
+      parts,
     },
-  };
+  });
   const sandbox = mkdtempSync(join(tmpdir(), 'gmail-digest-'));
   const cwd = process.cwd();
-  let jobs;
+  let jobs, filtered, multipart;
   try {
     process.chdir(sandbox);
-    jobs = await gmail.ingest({
+    const ingest = (parts) => gmail.ingest({
       dryRun: true, dataRoot: sandbox, settings: {}, log: () => {},
       env: { GMAIL_CLIENT_ID: 'x', GMAIL_CLIENT_SECRET: 'y', GMAIL_REFRESH_TOKEN: 'z' },
       fetch: async (url) => ({ ok: true, json: async () => (
         url.includes('oauth2') ? { access_token: 'fake' }
           : url.includes('messages?') ? { messages: [{ id: 'digest' }] }
-            : digest) }),
+            : digest(parts)) }),
     });
+    jobs = await ingest([
+      part('text/plain', `Data Analyst 80%\n${job}?lang=fr-ch`),
+      part('text/html', html),
+    ]);
+    const visible = `<a href="${job}">Engineer</a>`;
+    filtered = await ingest([
+      part('text/html', `<a href="${job.replace('https:', 'http:')}">Old title</a>` + visible),
+    ]);
+    multipart = await ingest([
+      part('text/plain', `<a href="${job}">Plain text</a>\n<!-- note`),
+      { mimeType: 'multipart/related', parts: [
+        part('text/html', '<!-- unfinished'),
+        part('text/html', visible),
+      ] },
+    ]);
   } finally {
     process.chdir(cwd);
     rmSync(sandbox, { recursive: true, force: true });
@@ -91,6 +116,10 @@ try {
   else fail(`plain-text lead = ${JSON.stringify(plain)}`);
   if (jobs.length && jobs.every(j => j.title !== 'Job lead (email)')) pass('no lead of the digest keeps the placeholder title');
   else fail(`titles = ${JSON.stringify(jobs.map(j => j.title))}`);
+  if (filtered.length === 1 && filtered[0].url === job && filtered[0].title === 'Engineer') pass('a rejected HTTP link cannot title its HTTPS counterpart');
+  else fail(`filtered leads = ${JSON.stringify(filtered)}`);
+  if (multipart.length === 1 && multipart[0].title === 'Engineer') pass('each HTML part supplies titles independently of plain text and other parts');
+  else fail(`multipart leads = ${JSON.stringify(multipart)}`);
 } catch (err) {
   fail(`digest ingest test crashed: ${err && err.message}`);
 }
