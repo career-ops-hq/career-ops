@@ -1,15 +1,11 @@
 // tests/cv-latex-cjk.test.mjs — end-to-end proof that the CJK template-selection
 // + generation pipeline wires together correctly (#3554 review gap, Scott-Emberson).
 //
-// The other CJK coverage in this PR (test-all.mjs's "20a" section) checks two things
-// in isolation: that templates/cv-template.cjk.tex, read as a static file, contains
-// fontspec/xeCJK/\setCJKmainfont; and that validateLatexContent() makes the right
-// call against hand-built .tex strings. Neither of those actually runs
-// build-cv-latex.mjs --template=cjk with a real CJK payload, so neither proves the
-// template-selection flag and the generator are actually wired together for a real
-// user — a bug in resolveTemplate()'s --template=cjk plumbing, or in how
-// build-cv-latex.mjs escapes CJK text, would pass both existing checks and still
-// break this path end to end.
+// tests/latex-validator-cjk.test.mjs checks validateLatexContent() against
+// hand-built .tex strings, one engine at a time. It never runs
+// build-cv-latex.mjs --template=cjk with a real CJK payload, so a bug in
+// resolveTemplate()'s --template=cjk plumbing, or in how build-cv-latex.mjs
+// escapes CJK text, would pass there and still break this path for a real user.
 //
 // Follows the run()/pass()/fail() convention tests/cv-latex-bullet-bold.test.mjs
 // uses for the same builder (build-cv-latex.mjs has no exports to unit test
