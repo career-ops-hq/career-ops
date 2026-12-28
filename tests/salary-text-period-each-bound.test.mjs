@@ -31,4 +31,7 @@ expect("$80,000/yr - $100,000/yr • monthly bonus", { min: 80000, max: 100000 }
 expect("$80,000/yr - $100,000 • monthly bonus", { min: 80000, max: 100000 });
 expect("$80,000/yr - $100 (per hour) • annual bonus", null);
 expect("$80,000/yr - $100 • hourly", null);
+expect("£80,000/yr - £100 (pcm)", null);
+expect("£80,000/yr - £100 • pcm", null);
+expect("£80,000/yr - £100 (per calendar month)", null);
 expect("$80,000/yr - $100,000/yr (gross)", { min: 80000, max: 100000 });

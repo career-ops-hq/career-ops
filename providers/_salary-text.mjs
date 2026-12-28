@@ -244,7 +244,9 @@ export function parseAmount(raw) {
   // "$80,000/yr - $100 (per hour)": the note is the period of the second bound,
   // so the "/yr" of the first one stays and the range is not read.
   const bullet = /^\s*(?:(?:\/|(?:per|an?|pro|par|por)\s)\s*)?\S+\s*$/i.test(suffix[0] ?? '') ? suffix[0] : '';
-  const lastPeriod = compensationPeriod(s.replace(/^.*\d/s, '')) ?? compensationPeriod(note) ?? compensationPeriod(bullet);
+  // "pcm" is only read after a money figure
+  const periodOf = (text) => compensationPeriod(`£1 ${text.replace(/[()]/g, '').trim()}`);
+  const lastPeriod = periodOf(s.replace(/^.*\d/s, '')) ?? periodOf(note) ?? periodOf(bullet);
   const mixed = lastPeriod !== null && lastPeriod !== 'annual';
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
