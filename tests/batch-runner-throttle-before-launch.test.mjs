@@ -16,7 +16,7 @@ import { pass, fail } from './helpers.mjs';
 import { SRC, runBatch } from './helpers/batch-runner-fixture.mjs';
 
 const throttleAnchor = '        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then\n';
-const launchAnchor = '      {\n        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"\n';
+const launchAnchor = '      {\n        # Forked from the parent, which may hold an earlier worker\'s lost mark.\n        OUTCOME_LOST=0\n        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"\n';
 const anchorsFound = SRC.split(throttleAnchor).length === 2 && SRC.split(launchAnchor).length === 2;
 
 if (!anchorsFound) {
