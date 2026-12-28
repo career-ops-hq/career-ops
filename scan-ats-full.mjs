@@ -2173,7 +2173,8 @@ async function main() {
   // Resume reuses the ORIGINAL cutoff so the date window stays consistent
   // across the interruption instead of silently sliding forward. A discarded
   // checkpoint resets this below to the current --since window.
-  let cutoff = checkpoint ? checkpoint.cutoffMs : Date.now() - opts.sinceDays * 86_400_000;
+  const runStartMs = Date.now();
+  let cutoff = checkpoint ? checkpoint.cutoffMs : runStartMs - opts.sinceDays * 86_400_000;
   // In --json mode, stdout is reserved for the single machine-readable result,
   // so every human-facing line goes to stderr instead.
   const log = opts.json ? (...a) => console.error(...a) : (...a) => console.log(...a);
@@ -3394,9 +3395,8 @@ async function main() {
       const mdFile = path.join(opts.mdOut, `${date}.md`);
       assertNotSymlink(mdFile);
       // A continued sweep keeps its first run's cutoff, which can be older than --since.
-      const daysSearched = (Date.now() - cutoff) / 86_400_000;
-      const windowDays = Math.abs(daysSearched - opts.sinceDays) < 1 ? opts.sinceDays
-        : daysSearched < 1 ? Number(daysSearched.toFixed(2)) : Math.round(daysSearched);
+      // Measured from the start of this run, so a long sweep does not widen it.
+      const windowDays = Number(((runStartMs - cutoff) / 86_400_000).toFixed(2));
       const digest = [
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,

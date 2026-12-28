@@ -209,7 +209,7 @@ test('a continued sweep names the date window it searched', () => {
     assert.equal(sweep().outageCheckpointWritten, true);
     const file = join(dir, 'data', 'cache', 'ats-full-checkpoint.json');
     const checkpoint = JSON.parse(readFileSync(file, 'utf8'));
-    for (const days of [10, 0.25]) {
+    for (const days of [10, 3.5, 0.25]) {
       writeFileSync(file, JSON.stringify({ ...checkpoint, cutoffMs: Date.now() - days * 86_400_000 }));
       const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
       assert.equal(summary.resumed, true);
