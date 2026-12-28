@@ -268,15 +268,15 @@ func writeBatchCheckoutFiles(t *testing.T, root, input, state string) {
 }
 
 func TestLoadPendingRowsReadsBatchFilesWhereTheTrackerLookupDoes(t *testing.T) {
-	// The data root is not the checkout: the batch files come from the
-	// checkout, through the same batchFilePath the tracker's URL lookup uses.
+	// The data root is not the checkout: the batch files prefer the data root,
+	// through the same batchFilePath the tracker's URL lookup uses.
 	checkout := t.TempDir()
-	writeBatchCheckoutFiles(t, checkout, statusInput, statusState)
+	stale := strings.ReplaceAll(statusState, "processing", "failed")
+	writeBatchCheckoutFiles(t, checkout, statusInput, stale)
 	dataRoot := t.TempDir()
 	writePending(t, dataRoot, statusPipeline)
-	stale := strings.ReplaceAll(statusState, "processing", "failed")
 	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), statusInput)
-	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), stale)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), statusState)
 	chdirForTest(t, checkout)
 
 	rows, err := LoadPendingRows(dataRoot)
@@ -284,7 +284,39 @@ func TestLoadPendingRowsReadsBatchFilesWhereTheTrackerLookupDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := statusByRole(rows)["Running"]; got != PendingStatusRunning {
-		t.Fatalf("Running read as %q: the data root's batch copy was used", got)
+		t.Fatalf("Running read as %q: the checkout's stale batch copy was used", got)
+	}
+}
+
+func TestLoadPendingRowsIgnoresCrossRootBatchIDMismatch(t *testing.T) {
+	// If data-root batch-input.tsv has 1 -> Y while checkout retains 1 -> X
+	// completed in batch-state.tsv, the fallback state row for X must not mark Y
+	// as completed. Matching URLs still associate.
+	checkout := t.TempDir()
+	writeBatchCheckoutFiles(
+		t,
+		checkout,
+		"id\turl\tsource\tnotes\n1\thttps://jobs.example.com/old\tpipeline\tOld\n2\thttps://jobs.example.com/same\tpipeline\tSame\n",
+		"id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"+
+			"1\thttps://jobs.example.com/old\tcompleted\t-\t-\t001\t4.0\t-\t0\n"+
+			"2\thttps://jobs.example.com/same\tcompleted\t-\t-\t002\t4.1\t-\t0\n",
+	)
+	dataRoot := t.TempDir()
+	writePending(t, dataRoot, "# Pipeline\n## Pending\n- [ ] https://jobs.example.com/new | Acme | New\n- [ ] https://jobs.example.com/same | Acme | Same\n")
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
+		"id\turl\tsource\tnotes\n1\thttps://jobs.example.com/new\tmanual\tNew\n2\thttps://jobs.example.com/same\tmanual\tSame\n")
+	chdirForTest(t, checkout)
+
+	rows, err := LoadPendingRows(dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := statusByRole(rows)
+	if got["New"] != PendingStatusQueued {
+		t.Errorf("New (mismatched cross-root ID 1): status = %q, want %q", got["New"], PendingStatusQueued)
+	}
+	if got["Same"] != PendingStatusDone {
+		t.Errorf("Same (matching URL ID 2): status = %q, want %q", got["Same"], PendingStatusDone)
 	}
 }
 
@@ -515,5 +547,32 @@ func TestPendingRowsDedupeURLsWithTheSameHref(t *testing.T) {
 		"- [ ] https://jobs.example.com/listing?location=Z%C3%BCrich | Acme | Second\n")
 	if len(rows) != 1 || rows[0].Role != "First" {
 		t.Fatalf("got %#v, want only the first row", rows)
+	}
+}
+
+func TestLoadPendingRowsAcceptsLegacyBlankStateURL(t *testing.T) {
+	root := t.TempDir()
+	input := "id\turl\tsource\tnotes\n" +
+		"1\thttps://jobs.example.com/legacy-blank\tpipeline\t\n" +
+		"2\thttps://jobs.example.com/reused-id\tpipeline\t\n"
+	state := "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n" +
+		"1\t\tcompleted\t-\t-\t001\t4.4\t-\t0\n" +
+		"2\thttps://jobs.example.com/other-job\tfailed\t-\t-\t002\t-\tboom\t1\n"
+	writeBatchCheckoutFiles(t, root, input, state)
+	writePending(t, root, "## Pending\n"+
+		"- [ ] https://jobs.example.com/legacy-blank | Acme | Legacy Blank URL\n"+
+		"- [ ] https://jobs.example.com/reused-id | Globex | Reused ID\n")
+	chdirForTest(t, root)
+
+	rows, err := LoadPendingRows(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := statusByRole(rows)
+	if got["Legacy Blank URL"] != PendingStatusDone {
+		t.Errorf("Legacy Blank URL: status = %q, want %q", got["Legacy Blank URL"], PendingStatusDone)
+	}
+	if got["Reused ID"] != PendingStatusQueued {
+		t.Errorf("Reused ID: status = %q, want %q", got["Reused ID"], PendingStatusQueued)
 	}
 }

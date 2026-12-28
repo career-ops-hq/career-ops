@@ -33,7 +33,7 @@ import { readFileSync, existsSync, readdirSync, copyFileSync, lstatSync, realpat
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
-import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolveBatchRuntimeReadPath, resolvePipelinePath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
@@ -63,8 +63,9 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 const DRY_RUN = args.includes('--dry-run');
 const REFILTER = args.includes('--refilter');
 
-// Pipeline writes stay inside the data root. Batch state can also live in the
-// code checkout, where batch-runner.sh keeps it under batch/.
+// Pipeline writes stay inside the data root. Batch state lives under the data
+// root on a split-root install, with fallback to the code checkout for older
+// installs that still have batch-state.tsv there.
 // Symlinks are resolved first (realpathSync) so an in-repo symlink cannot
 // smuggle the real target outside the tree past a purely lexical check.
 function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
@@ -72,9 +73,9 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
   let repoRoots, targetReal;
   try {
     repoRoots = roots.map(root => realpathSync(root));
-    // The target may not exist yet (a fresh --pipeline path, or data/ itself
-    // missing in an empty data root); resolve its nearest existing ancestor so
-    // the symlink-resolved boundary check still applies.
+    // The target (or its parent, e.g. <data root>/batch/ on a fresh split-root
+    // install) may not exist yet; resolve its nearest existing ancestor so
+    // the symlink-resolved boundary check still applies without failing ENOENT.
     let existing = abs;
     while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
     targetReal = realpathSync(existing);
@@ -104,7 +105,8 @@ const pipelineFlag = flagValue(args, '--pipeline');
 const PIPELINE_FILE = !pipelineFlag && pipelineOverride()
   ? resolvePipelinePath(CAREER_OPS)
   : resolveInsideRepo(pipelineFlag, defaultPipelinePath(CAREER_OPS), '--pipeline');
-const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
+const defaultState = resolveBatchRuntimeReadPath(CAREER_OPS, 'batch-state.tsv');
+const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), defaultState, '--state', [CAREER_OPS, CODEBASE_ROOT]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----

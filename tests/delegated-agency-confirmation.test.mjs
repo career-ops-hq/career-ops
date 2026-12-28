@@ -14,7 +14,7 @@ const read = (path) => readFileSync(join(ROOT, path), 'utf8').replace(/\r\n/g, '
 const runner = read('batch/batch-runner.sh');
 const resultStart = runner.indexOf('    local worker_result_json\n');
 const resultEnd = runner.indexOf('\n  elif [[ "$terminal_failure_recorded"', resultStart);
-const schedulingStart = runner.indexOf('    local status\n    status=$(get_status "$id")');
+const schedulingStart = runner.indexOf('    local status\n    status=$(get_status "$id" "$url")');
 const schedulingEnd = runner.indexOf('\n    if (( LIMIT > 0 ))', schedulingStart);
 assert(resultStart >= 0 && resultEnd > resultStart, 'runner result-handling boundaries');
 assert(schedulingStart >= 0 && schedulingEnd > schedulingStart, 'runner scheduling boundaries');
@@ -148,6 +148,8 @@ handle_result
     const script = join(work, 'recover.sh');
     writeFileSync(script, `set -euo pipefail
 get_status() { printf needs_confirmation; }
+get_state_url() { printf 'https://jobs.example.test/1'; }
+get_input_url() { printf 'https://jobs.example.test/1'; }
 update_state_unlocked() { echo OVERWRITTEN; }
 ${functionCode('recovery_record_is_superseded')}
 ${functionCode('reconcile_one_unlocked')}

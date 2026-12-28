@@ -13,7 +13,7 @@ const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/
 
 console.log('\nbatch-runner.sh — zero-token JD rescue before the thin-page fallback');
 
-const rescue = SRC.match(/      if \[\[ -f "\$BATCH_DIR\/jd-rescue\.mjs" && -s "\$jd_raw_file" \]\]; then[\s\S]*?\n      rm -f "\$jd_raw_file"\n/)?.[0] ?? null;
+const rescue = SRC.match(/      if \[\[ -f "\$\{SCRIPT_DIR:-\}\/jd-rescue\.mjs" && -s "\$jd_raw_file" \]\]; then[\s\S]*?\n      rm -f "\$jd_raw_file"\n/)?.[0] ?? null;
 if (rescue) pass('batch-runner.sh has the jd-rescue block'); else fail('the jd-rescue block is missing from batch-runner.sh');
 
 // ── ordering ───────────────────────────────────────────────────────────────
@@ -64,7 +64,7 @@ if (!bash || !rescue) {
         'set -euo pipefail',
         `jd_file=${JSON.stringify(jd)}`,
         `jd_raw_file=${JSON.stringify(`${jd}.raw`)}`,
-        `BATCH_DIR=${JSON.stringify(withStub ? batchDir : join(work, 'none'))}`,
+        `SCRIPT_DIR=${JSON.stringify(withStub ? batchDir : join(work, 'none'))}`,
         'url="https://jobs.example.com/acme/1"',
         'prefetch_min_words=80',
         'jd_rescue_closed_note=""',
@@ -123,7 +123,7 @@ if (bash && rescue) {
       const script = join(work, 'e2e.sh');
       writeFileSync(script, [
         '#!/usr/bin/env bash', 'set -euo pipefail',
-        `jd_file=${JSON.stringify(jd)}; jd_raw_file=${JSON.stringify(`${jd}.raw`)}; BATCH_DIR=${JSON.stringify(batchDir)}; PROJECT_DIR=${JSON.stringify(projectDir)}`,
+        `jd_file=${JSON.stringify(jd)}; jd_raw_file=${JSON.stringify(`${jd}.raw`)}; SCRIPT_DIR=${JSON.stringify(batchDir)}; PROJECT_DIR=${JSON.stringify(projectDir)}`,
         'url="https://jobs.ashbyhq.com/acme/1"; prefetch_min_words=80; THIN_ACTION=webfetch; retries=0; MAX_RETRIES=2; id=7; started_at=t; report_num=042',
         'update_state_retrying() { echo "STATE:$3"; }', 'release_report_num() { echo "RELEASED:$1"; }',
         'f() {', '  local jd_prefetch_words=150 jd_rescue_closed_note=""', rescue, '  local jd_closed_note="$jd_rescue_closed_note"', apiBlk, decide + '  fi\n', skipBlk, '  echo "WORKER-REACHED"', '}', 'f',
