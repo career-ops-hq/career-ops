@@ -373,6 +373,37 @@ export function resolveColumns(lines, options) {
 // every caller does `Math.max(...Object.values(colmap))` on it.
 const COLMAP_WIDTH = new WeakMap();
 
+// Preserve undeclared tail cells; width alone does not establish Notes overflow.
+export function foldTrackerNotes(parts, colmap, expected) {
+  const extra = parts.length - expected;
+  if (colmap.notes == null || extra <= 0) return parts;
+  // Headerless trackers have no declared tail: their legacy contract puts all
+  // remaining text in the final Notes field.
+  if (colmap === LEGACY_COLMAP) {
+    parts.splice(colmap.notes, extra + 1,
+      parts.slice(colmap.notes, colmap.notes + extra + 1).join(' | '));
+    return parts;
+  }
+  const anchors = [
+    ['num', value => /^[1-9]\d*$/.test(value)],
+    ['date', value => /^\d{4}-\d{2}-\d{2}$/.test(value)],
+    ['score', value => looksLikeScoreCell(value)],
+    ['url', value => /^https?:\/\//i.test(extractCellUrl(value))],
+  ].filter(([key]) => colmap[key] > colmap.notes);
+  // A missing or local URL must not veto alignment established by typed fields.
+  if (anchors.some(([key]) => key !== 'url')) {
+    const urlAt = anchors.findIndex(([key]) => key === 'url');
+    if (urlAt !== -1) anchors.splice(urlAt, 1);
+  }
+  for (let shift = 0; shift <= extra && anchors.length; shift++) {
+    if (!anchors.every(([key, valid]) => valid(parts[colmap[key] + shift] ?? ''))) continue;
+    if (shift > 0) parts.splice(colmap.notes, shift + 1,
+      parts.slice(colmap.notes, colmap.notes + shift + 1).join(' | '));
+    break;
+  }
+  return parts;
+}
+
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
@@ -385,30 +416,9 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  // A pipe typed into a free-text cell splits it into extra cells, and every
-  // column to its right moves one place: `asked about C|C++` in Notes left the
-  // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
-  // Notes is the column users type prose into, so the extra cells fold back
-  // there and the columns the layout declares to its right keep their own
-  // values. Same repair tracker.mjs's own parser makes (#9704); this is the
-  // shared reader, so every script that goes through it sees the same row.
-  let cells = parts;
-  const notesAt = colmap.notes;
-  // The file's own column count when the map came from a header; the map's
-  // highest index only when it did not (the legacy layout, a bare colmap).
   const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
   const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
-  if (notesAt != null && parts.length > expected) {
-    const trailing = physical - notesAt;
-    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
-    if (trailing >= 0 && tailStart > notesAt) {
-      cells = [
-        ...parts.slice(0, notesAt),
-        parts.slice(notesAt, tailStart).join(' | '),
-        ...parts.slice(tailStart),
-      ];
-    }
-  }
+  const cells = foldTrackerNotes(parts, colmap, expected);
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail

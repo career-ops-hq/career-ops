@@ -38,6 +38,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
+import { foldTrackerNotes } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
@@ -1220,19 +1221,12 @@ export async function mergeTracker(options = {}) {
     return { added: true };
   }
 
-  // Fold stray Notes pipes against the physical header width, including its
-  // unmapped columns, just as parseTrackerRow does. Both readers and rebuilds
-  // must use these cells or the copied raw tail shifts user-owned columns.
+  // Use the same Notes boundary as downstream tracker readers.
   function splitAppCells(line) {
     const parts = line.split('|').map(s => s.trim());
     const closed = line.trimEnd().endsWith('|');
     const width = HEADER_WIDTH ?? (Math.max(...Object.values(COLMAP)) + 2);
-    const extra = parts.length - (width - (closed ? 0 : 1));
-    if (COLMAP.notes != null && extra > 0) {
-      parts.splice(COLMAP.notes, extra + 1,
-        parts.slice(COLMAP.notes, COLMAP.notes + extra + 1).join(' | '));
-    }
-    return parts;
+    return foldTrackerNotes(parts, COLMAP, width - (closed ? 0 : 1));
   }
 
   // Build a tracker row string matching the detected layout. Every field
@@ -1264,8 +1258,8 @@ export async function mergeTracker(options = {}) {
       for (let i = 0; i < cells.length; i++) {
         if (prev[i + 1] !== undefined) cells[i] = prev[i + 1];
       }
-      // Without Notes there is no prose column to fold into; preserve any
-      // remaining surplus cells rather than dropping user data.
+      // Preserve surplus cells not attributable to Notes rather than dropping
+      // undeclared user-owned columns.
       const closed = String(o.raw).trimEnd().endsWith('|');
       cells.push(...prev.slice(cells.length + 1, closed ? -1 : undefined));
     }
