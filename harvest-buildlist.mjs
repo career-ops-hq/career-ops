@@ -84,7 +84,7 @@ import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { writeFileAtomic } from './tracker-utils.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { SLUG_RE } from './lib/ats-board-url.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { dedupeAgainstPortals } from './discover-ats.mjs';
@@ -1005,9 +1005,11 @@ function checkpointPath(outFile) {
  * Replace the checkpoint through a temp file and a rename. An in-place write
  * truncates the file first, so one cut short (a full disk, a crash) left half
  * a JSON document that --resume reads as unreadable, starting the sweep over.
+ * replaceUserFile renames at a symlink's target and keeps the file's mode, as
+ * the in-place write did.
  */
 function writeCheckpoint(path, data) {
-  writeFileAtomic(path, JSON.stringify(data));
+  replaceUserFile(path, JSON.stringify(data));
 }
 
 /** Collapse every string field of a profile to one line; keep numbers and nulls. */

@@ -11,9 +11,12 @@
 // tests/harvest-buildlist-exit.test.mjs, so no run needs the network. With
 // HARVEST_TEST_CUT_PROGRESS set it also makes every write to a progress file
 // (or its temp file) stop halfway and throw ENOSPC, the way a full disk does.
+// The stub matches the temp file because writeFileAtomic names it after the
+// target (`.<name>.progress.json.<pid>...tmp`); if that naming changes, the
+// cut would miss the temp write and the first test would fail, not pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -99,4 +102,27 @@ test('a progress write cut short by a full disk keeps the earlier progress for -
   assert.doesNotMatch(third.stderr, /starting fresh/, describeSpawn(third));
   assert.match(third.stderr, /Resuming: 1 companies already harvested/, describeSpawn(third));
   assert.deepEqual(harvested(progress), ['acme-robotics', 'beta-labs']);
+});
+
+test('a checkpoint that is a symlink stays one, and keeps its mode', (t) => {
+  // Some users keep progress on another disk through a symlink. The save must
+  // land at the target, as the old in-place write did, not replace the link.
+  if (process.platform === 'win32') return t.skip('symlinks need privileges on Windows');
+  const dir = fixture(t);
+  const progress = join(dir, 'buildlist.yml.progress.json');
+  mkdirSync(join(dir, 'store'));
+  const target = join(dir, 'store', 'kept.progress.json');
+
+  const first = run(dir, []);
+  assert.equal(first.status, 0, describeSpawn(first));
+  writeFileSync(target, readFileSync(progress));
+  rmSync(progress);
+  symlinkSync(target, progress);
+  chmodSync(target, 0o600);
+
+  const second = run(dir, ['--resume']);
+  assert.equal(second.status, 0, describeSpawn(second));
+  assert.ok(lstatSync(progress).isSymbolicLink(), 'the checkpoint is still a symlink');
+  assert.deepEqual(harvested(target), ['acme-robotics', 'beta-labs']);
+  assert.equal(statSync(target).mode & 0o777, 0o600);
 });
