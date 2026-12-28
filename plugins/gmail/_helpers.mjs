@@ -9,6 +9,7 @@ import { fragmentPostingId } from '../../url-key.mjs';
 
 /** `&` as HTML writes it in a link: `&amp;`, `&#38;` or `&#x26;`. */
 const AMPERSAND_RE = /&(?:amp|#0*38|#x0*26);/gi;
+const TEXT_BREAK_RE = /^<\/?(?:br|hr|p|div|li|ul|ol|h[1-6]|section|article|header|footer|main|blockquote|pre|table|tr|th|td)[\s/>]/i;
 
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
@@ -48,7 +49,7 @@ export function extractLinkTexts(body) {
   let start = 0;
   for (let match; (match = tags.exec(body));) {
     const tag = match[0];
-    if (url) parts.push(body.slice(start, match.index));
+    if (url && match.index > start) parts.push(decodeEntities(body.slice(start, match.index)));
     if (tag === '<!--') {
       const end = body.indexOf('-->', tags.lastIndex);
       if (end < 0) break;
@@ -66,8 +67,10 @@ export function extractLinkTexts(body) {
         if (!values.has(name)) values.set(name, double ?? single ?? bare ?? '');
       }
       url = values.has('hidden') ? '' : (values.get('href') ?? '').replace(AMPERSAND_RE, '&');
+    } else if (url && TEXT_BREAK_RE.test(tag)) {
+      parts.push(' ');
     } else if (url && /^<\/a\s*>$/i.test(tag)) {
-      const text = decodeEntities(parts.join(' ')).replace(/\s+/g, ' ').trim().slice(0, 200);
+      const text = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 200);
       if (text && !texts.has(url)) texts.set(url, text);
       url = '';
     }

@@ -33,6 +33,12 @@ try {
   if (!links.has('https://x.test/hidden') && links.get('https://x.test/job') === 'Current role') pass('commented links are ignored even when they precede a visible link to the same job');
   else fail('a commented link supplied a job title');
   const url = 'https://x.test/job';
+  const inline = extractLinkTexts(`<a href="${url}">Data <b>Anal</b>yst</a>`);
+  if (inline.get(url) === 'Data Analyst') pass('inline emphasis preserves a word split across tags');
+  else fail(`unexpected inline title: ${inline.get(url)}`);
+  const blocks = extractLinkTexts(`<a href="${url}"><div>Senior<br/>Data</div><div>Analyst</div></a>`);
+  if (blocks.get(url) === 'Senior Data Analyst') pass('line breaks and adjacent blocks separate words');
+  else fail(`unexpected block title: ${blocks.get(url)}`);
   const attrs = extractLinkTexts(
     `<a data-href="https://x.test/other" title="see href='fake' >" HREF='${url}' href="${url}/2">Engineer</a>`
   );
