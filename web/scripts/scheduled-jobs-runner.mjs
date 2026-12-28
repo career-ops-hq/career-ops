@@ -260,6 +260,7 @@ function stoppedSweepResult(startedAt, attempt, saved, postingsKept, checkpointA
     rolesFound: saved === true && Number.isFinite(count) ? count : 0,
     durationMs: Date.now() - startedAt,
     message: stoppedSweepMessage(saved, postingsKept, checkpointAvailable),
+    resumable: checkpointAvailable === true,
   };
 }
 
@@ -385,10 +386,7 @@ export function executeJob(root, job, options = {}) {
             };
           }
           if (parsed?.stoppedEarly === true) {
-            return {
-              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
-              resumable: parsed.checkpointAvailable === true,
-            };
+            return stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true);
           }
           // spawnSync with a timeout drops the handler's stdout and still reports status 0.
           // partialSave counts only when this attempt stamped it. An older

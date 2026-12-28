@@ -1016,6 +1016,8 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(saved.state, "failed");
     assert.equal(saved.rolesFound, 2);
     assert.equal(saved.message, "Sweep stopped before it finished. Saved 2 matching roles. The next run continues this sweep.");
+    assert.equal(saved.resumable, true);
+    assert.deepEqual(completionOutput({ job }, saved), { status: "stopped", jobId: job.id, ...saved });
 
     writeCheckpoint(temp, {
       version: 1,
@@ -1034,6 +1036,8 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(stale.state, "failed");
     assert.equal(stale.rolesFound, 0);
     assert.equal(stale.message, "Sweep stopped before it finished. The next run continues this sweep.");
+    assert.equal(stale.resumable, true);
+    assert.equal(completionOutput({ job }, stale).status, "stopped");
 
     writeCheckpoint(temp, { version: 1, current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 } });
     attempts = 0;
@@ -1047,6 +1051,8 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(unfinished.state, "failed");
     assert.equal(unfinished.rolesFound, 0);
     assert.equal(unfinished.message, "Sweep stopped before it finished. The next run continues this sweep.");
+    assert.equal(unfinished.resumable, true);
+    assert.equal(completionOutput({ job }, unfinished).status, "stopped");
 
     attempts = 0;
     const unsaved = executeJob(temp, job, {
@@ -1082,6 +1088,8 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(attempts, 1);
     assert.equal(noCheckpoint.state, "failed");
     assert.equal(noCheckpoint.message, "Sweep stopped before it finished.");
+    assert.equal(noCheckpoint.resumable, false);
+    assert.throws(() => completionOutput({ job }, noCheckpoint), /Sweep stopped before it finished/);
 
     const reported = executeJob(temp, job, {
       spawnFn: () => ({
