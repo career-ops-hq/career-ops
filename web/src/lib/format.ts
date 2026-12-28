@@ -8,11 +8,12 @@
 // a hand-maintained copy is what drifted in #2249 and again after #2705.
 import { canonStatus } from "@/lib/status-alias.mjs";
 import { readReport } from "./report-header.mjs";
-// Block-G legitimacy tier → tone. Lives in report-sections.mjs, beside the
-// apply-line classifier, so a `node --test` unit test can assert it.
-import { legitimacyTone } from "./report-sections.mjs";
+// Block-G legitimacy tier → tone, and the score-cell parser. Both live in
+// report-sections.mjs, beside the apply-line classifier, so a `node --test`
+// unit test can assert them.
+import { legitimacyTone, scoreNum } from "./report-sections.mjs";
 
-export { canonStatus, legitimacyTone };
+export { canonStatus, legitimacyTone, scoreNum };
 
 export const CANONICAL_STATES = [
   "Evaluated",
@@ -40,14 +41,6 @@ export function statusDot(status: string): string {
   if (c.includes("REJECTED") || c.includes("SKIP")) return "bg-red-400";
   if (c.includes("DISCARDED")) return "bg-zinc-600";
   return "bg-zinc-500"; // Evaluated / unknown
-}
-
-/** First number in a score string ("4.1/5", "B+", "3.0") → numeric, or NaN.
- *  A decimal comma ("4,2/5", which the Dutch modes write) is a decimal point,
- *  as in the core's parseScore (tracker-parse.mjs); it used to read as 4. */
-export function scoreNum(s: string): number {
-  const m = s.match(/(\d+(?:[.,]\d+)?)/);
-  return m ? parseFloat(m[1].replace(",", ".")) : NaN;
 }
 
 /** Score → tone, mirroring the Go TUI thresholds (>=4.2 green, >=3.8 yellow,

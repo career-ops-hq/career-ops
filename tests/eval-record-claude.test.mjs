@@ -181,20 +181,24 @@ try {
   check(Object.keys(claudeEnv).sort().join(',') === 'CLAUDE_CODE_CLIENT_CERT,CLAUDE_CODE_CLIENT_KEY,CLAUDE_CODE_OAUTH_TOKEN,CLAUDE_CONFIG_DIR',
     'child env forwards only allowlisted CLAUDE_* names (auth, config dir, mTLS), not session, effort, entrypoint or unknown ones',
     Object.keys(claudeEnv).join(','));
+  const pinnedEnv = childEnv({ PATH: '/bin', TMPDIR: '/var/tmp/host' }, '/s/sandbox');
+  check(pinnedEnv.TMPDIR === join('/s/sandbox', 'tmp'),
+    'childEnv pins TMPDIR to the sandbox tmp/ when a sandbox is given', pinnedEnv.TMPDIR);
   check(ALLOWED_BASH.length > 0 && ALLOWED_BASH.every((c) => /^node [\w.-]+\.mjs( check)?$/.test(c)),
     'the child may only run named repo scripts, never a general shell', ALLOWED_BASH.join(', '));
-  // The read-only checks the oferta flow calls are allowed, company-history
-  // with its --input argument but not its path overrides.
-  check(['node cv-sync-check.mjs', 'node company-history.mjs'].every((c) => ALLOWED_BASH.includes(c))
+  // The read-only checks and posting guard the oferta flow calls are allowed.
+  check(['node cv-sync-check.mjs', 'node company-history.mjs', 'node posting-guard.mjs', 'node evidence-freshness.mjs'].every((c) => ALLOWED_BASH.includes(c))
     && ALLOWED_BASH.every((c) => existsSync(join(ROOT, c.split(' ')[1]))),
-  'ALLOWED_BASH carries cv-sync-check and company-history, and every entry names a script in the repo');
+  'ALLOWED_BASH carries cv-sync-check, company-history, posting-guard and evidence-freshness, and every entry names a script in the repo');
   const modeText = readFileSync(join(ROOT, 'modes', '_shared.md'), 'utf8') + readFileSync(join(ROOT, 'modes', 'oferta.md'), 'utf8');
-  check(modeText.includes('`node cv-sync-check.mjs`') && modeText.includes('node company-history.mjs --input {json-file}'),
-    'the oferta flow still runs both scripts the way the allowlist expects');
+  check(modeText.includes('`node cv-sync-check.mjs`') && modeText.includes('node company-history.mjs --input {json-file}')
+    && modeText.includes('node posting-guard.mjs --in ') && modeText.includes('node evidence-freshness.mjs'),
+  'the oferta flow still runs all four scripts the way the allowlist expects');
   const perm = permissionArgs('/s/sandbox');
   check(perm.includes('Bash(node company-history.mjs:*)') && perm.includes('Bash(node cv-sync-check.mjs:*)')
+    && perm.includes('Bash(node posting-guard.mjs:*)') && perm.includes('Bash(node evidence-freshness.mjs:*)')
     && perm.includes('Bash(node company-history.mjs *--scan-history*)') && perm.includes('Bash(node company-history.mjs *--followups*)'),
-  'company-history is allowed by prefix (so --input {json-file} passes) and its --scan-history/--followups overrides are denied');
+  'company-history, posting-guard and evidence-freshness are allowed by prefix and path overrides are denied');
   check(!perm.some((a) => /^(Read|Write|Edit|Glob|Grep)$/.test(a)),
     'no bare file-tool grant, so paths outside the sandbox stay unapproved', perm.join(' '));
   check(perm.includes('Edit(**/*.mjs)') && perm.includes('Edit(**/node_modules/**)') && perm.includes('Edit(**/.career-ops-data)')

@@ -135,6 +135,7 @@ providerFixture: {
               CAREER_OPS_PORTALS: portals,
               CAREER_OPS_TRACKER: tracker,
               APIFY_TOKEN: '',
+              CAREER_OPS_DOCTOR_SKIP_BROWSER: '1',
             },
           }),
           code: 0,

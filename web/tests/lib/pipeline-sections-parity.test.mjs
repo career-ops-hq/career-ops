@@ -81,3 +81,12 @@ test("mirror recognizes a Pending heading in every shipped language", () => {
     assert.equal(mirror.sectionKind(line), "pending", `expected pending for ${JSON.stringify(line)}`);
   }
 });
+
+test("mirror unescapeMarkdownField matches the core", { skip: core ? false : "core lib/pipeline-sections.mjs not resolvable" }, () => {
+  for (const cell of [
+    String.raw`https://example.com/\[eng\]/5`, String.raw`https://example.com/?q=a\\b`, String.raw`\\\[`, String.raw`a\b\(c\)`,
+    "https://example.com/plain", "local:jds/acme.md", "", null, undefined,
+  ]) {
+    assert.equal(mirror.unescapeMarkdownField(cell), core.unescapeMarkdownField(cell), JSON.stringify(cell));
+  }
+});

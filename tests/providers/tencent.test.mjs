@@ -367,6 +367,68 @@ try {
   } else {
     fail('tencent.fetch() swallowed a first-request failure');
   }
+
+  // A response that is not the documented envelope must not read as an empty
+  // board (ADDING_A_PROVIDER.md, "Defensive parsing").
+  const notABoard = [{}, null, '', { error: 'Service unavailable' }, { Data: null }, { Data: {} }, { Data: { Count: 5, Posts: null } }, { Data: { Count: 1, Posts: {} } }];
+  const accepted = notABoard.filter((body) => {
+    try { parseTencentResponse(body, '腾讯'); return true; } catch (e) { return !/^tencent: unexpected response/.test(e.message); }
+  });
+  if (accepted.length === 0) pass('parseTencentResponse() throws on a response that is not a board');
+  else fail(`parseTencentResponse() did not throw for ${JSON.stringify(accepted)}`);
+
+  // A null Posts is an empty board only beside a zero Count, number or
+  // string. Number(null) and Number('') are 0 too, so those must still throw.
+  let textZero;
+  try { textZero = parseTencentResponse({ Data: { Count: '0', Posts: null } }, '腾讯'); } catch (e) { textZero = e.message; }
+  if (textZero?.jobs?.length === 0 && textZero.total === 0) pass('parseTencentResponse() reads a text "0" count as an empty board');
+  else fail(`parseTencentResponse() on a text "0" count: ${JSON.stringify(textZero)}`);
+
+  const notZero = [1, '5', null, '', false, undefined].filter((count) => {
+    try { parseTencentResponse({ Data: { Count: count, Posts: null } }, '腾讯'); return true; } catch (e) { return !/^tencent: unexpected response/.test(e.message); }
+  });
+  if (notZero.length === 0) pass('parseTencentResponse() throws on a null Posts without a zero count');
+  else fail(`parseTencentResponse() read a null Posts as empty for counts ${notZero.map((c) => JSON.stringify(c) ?? 'undefined').join(', ')}`);
+
+  let badFirst;
+  try {
+    await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);
+  } catch (e) { badFirst = e.message; }
+  if (/^tencent: unexpected response/.test(badFirst || '')) pass('tencent.fetch() fails the board when the first response is not a board');
+  else fail(`tencent.fetch() on {}: ${badFirst ?? 'returned a list'}`);
+
+  const badLater = mkCtx((keyword) => (keyword === 'AI' ? { Code: 200, Data: { Count: 1, Posts: [mkPost(77, '保留岗位')] } } : {}));
+  const { result: keptJobs } = await captureConsoleErrors(() =>
+    tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI', '大模型'] }, badLater.ctx));
+  if (keptJobs.length === 1 && keptJobs.truncated?.reason === 'unrecognised-page') pass('tencent.fetch() keeps earlier jobs and marks the board partial on a later bad response');
+  else fail(`tencent.fetch() later bad response: ${keptJobs.length} jobs, truncated=${JSON.stringify(keptJobs.truncated)}`);
+
+  let asked = 0;
+  const oddThenGood = mkCtx(() => (++asked === 1 ? { code: 429, message: 'too many requests' } : { Code: 200, Data: { Count: 1, Posts: [mkPost(5, '重试岗位')] } }));
+  const retriedJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, oddThenGood.ctx);
+  if (retriedJobs.length === 1 && oddThenGood.calls.length === 2 && oddThenGood.sleeps[0] > 0) {
+    pass('tencent.fetch() backs off and retries a response that is not a board before failing');
+  } else {
+    fail(`tencent.fetch() retry on a bad response: ${retriedJobs.length} jobs, ${oddThenGood.calls.length} requests`);
+  }
+
+  // A challenge or rate-limit page in HTML never parses: ctx.fetchJson throws,
+  // so it counts as a fetch error, not as a changed board.
+  const htmlLater = mkCtx((keyword) => {
+    if (keyword !== 'AI') throw new SyntaxError('Unexpected token < in JSON');
+    return { Code: 200, Data: { Count: 1, Posts: [mkPost(88, '保留岗位')] } };
+  });
+  const { result: htmlKept } = await captureConsoleErrors(() =>
+    tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI', '大模型'] }, htmlLater.ctx));
+  if (htmlKept.length === 1 && htmlKept.truncated?.reason === 'fetch-error') pass('tencent.fetch() marks a later HTML body as a fetch error');
+  else fail(`tencent.fetch() later HTML body: ${htmlKept.length} jobs, truncated=${JSON.stringify(htmlKept.truncated)}`);
+
+  let htmlFirst;
+  try {
+    await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, mkCtx(() => { throw new SyntaxError('Unexpected token < in JSON'); }).ctx);
+  } catch (e) { htmlFirst = e.name; }
+  if (htmlFirst === 'SyntaxError') pass('tencent.fetch() fails the board when the first response is HTML');
+  else fail(`tencent.fetch() on a first HTML body: ${htmlFirst ?? 'returned a list'}`);
 } catch (e) {
   fail(`tencent provider tests crashed: ${e.message}`);
 }
