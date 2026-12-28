@@ -1,14 +1,16 @@
 // tests/scan-skip-tiers-per-entry.test.mjs — #5778 through the real scan.
 //
 // A tracked_companies / job_boards entry's own skip_tiers replaces the global
-// list for that entry, and [] turns the tier filter off there. Runs scan.mjs
-// against a local-parser board with one intern, one entry and one senior
-// posting, and asserts on what reached the pipeline and on the summary line.
+// list for that entry, and [] turns the tier filter off there. compileFilters()
+// resolves the list and compileFieldFilters() checks it. Two scans of a
+// local-parser board with one intern, one entry and one senior posting show
+// main() filters on the result, in the pipeline and on the summary line.
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
+import { compileFieldFilters, compileFilters } from '../scan.mjs';
 
 console.log('\nscan.mjs — per-entry skip_tiers');
 
@@ -51,13 +53,19 @@ ${entryExtra}    parser:
 
 const kept = urls => [1, 2, 3].filter(n => urls.some(u => u.includes(`/jobs/${n}`)));
 
-// Global list only: today's behaviour.
+// The list each entry filters on.
 {
-  const { stdout, urls } = runScan('skip_tiers: [intern, entry]\n', '');
-  if (JSON.stringify(kept(urls)) === '[3]') pass('the global skip_tiers still applies to an entry without its own');
-  else fail(`expected only the senior posting, got ${JSON.stringify(urls)}`);
-  if (/Filtered by tier:\s+2 removed/.test(stdout)) pass('the global filter is counted in the summary');
-  else fail(`expected "Filtered by tier: 2 removed":\n${stdout}`);
+  const GLOBAL = ['Intern', 'entry'];
+  for (const [label, global, own, expected] of [
+    ['the global skip_tiers still applies to an entry without its own', GLOBAL, undefined, ['intern', 'entry']],
+    ['skip_tiers: [] on the entry replaces the global list with nothing', GLOBAL, [], []],
+    ['an entry list replaces the global one, it does not add to it', GLOBAL, ['Senior'], ['senior']],
+    ['no list anywhere is no tier filter', undefined, undefined, []],
+  ]) {
+    const got = compileFilters({ skip_tiers: global }).entrySkipTiers({ name: 'Tier Board', skip_tiers: own });
+    if (JSON.stringify(got) === JSON.stringify(expected)) pass(label);
+    else fail(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+  }
 }
 
 // An empty entry list turns the filter off for that entry.
@@ -79,13 +87,9 @@ const kept = urls => [1, 2, 3].filter(n => urls.some(u => u.includes(`/jobs/${n}
 }
 
 // A value classifyTier never returns is a config error, not a silent no-op.
-{
-  try {
-    runScan('', '    skip_tiers: [lead]\n');
-    fail('expected skip_tiers: [lead] to be rejected');
-  } catch (err) {
-    const stderr = String(err.stderr ?? '') + String(err.stdout ?? '');
-    if (/skip_tiers must be a list of intern, entry, mid, senior/.test(stderr)) pass('an unknown tier in an entry is rejected by name');
-    else fail(`expected the skip_tiers config error, got:\n${stderr}`);
-  }
+for (const bad of [['lead'], 'senior', [3], null]) {
+  const { error } = compileFieldFilters(undefined, [{ name: 'Tier Board', skip_tiers: bad }]);
+  const expected = 'Error: Tier Board: skip_tiers must be a list of intern, entry, mid, senior, or [] to turn the tier filter off';
+  if (error === expected) pass(`skip_tiers: ${JSON.stringify(bad)} is rejected by name`);
+  else fail(`skip_tiers: ${JSON.stringify(bad)}: got ${error}`);
 }

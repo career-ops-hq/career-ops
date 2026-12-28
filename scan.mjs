@@ -5712,6 +5712,219 @@ function orExit(result) {
   process.exit(1);
 }
 
+const TIERS = ['intern', 'entry', 'mid', 'senior'];
+const tierList = list => list.filter(t => typeof t === 'string').map(t => t.toLowerCase());
+
+/** Run a filter builder that throws on a malformed block, and hand the message back. */
+function attempt(build) {
+  try {
+    return { value: build() };
+  } catch (err) {
+    return { error: `Error: ${err.message}` };
+  }
+}
+
+/**
+ * Build the scan's filters from portals.yml, or the first error in them.
+ *
+ * Reads config/profile.yml for the country and years two of them compare with.
+ * A builder's warnings are printed here. field_filters is not: it is checked
+ * against the resolved targets, in compileFieldFilters().
+ *
+ * @param {Record<string, any>} config - parsed portals.yml.
+ * @param {{effectiveAfter?: string|null, postedBefore?: string|null}} [window] - from parseArgs().
+ */
+export function compileFilters(config, { effectiveAfter = null, postedBefore = null } = {}) {
+  const titleFilter = buildTitleFilter(config.title_filter);
+  const skipTiers = Array.isArray(config.skip_tiers) ? tierList(config.skip_tiers) : [];
+  // #5778. An entry's own skip_tiers replaces the global list for that entry;
+  // [] turns the tier filter off there.
+  const entrySkipTiers = entry => (Array.isArray(entry.skip_tiers) ? tierList(entry.skip_tiers) : skipTiers);
+
+  const locationFilter = buildLocationFilter(config.location_filter);
+  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
+  const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
+
+  // Same bound the filter above uses, widened by max_posting_age_days when set.
+  // Derived by the same helper so the hint and the filter cannot disagree.
+  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, config.max_posting_age_days);
+  const salaryFilter = buildSalaryFilter(config.salary_filter);
+  // A malformed block is an error, before any network call: a typo in `allow`
+  // would otherwise drop every posting of the type it meant to keep.
+  const employmentType = attempt(() => buildEmploymentTypeFilter(config.employment_type_filter));
+  if (employmentType.error !== undefined) return { error: employmentType.error };
+  // #8148. The user's own staffing-agency list, separate from the aggregator
+  // list. Same early exit: a typo must not leave the filter on and matching nothing.
+  const staffingAgency = attempt(() => buildStaffingAgencyFilter(config.staffing_agency_filter));
+  if (staffingAgency.error !== undefined) return { error: staffingAgency.error };
+  const workplaceFilter = buildWorkplaceFilter(config.workplace_filter);
+  const trustValidator = buildTrustValidator(config.trust_filter);
+  const content = attempt(() => buildContentFilter(config.content_filter));
+  if (content.error !== undefined) return { error: content.error };
+  const contentFilter = content.value;
+  // #6020. Postings that title_filter.positive missed (and no title_filter
+  // negative vetoed) still reach the content check, and pass it only on their
+  // description. See the title gate in the scan loop.
+  const rescueTitleMisses = contentFilter.rescueTitleMisses === true;
+  const titleGate = buildTitleGate(config.title_filter, contentFilter, titleFilter);
+
+  // #7244. A tracked_companies / job_boards entry may carry its own title_filter,
+  // which replaces the global filter for that entry only.
+  const entryTitleGates = new WeakMap();
+  const resolveEntryTitleGate = (entry) => {
+    const entryFilter = (entry?.title_filter && typeof entry.title_filter === 'object' && !Array.isArray(entry.title_filter))
+      ? entry.title_filter
+      : null;
+    if (!entryFilter) {
+      return { titleFilter, titleGate, rawFilter: config.title_filter };
+    }
+    const cached = entryTitleGates.get(entryFilter);
+    if (cached) return cached;
+
+    const raw = entryTitleFilterConfig(entryFilter, config.title_filter);
+    const tf = buildTitleFilter(raw);
+    const tg = buildTitleGate(raw, contentFilter, tf);
+    const compiled = { titleFilter: tf, titleGate: tg, rawFilter: raw };
+    entryTitleGates.set(entryFilter, compiled);
+    return compiled;
+  };
+  const candidateCountry = loadCandidateCountry();
+  const countryEligibilityFilter = buildCountryEligibilityFilter(config.country_eligibility_filter, candidateCountry);
+  const visaFilter = buildVisaFilter(config.visa_filter);
+  const visaEnabled = Boolean(config.visa_filter) && config.visa_filter.enabled !== false;
+  // Stated years of experience (jd-years.mjs). Runs on the new offers only,
+  // after every other cut, so it costs at most one JD request per posting
+  // that would otherwise reach pipeline.md. Independent of skip_tiers: that
+  // reads the title, this reads the JD body.
+  // The profile is read only when an enabled block needs its years, so a
+  // profile problem is never reported for a filter that is off.
+  const experienceBlock = config.experience_filter;
+  const needsProfileYears = experienceBlock !== null && typeof experienceBlock === 'object'
+    && !Array.isArray(experienceBlock) && (experienceBlock.enabled === undefined || experienceBlock.enabled === true)
+    && experienceBlock.years == null;
+  const experienceFilter = resolveExperienceFilter(experienceBlock, needsProfileYears ? loadCandidateYears() : undefined);
+  if (!experienceFilter.enabled && experienceFilter.reason) console.warn(`⚠️  ${experienceFilter.reason}`);
+
+  return {
+    titleFilter, titleGate, resolveEntryTitleGate, rescueTitleMisses, skipTiers, entrySkipTiers,
+    locationFilter, postingAgeFilter, postedDateFilter, earlyStopSinceMs, salaryFilter,
+    employmentTypeFilter: employmentType.value, staffingAgencyFilter: staffingAgency.value,
+    workplaceFilter, trustValidator, contentFilter, countryEligibilityFilter, visaFilter, visaEnabled, experienceFilter,
+  };
+}
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const FIELD_FILTER_KEYS = ['positive', 'negative'];
+
+// #3438. Startup checks for field_filters / filter_on, before any network
+// call. scan.mjs does not run validatePortalsConfig, so every rule that
+// decides whether a declared whitelist actually filters is enforced here as
+// well; tests/scan-field-filters-parity.test.mjs holds the two rule sets
+// together. Each shape rejected below would otherwise leave the whitelist
+// narrower than written, or compile to "no positive constraint" and pass
+// every posting while the config looks in force.
+
+/** The first problem in the field_filters block, or null. */
+function fieldFiltersProblem(fieldFilters) {
+  if (fieldFilters !== undefined && !isPlainObject(fieldFilters)) {
+    return 'field_filters must be an object keyed by field name';
+  }
+  for (const [name, block] of Object.entries(fieldFilters ?? {})) {
+    // `title` routes to the top-level title_filter, so a block under this key
+    // is never read — and with no title_filter present, the scan would pass
+    // every title while this list looks like a whitelist in force.
+    if (name === 'title') {
+      return 'field_filters.title is never read - filter_on "title" uses the top-level title_filter. Move these keywords there.';
+    }
+    if (!isPlainObject(block)) {
+      return `field_filters.${name} must be an object with positive and/or negative lists`;
+    }
+    for (const key of Object.keys(block)) {
+      if (!FIELD_FILTER_KEYS.includes(key)) {
+        return `field_filters.${name}.${key} is not a recognized key - expected one of ${FIELD_FILTER_KEYS.join(', ')}`;
+      }
+    }
+    // buildTitleFilter silently drops a list written as a bare string and any
+    // non-string or blank entry. title_filter keeps that leniency for existing
+    // configs; field_filters is new, so it has none to preserve.
+    let keywordCount = 0;
+    for (const key of FIELD_FILTER_KEYS) {
+      const list = block[key];
+      if (list === undefined || list === null) continue;
+      if (!Array.isArray(list)) {
+        return `field_filters.${name}.${key} must be a list of strings - a bare string is ignored`;
+      }
+      if (list.some(k => typeof k !== 'string' || k.trim() === '')) {
+        return `field_filters.${name}.${key} entries must be non-empty strings`;
+      }
+      keywordCount += list.length;
+    }
+    if (keywordCount === 0) {
+      return `field_filters.${name} has no usable keyword in positive or negative - it would match every posting`;
+    }
+  }
+  return null;
+}
+
+/** The first problem in one entry's filter_on, skip_tiers or title_filter, or null. */
+function targetFilterProblem(target, fieldFilters) {
+  if (target.filter_on !== undefined) {
+    const declared = Array.isArray(target.filter_on) ? target.filter_on : [target.filter_on];
+    if (declared.length === 0) {
+      return `${target.name}: filter_on must not be an empty list - omit the key to gate on title`;
+    }
+    if (declared.some(f => typeof f !== 'string' || f.trim() === '')) {
+      return `${target.name}: filter_on must be a non-empty string or a list of them`;
+    }
+  }
+  for (const field of normalizeFilterOn(target.filter_on)) {
+    if (field !== 'title' && !fieldFilters.has(field)) {
+      return `${target.name}: filter_on "${field}" has no field_filters.${field} block in portals.yml`;
+    }
+  }
+  if (target.skip_tiers !== undefined
+    && (!Array.isArray(target.skip_tiers)
+      || target.skip_tiers.some(t => typeof t !== 'string' || !TIERS.includes(t.toLowerCase())))) {
+    return `${target.name}: skip_tiers must be a list of ${TIERS.join(', ')}, or [] to turn the tier filter off`;
+  }
+  if (target.title_filter !== undefined) {
+    if (!target.title_filter || typeof target.title_filter !== 'object' || Array.isArray(target.title_filter)) {
+      return `${target.name}: title_filter must be an object with positive and/or negative keyword lists`;
+    }
+    for (const key of Object.keys(target.title_filter)) {
+      if (!['positive', 'negative', 'seniority_boost'].includes(key)) {
+        return `${target.name}: title_filter.${key} is not a recognized key - expected one of positive, negative, seniority_boost`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Check field_filters and every target's own filter keys, and compile
+ * field_filters, or return the first error.
+ *
+ * Only the targets passed in are checked, so a disabled entry, one no provider
+ * claims, or one --company leaves out does not stop the scan.
+ *
+ * @param {any} fieldFiltersConfig - field_filters from portals.yml.
+ * @param {Array<Record<string, any>>} targets
+ */
+export function compileFieldFilters(fieldFiltersConfig, targets) {
+  const blockProblem = fieldFiltersProblem(fieldFiltersConfig);
+  if (blockProblem) return { error: `Error: ${blockProblem}` };
+  // One compiled predicate per declared field, built by the same compiler as
+  // titleFilter so no field gets its own matching dialect.
+  const fieldFilters = new Map(
+    Object.entries(fieldFiltersConfig ?? {}).map(([name, block]) => [name, buildTitleFilter(block)]),
+  );
+  for (const target of targets) {
+    const problem = targetFilterProblem(target, fieldFilters);
+    if (problem) return { error: `Error: ${problem}` };
+  }
+  return { fieldFilters };
+}
+
 async function main() {
   const {
     dryRun, jsonMode, verify, headedFallback, throttleBaseMs, rediscover, includeBlacklisted,
@@ -5841,7 +6054,6 @@ async function main() {
 
   const companies = Array.isArray(config.tracked_companies) ? config.tracked_companies : [];
   const boards = Array.isArray(config.job_boards) ? config.job_boards : [];
-  const titleFilter = buildTitleFilter(config.title_filter);
   // One request budget per host family that shares an upstream rate limit
   // (every Workday tenant sits behind one Cloudflare edge), and the deferred
   // retry for boards that were rate-limited anyway. See
@@ -5852,86 +6064,12 @@ async function main() {
   }
   const rateLimitRetry = resolveRateLimitRetry(config.rate_limit_retry, (m) => console.error(`⚠️  ${m}`));
 
-  // Seniority tier classifier integration
-  let classifyTier = null;
-  const TIERS = ['intern', 'entry', 'mid', 'senior'];
-  const tierList = list => list.filter(t => typeof t === 'string').map(t => t.toLowerCase());
-  const skipTiers = Array.isArray(config.skip_tiers) ? tierList(config.skip_tiers) : [];
-  // #5778. An entry's own skip_tiers replaces the global list for that entry;
-  // [] turns the tier filter off there.
-  const entrySkipTiers = entry => (Array.isArray(entry.skip_tiers) ? tierList(entry.skip_tiers) : skipTiers);
-
-  const locationFilter = buildLocationFilter(config.location_filter);
-  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
-  const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
-
-  // Same bound the filter above uses, widened by max_posting_age_days when set.
-  // Derived by the same helper so the hint and the filter cannot disagree.
-  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, config.max_posting_age_days);
-  const salaryFilter = buildSalaryFilter(config.salary_filter);
-  // A malformed block exits here, before any network call: a typo in `allow`
-  // would otherwise drop every posting of the type it meant to keep.
-  let employmentTypeFilter;
-  try {
-    employmentTypeFilter = buildEmploymentTypeFilter(config.employment_type_filter);
-  } catch (err) {
-    console.error(`Error: ${err.message}`);
-    process.exit(1);
-  }
-  // #8148. The user's own staffing-agency list, separate from the aggregator
-  // list. Same early exit: a typo must not leave the filter on and matching nothing.
-  let staffingAgencyFilter;
-  try {
-    staffingAgencyFilter = buildStaffingAgencyFilter(config.staffing_agency_filter);
-  } catch (err) {
-    console.error(`Error: ${err.message}`);
-    process.exit(1);
-  }
-  const workplaceFilter = buildWorkplaceFilter(config.workplace_filter);
-  const trustValidator = buildTrustValidator(config.trust_filter);
-  const contentFilter = buildContentFilterOrExit(config.content_filter);
-  // #6020. Postings that title_filter.positive missed (and no title_filter
-  // negative vetoed) still reach the content check, and pass it only on their
-  // description. See the title gate in the scan loop.
-  const rescueTitleMisses = contentFilter.rescueTitleMisses === true;
-  const titleGate = buildTitleGate(config.title_filter, contentFilter, titleFilter);
-
-  // #7244. A tracked_companies / job_boards entry may carry its own title_filter,
-  // which replaces the global filter for that entry only.
-  const entryTitleGates = new WeakMap();
-  const resolveEntryTitleGate = (entry) => {
-    const entryFilter = (entry?.title_filter && typeof entry.title_filter === 'object' && !Array.isArray(entry.title_filter))
-      ? entry.title_filter
-      : null;
-    if (!entryFilter) {
-      return { titleFilter, titleGate, rawFilter: config.title_filter };
-    }
-    const cached = entryTitleGates.get(entryFilter);
-    if (cached) return cached;
-
-    const raw = entryTitleFilterConfig(entryFilter, config.title_filter);
-    const tf = buildTitleFilter(raw);
-    const tg = buildTitleGate(raw, contentFilter, tf);
-    const compiled = { titleFilter: tf, titleGate: tg, rawFilter: raw };
-    entryTitleGates.set(entryFilter, compiled);
-    return compiled;
-  };
-  const candidateCountry = loadCandidateCountry();
-  const countryEligibilityFilter = buildCountryEligibilityFilter(config.country_eligibility_filter, candidateCountry);
-  const visaFilter = buildVisaFilter(config.visa_filter);
-  const visaEnabled = Boolean(config.visa_filter) && config.visa_filter.enabled !== false;
-  // Stated years of experience (jd-years.mjs). Runs on the new offers only,
-  // after every other cut, so it costs at most one JD request per posting
-  // that would otherwise reach pipeline.md. Independent of skip_tiers: that
-  // reads the title, this reads the JD body.
-  // The profile is read only when an enabled block needs its years, so a
-  // profile problem is never reported for a filter that is off.
-  const experienceBlock = config.experience_filter;
-  const needsProfileYears = experienceBlock !== null && typeof experienceBlock === 'object'
-    && !Array.isArray(experienceBlock) && (experienceBlock.enabled === undefined || experienceBlock.enabled === true)
-    && experienceBlock.years == null;
-  const experienceFilter = resolveExperienceFilter(experienceBlock, needsProfileYears ? loadCandidateYears() : undefined);
-  if (!experienceFilter.enabled && experienceFilter.reason) console.warn(`⚠️  ${experienceFilter.reason}`);
+  const {
+    titleFilter, titleGate, resolveEntryTitleGate, rescueTitleMisses, skipTiers, entrySkipTiers,
+    locationFilter, postingAgeFilter, postedDateFilter, earlyStopSinceMs, salaryFilter,
+    employmentTypeFilter, staffingAgencyFilter,
+    workplaceFilter, trustValidator, contentFilter, countryEligibilityFilter, visaFilter, visaEnabled, experienceFilter,
+  } = orExit(compileFilters(config, { effectiveAfter, postedBefore }));
 
   // 3. Resolve a provider for each enabled company / board
   const targets = [];
@@ -6052,92 +6190,9 @@ async function main() {
     process.exit(1);
   }
 
-  // #3438. Startup checks for field_filters / filter_on, before any network
-  // call. scan.mjs does not run validatePortalsConfig, so every rule that
-  // decides whether a declared whitelist actually filters is enforced here as
-  // well; tests/scan-field-filters-parity.test.mjs holds the two rule sets
-  // together. Each shape rejected below would otherwise leave the whitelist
-  // narrower than written, or compile to "no positive constraint" and pass
-  // every posting while the config looks in force.
-  const exitOnConfigError = (message) => {
-    console.error(`Error: ${message}`);
-    process.exit(1);
-  };
-  const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const FIELD_FILTER_KEYS = ['positive', 'negative'];
-  if (config.field_filters !== undefined && !isPlainObject(config.field_filters)) {
-    exitOnConfigError('field_filters must be an object keyed by field name');
-  }
-  for (const [name, block] of Object.entries(config.field_filters ?? {})) {
-    // `title` routes to the top-level title_filter, so a block under this key
-    // is never read — and with no title_filter present, the scan would pass
-    // every title while this list looks like a whitelist in force.
-    if (name === 'title') {
-      exitOnConfigError('field_filters.title is never read - filter_on "title" uses the top-level title_filter. Move these keywords there.');
-    }
-    if (!isPlainObject(block)) {
-      exitOnConfigError(`field_filters.${name} must be an object with positive and/or negative lists`);
-    }
-    for (const key of Object.keys(block)) {
-      if (!FIELD_FILTER_KEYS.includes(key)) {
-        exitOnConfigError(`field_filters.${name}.${key} is not a recognized key - expected one of ${FIELD_FILTER_KEYS.join(', ')}`);
-      }
-    }
-    // buildTitleFilter silently drops a list written as a bare string and any
-    // non-string or blank entry. title_filter keeps that leniency for existing
-    // configs; field_filters is new, so it has none to preserve.
-    let keywordCount = 0;
-    for (const key of FIELD_FILTER_KEYS) {
-      const list = block[key];
-      if (list === undefined || list === null) continue;
-      if (!Array.isArray(list)) {
-        exitOnConfigError(`field_filters.${name}.${key} must be a list of strings - a bare string is ignored`);
-      }
-      if (list.some(k => typeof k !== 'string' || k.trim() === '')) {
-        exitOnConfigError(`field_filters.${name}.${key} entries must be non-empty strings`);
-      }
-      keywordCount += list.length;
-    }
-    if (keywordCount === 0) {
-      exitOnConfigError(`field_filters.${name} has no usable keyword in positive or negative - it would match every posting`);
-    }
-  }
-  // One compiled predicate per declared field, built by the same compiler as
-  // titleFilter so no field gets its own matching dialect.
-  const fieldFilters = new Map(
-    Object.entries(config.field_filters ?? {}).map(([name, block]) => [name, buildTitleFilter(block)]),
-  );
-  for (const target of targets) {
-    if (target.filter_on !== undefined) {
-      const declared = Array.isArray(target.filter_on) ? target.filter_on : [target.filter_on];
-      if (declared.length === 0) {
-        exitOnConfigError(`${target.name}: filter_on must not be an empty list - omit the key to gate on title`);
-      }
-      if (declared.some(f => typeof f !== 'string' || f.trim() === '')) {
-        exitOnConfigError(`${target.name}: filter_on must be a non-empty string or a list of them`);
-      }
-    }
-    for (const field of normalizeFilterOn(target.filter_on)) {
-      if (field !== 'title' && !fieldFilters.has(field)) {
-        exitOnConfigError(`${target.name}: filter_on "${field}" has no field_filters.${field} block in portals.yml`);
-      }
-    }
-    if (target.skip_tiers !== undefined
-      && (!Array.isArray(target.skip_tiers)
-        || target.skip_tiers.some(t => typeof t !== 'string' || !TIERS.includes(t.toLowerCase())))) {
-      exitOnConfigError(`${target.name}: skip_tiers must be a list of ${TIERS.join(', ')}, or [] to turn the tier filter off`);
-    }
-    if (target.title_filter !== undefined) {
-      if (!target.title_filter || typeof target.title_filter !== 'object' || Array.isArray(target.title_filter)) {
-        exitOnConfigError(`${target.name}: title_filter must be an object with positive and/or negative keyword lists`);
-      }
-      for (const key of Object.keys(target.title_filter)) {
-        if (!['positive', 'negative', 'seniority_boost'].includes(key)) {
-          exitOnConfigError(`${target.name}: title_filter.${key} is not a recognized key - expected one of positive, negative, seniority_boost`);
-        }
-      }
-    }
-  }
+  const { fieldFilters } = orExit(compileFieldFilters(config.field_filters, targets));
+  // Seniority tier classifier, loaded only when some target filters on tier.
+  let classifyTier = null;
   const tierFilterActive = skipTiers.length > 0 || targets.some(t => entrySkipTiers(t).length > 0);
   if (tierFilterActive) {
     const mod = await import('./classify-tier.mjs');
