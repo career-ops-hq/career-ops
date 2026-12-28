@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 // ./pipeline-sections.mjs is lib/pipeline-sections.mjs in the core and
 // web/src/lib/core/pipeline-sections.mjs in the web copy: two files, kept
 // equal by web/tests/lib/pipeline-sections-parity.test.mjs.
-import { sectionKind } from "./pipeline-sections.mjs";
+import { sectionKind, unescapeMarkdownField } from "./pipeline-sections.mjs";
 
 /** The longest target inboxRowTarget accepts, in characters: a posting URL as
  *  the writer reads it back, or a `local:jds/` reference. */
@@ -184,7 +184,9 @@ function rowIdentity(line) {
 }
 
 /**
- * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`.
+ * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`. scan.mjs
+ * stores `[`, `]` and `\` in a URL with a backslash in front; both the posting's
+ * own URL and the cell as stored match.
  *
  * @param {string} text pipeline.md contents
  * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
@@ -217,11 +219,6 @@ function rowIdentity(line) {
 export function applyInboxSkip(text, url, done, options = {}) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
-  // The inbox reads a row's URL cell as it is stored (the web reader returns
-  // the markdown spelling `\[7\]`), while Explore sends the plain URL: both
-  // spellings name the same posting. The request is never rewritten — a stored
-  // cell is read with cellUrl, and a row matches either spelling.
-  const decoded = cellUrl(parsed);
   const onlyRow = typeof options?.row === "string" && options.row !== "" ? options.row : null;
   const onlyIdentity = onlyRow === null ? null : rowIdentity(onlyRow);
   const onlyAt = Number.isInteger(options?.at) && options.at >= 0 ? options.at : null;
@@ -254,6 +251,16 @@ export function applyInboxSkip(text, url, done, options = {}) {
     return { ok: false, error: "stale" };
   }
 
+  // Rows go by the posting's own address, without the escapes scan.mjs stores.
+  // Only when none has it is `url` read as the stored text (planPendingExpiry,
+  // or a URL copied out of pipeline.md).
+  const rowTarget = (line) => {
+    const m = line.match(CHECKBOX_LINE);
+    return m && inboxRowTarget(unescapeMarkdownField(m[3].split("|")[0]));
+  };
+  const target = lines.some((line, i) => candidate[i] && rowTarget(line) === parsed)
+    ? parsed
+    : inboxRowTarget(unescapeMarkdownField(parsed)) ?? parsed;
   const want = done ? "x" : " ";
   let matched = 0;
   let changed = 0;
@@ -268,10 +275,7 @@ export function applyInboxSkip(text, url, done, options = {}) {
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
     const rest = m[3];
-    // The cell is the stored spelling (markdown-escaped); the URL it was
-    // written from is the same URL with the escapes undone.
-    const target = inboxRowTarget(cellUrl(rest.split("|")[0]));
-    if (target !== parsed && target !== decoded) continue;
+    if (rowTarget(lines[i]) !== target) continue;
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;

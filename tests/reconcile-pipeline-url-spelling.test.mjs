@@ -62,3 +62,17 @@ test('a bare origin still matches the trailing slash the batch added', () => {
 test('a different posting stays Pending', () => {
   assert.equal(isMoved(reconcile('https://jobs.example.com/acme/2', 'https://jobs.example.com/acme/1')), false);
 });
+
+test('a URL scan.mjs stored with escapes matches the URL the batch recorded, and is moved as stored', () => {
+  for (const [stored, url] of [
+    [String.raw`https://jobs.example.com/acme/\[eng\]/5`, 'https://jobs.example.com/acme/[eng]/5'],
+    [String.raw`https://jobs.example.com/acme?team\[\]=eng&id=5`, 'https://jobs.example.com/acme?team[]=eng&id=5'],
+  ]) {
+    // The second one is what an older sync-batch-input.mjs queued.
+    for (const recorded of [url, stored]) {
+      const text = reconcile(stored, new URL(recorded).href);
+      assert.ok(isMoved(text), recorded);
+      assert.ok(text.includes(`| ${stored} |`), text);
+    }
+  }
+});

@@ -12,7 +12,7 @@ import { LogDialog } from "@/components/followups/log-dialog";
 import { QuietCompanies } from "@/components/followups/quiet-companies";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
 import { FollowupStatusSelect } from "@/components/followups/followup-status-select";
-import { scoreTone } from "@/lib/format";
+import { scoreNum, scoreTone } from "@/lib/format";
 import {
   type CadenceEntry,
   type FollowupLogEntry,
@@ -146,8 +146,8 @@ function sortVal(e: CadenceEntry, key: SortKey): string | number | null {
     case "role":
       return e.role.toLowerCase();
     case "score": {
-      const m = e.score?.match(/(\d+(?:\.\d+)?)/);
-      return m ? parseFloat(m[1]) : null;
+      const n = scoreNum(e.score);
+      return Number.isNaN(n) ? null : n;
     }
     case "status":
       return e.status;

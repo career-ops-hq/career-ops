@@ -263,13 +263,14 @@ test("a directory that cannot be synced answers with the committed change and th
 test("an Inbox toggle with the URL the inbox reader returns flips the bracketed row it came from", async () => {
   const { applyInboxSkip } = await import(pathToFileURL(WEB_RULE).href);
   const { parseInbox } = await import(pathToFileURL(path.join(HERE, "..", "..", "src", "lib", "pipeline-table.mjs")).href);
-  // pipeline.md stores the URL markdown-escaped, and parseInbox hands that cell
-  // on unchanged: the Inbox toggle sends `.../jobs/\[7\]` where Explore sends
-  // `.../jobs/[7]`. Both name the posting, and the row matches either.
+  // pipeline.md stores the URL markdown-escaped; parseInbox hands back the
+  // posting's own URL (its stored backslashes dropped). Both the plain URL the
+  // reader and Explore send and the stored cell name the same row.
   const stored = "https://example.com/jobs/\\[7\\]";
+  const plain = "https://example.com/jobs/[7]";
   const md = `## Pending\n\n- [ ] ${stored} | Acme | Data Analyst\n`;
   const [job] = parseInbox(md);
-  assert.equal(job.url, stored, "the reader returns the stored cell as written");
+  assert.equal(job.url, plain, "the reader returns the posting's own URL");
   const skipped = applyInboxSkip(md, job.url, true);
   assert.equal(skipped.ok, true);
   assert.equal(skipped.changed, 1);
@@ -277,6 +278,6 @@ test("an Inbox toggle with the URL the inbox reader returns flips the bracketed 
   const undone = applyInboxSkip(skipped.text, job.url, false);
   assert.equal(undone.changed, 1);
   assert.equal(undone.text, md);
-  // The plain URL Explore sends names the same row.
-  assert.equal(applyInboxSkip(md, "https://example.com/jobs/[7]", true).changed, 1);
+  // The URL as stored in the file names the same row too.
+  assert.equal(applyInboxSkip(md, stored, true).changed, 1);
 });

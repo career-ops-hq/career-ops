@@ -454,12 +454,23 @@ export function InboxTriage({
     return estimateRunCost(jobs, "evaluate", scoreable.length, sections);
   }, [jobs, scoreable.length, sections]);
 
+  const oneEstimate = useMemo(() => estimateRunCost(jobs, "evaluate", 1, sections), [jobs, sections]);
+
+  const scoreItem = (it: ShortItem, batchId?: string) =>
+    startJob({ title: t("Score · {company}", { company: inboxName(it).company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
+
+  const scoreOne = (url: string) => {
+    const it = scoreable.find((item) => item.url === url);
+    if (!it) return;
+    const id = scoreItem(it);
+    setShortlist((items) => items.filter((item) => item.url !== url));
+    if (id) router.push(`/jobs/${id}`);
+  };
+
   const scoreShortlist = () => {
     if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
-    for (const it of scoreable) {
-      startJob({ title: t("Score · {company}", { company: inboxName(it).company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
-    }
+    for (const it of scoreable) scoreItem(it, batchId);
     const sent = new Set(scoreable.map((item) => item.url));
     setShortlist((items) => items.filter((item) => !sent.has(item.url)));
   };
@@ -585,7 +596,7 @@ export function InboxTriage({
         anyActive={anyFacet}
         onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
       />
-      <p className="mt-3 text-xs text-faint">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
+      <p className="mt-3 text-xs text-faint max-sm:hidden">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
       </div>
 
       {/* undo toast (sits above the tray) */}
@@ -610,10 +621,14 @@ export function InboxTriage({
         sections={sections}
         onSectionsChange={setSections}
         estimate={estimate}
+        oneEstimate={oneEstimate}
+        scoreableUrls={new Set(scoreable.map((item) => item.url))}
+        scoreByUrl={scoreByUrl}
         hasCli={hasCli}
         onRemove={(url) => setShortlist((s) => s.filter((x) => x.url !== url))}
         onClear={() => setShortlist([])}
         onScore={scoreShortlist}
+        onScoreOne={scoreOne}
       />
     </div>
   );
