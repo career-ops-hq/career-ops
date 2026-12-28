@@ -33,6 +33,7 @@ export const maxDuration = 320;
 //
 // GET  ?n=<report>                          → the questions stored on that report
 // POST {n, questions[], base}               → save questions (no drafting)
+// POST {n, questions:[], base, clear:true}  → deliberately remove saved questions
 // POST {n, questions[], base, draft:true, cliId}
 //                                           → draft the unanswered ones, then save
 //
@@ -187,7 +188,7 @@ export async function GET(req: Request) {
  * report is the only thing written.
  */
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string; base?: unknown }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
+  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; clear?: unknown; cliId?: string; state?: string; base?: unknown }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
@@ -196,11 +197,16 @@ export async function POST(req: Request) {
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
 
   const questions = sanitizeQuestions(body.questions);
-  if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });
+  // Only an explicit, literally empty list can remove the saved questions.
+  // Sanitizing malformed input to [] must never turn it into a deletion.
+  const clear = body.clear === true && (body.draft === undefined || body.draft === false) &&
+    Array.isArray(body.questions) && body.questions.length === 0;
+  if (questions.length === 0 && !clear) return Response.json({ error: "add at least one question" }, { status: 400 });
+  if (body.clear !== undefined && !clear) return Response.json({ error: "clear requires an empty question list without drafting" }, { status: 400 });
   // Optional, so an existing caller keeps working, but an unusable value is a
   // 400 rather than a silently dropped guard.
   const { base } = body;
-  if (base !== undefined && typeof base !== "string") {
+  if ((base !== undefined && typeof base !== "string") || (clear && (typeof base !== "string" || base.length === 0))) {
     return Response.json({ error: "base must be the revision this page loaded" }, { status: 400 });
   }
 
@@ -213,14 +219,14 @@ export async function POST(req: Request) {
     return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
   }
   const core = await loadCore();
-  if (answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
+  if (clear ? stored.revision !== base : answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
   // A draft changes the list while the planner runs, so the save is compared
   // with what this check accepted, not with a base the report already left.
   const accepted = base === undefined ? undefined : stored.revision;
   const save = (qs: Question[]) => oneSaveAtATime(file, async () => {
     const sent = savedRevision(core, qs);
     const current = await readStored(file);
-    if (answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
+    if (clear ? current.revision !== accepted : answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
     const planned = await buildSaveFromCurrent({
       readCurrent: () => current,
       questions: qs,
