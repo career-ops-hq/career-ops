@@ -367,7 +367,7 @@ test('a response that arrives while the page is read does not speak for it', asy
 });
 
 test('posting identity: escapes, siblings and expired-page addresses', async () => {
-  const { namesAnotherPosting, opensAnotherPosting } = await import('../browser-extract.mjs');
+  const { closesPosting, namesAnotherPosting } = await import('../browser-extract.mjs');
   const at = (rest) => `https://jobs.example/${rest}`;
   for (const [from, to, names, opens] of [
     ['careers?jobId=%31%32%33%34%35%36', 'careers?jobId=%31%32%33%34%35%36', false, false],
@@ -382,12 +382,12 @@ test('posting identity: escapes, siblings and expired-page addresses', async () 
     ['jobs/100001', 'closedjob?utm_id=7654321', true, false],
   ]) {
     assert.equal(namesAnotherPosting(at(from), at(to)), names, `${from} -> ${to}`);
-    assert.equal(opensAnotherPosting(at(from), at(to)), opens, `${from} -> ${to}`);
+    assert.equal(closesPosting(at(from), at(to)), !opens, `${from} -> ${to}`);
   }
 });
 
 test('text is kept only from a page shown to be this posting', async () => {
-  const { opensAnotherPosting, staysOnPosting } = await import('../browser-extract.mjs');
+  const { closesPosting, staysOnPosting } = await import('../browser-extract.mjs');
   const slug = 'https://careers.gamma.example/jobs/quant-engineer';
   const uuid = '3f0c1d5e-1111-4222-8333-444444444444';
   for (const [from, to, stays] of [
@@ -405,13 +405,34 @@ test('text is kept only from a page shown to be this posting', async () => {
     ['https://jobs.example/company-12345/jobs?jobId=100001', 'https://jobs.example/company-12345/jobs', false],
     ['https://jobs.example/job?id=42', 'https://jobs.example/en/job?id=42', true],
     ['https://jobs.example/job?id=42', 'https://other.example/job?id=42', false],
+    ['https://jobs.example/job?id=42', 'https://jobs.example/jobs/42', true],
+    ['https://jobs.example/job?id=42', 'https://jobs.example/en/jobs/42-engineer', true],
+    ['https://jobs.example/job?id=42', 'https://jobs.example/jobs/421', false],
+    ['https://jobs.example/job?id=42', 'https://jobs.example/jobs?page=42', false],
+    ['https://jobs.example/job?id=42', 'https://other.example/jobs/42', false],
+    [C, 'https://careers.gamma.example/jobs/999999?ref=100003', false],
+    [C, 'https://careers.gamma.example/login?next=/jobs/100003', false],
+    [C, 'https://careers.gamma.example/open?gh_jid=100003', true],
+    ['https://jobs.example/careers#/jobs/100001', 'https://jobs.example/careers#/jobs/999999', false],
+    ['https://jobs.example/careers#/jobs/100001', 'https://jobs.example/en/careers#/jobs/999999', false],
+    ['https://jobs.example/careers#/jobs/100001', 'https://jobs.example/en/careers#!/jobs/100001/engineer', true],
+    ['https://jobs.example/careers#/jobs/engineer', 'https://jobs.example/careers#/en-US/jobs/engineer', true],
+    ['https://jobs.example/careers#/jobs/london', 'https://jobs.example/careers#/jobs/paris', false],
+    ['https://jobs.example/careers#/job?id=42', 'https://jobs.example/careers#/job?id=43', false],
+    [slug, `${slug}#section-100009`, true],
+    [C, `${C}#apply`, true],
   ]) assert.equal(staysOnPosting(from, to), stays, `${from} -> ${to}`);
-  assert.equal(opensAnotherPosting(slug, 'https://jobs.delta.example/jobs/100009'), true);
-  assert.equal(opensAnotherPosting(slug, 'https://careers.gamma.example/closedjob'), false);
+  for (const [to, closes] of [
+    ['https://careers.gamma.example/closedjob', true], ['https://careers.gamma.example/en/job-not-found.html', true],
+    ['https://careers.gamma.example/jobs?error=true', true], [slug.replace('/jobs', '/en/jobs'), true],
+    ['https://jobs.delta.example/jobs/100009', false], ['https://jobs.delta.example/jobs/analyst', false],
+    ['https://careers.gamma.example/jobs/closed-loop-engineer', false], ['https://careers.gamma.example/closed/100009', false],
+  ]) assert.equal(closesPosting(slug, to), closes, to);
   const go = async (landsOn, text) => (await inBrowser([slug], { gamma: () => ({ landsOn, at: [[0, text]] }) }, { retries: 0 })).results[slug];
   const other = 'https://jobs.delta.example/jobs/100009';
   assert.equal((await go(other, JD)).code, 'moved');
   assert.equal((await go(other, 'This job is no longer available')).code, 'moved', 'nor does it close this one');
+  assert.equal((await go('https://jobs.delta.example/jobs/analyst', 'This job is no longer available')).code, 'moved', 'also when only its slug names it');
   assert.equal((await go(slug.replace('/jobs', '/en/jobs'), JD)).ok, true);
 });
 

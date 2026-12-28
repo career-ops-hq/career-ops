@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserSession } from '../lib/browser-session.mjs';
+import { configureHostPacing, pacerForHost, resetHostPacing } from '../providers/_host-pacing.mjs';
 import { fakeCdpContext } from './helpers/fake-cdp.mjs';
 import { isRateLimitedError, isRetryableInBrowser } from '../lib/deferred-board-retry.mjs';
 
@@ -285,4 +286,26 @@ test('a site that sends the page to LinkedIn is named as that, for a request and
   await assert.rejects(s.withPage(API, (tab) => tab.goto(API)), (err) => err.code === 'linkedin');
   assert.equal(seen.requests, 0);
   await s.close();
+});
+
+test('a paced host family covers the browser: its slots, a hold already running, and new rate signals', async () => {
+  let clock = 0;
+  const sleep = async (ms) => { clock += ms; };
+  configureHostPacing({ workday: { requests_per_minute: 6 } }, { now: () => clock, sleep });
+  try {
+    const pacer = pacerForHost(new URL(API).hostname);
+    await pacer.acquire();
+    pacer.onRateLimited(60_000); // the plain request before the browser pass
+    const fake = fakeChromium({ answers: [{}, { status: 429, ok: false, retryAfter: '90' }, {}] });
+    const s = session(fake, { now: () => clock, sleep });
+    await s.fetchJson(API);
+    assert.equal(clock, 80_000, 'the landing page waits out the hold, the request takes the next slot');
+    await assert.rejects(s.fetchJson(API), /HTTP 429/);
+    assert.equal(pacer.stats().rateLimited, 2, 'the browser reports its own refusal');
+    const refusedAt = clock;
+    await s.fetchJson(API);
+    assert.ok(clock - refusedAt >= 90_000, 'and waits it out');
+  } finally {
+    resetHostPacing();
+  }
 });

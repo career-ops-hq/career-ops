@@ -1559,50 +1559,78 @@ export function namesAnotherPosting(fromUrl, toUrl) {
 
 // A language in front of the path: /en/jobs/x, /de-DE/jobs/x.
 const LOCALE_PREFIX_RE = /^\/[a-z]{2}(?:[-_][a-z]{2})?(?=\/)/;
+// The route of a single-page site: #/jobs/1 or #!/jobs/1, not the anchor #apply.
+const HASH_ROUTE_RE = /^#!?(\/[^/?].*)$/;
 
-/**
- * Whether `toUrl` is shown to be the posting `fromUrl` names, for text that is
- * saved under `fromUrl` after a redirect. Every id of the posting must have come
- * along, on whatever host. A URL without one, a bare slug, only counts on its own
- * site at the same path and query, give or take a language. Stricter than the
- * absence of namesAnotherPosting(): there a slug can lead anywhere. Pure —
- * exported for tests.
- */
-export function staysOnPosting(fromUrl, toUrl) {
-  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
-  if (sameDocument(fromUrl, toUrl)) return true;
-  const from = new URL(fromUrl);
-  const to = new URL(toUrl);
-  if (postingParamChanged(from, to)) return false;
-  const [here, there] = [from, to].map((url) => url.hostname.replace(/^www\./, ''));
-  const query = (/** @type {URL} */ url) => [...url.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key));
-  // The posting's own ids first. A digit run in another parameter (a campaign,
-  // a referrer) speaks only when there is no better one.
-  const pathOnly = new URL(from);
+/** A URL with its hash route, if it has one, as part of the path and query. @param {string} url */
+function withHashRoute(url) {
+  const out = new URL(url);
+  const route = HASH_ROUTE_RE.exec(out.hash)?.[1];
+  if (!route) return { url: out, routed: false };
+  const inner = new URL(route, out.origin);
+  out.pathname = `${out.pathname.replace(/\/+$/, '')}/-${inner.pathname.toLowerCase().replace(LOCALE_PREFIX_RE, '')}`;
+  for (const [key, value] of inner.searchParams) out.searchParams.append(key, value);
+  out.hash = '';
+  return { url: out, routed: true };
+}
+
+/** What a URL's path and posting parameters name. Any other parameter, `?ref=100001`, names nothing. @param {URL} url */
+function namedByUrl(url) {
+  const pathOnly = new URL(url);
   pathOnly.search = '';
-  const named = query(from).filter(([key, value]) => value && POSTING_PARAM_RE.test(key))
-    .flatMap(([, value]) => value.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [value]);
-  const own = [...postingIds(pathOnly), ...named.map((id) => id.toLowerCase())];
-  const ids = own.length > 0 ? own : postingIds(from);
-  if (ids.length > 0) {
-    // An id too short to be unique, `?id=42`, means something on its own site only.
-    const landed = new Set([...postingIds(to), ...(here === there ? query(to).map(([, value]) => value.toLowerCase()) : [])]);
-    return ids.every((id) => landed.has(id));
-  }
-  const path = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(/\/+$/, '').replace(LOCALE_PREFIX_RE, '');
-  return here === there && path(from) === path(to)
-    && query(from).every(([key, value]) => to.searchParams.getAll(key).includes(value));
+  const params = [...url.searchParams].filter(([key, value]) => value && POSTING_PARAM_RE.test(key))
+    .flatMap(([, value]) => value.toLowerCase().match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [value.toLowerCase()]);
+  return { params, ids: [...postingIds(pathOnly), ...params] };
 }
 
 /**
- * Whether `toUrl` is a posting of its own, and not the one `fromUrl` names. An
- * expired-page address (/closedjob) names none, so its closure still counts for
- * `fromUrl`; another posting's does not. Pure — exported for tests.
+ * Whether `toUrl` is shown to be the posting `fromUrl` names, for text that is
+ * saved under `fromUrl` after a redirect. Every id in the posting's path and
+ * posting parameters must be in the landing's, on whatever host. A URL without
+ * one, a bare slug, only counts on its own site at the same path and query, give
+ * or take a language. Stricter than the absence of namesAnotherPosting(): there a
+ * slug can lead anywhere. Pure — exported for tests.
  */
-export function opensAnotherPosting(fromUrl, toUrl) {
-  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl) || staysOnPosting(fromUrl, toUrl)) return false;
-  const to = new URL(toUrl);
-  return postingIds(to).length > 0 || [...to.searchParams].some(([key, value]) => value && POSTING_PARAM_RE.test(key));
+export function staysOnPosting(fromUrl, toUrl) {
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
+  let { url: from, routed } = withHashRoute(fromUrl);
+  let { url: to, routed: toRouted } = withHashRoute(toUrl);
+  // A page may drop or add a route while it stays on the posting. Two routes are compared.
+  if (routed !== toRouted && namedByUrl(from).ids.length === 0) [from, to] = [new URL(fromUrl), new URL(toUrl)];
+  if (sameDocument(from.href, to.href)) return true;
+  if (postingParamChanged(from, to)) return false;
+  const [here, there] = [from, to].map((url) => url.hostname.replace(/^www\./, ''));
+  const path = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(/\/+$/, '').replace(LOCALE_PREFIX_RE, '');
+  const { ids } = namedByUrl(from);
+  if (ids.length > 0) {
+    const landed = new Set(namedByUrl(to).ids);
+    // An id too short to be unique, `?id=42`, means something on its own site only:
+    // there /jobs/42 and /jobs/42-engineer name it too.
+    const isLong = (/** @type {string} */ id) => new RegExp(`^(?:${JOB_ID_PATTERN})$`, 'i').test(id);
+    const inPath = (/** @type {string} */ id) => path(to).split('/').some((segment) => segment === id || segment.startsWith(`${id}-`));
+    return ids.every((id) => (isLong(id) ? landed.has(id) : here === there && (landed.has(id) || inPath(id))));
+  }
+  return here === there && path(from) === path(to)
+    && [...from.searchParams].every(([key, value]) => TRACKING_PARAM_RE.test(key) || to.searchParams.getAll(key).includes(value));
+}
+
+// An address that says a posting is gone and names none: /closedjob, /job-not-found,
+// /404. A whole path segment, so the slug closed-loop-engineer is not one.
+const CLOSURE_NOUN = '(?:job|position|posting|vacancy|requisition|opening|page)s?';
+const CLOSURE_SEGMENT_RE = new RegExp(`^(?:${CLOSURE_NOUN}[-_]?)?(?:closed|expired|filled|removed|unavailable|not[-_]?(?:found|available)|no[-_]?longer[-_]?available|404|410)(?:[-_]?${CLOSURE_NOUN})?(?:\\.[a-z]+)?$`);
+
+/**
+ * Whether a closure notice read at `toUrl` is about the posting `fromUrl` names:
+ * the landing is that posting, or an address for closed postings that names no
+ * other. The notice on any other page may be about another job. Pure — exported
+ * for tests.
+ */
+export function closesPosting(fromUrl, toUrl) {
+  if (staysOnPosting(fromUrl, toUrl)) return true;
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
+  const { url: to } = withHashRoute(toUrl);
+  if (namedByUrl(to).ids.length > 0) return false;
+  return to.searchParams.get('error') === 'true' || to.pathname.toLowerCase().split('/').some((segment) => CLOSURE_SEGMENT_RE.test(segment));
 }
 
 /** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
@@ -2033,7 +2061,9 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   // the page is being read does not speak for the text read.
   const own = readDocument?.url ? served.slice(0, servedBefore.get(readDocument.timeOrigin)).findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
   const mitigated = (own ?? (loadedAnotherDocument ? null : response))?.headers?.()['cf-mitigated'] ?? '';
-  return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
+  // With the fragment the page shows now: a single-page site changes route without loading a document.
+  const landedAt = !readDocument?.url || sameDocumentUrl(readDocument.url, finalUrl) ? finalUrl : readDocument.url;
+  return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: landedAt, loadedAnotherDocument };
 }
 
 /**
