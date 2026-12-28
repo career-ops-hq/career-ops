@@ -1446,9 +1446,9 @@ function emitJd(result, maxChars, status = 0) {
     process.exitCode = 1;
     return;
   }
-  // bodyText exists only for jdFailure(); drop it so the documented success
-  // shape `{ url, title, text }` is unchanged.
   reportHeaderWords(result);
+  // bodyText exists only for jdFailure(), header for the line above; drop both so the documented success
+  // shape `{ url, title, text }` is unchanged.
   const { bodyText: _bodyText, closed: _closed, evidence: _evidence, header: _header, ...emitted } = result;
   process.stdout.write(JSON.stringify(emitted));
 }

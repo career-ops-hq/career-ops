@@ -57,7 +57,7 @@ if (!bash || !detect || !act) {
       "const m = process.env.STUB_MODE;",
       `const stub = ${JSON.stringify(`Location: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${words(190)}`)};`,
       "if (m === 'header') {",
-      "  writeFileSync(process.env.CAREER_OPS_JD_HEADER_WORDS_FILE, '12');",
+      "  if (process.env.CAREER_OPS_JD_HEADER_WORDS_FILE) writeFileSync(process.env.CAREER_OPS_JD_HEADER_WORDS_FILE, '12');",
       "  process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub }));",
       "} else",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
