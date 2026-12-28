@@ -24,7 +24,8 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, parseScore, resolveTrackerHeader
+} from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -90,7 +91,8 @@ export function computeTrackerStats(content) {
   // options a tab-separated header's own tab row failed that check, so the map
   // fell back to fixed positions and a Status-before-Score layout was counted
   // with the two cells swapped.
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
+  const colmap = resolveTrackerHeader(lines, TRACKER_ROW_OPTIONS)
+    ?? resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
@@ -133,7 +135,8 @@ export function trackerStatusByNum(content) {
   // options a tab-separated header's own tab row failed that check, so the map
   // fell back to fixed positions and a Status-before-Score layout was counted
   // with the two cells swapped.
-  const colmap = resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
+  const colmap = resolveTrackerHeader(lines, TRACKER_ROW_OPTIONS)
+    ?? resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
   const byNum = new Map();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);

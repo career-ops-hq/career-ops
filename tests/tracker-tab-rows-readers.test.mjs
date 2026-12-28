@@ -93,3 +93,23 @@ test('stats reads a tab-separated header with Status before Score', () => {
   assert.equal(stats.total, 1);
   assert.equal(stats.byStatus.Applied, 1, JSON.stringify(stats.byStatus));
 });
+
+// A tracker file can hold an example table above the real header. Its labels are
+// a different order, so counting the rows below with that map reports the score as
+// the status: the map has to come from the tracker's own table.
+test('stats takes its column map from the tracker, not an example above it', () => {
+  const content = [
+    '| # | Date | Company | Status | Score | Role | PDF | Report | Notes |',
+    '|---|------|---------|--------|-------|------|-----|--------|-------|',
+    '| 9 | 2026-01-09 | Example Co | Hired | 9.9/5 | Example Role | ✅ | — | example |',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | ok |',
+  ].join('\n');
+  const stats = computeTrackerStats(content);
+  assert.equal(stats.total, 2);
+  // The tracker's own row is the one that has to read correctly; the example row
+  // above it is not an application and reads as nonsense under any map.
+  assert.equal(stats.byStatus.Applied, 1, JSON.stringify(stats.byStatus));
+});

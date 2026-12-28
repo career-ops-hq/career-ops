@@ -313,6 +313,77 @@ export function splitTrackerCells(line) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Explicit legacy-layout support.
  * @returns {Object<string,number>|null}
  */
+/**
+ * The header of the tracker TABLE, not of a table that merely looks like one.
+ *
+ * `detectColumns` returns the first line whose labels resolve, which is enough
+ * for a file that holds one table. A tracker file can hold more: a user pastes an
+ * example above the real header, and that example then supplies the column map
+ * for the rows below it - on a tracker whose header orders Status before Score,
+ * a row is read with the two cells swapped, and a writer replaces the wrong one.
+ *
+ * A header counts here only when the line under it is the table's separator and
+ * the first row under the separator parses with that map. A single-line array
+ * (the unit-test shape) keeps the plain `detectColumns` behaviour.
+ *
+ * @param {string[]} lines - All lines of applications.md.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerTable(lines, options = {}) {
+  return resolveTrackerHeaderTable(lines, options);
+}
+
+function resolveTrackerHeaderTable(lines, options = {}) {
+  const { allowTabs = false, allowIndentation = false } = options;
+  if (!Array.isArray(lines)) return null;
+  if (lines.length < 2) {
+    const map = detectColumns(lines, options);
+    return map ? { map, rows: 0, headerIdx: 0, separatorIdx: -1 } : null;
+  }
+  // A file can hold more than one table. The tracker is the one with the most
+  // rows; on a tie the later table wins, because an example sits above the real
+  // header and never below it.
+  let best = null;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
+    const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+    const map = headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')));
+    if (!map) continue;
+    // The table's own separator sits directly under its header.
+    const separator = allowTabs ? splitTrackerCells(lines[i + 1]).join('|').trimStart() : lines[i + 1];
+    if (!isSeparatorRow(separator)) continue;
+    let rows = 0;
+    for (let j = i + 2; j < lines.length; j++) {
+      const candidate = allowIndentation ? lines[j].trimStart() : lines[j];
+      if (!candidate.startsWith('|')) break;
+      const asPipe = allowTabs ? splitTrackerCells(lines[j]).join('|').trimStart() : lines[j];
+      if (isSeparatorRow(asPipe)) continue;
+      if (parseTrackerRow(lines[j], map, options) === null) break;
+      rows++;
+    }
+    if (rows === 0) continue;
+    if (!best || rows >= best.rows) {
+      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1 };
+    }
+  }
+  return best;
+}
+
+/**
+ * The tracker's own column map. See resolveTrackerTable for the row boundary.
+ *
+ * @param {string[]} lines
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerHeader(lines, options = {}) {
+  const table = resolveTrackerTable(lines, options);
+  return table ? table.map : null;
+}
+
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
@@ -373,17 +444,33 @@ export function resolveColumns(lines, options) {
 // every caller does `Math.max(...Object.values(colmap))` on it.
 const COLMAP_WIDTH = new WeakMap();
 
-export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
+/**
+ * The cells of one tracker row, in the column map's own index space.
+ *
+ * The width guard and the stray-pipe fold live here so a writer can index the
+ * same cells the reader did: a raw `line.split('|')` puts a pipe typed into
+ * Notes into the column to its right, which is how a write landed on the wrong
+ * cell (coderabbit on #10426). `closed` records whether the row ends with a
+ * pipe, which decides whether its last part is a cell or the padding after it.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {{cells: string[], closed: boolean}|null} null when the row is not a
+ *   complete row in this layout, exactly as parseTrackerRow rejects it.
+ */
+export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
+  const closed = line.trimEnd().endsWith('|');
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
   // Dynamic width guard: a complete row splits into leading '' + one cell per
   // column (+ trailing '' when the row ends with a pipe). Anything shorter is
   // missing a cell, and a missing INTERIOR cell shifts every later column one
-  // left while the trailing empty cell keeps the count plausible — so require
+  // left while the trailing empty cell keeps the count plausible - so require
   // the full width rather than mere coverage of the highest mapped index.
   // Hand-edited rows without the trailing pipe are one part narrower but
-  // still complete (tracker-utils rebuildRow supports them).
-  const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
+  // still complete (rebuildTrackerRow supports them).
+  const width = Math.max(...Object.values(colmap)) + (closed ? 2 : 1);
   if (parts.length < width) return null;
   // A pipe typed into a free-text cell splits it into extra cells, and every
   // column to its right moves one place: `asked about C|C++` in Notes left the
@@ -397,18 +484,94 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // The file's own column count when the map came from a header; the map's
   // highest index only when it did not (the legacy layout, a bare colmap).
   const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
-  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
+  const expected = physical + (closed ? 2 : 1);
+  // spans[i] is the range of raw parts that became cell i, so a writer can
+  // replace one cell in the RAW text and leave every other byte alone.
+  let spans = parts.map((_, i) => [i, i + 1]);
   if (notesAt != null && parts.length > expected) {
     const trailing = physical - notesAt;
-    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
+    const tailStart = parts.length - (closed ? 1 : 0) - trailing;
     if (trailing >= 0 && tailStart > notesAt) {
       cells = [
         ...parts.slice(0, notesAt),
         parts.slice(notesAt, tailStart).join(' | '),
         ...parts.slice(tailStart),
       ];
+      spans = [
+        ...parts.slice(0, notesAt).map((_, i) => [i, i + 1]),
+        [notesAt, tailStart],
+        ...parts.slice(tailStart).map((_, i) => [tailStart + i, tailStart + i + 1]),
+      ];
     }
   }
+  return { cells, closed, spans };
+}
+
+/**
+ * Replace one cell of a tracker row and leave every other byte of the line as
+ * it was.
+ *
+ * The cell index is the reader's (`trackerRowCells`), so a pipe folded into
+ * Notes is replaced as the whole Notes cell rather than the fragment to the
+ * right of the pipe. Everything the rebuild does not have to touch is copied
+ * from the raw line: the indentation before the opening pipe, the padding
+ * inside the other cells, the row's own separator and its closing-pipe style.
+ *
+ * @param {string} line - The row to rewrite.
+ * @param {Object<string,number>} colmap - From resolveColumns().
+ * @param {number} index - Cell index, in the reader's index space.
+ * @param {string} value - New cell text, untrimmed as given.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string|null} The rewritten line, or null when the row cannot be read
+ *   in this layout (the caller must then leave it alone).
+ */
+export function replaceTrackerCell(line, colmap, index, value, options = {}) {
+  const layout = trackerRowCells(line, colmap, options);
+  if (!layout || !layout.spans[index]) return null;
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const body = cr ? line.slice(0, -1) : line;
+  const separator = options.allowTabs && trackerRowSeparator(body) === '\t' ? '\t' : '|';
+  const raw = options.allowTabs ? splitTrackerCells(body) : body.split('|');
+  const [start, end] = layout.spans[index];
+  const closed = body.trimEnd().endsWith('|');
+  // Keep the cell's own padding: the raw cell that was there had it, and the
+  // table's alignment lives in those spaces.
+  const lead = (raw[start] ?? '').match(/^\s*/)[0];
+  const trail = (raw[end - 1] ?? '').match(/\s*$/)[0];
+  const parts = [...raw.slice(0, start), `${lead}${value}${trail}`, ...raw.slice(end)];
+  const prefix = parts[0];
+  const after = closed ? parts[parts.length - 1] : '';
+  const cells = closed ? parts.slice(1, -1) : parts.slice(1);
+  return `${prefix}|${cells.join(separator)}${closed ? `|${after}` : ''}${cr}`;
+}
+
+/**
+ * Rebuild a tracker row from `trackerRowCells` output, in the layout the line
+ * already used.
+ *
+ * The separator comes from the row itself, so a tab-separated row stays one, and
+ * the closing pipe is kept or left out as the row had it: adding one to an
+ * unclosed tab row shifts what `trackerRowSeparator` sees once the row carries
+ * a pipe of its own, and the next read rejects it (codex P2 on #10426).
+ *
+ * @param {string[]} cells - Cells from trackerRowCells, leading '' included.
+ * @param {string} line - The row being replaced, for its separator and closing pipe.
+ * @returns {string}
+ */
+export function rebuildTrackerRow(cells, line) {
+  const closed = typeof line === 'string' && line.trimEnd().endsWith('|');
+  const separator = typeof line === 'string' && trackerRowSeparator(line) === '\t' ? '\t' : '|';
+  const body = cells.slice(1);
+  // A closed row's last part is the padding after its closing pipe, not a cell.
+  // An unclosed row has no such part: its empty last cell is data.
+  if (closed && body.length > 0 && body[body.length - 1] === '') body.pop();
+  return '| ' + body.join(separator === '|' ? ' | ' : separator) + (closed ? ' |' : '');
+}
+
+export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
+  const layout = trackerRowCells(line, colmap, options);
+  if (!layout) return null;
+  const { cells } = layout;
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail
