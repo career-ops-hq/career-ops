@@ -30,6 +30,8 @@ for (const [name, line] of [
   ['slashes', `Location: ${words(20).replace(/ /g, ' / ')}`],
   ['a travel note', `Travel required: Yes (${words(20)})`],
 ]) check(`a long header line with ${name} is still a header`, stripAtsHeader(`${line}\n\nBody.`), 'Body.');
+const prose = `Team: you will work with design / product on ${words(20)}\n\nBody.`;
+check('a long labelled paragraph with a slash is description', stripAtsHeader(prose), prose);
 check('only one header block is removed', stripAtsHeader(`${header}\n\nTeam: X\n\nBody.`), 'Team: X\n\nBody.');
 check('a description line after the header stays', stripAtsHeader(`${header}\n\nSalary: 100k`), 'Salary: 100k');
 
