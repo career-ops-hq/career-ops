@@ -407,7 +407,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
  */
 export async function runLatexFactGate(content, { root = getCareerOpsRoot(), extraSources = [], label, allowAsk = [] } = {}) {
   const cvPath = join(root, 'cv.md');
-  if (!existsSync(cvPath)) return { verdict: 'skipped', reason: `no cv.md in ${root}` };
+  if (!existsSync(cvPath)) return allowAsk.length
+    ? { verdict: 'block', reason: `--allow-ask requires cv.md in ${root} so approval can be checked` }
+    : { verdict: 'skipped', reason: `no cv.md in ${root}` };
   // Imported lazily, as generate-pdf.mjs does: a test that copies this script
   // alone into a temp workspace has no cv.md and never reaches the import.
   const { assertFacts, stripMarkup } = await import('./verify-cv-facts.mjs');
@@ -457,6 +459,7 @@ const USAGE = `Usage:
   node generate-latex.mjs --help|-h                                # print this usage block and exit
 
 The fact gate runs when the data root has a cv.md; a blocked document is not compiled.
+--allow-ask requires cv.md and cannot be combined with --skip-fact-check.
 Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 
 /**
@@ -507,6 +510,10 @@ async function main() {
   const { positionals, sources, allowAsk, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
   if (allowAsk.some(id => !id.trim())) {
     console.error('Error: --allow-ask requires a non-empty entry id.');
+    process.exit(1);
+  }
+  if (allowAsk.length && skipFactCheck) {
+    console.error('Error: --allow-ask cannot be combined with --skip-fact-check.');
     process.exit(1);
   }
   if (sources.some(s => !s || !s.trim())) {
