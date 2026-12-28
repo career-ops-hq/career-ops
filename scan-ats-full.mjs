@@ -1197,6 +1197,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
       // Only a refusal that delivered nothing can fall back: once part of the
       // feed reached the caller, the copy would be read on top of it.
       if (!delivered && existsSync(file)) {
+        console.error(`⚠️  workable: could not download the feed (${err.message}); reading the saved copy`);
         from = 'stale-cache';
         return readCopy(onText);
       }
@@ -3404,7 +3405,8 @@ async function main() {
   // failed: exiting 0 told cron and the web scheduler that an outage was a
   // clean run with no matches. Any reply from a board, even a 404 or a page it
   // could not read, means the network works. A stopped sweep says so itself and
-  // keeps its checkpoint, and boards tried before a --resume count as answered.
+  // keeps its checkpoint. Companies scanned before a --resume count as answered,
+  // those of a saved Workable feed too: the checkpoint doesn't tell them apart.
   // The line goes to stderr last, where a scheduler reads the cause.
   const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
   const boardsTried = totalCompaniesScanned - feedCompanies;

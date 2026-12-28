@@ -23,9 +23,10 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // ("odd-*"), or answers its list but not the request with the descriptions
 // ("half-*"). A Workday board answers its first
 // page of two. The Y Combinator portfolio, when it is up, holds one company,
-// which Ashby does not know. FAKE_LISTS serves a company list, and
-// FAKE_WORKABLE has Workable refuse its feed with a 429. Every other address refuses the connection. Short
-// retry waits run at once; longer timers keep their real delay.
+// which Ashby does not know. FAKE_LISTS serves a company list. FAKE_WORKABLE is
+// the status Workable answers its feed request with. Every other address refuses
+// the connection. Short retry waits run at once; longer timers keep their real
+// delay.
 const PRELOAD = `const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms < 2000 ? 0 : ms, ...args);
 globalThis.fetch = async (url, init) => {
@@ -39,7 +40,7 @@ globalThis.fetch = async (url, init) => {
   if (process.env.FAKE_YC && String(url).startsWith('https://api.ycombinator.com/')) return json({ companies: [{ name: 'Example Seed', slug: 'example-seed' }], totalPages: 1 });
   if (process.env.FAKE_YC === 'ashby-404' && String(url).includes('ashbyhq.com')) return new Response('', { status: 404 });
   if (process.env.FAKE_LISTS && String(url).endsWith('_companies.json')) return json(['down-1']);
-  if (process.env.FAKE_WORKABLE && String(url).startsWith('https://www.workable.com/')) return new Response('', { status: 429 });
+  if (process.env.FAKE_WORKABLE && String(url).startsWith('https://www.workable.com/')) return new Response(null, { status: Number(process.env.FAKE_WORKABLE) });
   if (String(url).includes('/wday/cxs/') && JSON.parse(init.body).offset === 0) {
     const jobPostings = Array.from({ length: 20 }, (_, i) => ({ title: 'Nurse ' + i, externalPath: '/job/Remote/Nurse_JR' + i, postedOn: 'Posted Today', locationsText: 'Remote' }));
     return new Response(JSON.stringify({ total: 40, jobPostings }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -124,12 +125,15 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     const alone = await sweep({ ats: 'workable', savedFeed: true });
     assert.equal(alone.status, 2, describeSpawn(alone));
     assert.match(lastLine(alone.stderr), /^Error: no company list could be downloaded \(workable\), so only the saved workable feed was read\./);
+    assert.match(alone.stderr, /workable: could not download the feed \(.+\); reading the saved copy/);
   });
 
-  test('a Workable that refuses its feed did reply: the saved copy is read, exit 0', async () => {
-    const r = await sweep({ ats: 'greenhouse,workable', lists: { greenhouse: ['down-1'] }, savedFeed: true, workable: 'refuses' });
-    assert.equal(r.status, 0, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).datasetStatus.workable, 'stale');
+  test('a Workable that answers is an answer, also when it refuses its feed or says it is unchanged', async () => {
+    for (const [workable, status] of [['429', 'stale'], ['304', 'ok']]) {
+      const r = await sweep({ ats: 'greenhouse,workable', lists: { greenhouse: ['down-1'] }, savedFeed: true, workable });
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.equal(JSON.parse(r.stdout).datasetStatus.workable, status);
+    }
   });
 
   test('a history board that does not answer counts too', async () => {
