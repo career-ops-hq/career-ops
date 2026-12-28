@@ -188,6 +188,19 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 - Don't commit personal data (cv.md, profile.yml, applications.md, reports/)
 - An English doc change and its mechanical updates to the languages that already have that file go in the same PR, not one PR per language. A new language or market mode stays its own PR, since it usually brings prompts and core changes of its own.
 
+### Hosted model endpoints in the budget guide
+
+`openai-eval.mjs` already works with any OpenAI-compatible endpoint, so an entry in `docs/RUNNING_ON_A_BUDGET.md` is documentation, not a recommendation. Listing is free, every entry has the same format, and position cannot be bought: new entries go at the end of the list, in the order they are merged. Sponsorship is separate and always labeled. It never appears in that guide and never changes an entry.
+
+An entry needs all of these:
+
+1. **Someone answers for it.** The service names the company or person that runs it, and has public terms and a privacy policy. Link both.
+2. **The access is explained.** A public page says where the models come from: its own hardware, a named hosting provider, or the model provider's official API under terms that allow reselling it. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+Entries already in the guide have 30 days to meet this list. One that does not is removed, with the reason in the PR.
+
 ## What we do NOT accept
 
 - **PRs that read behind a login or solve CAPTCHAs** (LinkedIn and other signed-in platforms). A provider reads what any visitor sees without signing in, so one person can decide whether to apply there (Source Indexing Policy, rule 6).

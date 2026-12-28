@@ -2,6 +2,7 @@ import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbe
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -251,8 +252,11 @@ function readsFilledWithDescription(text, match) {
 // "This position is filled by a passionate engineer who ..." describes who does
 // the job. "Was filled by", "has been filled by" and "is now filled by" report a
 // hire, and so does "is filled by" when it goes on to a candidate, applicant or
-// hire, or to someone internal, external, successful or other.
-const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)\b))`;
+// hire, or to someone internal, external, successful or other. A person also
+// counts when the clause after it reports the hire ("the person who accepted our
+// offer", "someone we hired"). "The person who handles payroll" describes work.
+const HIRED_PERSON = String.raw`(?:someone|(?:an?\s+|the\s+)?(?:person|people|individual))\s+(?:(?:who|that)\s+(?:has\s+|have\s+)?(?:accepted|signed)\s+(?:our|the|an?)\s+(?:job\s+)?(?:offer|contract)|(?:(?:whom?|that)\s+)?we\s+(?:have\s+)?(?:hired|selected|chose|chosen|appointed|interviewed))`;
+const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other|candidates?|applicants?|hires?)|${HIRED_PERSON})\b))`;
 const CLOSURE_PREDICATE = String.raw`(?:${IS_FILLED_BY_GUARD}(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
@@ -675,6 +679,21 @@ const APPLY_PATTERNS = [
   // and only at the start of the label.
   /^(?:ga til|send) s[øo]knad(?:en)?(?![\p{L}\p{M}])/iu,
   /^s[øo]k (?:pa (?:denne |den )?(?:stillingen|jobben)|stillingen|her|na)(?![\p{L}\p{M}])/iu,
+  // Swedish (Varbi, Swedish public-sector and employer career sites): "Sök
+  // jobbet", "Sök tjänsten", "Ansök" / "Ansök nu". Varbi labels its apply
+  // button "Logga in och sök jobbet" even on the posting's English page —
+  // measured 2026-12-26 on vgregion.varbi.com (jobID 995406), where a live
+  // posting read no_apply_control without these. Bare "Sök" is not Apply: it
+  // is also every Swedish site's search button, so only the qualified labels
+  // count. Closed Varbi postings answer 404, so the button never outlives the
+  // posting there. NFD folds ö→o, ä→a and å→a; \b only knows ASCII word
+  // characters, so a trailing edge that must not grow ("ansok" must not match
+  // the noun "ansökan") uses the same lookaround as the Cyrillic/Norwegian
+  // patterns above. "Ansök" is anchored at the start of the label, like
+  // "postularme": a help link such as "Så här ansöker du" is not Apply.
+  /\bsok jobbet(?![\p{L}\p{M}])/iu,
+  /\bsok tjansten(?![\p{L}\p{M}])/iu,
+  /^ansok(?![\p{L}\p{M}])/iu,
 ];
 
 // CareerViet prints the application deadline in the posting's info block as
@@ -1122,6 +1141,14 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   const controlsKnown = rawApplyControls !== null && rawApplyControls !== undefined;
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
 
+  // A Telegram channel post permalink is the opt-in post_link_fallback stand-in
+  // url. It is a message page, not the employer's posting: a 404/410, a deleted
+  // post or a closure banner there says nothing about whether the vacancy is
+  // still open. Never closure evidence; leave the row unconfirmed.
+  if (isTelegramPostPermalink(requestedUrl) || isTelegramPostPermalink(finalUrl)) {
+    return { result: 'uncertain', code: 'non_employer_post_url', reason: 'Telegram post permalink — a channel message, not an employer posting page' };
+  }
+
   if (status === 404 || status === 410) {
     return { result: 'expired', code: 'http_gone', reason: `HTTP ${status}` };
   }
@@ -1360,7 +1387,8 @@ export function isUnreadableVerdict(verdict) {
  * @param {{result?: string, code?: string}|null|undefined} verdict
  * @returns {boolean}
  */
-export function isClosureEvidence(verdict) {
+export function isClosureEvidence(verdict, url = '') {
+  if (isTelegramPostPermalink(verdict?.url) || isTelegramPostPermalink(url)) return false;
   return verdict?.result === 'expired' && !isUnreadableVerdict(verdict);
 }
 

@@ -417,11 +417,21 @@ function describeTime(t, warnings, label, vtimezones = new Map()) {
 const URL_RE = /https?:\/\/[^\s<>"'\\)\]]+/gi;
 const MEETING_HOST_RE = /(zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com|gotomeeting\.com|goto\.com|whereby\.com|bluejeans\.com|chime\.aws|hirevue\.com|calendly\.com)/i;
 
+/**
+ * Drop sentence punctuation that trails a URL. A loop, not /[.,;:!?]+$/: that
+ * regex retries a long run of dots from every start and turns quadratic.
+ */
+function trimTrailingPunctuation(url) {
+  let end = url.length;
+  while (end > 0 && '.,;:!?'.includes(url[end - 1])) end -= 1;
+  return url.slice(0, end);
+}
+
 /** First meeting-looking URL across the given texts, else the first URL at all, else null. */
 export function findMeetingUrl(...texts) {
   const urls = [];
   for (const t of texts) {
-    for (const m of String(t ?? '').matchAll(URL_RE)) urls.push(m[0].replace(/[.,;:!?]+$/, ''));
+    for (const m of String(t ?? '').matchAll(URL_RE)) urls.push(trimTrailingPunctuation(m[0]));
   }
   return urls.find((u) => MEETING_HOST_RE.test(u)) ?? urls[0] ?? null;
 }
@@ -430,7 +440,9 @@ function personName(prop) {
   const cn = prop?.params?.CN;
   const name = cn ? unescapeText(cn).trim() : '';
   // Names only: a CN that is itself an address (or a mailto:) is never emitted.
-  if (!name || /^mailto:/i.test(name) || /\S+@\S+/.test(name)) return null;
+  // /\S@\S/ matches exactly when /\S+@\S+/ does, without that pattern's
+  // quadratic retry over a long CN that has no '@'.
+  if (!name || /^mailto:/i.test(name) || /\S@\S/.test(name)) return null;
   return name;
 }
 
