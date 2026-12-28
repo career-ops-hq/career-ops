@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'], retries = 1, provider = 'workday', extra = [] }) {
+function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'], retries = 1, provider = 'workday', extra = [], tenants = {}, env = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -22,7 +22,7 @@ function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha
       'rate_limit_retry:', '  rounds: 0', ...(browser === undefined ? [] : [`  browser: ${browser}`]),
       'browser_retry:', `  retries: ${retries}`, '  base_delay_s: 0',
       'tracked_companies:',
-      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.${provider === 'workday' ? 'wd5.myworkdayjobs.com/Jobs' : 'eightfold.ai/careers'}`, '    enabled: true', ...extra]), '',
+      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${tenants[n] ?? n}.${provider === 'workday' ? `wd5.myworkdayjobs.com/${tenants[n] ? n : 'Jobs'}` : 'eightfold.ai/careers'}`, '    enabled: true', ...extra]), '',
     ].join('\n'));
     const at = (name) => pathToFileURL(join(dir, name)).href;
     writeFileSync(join(dir, 'chromium.mjs'), `
@@ -62,7 +62,7 @@ globalThis.fetch = async () => new Response('challenge', { status: 429, headers:
 `);
     const r = spawnSync(NODE, ['--import', at('preload.mjs'), join(ROOT, 'scan.mjs')], {
       cwd: dir, encoding: 'utf-8', timeout: 60000,
-      env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_PROFILE: join(dir, 'profile.yml'), CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '' },
+      env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_PROFILE: join(dir, 'profile.yml'), CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', ...env },
     });
     const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf-8') : '');
     return { status: r.status, out: r.stderr + r.stdout, browser: read('browser.log').split('\n').filter(Boolean), pipeline: read('data/pipeline.md') };
@@ -138,4 +138,17 @@ test('a challenge after an earlier failure still ends the tries of that board', 
     failsOnce: { alpha: [answer(503), answer(403, '<title>Access to this page has been denied</title>')] } });
   assert.equal(r.browser.filter((l) => l === 'request alpha').length, 2, r.browser.join('\n') + r.out);
   assert.match(r.out, /CAPTCHA/, 'the challenge is the reason reported');
+});
+
+test('a tenant whose retry budget is spent is not waited for again; the other boards keep their tries', () => {
+  const page = { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: 'Platform Engineer', externalPath: `/job/Pune/Platform-Engineer_R-${i}`, locationsText: 'Pune', postedOn: 'Posted Today', bulletFields: [`R-${i}`] })) }) };
+  const busy = { status: 429, ok: false, retryAfter: null, cfMitigated: null, body: '' };
+  // One tenant, two boards: the first answers, then refuses, and its retry is over budget.
+  const options = { browser: true, boards: ['first', 'second'], tenants: { first: 'acme', second: 'acme' }, retries: 3, env: { CAREER_OPS_WORKDAY_RETRY_BUDGET_MS: '1' } };
+  const alone = scan({ ...options, failsOnce: { acme: [page, busy, busy, busy, busy] } });
+  assert.match(alone.out, /tenant skipped for this run/, alone.out);
+  assert.doesNotMatch(alone.out, /try 2 of 4/, 'no wait for a board that will not be asked');
+  const beside = scan({ ...options, boards: ['first', 'second', 'beta'], failsOnce: { acme: [page, busy, busy, busy, busy], beta: busy } });
+  assert.match(beside.out, /try 2 of 4[^\n]*: beta\n/, beside.out);
+  assert.match(beside.pipeline, /beta\.wd5/, beside.out);
 });

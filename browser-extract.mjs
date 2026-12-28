@@ -1578,13 +1578,24 @@ function withHashRoute(url) {
   return { url: out, routed: true };
 }
 
+/**
+ * The ids a path segment names. One in front is the job's, and a number after it part
+ * of the title: 100001-iso-27001-auditor.
+ * @param {string} segment @returns {string[]}
+ */
+function segmentIds(segment) {
+  const ids = segment.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
+  return ids.length > 1 && segment.startsWith(`${ids[0]}-`) ? [ids[0]] : ids;
+}
+
+/** @param {URL} url */
+const pathSegments = (url) => decodedPath(url).toLowerCase().split('/').filter(Boolean);
+
 /** What a URL's path and posting parameters name. Any other parameter, `?ref=100001`, names nothing. @param {URL} url */
 function namedByUrl(url) {
-  const pathOnly = new URL(url);
-  pathOnly.search = '';
   const params = [...url.searchParams].filter(([key, value]) => value && POSTING_PARAM_RE.test(key))
     .flatMap(([, value]) => value.toLowerCase().match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [value.toLowerCase()]);
-  const path = postingIds(pathOnly);
+  const path = pathSegments(url).flatMap(segmentIds);
   return { path, params, ids: [...path, ...params] };
 }
 
@@ -1613,12 +1624,12 @@ const OWNER_LABEL_RE = new RegExp(`^${OWNER_WORD}$`);
 function addsJobId(ids, url) {
   const { path, params } = namedByUrl(url);
   if (path.every((id) => ids.includes(id))) return false;
-  const segments = decodedPath(url).toLowerCase().split('/').filter(Boolean);
-  const isOwn = (/** @type {string} */ segment) => ids.some((id) => segment === id || segment.startsWith(`${id}-`) || (segment.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? []).includes(id));
+  const segments = pathSegments(url);
+  const isOwn = (/** @type {string} */ segment) => ids.some((id) => segment === id || segment.startsWith(`${id}-`) || segmentIds(segment).includes(id));
   const jobs = segments.findIndex((segment) => JOB_SEGMENT_RE.test(segment));
   const jobIsNamed = jobs !== -1 && (segments.slice(jobs + 1).some(isOwn) || params.some((id) => ids.includes(id)));
   return segments.some((segment, i) => {
-    const added = (segment.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? []).some((id) => !ids.includes(id));
+    const added = segmentIds(segment).some((id) => !ids.includes(id));
     if (!added || OWNER_SEGMENT_RE.test(segment) || (i > 0 && OWNER_LABEL_RE.test(segments[i - 1]))) return false;
     return !(jobIsNamed && i < jobs);
   });

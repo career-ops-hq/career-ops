@@ -417,6 +417,11 @@ test('text is kept only from a page shown to be this posting', async () => {
     [C, 'https://careers.gamma.example/jobs/100003/similar/999999', false],
     ['https://careers.gamma.example/jobs?jobId=100003', 'https://careers.gamma.example/jobs/999999?jobId=100003', false],
     [C, 'https://careers.gamma.example/jobs/100003?gh_jid=8411390', true],
+    // A number in the title.
+    [C, 'https://careers.gamma.example/jobs/100003-iso-27001-auditor', true],
+    ['https://careers.gamma.example/jobs/100003-iso-27001-auditor', 'https://careers.gamma.example/en/jobs/100003', true],
+    ['https://careers.gamma.example/jobs/100003-iso-27001-auditor', 'https://careers.gamma.example/jobs/999999-iso-27001-auditor', false],
+    [C, 'https://careers.gamma.example/jobs/r999999-engineer-100003', false],
     // A number that is the site's own, not a job's.
     [C, 'https://careers.gamma.example/company-12345/jobs/100003', true],
     [C, 'https://careers.gamma.example/en/12345/jobs/100003-engineer', true],
@@ -493,7 +498,7 @@ test('a rendered page whose JobPosting records name several jobs, or another one
   assert.equal((await read([record(100003), record(100003)])).ok, true, 'one job, given twice');
   const { postingsAreAmbiguous } = await import('../lib/jd-page-fetch.mjs');
   const short = 'https://careers.gamma.example/jobs?id=42';
-  for (const [url, id, ambiguous] of [[C, '100003-engineer', false], [C, 'engineer-100003', false], [C, '1000031-engineer', true], [C, '999999-engineer-100003', true], [C, '100003-engineer-999999', true], [C, '24-7-support-100003', false], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
+  for (const [url, id, ambiguous] of [[C, '100003-engineer', false], [C, 'engineer-100003', false], [C, '1000031-engineer', true], [C, '999999-engineer-100003', true], [C, 'r999999-engineer-100003', true], [C, '100003-iso-27001-auditor', false], [C, 'iso-27001-auditor-100003', true], [C, '24-7-support-100003', false], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
     [short, '42-engineer#jobposting-1', false], [short, '43-engineer#jobposting-42', true], ['https://careers.gamma.example/#/jobs/42', '#/jobs/42-engineer', false], ['https://careers.gamma.example/#/jobs/42', '#/jobs/43-engineer', true],
     ['https://careers.gamma.example/jobs#?jobId=42', '42-engineer', false], ['https://careers.gamma.example/jobs/2024', '/2024-engineering/jobs/2044', true]]) {
     assert.equal(postingsAreAmbiguous([record(id)], url), ambiguous, `${id} for ${url}`);
