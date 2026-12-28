@@ -15,7 +15,7 @@
  * drives it against a fake page: tests/lib/apply-drive.test.mjs.
  */
 
-import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
+import { CJK_IN_FORM_RX, CJK_SUBMIT_RX, IN_FORM_RX, isSubmitControl, snapshotLabel, SUBMIT_RX } from "./submit-guard.mjs";
 
 /**
  * What the guard decides on, read from the live DOM. See submit-guard.mjs.
@@ -36,7 +36,7 @@ import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
 
 /**
  * What executing one action came to. `refusal` is set only when the action was
- * refused; `note` is its human sentence ("" when there is nothing to add).
+ * refused, or when the page tried to submit because of it and was stopped; `note` is its human sentence ("" when there is nothing to add).
  *
  * @typedef {{ detail: string, note: string,
  *             refusal?: import("./issue").DriveStep["refusal"] }} ActionOutcome
@@ -269,6 +269,254 @@ export function snapshotChoiceLine(ref, kind, label, option) {
   return `[${ref}] ${kind} "${label}"${choice}`;
 }
 
+/** The submit wording, as the page can use it: armSubmitBlock runs there and
+ *  closes over nothing. Same terms as the guard, so the two cannot disagree. */
+const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX, CJK_IN_FORM_RX] };
+
+/** Stop the element's page from submitting a form, and watch the control the
+ *  guard is about to clear. Runs in the page, like factsOf.
+ *
+ *  Reading the element and then clicking it leaves two gaps no reading can close:
+ *  Playwright waits for a disabled or covered control, and the page can turn it
+ *  into the submit button meanwhile; and a pager's own handler can do the same
+ *  during the click, whose default action then submits the form (one button
+ *  whose type follows the step, a common React shape). So the page itself refuses:
+ *  - a gesture on the watched control once it has become a submit control, and a
+ *    click on any form's own submit button, before the page's handlers see it;
+ *  - every submit event, `form.submit()` and `form.requestSubmit()`.
+ *
+ *  The block outlives the action, because a handler can validate first and submit
+ *  a moment later. releaseSubmitBlock() lifts it before the human takes over. A
+ *  navigation drops it, and the next action arms the new page.
+ *
+ *  Not covered, because no form submission passes through here: a handler that
+ *  sends the application with its own request from a control that never read as a
+ *  submit control, and one that calls a `submit` it saved before the first action.
+ *
+ *  @param {Element} el
+ *  @param {{ always: RegExp[], inForm: RegExp[] }} wording */
+export const armSubmitBlock = (el, wording) => {
+  const win = /** @type {any} */ (el.ownerDocument.defaultView);
+  // A stop nobody has reported yet belongs to the step before, so it is carried
+  // apart from this action's own count.
+  const previous = win.__coSubmitBlock;
+  const late = previous ? previous.late + previous.stopped - previous.read : 0;
+  previous?.release();
+  const field = /** @type {HTMLInputElement} */ (el);
+  const reading = () => [
+    el.getAttribute("aria-label"),
+    el.getAttribute("title"),
+    // The value of a button is its label. The value of a field is the answer.
+    el.tagName === "INPUT" ? field.value : "",
+    el.textContent,
+  ].map((s) => (s || "").normalize("NFC").replace(/\s+/g, " ").trim()).join("\n");
+  const pressable = el.matches('button, a, input[type="button"], input[type="reset"], [role="button"], [role="link"]');
+  const cleared = pressable ? reading() : "";
+  // `.type` and not the attribute: a button that lost its type submits its form.
+  const submitsForm = (/** @type {any} */ node) =>
+    (node.tagName === "BUTTON" || node.tagName === "INPUT") && (node.type === "submit" || node.type === "image") && !!node.form;
+  const becameSubmit = () => {
+    if (submitsForm(el)) return true;
+    const label = reading();
+    // A new label alone is not a submit: a menu button may turn from Open to
+    // Close under the pointer. It has to read as one.
+    if (!pressable || label === cleared) return false;
+    const terms = field.form || el.closest("form") ? [...wording.always, ...wording.inForm] : wording.always;
+    return label.split("\n").some((name) => terms.some((rx) => rx.test(name)));
+  };
+  const proto = win.HTMLFormElement.prototype;
+  const { submit, requestSubmit } = proto;
+  const stop = (/** @type {Event} */ event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    block.stopped++;
+  };
+  const onGesture = (/** @type {Event} */ event) => {
+    const path = event.composedPath();
+    // The submit event of a form in a shadow root never reaches the window. The
+    // click on its button does.
+    if ((path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(submitsForm))) stop(event);
+  };
+  // A page can keep one of these from an earlier action. So each asks whether ANY
+  // block is on now, not whether its own is: it stops during a later action, and
+  // passes the call on once the human has the page.
+  const guarded = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
+    const current = win.__coSubmitBlock;
+    if (!current) return original.apply(this, args);
+    current.stopped++;
+  };
+  const heldSubmit = guarded(submit);
+  const heldRequest = guarded(requestSubmit);
+  const gesture = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+  const block = {
+    stopped: 0,
+    // How many of `stopped` an outcome has already reported, and the unreported
+    // ones of earlier blocks.
+    read: 0,
+    late,
+    actedAt: Date.now(),
+    release: () => {
+      for (const type of gesture) win.removeEventListener(type, onGesture, true);
+      win.removeEventListener("submit", stop, true);
+      if (proto.submit === heldSubmit) proto.submit = submit;
+      if (proto.requestSubmit === heldRequest) proto.requestSubmit = requestSubmit;
+      delete win.__coSubmitBlock;
+    },
+  };
+  // All of it or none: half a block would not protect the human's application,
+  // and one that nobody can find to release would stop the human's own submit.
+  win.__coSubmitBlock = block;
+  try {
+    for (const type of gesture) win.addEventListener(type, onGesture, true);
+    win.addEventListener("submit", stop, true);
+    // submit() fires no event at all, so the method itself has to refuse.
+    proto.submit = heldSubmit;
+    proto.requestSubmit = heldRequest;
+    // A frozen prototype ignores the assignment instead of throwing.
+    if (proto.submit !== heldSubmit || proto.requestSubmit !== heldRequest) throw new Error("form submission cannot be blocked on this page");
+  } catch (error) {
+    block.release();
+    throw error;
+  }
+};
+
+/** How many submissions the block stopped since it was armed. Runs in the page,
+ *  when the action is over, so it also starts the settling time: Playwright can
+ *  wait seconds before it clicks. Waits `ms` first when there are none yet, for a
+ *  handler that submits from a later task.
+ *
+ *  @param {Element} el
+ *  @param {number} ms
+ *  @returns {Promise<number>} */
+export const stoppedSubmits = async (el, ms) => {
+  const block = /** @type {any} */ (el.ownerDocument.defaultView)?.__coSubmitBlock;
+  if (!block) return 0;
+  block.actedAt = Date.now();
+  if (!block.stopped && ms) await new Promise((resolve) => setTimeout(resolve, ms));
+  block.read = block.stopped;
+  return block.stopped;
+};
+
+/** Submissions stopped after the outcome of the action behind them was read.
+ *  Each one is returned once.
+ *
+ *  @param {import("playwright-core").Frame} frame
+ *  @returns {Promise<number>} */
+export async function takeLateStops(frame) {
+  const count = await frame.evaluate(() => {
+    const block = /** @type {any} */ (window).__coSubmitBlock;
+    if (!block) return 0;
+    const unread = block.late + block.stopped - block.read;
+    block.late = 0;
+    block.read = block.stopped;
+    return unread;
+  }).catch(() => 0);
+  return typeof count === "number" ? count : 0;
+}
+
+/** How long after the end of the last action the block stays on. A page that validates over
+ *  the network submits a moment after the click. */
+const SETTLE_MS = 3000;
+
+/** Lift the block. The human submits from this same page, so this has to run on
+ *  every way out of the drive: see endDrive().
+ *
+ *  @param {import("playwright-core").Frame} frame
+ *  @param {number} [settleMs]
+ *  @returns {Promise<number>} the stops nobody has reported, those of the settling
+ *    time included: the count goes away with the block */
+export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
+  const left = await frame.evaluate((ms) => {
+    const block = /** @type {any} */ (window).__coSubmitBlock;
+    return block ? block.actedAt + ms - Date.now() : 0;
+  }, settleMs).catch(() => 0);
+  if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
+  // The count is read in the same step that lifts the block: a submission stopped
+  // between the two would go unreported.
+  const lift = () => {
+    const block = /** @type {any} */ (window).__coSubmitBlock;
+    if (!block) return 0;
+    block.release();
+    return block.late + block.stopped - block.read;
+  };
+  // A navigation can interrupt the first try. The new page has no block, but the
+  // navigation may also have been abandoned, so look once more.
+  const late = await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => 0));
+  return typeof late === "number" ? late : 0;
+}
+
+/** The drive that owns each page. On globalThis for the reason session.ts keeps
+ *  its sessions there: the drive and fill routes can load separate copies of this
+ *  module.
+ *
+ *  `ended` means someone else ended it: a newer drive, or the handoff.
+ *
+ *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<number> }} DriveRun
+ *  @type {WeakMap<object, DriveRun>} */
+const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
+
+/** How many handoffs are putting each page in front of the human right now.
+ *
+ *  @type {WeakMap<object, number>} */
+const HANDOFFS = (/** @type {any} */ (globalThis).__coApplyHandoffs ??= new WeakMap());
+
+/** Make the caller the only drive on this page. A client that lost its stream can
+ *  start a second one while the first still runs, and the first to finish would
+ *  lift the block from under the other. The older one ends here: it does not act
+ *  again, and its cleanup is either over before this resolves or never starts.
+ *
+ *  During a handoff the caller gets a run that is already ended: it would act on
+ *  the page the human is about to see. Once the handoff is over, a drive is a new
+ *  action by the user.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @returns {Promise<DriveRun>} */
+export async function takeDrive(page) {
+  if (HANDOFFS.has(page)) return { ended: true, acting: Promise.resolve() };
+  const previous = RUNS.get(page);
+  const run = { ended: false, acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
+  RUNS.set(page, run);
+  if (previous) previous.ended = true;
+  await run.acting;
+  return run;
+}
+
+/** Take the block off the page for the human. With `run`, the drive's own cleanup:
+ *  only if it still owns the page. Without, the handoff: whichever drive has the
+ *  page is ended, and so is one that starts while the block comes off. Resolves
+ *  once the block is off, also when another caller is already taking it off.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @param {DriveRun} [run]
+ *  @returns {Promise<number>} the stops nobody has reported */
+export async function endDrive(page, run) {
+  let late = 0;
+  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
+    if (!run) owner.ended = true;
+    owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
+    late += await owner.released;
+    if (RUNS.get(page) === owner) RUNS.delete(page);
+  }
+  return late;
+}
+
+/** Hand the page to the human: end its drive, then `show` the window. No drive
+ *  starts in between, nor while the window is being shown.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @param {() => Promise<void>} show */
+export async function handOver(page, show) {
+  HANDOFFS.set(page, (HANDOFFS.get(page) ?? 0) + 1);
+  try {
+    await endDrive(page);
+    await show();
+  } finally {
+    const others = (HANDOFFS.get(page) ?? 1) - 1;
+    if (others) HANDOFFS.set(page, others);
+    else HANDOFFS.delete(page);
+  }
+}
+
 /**
  * Execute one planner action on OUR session — NEVER submit.
  *
@@ -300,7 +548,12 @@ export async function executeAction(page, frame, act, actionable) {
     // cannot clear.
     const ref = act.ref !== undefined && actionable.has(act.ref) ? act.ref : null;
     handle = ref !== null ? await frame.$(`[data-co-ref="${ref}"]`).catch(() => null) : null;
-    const now = handle ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
+    // The block goes on BEFORE the read, so a change on either side of the read
+    // is seen: by the guard if it came first, by the block if it came after. A
+    // page that cannot be blocked is not acted on, the same as one that cannot be
+    // read.
+    const armed = handle ? await handle.evaluate(armSubmitBlock, SUBMIT_WORDING).then(() => true, () => false) : false;
+    const now = handle && armed ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
     const label = now ? snapshotLabel(now) : "";
     // The snapshot stores listedFieldLabel, which can fall through to the
     // placeholder when the raw identity is empty. Compare that same value.
@@ -396,6 +649,12 @@ export async function executeAction(page, frame, act, actionable) {
   } catch (e) {
     detail = `${act.action} failed: ${e instanceof Error ? e.message.slice(0, 50) : "err"}`;
   } finally {
+    // Read on failure too: a click whose event was dropped can still time out.
+    const stopped = handle && !refusal ? await handle.evaluate(stoppedSubmits, act.action === "click" ? 200 : 0).catch(() => 0) : 0;
+    if (stopped > 0) {
+      refusal = "submit-control";
+      note = "stopped the page from submitting the form (the human submits)";
+    }
     await handle?.dispose().catch(() => {});
   }
   return { detail, note, refusal };

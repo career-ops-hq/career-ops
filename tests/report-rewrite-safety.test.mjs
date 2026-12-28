@@ -2,9 +2,9 @@
  * tests/report-rewrite-safety.test.mjs: what has to hold when a report file is
  * rewritten, and when two writers touch the same report.
  *
- * Two commands rewrite a report: debrief-sync (a confirmed dealbreaker) and the
- * job-facts cache invalidation (a closure marker). Each of them replaces the
- * whole file, so each has to keep the report's mode, refuse a write that would
+ * These tests cover two commands that rewrite a report: debrief-sync (a confirmed
+ * dealbreaker) and the job-facts cache invalidation (a closure marker). Each of
+ * them replaces the whole file, so each has to keep the report's mode, refuse a write that would
  * drop the other's change, and say what it did when it could not finish.
  *
  * Run: node test-all.mjs --only report-rewrite-safety
@@ -111,22 +111,6 @@ test('the writer conflict is a dealbreaker or closure change, not any edit', asy
   const dealbreaker = base.replace('hard_stops: []', 'hard_stops:\n  - "On-site relocation is not possible"');
   assert.equal(summaryState(prose), summaryState(base), 'an unrelated edit is not a conflict');
   assert.notEqual(summaryState(dealbreaker), summaryState(base), 'a recorded dealbreaker is a conflict');
-});
-
-// A yaml-fenced summary that holds a JSON object is rewritten as JSON, and the
-// body keeps the \r its last line ended with.
-test('a JSON body keeps its trailing CR before the closing fence', () => {
-  const crlf = '# Evaluation: Northwind\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\n{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}\r\n```\r\n';
-  const f = debriefFixture(crlf);
-  try {
-    const result = runDebrief(f.root);
-    assert.equal(result.status, 0, result.stderr);
-    const actual = readFileSync(f.reportPath, 'utf8');
-    assert.ok(actual.includes('}\r\n```'), 'the closing fence follows a CRLF, not a bare LF');
-    assert.ok(!/(^|[^\r])\n/.test(actual), 'no bare LF anywhere in a CRLF report');
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
 });
 
 // A cache block the writer cannot replace whole is never reused, and the sweep

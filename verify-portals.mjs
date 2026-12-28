@@ -545,6 +545,32 @@ export function unminedHints(cfg) {
 }
 
 /**
+ * What a failure says about its cause. A local parser that fails has a message
+ * that opens with the command line execFile ran, and the paths and arguments in
+ * it are not part of the cause.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+function failureText(err) {
+  const msg = String(err.message || err);
+  const commandLine = `Command failed: ${err.cmd}`;
+  return typeof err.cmd === 'string' && msg.startsWith(commandLine) ? msg.slice(commandLine.length) : msg;
+}
+
+/**
+ * Whether a text says "network" outside a path or an address: a stack trace
+ * from a parser in a folder named "network" is not a network failure. Words
+ * are split at spaces, so part of a path with a space in it can still count.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function mentionsNetwork(text) {
+  return text.split(/[\s'"()]+/).some((word) => /network/i.test(word) && !/\/|^[a-z]:\\/i.test(word));
+}
+
+/**
  * Classify a fetch/probe failure for scan summaries and slug diagnostics.
  *
  * @param {Error|{status?: number, name?: string, message?: string}|null|undefined} err
@@ -553,8 +579,8 @@ export function unminedHints(cfg) {
 export function classifyFetchError(err) {
   if (!err) return 'unknown';
   if (err.name === 'AbortError') return 'network';
-  const msg = String(err.message || err);
-  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network/i.test(msg)) {
+  const msg = failureText(err);
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed/i.test(msg) || mentionsNetwork(msg)) {
     return 'network';
   }
   const status = err.status;
