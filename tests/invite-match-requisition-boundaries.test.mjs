@@ -94,7 +94,7 @@ for (const [text, id, otherId] of [
 }
 
 // What follows the id is not part of it.
-for (const text of ['Job ID: 43683-Data Engineer', 'Job ID: 43683 - 2 openings', 'Req ID: 43683_']) {
+for (const text of ['Job ID: 43683-Data Engineer', 'Job ID: 43683 - 2 openings', 'Job ID: 43683-2 openings', 'Req ID: 43683_', 'Req ID: R-12345-678_']) {
   const extracted = extractReqId(text);
   const expected = text.endsWith('_') ? null : '43683';
   if (extracted === expected) pass(`"${text}" reads ${expected}`);
