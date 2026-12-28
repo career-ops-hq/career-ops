@@ -314,15 +314,23 @@ export function splitTrackerCells(line) {
  * @returns {Object<string,number>|null}
  */
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
-  for (const line of lines) {
-    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
-    const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
-    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
-    if (map) {
-      // Real cell count, not the map's highest index: an unmapped trailing
-      // column is still a column of the file.
-      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
-      return map;
+  // A flush-left header wins over an indented one. A file can carry an example
+  // table indented above the real one, and with indentation allowed the first
+  // of the two used to be taken: an example that orders Status before Score
+  // then made an Applied row read its score as its status (#9865). The
+  // indented pass runs only when no flush-left header exists, which is the
+  // file whose whole table is indented.
+  for (const indented of allowIndentation ? [false, true] : [false]) {
+    for (const line of lines) {
+      if (!(indented ? line.trimStart() : line).startsWith('|')) continue;
+      const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+      const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
+      if (map) {
+        // Real cell count, not the map's highest index: an unmapped trailing
+        // column is still a column of the file.
+        COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+        return map;
+      }
     }
   }
   return null;

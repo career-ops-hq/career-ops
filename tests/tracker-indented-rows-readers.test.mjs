@@ -24,7 +24,10 @@ const ROW = (n, company, role) => `| ${n} | 2026-12-0${n} | ${company} | ${role}
 const flush = [HEADER, SEPARATOR, ROW(1, 'Acme', 'Eng'), ROW(2, 'Beta', 'Dev')].join('\n');
 const indented = flush.split('\n').map((line) => `  ${line}`).join('\n');
 
-const benchmarks = loadBenchmarks();
+// The shipped template, not the developer's own config/benchmarks.yml: a
+// malformed local file would otherwise throw here and take every case in this
+// suite with it (CodeRabbit, #9865).
+const benchmarks = loadBenchmarks(new URL('../templates/benchmarks.yml', import.meta.url).pathname);
 
 const shape = (rows) => rows.map((r) => [r.num ?? r.trackerNum, r.company, r.role, r.score, r.status]);
 
@@ -48,4 +51,19 @@ test('the calibration counts an indented tracker, not only its rows', () => {
   assert.equal(result.calibration.everApplied, 2, 'both rows reach the funnel');
   const summary = renderSummary(result, '2026-12-24');
   assert.ok(!summary.includes('no applications sent yet'), 'the summary does not say the funnel is empty');
+});
+
+test('a flush-left header wins over an indented example above it', () => {
+  // The example orders Status before Score; the real table orders Score before
+  // Status. Reading the example as the header makes an Applied row answer
+  // "4.2/5" for its status (CodeRabbit, #9865).
+  const example = [
+    '| # | Date | Company | Role | Status | Score | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+  ].map((line) => `  ${line}`);
+  const content = [...example, '', ...flush.split('\n')].join('\n');
+  const rows = velocityRows(content);
+  assert.equal(rows.length, 2, 'the real rows are read');
+  assert.deepEqual(rows.map((r) => r.status), ['Applied', 'Applied'], 'status comes from the Status column, not the score');
+  assert.deepEqual(rows.map((r) => r.score), ['4.2/5', '4.2/5']);
 });
