@@ -40,7 +40,7 @@ import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { isLossyPostingKey, normalizeUrl } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -152,8 +152,10 @@ const DONE = new Map(); // url key -> { reportNum, score }
 // sync-batch-input.mjs records new URL(raw).href, which lowercases the host and
 // adds a bare origin's trailing slash, so the state file need not spell a URL the
 // way pipeline.md does. Compare keys, or the offer stays Pending for good. A
-// local:jds/ row has no key, so it compares as written.
-const urlKey = (url) => normalizeUrl(url) || url;
+// local:jds/ row has no key, so it compares as written. Lossy keys can name
+// several postings (notably hash routes); href preserves their full identity
+// while still matching the host case and origin slash recorded by the batch.
+const urlKey = (url) => isLossyPostingKey(url) ? new URL(url).href : normalizeUrl(url) || url;
 for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/) : []) {
   if (!line.trim() || line.startsWith('id\t')) continue;
   const c = line.split('\t');

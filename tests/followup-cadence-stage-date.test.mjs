@@ -86,6 +86,49 @@ test('control: a date the user pinned still wins', () => {
   assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(10), daysSinceApplication: 30 });
 });
 
+for (const status of ['Responded', 'Assessment', 'Interview']) {
+  test(`${status}: a later explicit pin equal to the initial seed date wins`, () => {
+    const dir = workspace(['Applied', -4], [status, -2]);
+    addToFollowups(dir, `- next #7 ${day(3)} (set ${day(0)})`);
+    assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(3), daysSinceApplication: 4 });
+    const result = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+    assert.equal(result.nextOverride, day(3));
+  });
+}
+
+test('an explicit same-date replacement made before the reply still wins', () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  writeFileSync(join(dir, 'data/follow-ups.md'), `- next #7 ${day(3)} (set ${day(-4)})\n`);
+  addToFollowups(dir, `- next #7 ${day(3)} (set ${day(-3)})`);
+  const result = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+  assert.equal(result.nextOverride, day(3));
+  assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(3), daysSinceApplication: 4 });
+});
+
+test('a genuine seed stamped today for backdated transitions still yields to the reply', () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  assert.deepEqual(entry(dir), { urgency: 'overdue', next: day(-1), daysSinceApplication: 4 });
+});
+
+test('a genuine apply-day seed still yields to the reply', () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  writeFileSync(join(dir, 'data/follow-ups.md'), `- next #7 ${day(3)} (set ${day(-4)})\n`);
+  assert.deepEqual(entry(dir), { urgency: 'overdue', next: day(-1), daysSinceApplication: 4 });
+});
+
+test('a follow-up after the later same-date pin resumes the stage cadence', () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  writeFileSync(join(dir, 'data/follow-ups.md'), `- next #7 ${day(3)} (set ${day(-4)})\n`);
+  addToFollowups(dir, `- next #7 ${day(3)} (set ${day(-1)})`);
+  const before = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+  assert.equal(before.nextOverride, day(3));
+  assert.equal(before.urgency, 'waiting');
+  addToFollowups(dir, `| 1 | 7 | ${day(0)} | Acme | Engineer | email | — | — |`);
+  const result = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+  assert.equal(result.nextOverride, null);
+  assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(3), daysSinceApplication: 4 });
+});
+
 test('control: the seeded pin still applies while the row is Applied', () => {
   const dir = workspace(['Applied', -3]);
   assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(4), daysSinceApplication: 3 });

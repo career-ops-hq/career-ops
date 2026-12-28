@@ -17,12 +17,13 @@ const OVERRIDES = ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PIPE
 
 const REPORT = '# Evaluation: Acme -- Engineer\n\n**Score:** 4.2/5\n**URL:** https://example.com/\n';
 
-function reconcile(pipelineUrl, stateUrl) {
+function reconcile(pipelineUrl, stateUrl, processedRows = '') {
   const root = mkdtempSync(join(tmpdir(), 'reconcile-url-spelling-'));
   try {
     for (const dir of ['batch', 'reports', 'data']) mkdirSync(join(root, dir));
     const pipeline = join(root, 'data', 'pipeline.md');
-    writeFileSync(pipeline, `# Pipeline\n\n## Pending\n\n- [ ] ${pipelineUrl} | Acme | Engineer\n\n## Processed\n`);
+    const pendingRows = [pipelineUrl].flat().map(url => `- [ ] ${url} | Acme | Engineer`).join('\n');
+    writeFileSync(pipeline, `# Pipeline\n\n## Pending\n\n${pendingRows}\n\n## Processed\n${processedRows}`);
     const state = join(root, 'batch', 'batch-state.tsv');
     writeFileSync(state, [
       'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries',
@@ -61,6 +62,40 @@ test('a bare origin still matches the trailing slash the batch added', () => {
 
 test('a different posting stays Pending', () => {
   assert.equal(isMoved(reconcile('https://jobs.example.com/acme/2', 'https://jobs.example.com/acme/1')), false);
+});
+
+for (const reverse of [false, true]) {
+  test(`distinct hash postings retain their own completion, reverse=${reverse}`, () => {
+    const done = 'https://Careers.Acme.test/#/position/101';
+    const pending = 'https://careers.acme.test/#/position/202';
+    const urls = reverse ? [pending, done] : [done, pending];
+    const text = reconcile(urls, new URL(done).href);
+    const [remaining, processed] = text.split('## Processed');
+    assert.deepEqual(remaining.split('\n').filter(line => line.startsWith('- [ ]')), [
+      `- [ ] ${pending} | Acme | Engineer`,
+    ]);
+    const moved = processed.split('\n').filter(line => line.startsWith('- [x]'));
+    assert.equal(moved.length, 1);
+    assert.ok(moved[0].includes(`| ${done} |`), moved[0]);
+    assert.ok(moved[0].includes('[42](../reports/042-acme-2026-10-01.md)'), moved[0]);
+    assert.ok(!processed.includes(pending), processed);
+  });
+}
+
+test('an existing processed hash posting does not suppress a different completed posting', () => {
+  const old = 'https://careers.acme.test/#/position/101';
+  const done = 'https://careers.acme.test/#/position/202';
+  const text = reconcile(done, done, `\n- [x] SKIP | ${old} | Acme | Engineer | N/A | PDF ❌\n`);
+  const [remaining, processed] = text.split('## Processed');
+  assert.ok(!remaining.includes('- [ ]'), remaining);
+  assert.equal(processed.split('\n').filter(line => line.startsWith('- [x]')).length, 2);
+  assert.ok(processed.includes(`| ${done} |`), processed);
+  assert.ok(processed.includes(`| ${old} |`), processed);
+});
+
+test('local JD references match only as written', () => {
+  assert.ok(isMoved(reconcile('local:jds/acme-101.md', 'local:jds/acme-101.md')));
+  assert.equal(isMoved(reconcile('local:jds/acme-202.md', 'local:jds/acme-101.md')), false);
 });
 
 test('a URL scan.mjs stored with escapes matches the URL the batch recorded, and is moved as stored', () => {
