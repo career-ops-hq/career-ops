@@ -52,11 +52,14 @@ if (!bash || !detect || !act) {
     const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
     // Stub browser-extract.mjs: records its argv, answers according to STUB_MODE.
     writeFileSync(join(projectDir, 'browser-extract.mjs'), [
-      "import { appendFileSync } from 'node:fs';",
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const m = process.env.STUB_MODE;",
       `const stub = ${JSON.stringify(`Location: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${words(190)}`)};`,
-      "if (m === 'header') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub })); else",
+      "if (m === 'header') {",
+      "  writeFileSync(process.env.CAREER_OPS_JD_HEADER_WORDS_FILE, '12');",
+      "  process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub }));",
+      "} else",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
       `else if (m === 'short') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(20))} }));`,
       `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
@@ -80,7 +83,6 @@ if (!bash || !detect || !act) {
         '#!/usr/bin/env bash',
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'nope'))}`,
-        `BATCH_DIR=${JSON.stringify(join(ROOT, 'batch'))}`,
         `THIN_ACTION=${JSON.stringify(action)}`,
         `curl_status=${curl}`,
         `jd_http_status=${JSON.stringify(http)}`,

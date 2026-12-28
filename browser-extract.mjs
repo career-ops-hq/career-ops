@@ -45,7 +45,7 @@
  * instantly bot-walled.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -315,7 +315,7 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   // facts ride along: read-known-jd.mjs records them as the closure's evidence.
   if (info.canApply === false) return { ...closedPosting(postingUrl, title, 'Workday canApply: false', text), sourceFacts };
   if (!body) return null;
-  return { url: postingUrl, title, text, sourceFacts };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }), sourceFacts };
 }
 
 /**
@@ -429,6 +429,7 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
     // An unlisted posting can still accept applications. Preserve the observed
     // value as evidence, not a closure verdict.
     sourceFacts,
@@ -519,6 +520,7 @@ export function normalizeGreenhouseJob(json, postingUrl, textCap = JD_TEXT_CAP) 
     url: postingUrl,
     title: compactText(str(json?.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -634,12 +636,14 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   const short = meta.filter((line) => /^(Location|Team): /.test(line));
   // Last resort: no Location taken from `allLocations` either.
   const own = str(json?.categories?.location) ? short : short.filter((line) => line.startsWith('Team: '));
-  const text = [meta, short].map(compose).find(fits) ?? compose(own);
+  const written = [meta, short].find((lines) => fits(compose(lines))) ?? own;
+  const text = compose(written);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
     text: compactText(text, textCap),
+    ...(written.length && { header: written.join('\n') }),
   };
 }
 
@@ -745,7 +749,7 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   if (json?.active === false) return closedPosting(postingUrl, title, 'SmartRecruiters active: false', text);
   if (!blocks.length) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchSmartRecruitersJd(apiUrl, postingUrl, textCap, timeoutMs) {
@@ -798,7 +802,7 @@ export function normalizeZohoJob(html, id, postingUrl, textCap = JD_TEXT_CAP) {
   if (isZohoRecordClosed(record)) return closedPosting(postingUrl, title, 'Zoho Recruit shows the posting as filled', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchZohoJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -850,6 +854,7 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
     url: postingUrl,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -904,6 +909,7 @@ export function normalizePeopleForceJob(json, id, postingUrl, textCap = JD_TEXT_
     url: postingUrl,
     title: compactText(str(json.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -1034,7 +1040,7 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
   if (record.OpportunityIsClosed === true) return closedPosting(postingUrl, title, 'UKG OpportunityIsClosed: true', text);
   if (!body) return null;
 
-  return { url: postingUrl, title, text };
+  return { url: postingUrl, title, text, ...(meta.length && { header: meta.join('\n') }) };
 }
 
 async function fetchUltiproJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -1099,6 +1105,7 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     url: postingUrl,
     title: compactText(str(ad.title), 300),
     text: compactText([meta.join('\n'), ...blocks].filter(Boolean).join('\n\n'), textCap),
+    ...(meta.length && { header: meta.join('\n') }),
   };
 }
 
@@ -1421,6 +1428,17 @@ export function jdFailure(result, maxChars, status = 0) {
   };
 }
 
+/**
+ * For the batch runner's word floors: write how many words of the result's text
+ * are the header its reader added, to the file named in the environment.
+ * @param {{ header?: string }} result
+ */
+export function reportHeaderWords(result) {
+  const file = process.env.CAREER_OPS_JD_HEADER_WORDS_FILE;
+  if (!file || !result?.header) return;
+  try { writeFileSync(file, String(result.header.split(/\s+/).filter(Boolean).length)); } catch { /* counted as description */ }
+}
+
 function emitJd(result, maxChars, status = 0) {
   const failure = jdFailure(result, maxChars, status);
   if (failure) {
@@ -1430,7 +1448,8 @@ function emitJd(result, maxChars, status = 0) {
   }
   // bodyText exists only for jdFailure(); drop it so the documented success
   // shape `{ url, title, text }` is unchanged.
-  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, ...emitted } = result;
+  reportHeaderWords(result);
+  const { bodyText: _bodyText, closed: _closed, evidence: _evidence, header: _header, ...emitted } = result;
   process.stdout.write(JSON.stringify(emitted));
 }
 
