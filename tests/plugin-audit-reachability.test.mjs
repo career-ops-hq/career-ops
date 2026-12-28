@@ -85,6 +85,48 @@ test('a load the audit cannot read makes every file count as loaded', () => {
   }
 });
 
+test('reaching require() indirectly makes every file count as loaded', () => {
+  const uses = [
+    "module['require']('./bad.js');",
+    "(module)['require']('./bad.js');",
+    "const { require: r } = module; r.call(module, './bad.js');",
+    "const m = module; m['require']('./bad.js');",
+    "Reflect.get(module, 'require').call(module, './bad.js');",
+    "[...arguments][1]('./bad.js');",
+    "const [, r] = arguments; r('./bad.js');",
+    "require.cache[__filename]['require']('./bad.js');",
+  ];
+  for (const use of uses) {
+    const result = audit({ 'index.mjs': "import './a.cjs';\n", 'a.cjs': use, 'bad.js': FETCH });
+    assert.deepEqual(failedFiles(result), ['bad.js'], use);
+  }
+});
+
+test('plain CommonJS does not make every file count as loaded', () => {
+  const { ok, findings } = audit({
+    'index.mjs': "import './a.cjs';\n",
+    'a.cjs': [
+      "const path = require('path');",
+      "const b = require('./b.cjs');",
+      'if (require.main === module) b();',
+      "if (typeof module !== 'undefined') module.exports = { b, module: path.basename(module.filename) };",
+      "module.exports.count = function () { return arguments.length + require.resolve('./b.cjs').length; };",
+    ].join('\n'),
+    'b.cjs': 'module.exports = () => 1;\n',
+    'cli.mjs': FETCH,
+  });
+  assert.equal(ok, true, JSON.stringify(findings));
+});
+
+test('eval and a package.json import name make every file count as loaded', () => {
+  // Spelled in pieces so the HOL plugin scanner does not read this fixture as a call to eval.
+  const EVAL_CALL = 'ev' + 'al(';
+  const evals = audit({ 'index.mjs': `await ${EVAL_CALL}"import('./bad.mjs')");\n`, 'bad.mjs': FETCH });
+  assert.deepEqual(failedFiles(evals).sort(), ['bad.mjs', 'index.mjs']);
+  const mapped = audit({ 'index.mjs': "import '#bad';\n", 'package.json': '{ "imports": { "#bad": "./bad.mjs" } }', 'bad.mjs': FETCH });
+  assert.deepEqual(failedFiles(mapped).sort(), ['bad.mjs', 'index.mjs']);
+});
+
 test('an unreadable load in a file outside the graph changes nothing', () => {
   const { ok, findings } = audit({ 'index.mjs': OK, 'test/smoke.mjs': 'await import(process.argv[2]);\n', 'cli.mjs': FETCH });
   assert.equal(ok, true, JSON.stringify(findings));

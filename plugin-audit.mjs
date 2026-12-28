@@ -328,6 +328,12 @@ function scanDestructuredGlobalKeys(T, eqIdx) {
   return depth === 0 ? { keys, hasComputed } : null;
 }
 
+// In CommonJS, `module`, `arguments` and require's own members all lead back to
+// require(). Only these uses cannot load a file; any other makes the load graph
+// unknown.
+const SAFE_MODULE_MEMBERS = new Set(['exports', 'id', 'filename', 'loaded', 'path']);
+const isComparison = (t) => t !== undefined && t.t === 'punct' && ['===', '!==', '==', '!='].includes(t.v);
+
 /**
  * Everything a source file loads, read from tokens: the module specifiers it
  * names (already decoded to the value Node loads), the loads whose target the
@@ -406,6 +412,8 @@ function scanLoads(T, lineOf) {
       case 'require': {
         const member = memberAfter(T, i);
         if (member && member.name === 'extensions') hook('require.extensions');
+        // `require.main === module` asks whether the file was run by hand.
+        if (member && member.name !== 'resolve' && !(member.name === 'main' && (isComparison(prev) || isComparison(T[memberSpanAfter(T, i).end + 1])))) opaque = true;
         if (isId(prev, 'typeof')) break;
         const open = callAt(i);
         if (open >= 0) { if (literalArg(open)) specs.push(T[open + 1]); else computed.push({ pos: t.pos, what: 'specifier' }); }
@@ -416,8 +424,14 @@ function scanLoads(T, lineOf) {
         break;
       }
       case 'createRequire': computed.push({ pos: t.pos, what: 'through createRequire()' }); break;
-      case 'arguments': if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
-      case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hook('module.constructor'); break; }
+      case 'arguments': if (memberAfter(T, i)?.name !== 'length') opaque = true; if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
+      case 'module': {
+        const m = memberAfter(T, i);
+        if (m && m.name === 'constructor') hook('module.constructor');
+        if (isDot(prev) || isId(prev, 'typeof') || isComparison(prev) || isComparison(next) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        if (!SAFE_MODULE_MEMBERS.has(memberSpanAfterExpr(T, i)?.name)) opaque = true;
+        break;
+      }
       case '_load': if (isDot(prev)) hook('Module._load'); break;
       case 'process': {
         if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
@@ -606,7 +620,9 @@ function loadedFiles(dir, tree, loadsOf) {
     // Imports in a symlinked file resolve from where the link points.
     if (loads.opaque || realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
     for (const spec of loads.specs) {
-      if (!spec.startsWith('./') && !spec.startsWith('../')) continue; // a builtin, or a finding of its own
+      if (ALLOWED_NODE.has(spec) || ALLOWED_NODE.has('node:' + spec)) continue;
+      // A package.json "imports" name can map to any file, and a builtin off the allowlist can run one.
+      if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
       const hit = targets(rel, spec);
       if (!hit) return null;
       for (const file of hit) loaded.add(file);
@@ -634,8 +650,9 @@ function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor, loads) {
   /** @type {Array<{file:string, issue:string, line:number}>} */
   const findings = [];
   const { specs, computed, dynamic, flags, hooks, opaque } = scanLoads(tokens, lineOf);
-  // `dynamic` counts too: code built by the Function constructor can import any file.
-  if (opaque || computed.length || dynamic.length) loads.opaque = true;
+  // Code built by eval or the Function constructor can import any file, and the
+  // loader's own hooks and native bindings can load one.
+  if (opaque || computed.length || dynamic.length || hooks.size || ['eval', 'getBuiltinModule', 'binding'].some((name) => flags.has(name))) loads.opaque = true;
   for (const { v: spec, pos } of specs) {
     loads.specs.add(spec);
     const line = lineOf(pos);
