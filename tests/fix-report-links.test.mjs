@@ -449,3 +449,22 @@ test('a pipe in Notes does not move the Report cell', withRoot((root) => {
   const after = tracker(root).split('\n');
   assert.equal(after[2], row6.replace(DEAD, '—'), 'the dead link is replaced, not the note');
 }));
+
+// A tracker file can hold an example table above the real header. The example
+// supplies a map with the columns in another order, so a row read with it has the
+// Report index on the PDF cell: the repair then overwrites the PDF flag and leaves
+// the dead link. The map has to come from the tracker's own table.
+test('an example table above the header does not supply the column map', withRoot((root) => {
+  // The example carries a Location column, so its Report index is one past the
+  // tracker's: read with it, the tracker row's Notes cell is taken for Report.
+  const exampleHeader = '| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |';
+  const exampleSep = '|---|---|---|---|---|---|---|---|---|---|';
+  const exampleRow = '| 9 | 2026-01-09 | Example Co | Example Role | Remote | 9.9/5 | Hired | ✅ | — | example |';
+  const row7 = '| 7 | 2026-07-15 | Eta | Coordinator | 3.2/5 | Applied | ❌ | ' + DEAD + ' | note 7 |';
+  writeTracker(root, [exampleHeader, exampleSep, exampleRow, '', ...HEADER, row7]);
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[8], row7.replace(DEAD, '—'), 'the tracker row is repaired with the tracker map');
+  assert.equal(after[2], exampleRow, 'the example table is untouched');
+}));

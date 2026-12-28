@@ -24,7 +24,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, detectColumns,
+  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, resolveTrackerHeader,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -43,7 +43,12 @@ const NO_REPORT = '—';
  */
 export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   const COLS = resolveColumns(lines);
-  if (COLS.report == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
+  // The tracker's own header, not the first table that looks like one: an example
+  // pasted above the real header would otherwise supply the Report index, and on a
+  // custom column order that index is the PDF cell.
+  const headerColumns = resolveTrackerHeader(lines, { allowTabs: true, allowIndentation: true });
+  const REPORT_COL = (headerColumns ?? COLS).report;
+  if (REPORT_COL == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
   // A row whose cells are tab-separated, or that is indented, is a live
   // application: verify-pipeline.mjs reports its dead Report link, set-status
   // and the dashboard read it. Reading with the pipe-only split here made this
@@ -56,9 +61,6 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   // indented row with it points COLS.report at whatever the header's layout put
   // there - on a tracker with Location before Score, the PDF cell. When there is
   // no such header the row is listed for review instead of rewritten.
-  // A header the plain layout can read wins (it is the map every other reader
-  // uses); otherwise the header as it is actually written, indented or with tabs.
-  const headerColumns = detectColumns(lines) ?? detectColumns(lines, PARSE_OPTIONS);
 
   const out = lines.slice();
   const changed = [];
@@ -181,9 +183,22 @@ for (const c of result.changed) {
 }
 
 if (result.skipped.length > 0) {
-  console.log(`\n⚠️  ${result.skipped.length} row(s) skipped, please check by hand (Report cell is not a single link):`);
-  for (const s of result.skipped) {
-    console.log(`  #${s.num} (line ${s.line}) ${s.company} — ${s.role}: "${s.cell}"`);
+  // Two kinds of skip: a Report cell that is not one bare link (the reader's own
+  // contract), and a row whose layout has no header to read its columns from.
+  // Saying "not a single link" over the second kind names the wrong reason.
+  const notALink = result.skipped.filter((s) => !s.reason);
+  const noHeader = result.skipped.filter((s) => s.reason);
+  if (notALink.length > 0) {
+    console.log(`\n⚠️  ${notALink.length} row(s) skipped, please check by hand (Report cell is not a single link):`);
+    for (const s of notALink) {
+      console.log(`  #${s.num} (line ${s.line}) ${s.company} — ${s.role}: "${s.cell}"`);
+    }
+  }
+  if (noHeader.length > 0) {
+    console.log(`\n⚠️  ${noHeader.length} row(s) left alone, please check by hand:`);
+    for (const s of noHeader) {
+      console.log(`  #${s.num} (line ${s.line}) ${s.company} — ${s.role}: ${s.reason}`);
+    }
   }
 }
 
