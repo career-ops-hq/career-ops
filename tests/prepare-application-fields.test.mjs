@@ -7,7 +7,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,18 +31,25 @@ writeFileSync(join(root, 'config', 'profile.yml'), [
 writeFileSync(join(root, 'output', 'cv.pdf'), '%PDF-fixture');
 writeFileSync(join(root, 'output-old', 'cv.pdf'), '%PDF-fixture');
 writeFileSync(join(root, 'cover.txt'), 'Four words right here\n');
+const connected = join(root, 'connected');
 writeFileSync(join(root, 'no-network.mjs'), `
+import { writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
-const refuse = () => { process.exitCode = 99; throw new Error('prepare-application.mjs opened a connection'); };
+const refuse = () => { writeFileSync(${JSON.stringify(connected)}, ''); throw new Error('no network in this test'); };
 globalThis.fetch = refuse;
 net.Socket.prototype.connect = refuse;
 syncBuiltinESMExports();
 `);
 
-const prepare = (url, ...args) => spawnSync(process.execPath, [
-  '--import', pathToFileURL(join(root, 'no-network.mjs')).href, join(ROOT, 'prepare-application.mjs'), '--url', url, ...args,
-], { cwd: root, env: ownRootEnv({ CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }), encoding: 'utf8', timeout: 30_000 });
+function prepare(url, ...args) {
+  rmSync(connected, { force: true });
+  const run = spawnSync(process.execPath, [
+    '--import', pathToFileURL(join(root, 'no-network.mjs')).href, join(ROOT, 'prepare-application.mjs'), '--url', url, ...args,
+  ], { cwd: root, env: ownRootEnv({ CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }), encoding: 'utf8', timeout: 30_000 });
+  assert.ok(!existsSync(connected), 'prepare-application.mjs opened a connection');
+  return run;
+}
 
 const RESUME = 'cv.pdf  ← attach this file';
 const LEVER = {

@@ -22,45 +22,48 @@ afterEach(() => {
 });
 after(() => { console.warn = realWarn; rmSync(root, { recursive: true, force: true }); });
 
-mkdirSync(join(root, 'plugins', 'demo'), { recursive: true });
-writeFileSync(join(root, 'plugins', 'demo', 'manifest.json'), JSON.stringify({
-  id: 'demo', apiVersion: 1, description: 'demo provider', hooks: ['provider'],
-  requiredEnv: ['DEMO_MERGE_TOKEN'], allowedHosts: ['api.example.com'], humanInTheLoop: true,
-}));
-writeFileSync(join(root, 'plugins', 'demo', 'index.mjs'), `export default { provider: {
-  id: 'demo',
-  detect: () => ({ url: 'https://api.example.com' }),
-  fetch: async (entry, ctx) => [{ title: entry.name, token: ctx.env.DEMO_MERGE_TOKEN }],
-} };`);
-writeFileSync(join(root, '.env'), 'DEMO_FROM_DOTENV=loaded\n');
-
-const configure = (enabled) => writeFileSync(join(root, 'config', 'plugins.yml'), `plugins:\n  demo: { enabled: ${enabled} }\n`);
-async function merge(providers = new Map()) {
-  await mergeProviderPlugins(providers, { root });
+let count = 0;
+/** Merge into `providers` from a new project with one provider plugin. No `enabled`, no plugins.yml. */
+async function merge({ enabled, providers = new Map() } = {}) {
+  const project = join(root, String(count++));
+  const dir = join(project, 'plugins', 'demo');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+    id: 'demo', apiVersion: 1, description: 'demo provider', hooks: ['provider'],
+    requiredEnv: ['DEMO_MERGE_TOKEN'], allowedHosts: ['api.example.com'], humanInTheLoop: true,
+  }));
+  writeFileSync(join(dir, 'index.mjs'), `export default { provider: {
+    id: 'demo',
+    detect: () => ({ url: 'https://api.example.com' }),
+    fetch: async (entry, ctx) => [{ title: entry.name, token: ctx.env.DEMO_MERGE_TOKEN }],
+  } };`);
+  writeFileSync(join(project, '.env'), 'DEMO_FROM_DOTENV=loaded\n');
+  if (enabled !== undefined) {
+    mkdirSync(join(project, 'config'));
+    writeFileSync(join(project, 'config', 'plugins.yml'), `plugins:\n  demo: { enabled: ${enabled} }\n`);
+  }
+  await mergeProviderPlugins(providers, { root: project });
   return providers;
 }
 
-// First, while config/plugins.yml does not exist: the engine reads .env once per process.
+// First, because the engine reads .env once per process.
 test('without config/plugins.yml, or with the plugin switched off, nothing is merged and .env is not read', async () => {
   const core = { id: 'greenhouse' };
-  const providers = await merge(new Map([['greenhouse', core]]));
+  const providers = await merge({ providers: new Map([['greenhouse', core]]) });
   assert.deepEqual([...providers], [['greenhouse', core]]);
-  mkdirSync(join(root, 'config'));
-  configure('false');
-  assert.deepEqual([...await merge()], [], 'listed but switched off');
+  assert.deepEqual([...await merge({ enabled: false })], [], 'listed but switched off');
   assert.equal(process.env.DEMO_FROM_DOTENV, undefined);
-  configure('true');
 });
 
 test('a plugin whose key is missing fails with the name of the key', async () => {
-  const stub = (await merge()).get('demo');
+  const stub = (await merge({ enabled: true })).get('demo');
   assert.equal(stub.detect({ name: 'Acme' }), null);
   await assert.rejects(stub.fetch({ name: 'Acme' }), /inactive: missing env DEMO_MERGE_TOKEN/);
 });
 
 test('a plugin with its key runs, but never picks a company by itself', async () => {
   process.env.DEMO_MERGE_TOKEN = 'token';
-  const provider = (await merge()).get('demo');
+  const provider = (await merge({ enabled: true })).get('demo');
   assert.deepEqual(await provider.fetch({ name: 'Acme' }), [{ title: 'Acme', token: 'token' }]);
   assert.equal(provider.detect({ name: 'Acme' }), null);
 });
@@ -68,7 +71,8 @@ test('a plugin with its key runs, but never picks a company by itself', async ()
 test('a core provider keeps its id', async () => {
   process.env.DEMO_MERGE_TOKEN = 'token';
   const core = { id: 'demo' };
-  assert.equal((await merge(new Map([['demo', core]]))).get('demo'), core);
+  const providers = await merge({ enabled: true, providers: new Map([['demo', core]]) });
+  assert.equal(providers.get('demo'), core);
 });
 
 // Public IP literals as hosts, so nothing here needs DNS.
