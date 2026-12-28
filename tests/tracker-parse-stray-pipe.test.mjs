@@ -108,6 +108,10 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     };
     assert.deepEqual(read('[1](reports/1-acme.md)'), ['early', '✅', '[1](reports/1-acme.md)']);
     assert.deepEqual(read('[cv](output/1.pdf)'), ['early | ✅', '[cv](output/1.pdf)', 'ask Sam']);
+    // A web address is no report, whatever its path looks like.
+    for (const web of ['[cv](https://acme.test/reports/1-guide.md)', 'https://acme.test/reports/1-guide.md']) {
+      assert.deepEqual(read(web), ['early | ✅', web, 'ask Sam']);
+    }
   });
 
   test('odd values further on do not make the end of a split note another cell', () => {

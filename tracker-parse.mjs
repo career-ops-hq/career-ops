@@ -376,7 +376,7 @@ const FITS = {
   score: isScore,
   status: (v) => !isTick(v) && !isScore(v) && !isLink(v),
   pdf: isTick,
-  report: (v) => [v, ...parseMarkdownLinks(v).map((l) => l.target)].some((t) => reportNumberFromTarget(t) != null),
+  report: (v) => extractTrackerReportLinks(v).length > 0,
   url: isLink,
 };
 // A cell with something in it that would be missed.
