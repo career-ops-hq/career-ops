@@ -19,9 +19,10 @@ let copies = 0;
  * @template T
  * @param {string} root - Workspace folder, holding config/ and data/.
  * @param {(pdf: typeof import('../../generate-pdf.mjs')) => T | Promise<T>} fn
+ * @param {string} [script] - generate-pdf.mjs to load, for a suite with its own copy.
  * @returns {Promise<T>}
  */
-export async function withPdfWorkspace(root, fn) {
+export async function withPdfWorkspace(root, fn, script = join(ROOT, 'generate-pdf.mjs')) {
   const pinned = {
     CAREER_OPS_ROOT: root,
     CAREER_OPS_DATA_DIR: '',
@@ -33,7 +34,7 @@ export async function withPdfWorkspace(root, fn) {
   const saved = Object.fromEntries(Object.keys(pinned).map((key) => [key, process.env[key]]));
   Object.assign(process.env, pinned);
   try {
-    const url = `${pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href}?workspace=${++copies}`;
+    const url = `${pathToFileURL(script).href}?workspace=${++copies}`;
     return await fn(await import(url));
   } finally {
     for (const [key, value] of Object.entries(saved)) {

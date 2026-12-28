@@ -25,8 +25,8 @@ import {
 } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { pathToFileURL } from 'url';
 import { pass, fail, linkRepoPackage, ownRootEnv, ROOT, NODE, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 
 // Under the suite's own data root, not the checkout's output/: that directory
 // is the developer's, and an interrupted run left this fixture in it (#5113).
@@ -292,7 +292,7 @@ try {
 
   // Imported callers, including cover-letter generation, share the fallback.
   // An explicit token map still wins, and {} deliberately disables the theme.
-  const { renderHtmlToPdf } = await import(pathToFileURL(script).href);
+  const { renderHtmlToPdf } = await withPdfWorkspace(sandbox, (pdf) => pdf, script);
   const { log } = console;
   const startCwd = process.cwd();
   for (const [label, tokens, accepts] of [

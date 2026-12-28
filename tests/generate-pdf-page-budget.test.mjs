@@ -15,6 +15,7 @@ import { isAbsolute, join, relative } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { pass, fail, linkRepoPackage, ownRootEnv, ROOT, NODE, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 
 // Under the suite's own data root, not the checkout's output/: that directory
 // is the developer's, and an interrupted run left this fixture in it (#5113).
@@ -193,8 +194,9 @@ function runPdf(args, env = {}) {
   };
 }
 
-// Load the sandbox's own copy, as the command runs below do.
-const { pageBudgetFor, renderHtmlToPdf } = await import(pathToFileURL(script).href);
+// The sandbox's own copy, as the command runs below use, loaded for the sandbox
+// so its PDF index rows stay there.
+const { pageBudgetFor, renderHtmlToPdf } = await withPdfWorkspace(sandbox, (pdf) => pdf, script);
 const { readCvPageBudget } = await import(pathToFileURL(join(sandbox, 'theme-style.mjs')).href);
 
 // Render two pages straight through renderHtmlToPdf(), keeping what it prints.
