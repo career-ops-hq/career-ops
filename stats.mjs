@@ -24,7 +24,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { resolveColumns, parseTrackerRow, parseScore, resolveTrackerHeader
+import { resolveColumns, parseTrackerRow, parseScore, resolveTrackerHeader, trackerRowLines
 } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -96,7 +96,7 @@ export function computeTrackerStats(content) {
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
-  for (const line of lines) {
+  for (const line of trackerRowLines(lines, TRACKER_ROW_OPTIONS)) {
     const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);
     if (!row) continue;
     total++;
@@ -138,7 +138,7 @@ export function trackerStatusByNum(content) {
   const colmap = resolveTrackerHeader(lines, TRACKER_ROW_OPTIONS)
     ?? resolveColumns(lines, { allowLegacyHeader: true, ...TRACKER_ROW_OPTIONS });
   const byNum = new Map();
-  for (const line of lines) {
+  for (const line of trackerRowLines(lines, TRACKER_ROW_OPTIONS)) {
     const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);
     if (row) byNum.set(row.num, canonicalStatus(row.status));
   }

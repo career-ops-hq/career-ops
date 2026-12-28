@@ -108,8 +108,68 @@ test('stats takes its column map from the tracker, not an example above it', () 
     '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | ok |',
   ].join('\n');
   const stats = computeTrackerStats(content);
-  assert.equal(stats.total, 2);
-  // The tracker's own row is the one that has to read correctly; the example row
-  // above it is not an application and reads as nonsense under any map.
+  // One application, and only its own score: the example above the table is not
+  // part of it, and counting its row reported an average of 7.0 and a top score
+  // of 9.9 for one application scored 4.0/5 (coderabbit Minor on #10434).
+  assert.equal(stats.total, 1);
   assert.equal(stats.byStatus.Applied, 1, JSON.stringify(stats.byStatus));
+  assert.equal(stats.avgScore, 4);
+  assert.equal(stats.topScore, 4);
+});
+
+// The same boundary on the other side: an example table pasted BELOW the tracker
+// is not part of it either.
+test('stats does not count an example table below the tracker', () => {
+  const content = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | ok |',
+    '  | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '  |---|------|---------|------|-------|--------|-----|--------|-------|',
+    '  | 9 | 2026-01-09 | Example Co | Example Role | 9.9/5 | Hired | ✅ | — | example |',
+  ].join('\n');
+  const stats = computeTrackerStats(content);
+  assert.equal(stats.total, 1);
+  assert.equal(stats.topScore, 4);
+  assert.equal(stats.byStatus.Hired, 0, JSON.stringify(stats.byStatus));
+});
+
+// analyze-patterns and coverage-check resolve their own header. Without the row
+// options they read a tab-separated, reordered header as the fixed layout: the
+// status came from the score cell, and coverage lost the URL so a posting the
+// tracker already holds was reported as a gap (coderabbit Minor on #10434).
+test('analyze-patterns reads a tab-separated header with Status before Score', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-tab-reorder-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  writeFileSync(join(root, 'data', 'applications.md'), [
+    '|#\tDate\tCompany\tStatus\tScore\tRole\tPDF\tReport\tNotes|',
+    '|---\t---\t---\t---\t---\t---\t---\t---\t---|',
+    '|7\t2026-12-07\tDelta\tApplied\t4.3/5\tAnalyst\t✅\t[7](reports/7-delta.md)\tseventh|',
+    '',
+  ].join('\n'));
+  writeFileSync(join(root, 'reports', '7-delta.md'), '# Eval\n');
+  const r = cli(root, 'analyze-patterns.mjs');
+  const payload = JSON.parse(r.stdout);
+  assert.equal(payload.current, 1, describeSpawn(r));
+});
+
+test('coverage-check reads a tab-separated header with Status before Score', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-tab-cov-reorder-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  writeFileSync(join(root, 'data', 'applications.md'), [
+    '|#\tDate\tCompany\tStatus\tScore\tRole\tPDF\tReport\tNotes\tURL|',
+    '|---\t---\t---\t---\t---\t---\t---\t---\t---\t---|',
+    '|3\t2026-12-03\tGamma\tEvaluated\t4.1/5\tAnalyst\t✅\t[3](reports/3-gamma.md)\tthird\thttps://jobs.example.test/3|',
+    '',
+  ].join('\n'));
+  writeFileSync(join(root, 'reports', '3-gamma.md'), '# Eval\n');
+  writeFileSync(join(root, 'portals.yml'), 'tracked_companies: []\njob_boards: []\ntitle_filter:\n  positive: []\n  negative: []\n');
+  const r = cli(root, 'coverage-check.mjs', ['https://jobs.example.test/2', '--company', 'Beta', '--title', 'Analyst', '--json']);
+  const payload = JSON.parse(r.stdout);
+  const evidence = (payload.evidence || []).join(' | ');
+  assert.match(evidence, /tracker/i, `the tab row's posting must count as known on this host: ${evidence}`);
 });

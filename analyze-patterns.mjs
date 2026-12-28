@@ -20,7 +20,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
-import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget, parseScore } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget, parseScore, resolveTrackerHeader, trackerRowLines } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, trackerLinkDirsFor, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -1055,12 +1055,16 @@ function parseTracker() {
   if (!existsSync(APPS_FILE)) return [];
   const content = readFileSync(APPS_FILE, 'utf-8');
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines);
   // A tab-separated or indented row is a live application: the other readers
   // count it, so a figure built without it under-reports what the user has sent.
+  // The header is resolved with the same options, or a tab-separated or reordered
+  // header falls back to the fixed layout and the row is read from the wrong
+  // cells (coderabbit Minor on #10434).
+  const ROW_OPTIONS = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveTrackerHeader(lines, ROW_OPTIONS) ?? resolveColumns(lines, ROW_OPTIONS);
   const entries = [];
-  for (const line of lines) {
-    const row = parseTrackerRow(line, colmap, { allowTabs: true, allowIndentation: true });
+  for (const line of trackerRowLines(lines, ROW_OPTIONS)) {
+    const row = parseTrackerRow(line, colmap, ROW_OPTIONS);
     if (row) entries.push(row);
   }
   return entries;
