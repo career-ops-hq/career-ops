@@ -63,7 +63,11 @@ test("Today tells two scored jobs with one number apart", {
       save(afterSkip);
       return route.fulfill({ json: { ok: true, status: "Discarded" } });
     });
+    // The cards are in the page before it reacts to anything. It asks for the new
+    // matches in the step that also makes it listen for a finished job.
+    const listening = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/whats-new");
     await page.goto(origin.origin);
+    await listening;
     // Skip sits in the card's row of buttons, so the card is two levels up.
     const cards = page.getByRole("button", { name: "Skip", exact: true }).filter({ visible: true }).locator("xpath=../..");
     const card = (one) => cards.filter({ hasText: one.company }).filter({ hasText: one.role }).filter({ hasText: `${one.score}/5` });
@@ -101,7 +105,7 @@ test("Today tells two scored jobs with one number apart", {
     });
   }
 
-  await t.test("a failed save stays with its own card when the other one leaves", async (t) => {
+  await t.test("a failed save does not move to the other role's card when its own row leaves", async (t) => {
     const twin = job(12, "Fixture Alpha", "Designer", 4.3);
     const today = await openToday(t, [FIRST, twin, LAST]);
     await today.skip(FIRST);
@@ -111,5 +115,15 @@ test("Today tells two scored jobs with one number apart", {
     await today.card(rest[1]).waitFor();
     assert.deepEqual(await today.listed(), shows(rest));
     assert.equal(await today.page.getByText("Fixture refusal").count(), 0);
+  });
+
+  await t.test("a failed save still shows after its row was edited in the tracker", async (t) => {
+    const today = await openToday(t, [FIRST, LAST]);
+    await today.skip(FIRST);
+    await today.card(FIRST).getByText("Fixture refusal").waitFor();
+    const edited = { ...FIRST, company: "Fixture Alpha Labs", role: "Lead" };
+    await today.reload([edited, LAST]);
+    await today.card(edited).waitFor();
+    assert.equal(await today.card(edited).getByText("Fixture refusal").count(), 1);
   });
 });

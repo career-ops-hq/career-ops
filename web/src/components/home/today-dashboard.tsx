@@ -356,8 +356,11 @@ export function TodayDashboard({
               <h3 className="mb-2 text-xs font-medium text-faint">{label}</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {group.map((a, i) => (
+                  // A number of its own is enough, and lets a failed save outlive an
+                  // edited row. A repeated one needs the role too, or its Retry could
+                  // end up on the card of the other role.
                   <DecisionCard
-                    key={rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`)}
+                    key={group.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
