@@ -1512,3 +1512,73 @@ test('list and available show the whole pinned SHA', async () => {
   await runCommand(e.r, 'available', [], { log: e.log });
   assert.equal(e.out.filter((line) => line.includes(SHA)).length, 2, e.out.join('\n'));
 });
+
+// Runs `during(n, to)` before copy number n; a throw from it is that copy's failure.
+function replaceWhile(r, during) {
+  const real = fs.copyFileSync;
+  let copies = 0;
+  fs.copyFileSync = (from, to, ...rest) => { during(++copies, String(to)); return real(from, to, ...rest); };
+  syncBuiltinESMExports();
+  const v2 = () => packDir(manifest({ version: '0.2.0' }), { 'templates/cv-template.plain.html': CV + '<!-- v2 -->' });
+  try { installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true }); } catch (err) { return err; } finally {
+    fs.copyFileSync = real;
+    syncBuiltinESMExports();
+  }
+  return assert.fail('the replacement should have failed');
+}
+
+test('a template saved while a failing replacement runs is kept, and the old version goes back', () => {
+  const rel = 'templates/demo/cv-template.plain.html';
+  // Saved before the new copy lands, and saved over the new copy.
+  for (const at of [1, 2]) {
+    const r = root();
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    const err = replaceWhile(r, (n) => {
+      if (n === at) writeFileSync(join(r, rel), 'my new edit');
+      if (n === 2) throw new Error('disk full');
+    });
+    assert.equal(readFileSync(join(r, `${rel}.bak`), 'utf-8'), 'my new edit', `saved before copy ${at}`);
+    assert.equal(readFileSync(join(r, rel), 'utf-8'), CV);
+    assert.match(err.message, /kept a file that may be yours as templates\/demo\/cv-template\.plain\.html\.bak/);
+    assert.equal(readLock(r).packs.demo.version, '0.1.0');
+    assert.deepEqual(installedPacks(r)[0].modified, []);
+  }
+});
+
+test('a failed replacement does not write through a symlink that appeared at a template path', (t) => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  const mine = join(mk('tpl-mine-'), 'mine.html');
+  writeFileSync(mine, 'mine');
+  let skipped = null;
+  replaceWhile(r, () => {
+    try { symlinkSync(mine, file); } catch (err) { skipped = err; }
+    throw new Error('disk full');
+  });
+  if (skipped) return skipNoSymlink(t, skipped);
+  assert.equal(readFileSync(mine, 'utf-8'), 'mine');
+  assert.equal(readFileSync(file, 'utf-8'), CV);
+  assert.equal(lstatSync(`${file}.bak`).isSymbolicLink(), true);
+});
+
+test('half a copy left by a failed replacement is replaced, not kept as the user\'s', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  replaceWhile(r, (n, to) => { writeFileSync(to, CV.slice(0, 20)); throw new Error('disk full'); });
+  assert.deepEqual(readdirSync(join(r, 'templates/demo')).sort(), ['cover-letter-template.plain.html', 'cv-template.plain.html']);
+  assert.equal(readFileSync(join(r, 'templates/demo/cv-template.plain.html'), 'utf-8'), CV);
+});
+
+test('a backup says when a pack was only partly installed', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  assert.deepEqual(runBackup({ dataRoot: r, dest: mk('tpl-bk-') }).warnings, []);
+  const lock = JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8'));
+  lock.checkouts['.'].demo.pending = true;
+  writeFileSync(join(r, 'templates.lock'), JSON.stringify(lock));
+  const result = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /template pack "demo" was not completely installed/);
+  assert.deepEqual(result.failed, []);
+});

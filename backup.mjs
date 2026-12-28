@@ -254,6 +254,9 @@ function installedPackFiles(dataRoot, warnings, failed) {
     if (st && !st.isFile() && !st.isSymbolicLink()) failed.push({ path: rel.split(sep).join('/'), error: 'templates.lock records this as a pack file, but it is not a regular file; it was not copied' });
     else found.push(rel.split(sep).join('/'));
   }
+  for (const { checkout, id } of recorded.pending) {
+    if (within(checkout, recorded.base)) warnings.push(`template pack "${id}" was not completely installed, so this backup may hold a mix of its versions. Run the same templates.mjs add command again with --force to finish it, then back up again.`);
+  }
   for (const checkout of outside) warnings.push(`template packs installed in ${checkout} are outside the data root and are not copied. Back that folder's templates/ up separately.`);
   return found;
 }
