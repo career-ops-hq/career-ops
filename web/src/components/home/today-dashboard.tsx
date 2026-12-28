@@ -208,10 +208,6 @@ export function TodayDashboard({
     () => selectDueFollowups(followups, Math.max(followups.length, 1)),
     [followups],
   );
-  // Cards outlive a reload, so each needs a key of its own even when the tracker
-  // repeats a row: its number and company, and which one of those rows it is.
-  const followupKey = (f: FollowUp, i: number) =>
-    `${f.num}-${f.company}-${dueFollowups.slice(0, i).filter((other) => other.num === f.num && other.company === f.company).length}`;
   const queueLead = orderTodayQueue([
     { kind: "follow-up", due: true, count: shown.overdue },
     { kind: "match", due: false, count: shown.newThisWeek },
@@ -301,7 +297,7 @@ export function TodayDashboard({
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={followupKey(f, i)} followup={f} onLogged={refetch} />
+              <FollowUpCard key={rowKey(dueFollowups, i, (row) => `${row.num}-${row.company}`)} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
@@ -359,9 +355,9 @@ export function TodayDashboard({
             <div key={label} className="mb-3">
               <h3 className="mb-2 text-xs font-medium text-faint">{label}</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
-                {group.map((a) => (
+                {group.map((a, i) => (
                   <DecisionCard
-                    key={a.n}
+                    key={rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`)}
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
@@ -427,6 +423,14 @@ export function TodayDashboard({
       )}
     </div>
   );
+}
+
+/** Cards outlive a reload, so each needs a key of its own even when the tracker
+ *  repeats a number: what `nameOf` tells rows apart by, and which one of the
+ *  rows with that name it is. */
+function rowKey<T>(rows: T[], i: number, nameOf: (row: T) => string): string {
+  const name = nameOf(rows[i]);
+  return `${name}-${rows.slice(0, i).filter((row) => nameOf(row) === name).length}`;
 }
 
 function Section({ icon: Icon, title, hint, hidden, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; hidden?: boolean; children: React.ReactNode }) {

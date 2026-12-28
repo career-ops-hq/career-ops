@@ -1,0 +1,115 @@
+// Optional live regression: use the disposable pipeline-status fixture and a
+// localhost server, then set TODAY_REPEATED_TEST_URL and TODAY_REPEATED_TEST_ROOT.
+//
+// A tracker can hold two applications with one number. Today told the cards under
+// "Awaiting your decision" apart by number alone, so after a decision on another
+// job one of the two showed twice, or stayed after its row was gone. The page
+// reads the disposable tracker. The status save and the follow-ups are answered
+// here, not by the server.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { liveServerSkip } from "../helpers/live-server.mjs";
+
+const url = process.env.TODAY_REPEATED_TEST_URL;
+const root = process.env.TODAY_REPEATED_TEST_ROOT;
+
+const job = (n, company, role, score) => ({ n, company, role, score });
+const TOP = job(13, "Fixture Gamma", "Analyst", 4.8);
+const FIRST = job(12, "Fixture Alpha", "Engineer", 4.5);
+const LAST = job(14, "Fixture Delta", "Writer", 4.1);
+const TWINS = [
+  ["another company", job(12, "Fixture Beta", "Designer", 4.3)],
+  ["the same company and another role", job(12, "Fixture Alpha", "Designer", 4.3)],
+  ["the same company and role", job(12, "Fixture Alpha", "Engineer", 4.3)],
+];
+const tracker = (jobs) => `# Fictional browser fixture
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|-------|--------|-----|--------|-------|
+${jobs.map((j) => `| ${j.n} | 2026-10-02 | ${j.company} | ${j.role} | ${j.score}/5 | Evaluated | — | | Fictional fixture only |`).join("\n")}
+`;
+const shows = (jobs) => jobs.map((j) => `${j.company} · ${j.role} · ${j.score}/5`);
+
+test("Today tells two scored jobs with one number apart", {
+  skip: liveServerSkip("TODAY_REPEATED_TEST_URL", "TODAY_REPEATED_TEST_ROOT"),
+  timeout: 120_000,
+}, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  assert.equal(fs.readFileSync(path.join(root, ".inline-status-fixture"), "utf8").trim(), "fictional-only");
+  const save = (jobs) => fs.writeFileSync(path.join(root, "data", "applications.md"), tracker(jobs));
+
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+
+  async function openToday(t, jobs) {
+    save(jobs);
+    let afterSkip = null;
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    t.after(() => page.close());
+    page.setDefaultTimeout(15_000);
+    await page.route((u) => u.pathname === "/api/followups", (route) => route.fulfill({
+      json: { available: true, entries: [], upcoming: [], metadata: { overdue: 0, urgent: 0 }, followupsEnabled: true },
+    }));
+    // Refused, unless the test says what the tracker holds after the save.
+    await page.route((u) => u.pathname === "/api/status", (route) => {
+      if (!afterSkip) return route.fulfill({ status: 409, json: { error: "Fixture refusal" } });
+      save(afterSkip);
+      return route.fulfill({ json: { ok: true, status: "Discarded" } });
+    });
+    await page.goto(origin.origin);
+    // Skip sits in the card's row of buttons, so the card is two levels up.
+    const cards = page.getByRole("button", { name: "Skip", exact: true }).filter({ visible: true }).locator("xpath=../..");
+    const card = (one) => cards.filter({ hasText: one.company }).filter({ hasText: one.role }).filter({ hasText: `${one.score}/5` });
+    const listed = () => cards.evaluateAll((all) => all.map((el) => [...el.querySelectorAll("p.truncate, span.tabular-nums")].map((part) => part.textContent.trim()).join(" · ")));
+    const skip = (one, next = null) => {
+      afterSkip = next;
+      return card(one).getByRole("button", { name: "Skip", exact: true }).click();
+    };
+    // The page reads the tracker again when a background job ends.
+    const reload = (next) => {
+      save(next);
+      return page.evaluate(() => window.dispatchEvent(new Event("co-job-done")));
+    };
+    await card(jobs[0]).waitFor();
+    return { page, card, listed, skip, reload };
+  }
+
+  for (const [name, twin] of TWINS) {
+    await t.test(`${name}: each is listed once after a decision on another job`, async (t) => {
+      const today = await openToday(t, [TOP, FIRST, twin, LAST]);
+      assert.deepEqual(await today.listed(), shows([TOP, FIRST, twin, LAST]));
+      // LAST gets a new score in the same step, so the test can see that the new list is there.
+      const rest = [FIRST, twin, { ...LAST, score: 4.2 }];
+      await today.skip(TOP, rest);
+      await today.card(rest[2]).waitFor();
+      assert.deepEqual(await today.listed(), shows(rest));
+    });
+
+    await t.test(`${name}: both go away when they leave the tracker`, async (t) => {
+      const today = await openToday(t, [TOP, FIRST, twin, LAST]);
+      const rest = [{ ...LAST, score: 4.2 }];
+      await today.reload(rest);
+      await today.card(rest[0]).waitFor();
+      assert.deepEqual(await today.listed(), shows(rest));
+    });
+  }
+
+  await t.test("a failed save stays with its own card when the other one leaves", async (t) => {
+    const twin = job(12, "Fixture Alpha", "Designer", 4.3);
+    const today = await openToday(t, [FIRST, twin, LAST]);
+    await today.skip(FIRST);
+    await today.card(FIRST).getByText("Fixture refusal").waitFor();
+    const rest = [twin, { ...LAST, score: 4.2 }];
+    await today.reload(rest);
+    await today.card(rest[1]).waitFor();
+    assert.deepEqual(await today.listed(), shows(rest));
+    assert.equal(await today.page.getByText("Fixture refusal").count(), 0);
+  });
+});
