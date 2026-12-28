@@ -114,10 +114,15 @@ export async function postingPdfText(bytes, { expectedText = '', title = '', com
 /**
  * A scheduled run treats a bot-block or closed page as a posting that cannot
  * be archived, not as a fault in the step. With the flag a per-URL failure
- * exits 0; a crash still exits 1.
+ * exits 0; a crash, or a capture that could not be stored, still exits 1.
  */
-export function archiveExitCode(failed, { failuresOk = false } = {}) {
-  return failed > 0 && !failuresOk ? 1 : 0;
+export function archiveExitCode(failed, { failuresOk = false, storageFailed = 0 } = {}) {
+  return storageFailed > 0 || (failed > 0 && !failuresOk) ? 1 : 0;
+}
+
+function storageError(err) {
+  err.storage = true;
+  return err;
 }
 
 // ── CLI parsing ──────────────────────────────────────────────────────────────
@@ -141,7 +146,7 @@ const HELP_TEXT = `
     --report <num>     Key the capture to a report/tracker number (recommended)
     --pipeline         Archive all pending (- [ ]) entries in data/pipeline.md
     --dry-run          Preview filename without saving
-    --failures-ok      Exit 0 when only some postings failed to archive (a scheduled run)
+    --failures-ok      Exit 0 when postings failed to archive, not their storage (a scheduled run)
     --help             Show this help
 
   OUTPUT
@@ -513,7 +518,11 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
       console.log(`HTTP ${httpStatus} — page may be closed, archiving anyway`);
     }
 
-    mkdirSync(JDS_DIR, { recursive: true });
+    try {
+      mkdirSync(JDS_DIR, { recursive: true });
+    } catch (err) {
+      throw storageError(err);
+    }
 
     await page.emulateMedia({ media: 'screen' });
     const pdfBuffer = await page.pdf({
@@ -529,7 +538,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     const stagedPath = join(JDS_DIR, `.capture-${token}.tmp`);
     let moved = false;
     let filename;
-    const file = await open(stagedPath, 'wx');
+    const file = await open(stagedPath, 'wx').catch(err => { throw storageError(err); });
     try {
       await file.writeFile(pdfBuffer);
       await file.close();
@@ -555,7 +564,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
       }
     } catch (err) {
       await file.close().catch(() => {});
-      throw err;
+      throw storageError(err);
     } finally {
       if (!moved) await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }
@@ -595,6 +604,7 @@ async function main() {
 
   const results = [];
   let failed = 0;
+  let storageFailed = 0;
 
   if (dryRun) {
     // Dry-run: no browser needed — use URL-based detection only
@@ -627,6 +637,7 @@ async function main() {
           console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
           results.push({ url, error: err.message });
           failed++;
+          if (err.storage) storageFailed++;
         }
       }
     } finally {
@@ -654,7 +665,7 @@ async function main() {
   }
   console.log('─'.repeat(62) + '\n');
 
-  if (archiveExitCode(failed, { failuresOk })) process.exit(1);
+  if (archiveExitCode(failed, { failuresOk, storageFailed })) process.exit(1);
 }
 
 if (isMainModule(import.meta.url)) {
