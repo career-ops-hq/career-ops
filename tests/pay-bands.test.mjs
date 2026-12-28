@@ -271,3 +271,8 @@ for (const places of ['Northern California and Texas', 'Texas and Northern Calif
   const bands = parsePayBands('Southern Washington, DC: $150,000 - $170,000; All other locations: $130,000 - $140,000 USD');
   check(pickPayBand(bands, homePlace('Seattle, WA'))?.min === 130000, 'a part of Washington, DC is not Washington state');
 }
+
+{
+  const got = parsePayBands('Springfield, IL: $150,000 - $170 000(annually); New York, NY: $180,000 - $205,000 USD');
+  check(got.length === 0, `a grouped figure followed by "(" is not cut short (got ${show(got.map((b) => b.max))})`);
+}
