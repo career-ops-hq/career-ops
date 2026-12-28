@@ -91,6 +91,7 @@ if (!bash || !detect || !act) {
         `jd_http_status=${JSON.stringify(http)}`,
         'url="https://jobs.example.com/acme/1"',
         'jd_prefetch_words=0',
+        'jd_closed_note=""',
         // The browser-extract branch asks the posting guard whether the text has anything visible (#46).
         `POSTING_GUARD_SCRIPT=${JSON.stringify(join(ROOT, 'posting-guard.mjs'))}`,
         visibleFn,
