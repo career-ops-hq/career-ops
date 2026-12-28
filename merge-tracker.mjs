@@ -2029,7 +2029,7 @@ export async function mergeTracker(options = {}) {
       // `—`, `-`) are NaN under both readings and land at the end either way.
       const numOf = (line) => {
         const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
-        const n = parseInt(parts[COLMAP.num], 10);
+        const n = parseInt(parts[COLMAP.num]);
         return Number.isNaN(n) ? null : n;
       };
       const decorated = block.map((line, i) => ({ line, i, num: numOf(line) }));
