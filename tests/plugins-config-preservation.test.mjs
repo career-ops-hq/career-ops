@@ -124,11 +124,9 @@ for (const body of [
   'plugins: []\n',
   'plugins: [demo]\n',
   'plugins: false\n',
-  'plugins: null\n',
   'plugins: text\n',
   'plugins:\n  demo: []\n',
   'plugins:\n  demo: false\n',
-  'plugins:\n  demo: null\n',
   'plugins:\n  demo: text\n',
   'plugins:\n  other: []\n',
 ]) {
@@ -146,13 +144,15 @@ for (const body of [
   });
 }
 
-for (const body of ['', '# no plugins yet\n', '{}\n', 'plugins: {}\n']) {
+for (const body of ['', '# no plugins yet\n', '{}\n', 'plugins: {}\n', 'plugins:\n', 'plugins: null\n', 'plugins:\n  demo:\n', 'plugins:\n  demo: null\n']) {
   test(`enable creates a persisted entry from empty config: ${JSON.stringify(body)}`, () => {
     const root = pluginSandbox(body);
     try {
       setPluginEnabled(root, 'demo', true);
       const cfg = parsePluginConfig(readFileSync(join(root, 'config', 'plugins.yml'), 'utf8'), FILE);
       assert.equal(cfg.plugins.demo.enabled, true);
+      setPluginEnabled(root, 'demo', false);
+      assert.equal(parsePluginConfig(readFileSync(join(root, 'config', 'plugins.yml'), 'utf8'), FILE).plugins.demo.enabled, false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
