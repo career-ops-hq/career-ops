@@ -222,6 +222,41 @@ test('a base64 MIME part with a trailing space on each line is decoded before it
   }
 });
 
+test('a base64 MIME part whose encoding header is folded still yields its job', async () => {
+  for (const [name, indent] of [['space', ' '], ['tab', '\t']]) {
+    const { root, dir } = dropRoot('linkedin-drop-base64-folded-');
+    const part = (type, body) => [
+      '--b1',
+      `Content-Type: ${type}; charset=utf-8`,
+      'Content-Transfer-Encoding:',
+      `${indent}base64`,
+      '',
+      Buffer.from(body).toString('base64'),
+      '',
+    ];
+    // The link is only in the second part, so both headers have to be read.
+    writeFileSync(join(dir, 'alert.eml'), [
+      'Subject: Jobs for you',
+      'Content-Type: multipart/alternative; boundary="b1"',
+      '',
+      ...part('text/plain', 'Jobs for you'),
+      ...part('text/html', `<a href="https://www.linkedin.com/comm/jobs/view/${JOB_ID}?trk=eml">Analyst</a>`),
+      '--b1--',
+      '',
+    ].join('\r\n'));
+    try {
+      await withDataEnv(root, async () => {
+        const result = await importMailDrop({ root, dir });
+        assert.equal(result.added, 1, name);
+        const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
+        assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${JOB_ID}`));
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('an unreadable alert file is reported and the files after it still import', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const { root, dir } = dropRoot('linkedin-drop-unreadable-');
   writeFileSync(join(dir, 'a.eml'), 'https://www.linkedin.com/jobs/view/6161616161\n');
