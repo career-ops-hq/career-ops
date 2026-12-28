@@ -3556,8 +3556,14 @@ main() {
   # input row that names one of them starts nothing (#10324). Under the
   # gitignored logs directory, and removed when the run finishes.
   RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  CLAIMS_FILE="$LOGS_DIR/claims-$RUN_ID.tsv"
-  : > "$CLAIMS_FILE" 2>/dev/null || CLAIMS_FILE=""
+  # Guarded like the quarantine dirs below: a harness that runs this block on its
+  # own (tests/delegated-agency-confirmation.test.mjs slices it out and runs it
+  # under `set -u`) has no LOGS_DIR, and a run with no logs dir has nowhere to
+  # keep the record. The claim is then unavailable, not fatal.
+  if [[ -n "${LOGS_DIR:-}" ]]; then
+    CLAIMS_FILE="$LOGS_DIR/claims-$RUN_ID.tsv"
+    : > "$CLAIMS_FILE" 2>/dev/null || CLAIMS_FILE=""
+  fi
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
