@@ -905,3 +905,9 @@ for (const [name, body] of [
     assert.equal(writeShiftFields(md, parseShiftFields('Night shift.')), null);
   });
 }
+
+test('a summary with deeply repeated aliases is checked without walking every reference', () => {
+  let body = 'score: 4\na0: &a0 [x, x]\n';
+  for (let i = 1; i <= 40; i++) body += `a${i}: &a${i} [*a${i - 1}, *a${i - 1}]\n`;
+  assert.notEqual(writeShiftFields(`## Machine Summary\n\n\`\`\`yaml\n${body}\`\`\`\n`, parseShiftFields('Night shift.')), null);
+});
