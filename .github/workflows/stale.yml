@@ -38,7 +38,7 @@ jobs:
           # waits on a maintainer decision: none of them should ever read as stale.
           exempt-issue-labels: 'pinned,security,roadmap,adoptable,good first issue,help wanted,architectural-proposal'
           # adoption/* PRs are governed by the adoption ladder (pr-adoption.yml),
-          # which pings, warns, and hands the close to a human. Two clocks on
+          # which gives the author a date and hands the close to a human. Two clocks on
           # one PR would race each other.
           # triage/ready, triage/trivial, triage/re-review, triage/ci-hold, triage/new,
           # direction/* and maintainer-commitment mean the ball is in OUR court (ready

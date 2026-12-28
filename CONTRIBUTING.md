@@ -93,9 +93,9 @@ There's a clear path here, written down in one place: [GOVERNANCE.md](GOVERNANCE
 
 Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead you get one clear date:
 
-1. **Two weeks of silence** after we asked for changes (a month for a draft), and a maintainer posts a single note on the PR with a date: two weeks from that note, three if fewer than three of your PRs have been merged here. The PR gets the `adoption/notice` label.
-2. **Any comment or push from you before that date** stops the clock. Nothing else is needed: the label comes off within a day.
-3. **Only after the date**, a maintainer (never a bot) decides on that PR, one PR at a time, whether to close it with thanks. If the remaining work is worth finishing, they open a companion issue labeled **`adoptable`**, pointing at the branch and listing what's left to do. A closed PR can be reopened: comment on it, or open a new PR from the same branch.
+1. **Two weeks of silence** after we asked for changes (a month for a draft), and a maintainer posts a single note on the PR with a date: two weeks from that note, or three weeks if you have fewer than three merged PRs here. The PR gets the `adoption/notice` label.
+2. **Any comment or push from you before that date** stops the clock. Nothing else is needed: the label comes off within a day, and the count starts again, from zero, only if the PR goes quiet again.
+3. **Only after the date**, a maintainer (never a bot) looks at your PR on its own and decides whether to close it. A close always comes with thanks, and it is about time, not about the quality of your work. If the work is close to done, they open a companion issue labeled **`adoptable`**, pointing at the branch and listing what's left to do. A closed PR can be reopened: comment on it, or open a new PR from the same branch.
 
 PRs already in the earlier two-step ladder (`adoption/track`, `adoption/pinged`, `adoption/warned`) finish on that ladder. Nothing that waits on us counts as silence: a review we owe, a promise we made in the thread, or CI that is broken for everyone.
 
