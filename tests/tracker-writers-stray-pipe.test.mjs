@@ -427,6 +427,12 @@ describe('a link that may be a piece of the note is not the link of the row', ()
     }
   });
 
+  test('close-stale does not close a row for a status in its note', () => {
+    const header = '| # | Date | Company | Role | PDF | Notes | Status | Location | Report | Score |';
+    const row = '| 7 | 2026-01-01 | Acme | Engineer | ❌ | Bolt was|Applied | Interview |  | 7 | TBD |';
+    assert.deepEqual(run('close-stale.mjs', ['--confirm'], header, [row]).rows, [row]);
+  });
+
   test('fix-report-links does not take the link of another cell for a dead report link', () => {
     const start = '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Applied |';
     for (const [columns, end] of [

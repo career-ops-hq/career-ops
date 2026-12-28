@@ -110,10 +110,28 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.deepEqual(read('[cv](output/1.pdf)'), ['early | ✅', '[cv](output/1.pdf)', 'ask Sam']);
   });
 
-  test('a link at the end of a split note is not the status', () => {
-    const header = '| # | Date | Company | Role | Score | Notes | Status | Location | PDF | Contact | Report |';
-    const row = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4/5 | see | [doc](notes/x.md) | Applied |  | yes |  | TBD |';
-    assert.equal(parse([header, row], row).status, 'Applied');
+  test('odd values further on do not make the end of a split note another cell', () => {
+    const start = '| 1 | 2026-12-01 | Acme | Backend Engineer |';
+    for (const [columns, end, field, value] of [
+      ['Score | Notes | Status | Location | PDF | Contact | Report', '4/5 | see | [doc](notes/x.md) | Applied |  | yes |  | TBD', 'status', 'Applied'],
+      ['PDF | Notes | Status | Location | Report | Score', '❌ | Bolt was | Applied | Interview |  | 7 | TBD', 'status', 'Interview'],
+      ['Score | Notes | Status | Location | PDF | Contact | Report', '4/5 | Bolt was | Applied | Interview |  | pending |  | TBD', 'status', 'Interview'],
+      ['Notes | Report | Score | Status | Location | PDF', 'early | [9](reports/9-bolt.md) | 7 | TBD |  |  | pending', 'report', '7'],
+      // No way to read these fits every column, so they are read as a split note.
+      ['Notes | Score | Status | Report', 'early |  | Applied | [cv](output/7.pdf) | 7', 'report', '7'],
+      ['PDF | Notes | Status | Report | Score', ' | early | Applied | 7 | 4/5 | ✅', 'status', '7'],
+    ]) {
+      const header = `| # | Date | Company | Role | ${columns} |`;
+      const row = `${start} ${end} |`;
+      assert.equal(parse([header, row], row)[field], value, `${columns}: ${end}`);
+    }
+  });
+
+  test('the status is found in its cell when a cell was typed at the end', () => {
+    const header = '| # | Date | Company | Role | Score | Notes | Status | PDF | Report |';
+    const row = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4/5 | early | Applied | ✅ | [1](reports/1-acme.md) | ask Sam |';
+    const r = parse([header, row], row);
+    assert.deepEqual([r.notes, r.status, r.pdf], ['early', 'Applied', '✅']);
   });
 
   test('a cell that may be another one is not handed to a script that writes it', () => {

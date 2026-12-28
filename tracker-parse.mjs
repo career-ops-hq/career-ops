@@ -364,7 +364,7 @@ const COLMAP_WIDTH = new WeakMap();
 
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
-// A link of any kind, bare or labelled, that names no report.
+// A web link or a labelled link, unless it names a report.
 const isOtherLink = (v) => (isLink(v) || parseMarkdownLinks(v).length > 0) && !FITS.report(v);
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
 const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
@@ -394,14 +394,15 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  * A reading is ruled out when two or more of its cells don't fit their columns
  * and another reading has none that don't. One is not enough: people type `TBD`
  * for a score or `7.` for a number, and then the right reading has one too. A link
- * that names no report never counts here: it may be the CV, the report or the job
- * link, so it doesn't tell which column it is in.
+ * that names no report never rules a reading out: it may be the CV, the report or the
+ * job link, so it doesn't tell which column it is in.
  *
  * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
  * not certain: a link in a split note, or the job link with a cell typed after it.
- * Both are read as a split note. A link that may be the last piece of the note
- * stays in it, whatever else is in the row: scripts discard rows and delete files by
- * what a link names.
+ * Both are read as a split note. Scripts close rows and delete files by the status
+ * and by what a link names, so whatever else is in the row, the last piece of the
+ * note stays in it when it is a link, or when it would be the Status and the cell
+ * behind it can be that too.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
@@ -427,8 +428,9 @@ function readExtraCells(parts, line, colmap) {
   const fits = misfits.some((cells) => cells.length === 0);
   const possible = counts.filter((n) => !fits || misfits[n].filter((v) => !isOtherLink(v)).length < 2);
   const lastPiece = String(parts[notesAt + extra] ?? '').trim();
-  const linked = isOtherLink(lastPiece) || FITS.report(lastPiece);
-  const joined = possible.length === 1 && possible[0] === extra - 1 && !linked ? extra - 1 : extra;
+  const keep = isOtherLink(lastPiece) || FITS.report(lastPiece)
+    || (colmap.status === notesAt + 1 && FITS.status(String(parts[colmap.status + extra] ?? '').trim()));
+  const joined = possible.length === 1 && possible[0] === extra - 1 && !keep ? extra - 1 : extra;
   return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: misfits[joined].length };
 }
 
