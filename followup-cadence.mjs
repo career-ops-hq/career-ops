@@ -824,7 +824,7 @@ export function statusLogStageDates(statusLogContent) {
 // mode is the dangerous direction: the pin vanishes, the computed cadence
 // takes over, and the application reports overdue when the user had
 // explicitly deferred it.
-const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-].*)?\s*$/i;
+const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-](.*))?\s*$/i;
 
 export function parseNextOverrides(content) {
   const byApp = new Map();
@@ -837,7 +837,9 @@ export function parseNextOverrides(content) {
     const previous = byApp.get(appNum);
     byApp.set(appNum, {
       appNum, date, setDate: m[3] || date,
-      ...(previous ? { previousSetDate: previous.setDate } : {}),
+      ...(m[3] ? { stampedSetDate: m[3] } : {}),
+      ...(m[4]?.trim() ? { explicit: true } : {}),
+      ...(previous ? { replaced: true, previousSetDate: previous.stampedSetDate } : {}),
     });
   }
   return byApp;
@@ -1298,8 +1300,9 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
     // seed (#9859's documented collision). Seeding backdated transitions
     // stamps the write day, so setDate alone cannot distinguish an original
     // seed from a later pin: retain the previous directive's timing too.
-    const laterPin = pin?.previousSetDate && pin.setDate >= pin.previousSetDate
-      && pin.setDate > appliedDate;
+    const laterPin = pin?.explicit || (pin?.replaced
+      && (!pin.previousSetDate || pin.setDate >= pin.previousSetDate)
+      && pin.setDate > appliedDate);
     const seededPin = stageDate !== null && !laterPin
       && pin?.date === addDays(appDate, CADENCE.applied_first);
 

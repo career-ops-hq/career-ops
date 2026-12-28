@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
-import { normalizeStatus, analyzeFromContent, resolveAppliedDate, daysBetween, parseDate } from '../followup-cadence.mjs';
+import { normalizeStatus, analyzeFromContent, resolveAppliedDate, daysBetween, parseDate, addDays, resolveCadenceConfig } from '../followup-cadence.mjs';
 import { computeTrackerStats } from '../stats.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -63,7 +63,7 @@ ok('dated Applied forms use the submission date, not the evaluation date', () =>
     assert.strictEqual(entry.status, 'applied');
     assert.strictEqual(entry.appliedDate, plain ? '2026-01-01' : '2026-01-02');
     assert.strictEqual(entry.appDateSource, plain ? 'evaluation-date-fallback' : 'status-cell');
-    assert.strictEqual(entry.nextFollowupDate, plain ? '2026-01-08' : '2026-01-09');
+    assert.strictEqual(entry.nextFollowupDate, addDays(parseDate(entry.appliedDate), resolveCadenceConfig().applied_first));
     assert.strictEqual(entry.daysSinceApplication,
       daysBetween(parseDate(entry.appliedDate), parseDate(metadata.analysisDate)));
   }

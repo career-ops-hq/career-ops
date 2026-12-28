@@ -7,11 +7,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localToday } from '../lib/local-today.mjs';
+import { replaceNextPin, seedFollowup, seedBackfill } from '../followup-seed.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -132,6 +133,66 @@ test('a follow-up after the later same-date pin resumes the stage cadence', () =
 test('control: the seeded pin still applies while the row is Applied', () => {
   const dir = workspace(['Applied', -3]);
   assert.deepEqual(entry(dir), { urgency: 'waiting', next: day(4), daysSinceApplication: 3 });
+});
+
+test('replacement API preserves a seed-date choice without accumulating pins', async () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  await replaceNextPin(7, { date: day(3), followupsPath: join(dir, 'data/follow-ups.md') });
+  const result = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+  assert.equal(result.nextOverride, day(3));
+});
+
+test('a stamped replacement after an unmarked future pin remains explicit', () => {
+  const dir = workspace(['Applied', -4], ['Responded', -2]);
+  writeFileSync(join(dir, 'data/follow-ups.md'), `- next #7 ${day(20)}\n- next #7 ${day(3)} (set ${day(0)})\n`);
+  assert.equal(JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0].nextOverride, day(3));
+});
+
+for (const backfill of [false, true]) {
+  test(`forced ${backfill ? 'backfill' : 'single seed'} creates the canonical log when missing`, async () => {
+    const dir = workspace(['Applied', -4]);
+    const followupsPath = join(dir, 'data/follow-ups.md');
+    const original = readFileSync(followupsPath, 'utf8');
+    rmSync(followupsPath);
+    const options = { force: true, trackerPath: join(dir, 'data/applications.md'),
+      followupsPath, profilePath: join(dir, 'profile.yml') };
+    if (backfill) await seedBackfill(options);
+    else await seedFollowup(7, options);
+    const header = original.slice(0, original.indexOf('- next #7'));
+    assert.ok(header.trim().length > 0);
+    assert.equal(readFileSync(followupsPath, 'utf8').split('- next #7')[0], header);
+  });
+  test(`forced ${backfill ? 'backfill' : 'single seed'} does not manufacture explicit intent`, async () => {
+    const dir = workspace(['Applied', -4]);
+    // Backfill resolves authored dates, not the transition ledger.
+    writeFileSync(join(dir, 'data/applications.md'), [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      `| 7 | ${day(-40)} | Acme | Engineer | 4.0/5 | Applied | ❌ | — | Applied ${day(-4)} |`, '',
+    ].join('\n'));
+    const options = { force: true, trackerPath: join(dir, 'data/applications.md'),
+      followupsPath: join(dir, 'data/follow-ups.md'), profilePath: join(dir, 'profile.yml') };
+    if (backfill) await seedBackfill(options);
+    else await seedFollowup(7, options);
+    run(dir, 'set-status.mjs', '7', 'Responded', '--on', day(-2));
+    const result = JSON.parse(run(dir, 'followup-cadence.mjs')).entries[0];
+    assert.equal(result.nextOverride, null);
+    assert.equal(result.nextFollowupDate, day(-1));
+  });
+}
+
+test('backfill and cadence agree on a legacy status-cell application date', async () => {
+  const dir = workspace();
+  writeFileSync(join(dir, 'data/applications.md'), [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    `| 7 | ${day(-40)} | Acme | Engineer | 4.0/5 | Applied (${day(-4)}) | ❌ | — | |`, '',
+  ].join('\n'));
+  const result = await seedBackfill({ trackerPath: join(dir, 'data/applications.md'),
+    followupsPath: join(dir, 'data/follow-ups.md'), profilePath: join(dir, 'profile.yml') });
+  assert.equal(result.seeded[0].appDateSource, 'status-cell');
+  assert.equal(result.seeded[0].appliedDate, day(-4));
+  assert.equal(entry(dir).next, day(3));
 });
 
 test('control: without a status log nothing changes', () => {
