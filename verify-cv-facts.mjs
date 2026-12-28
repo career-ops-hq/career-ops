@@ -1239,8 +1239,33 @@ function awardClaimValue(raw) {
   return normalizeFact(raw);
 }
 
+// The issuer and the year of a certification or an award sit in spans beside
+// its title. Flattened to spaces, "Data Science Using Python" ran on into
+// "Example Institute" and claimed a tool that neither field names.
+const CREDENTIAL_TITLE = '(?:cert|award)-title';
+const CREDENTIAL_DETAIL = '(?:cert|award)-(?:org|year)';
+
+/**
+ * End the sentence after a title that one of those fields follows directly, as
+ * a block boundary does. Anywhere else the field is left alone: a break in
+ * front of "Built with <span class="cert-org">" would hide what follows it.
+ */
+function separateCredentialTitles(text) {
+  const raw = String(text);
+  const detail = new RegExp(String.raw`\s*${classedElementRe(CREDENTIAL_DETAIL).source}`, 'iy');
+  let result = '';
+  let lastIndex = 0;
+  for (const { elementEnd } of findBalancedElements(raw, classedElementRe(CREDENTIAL_TITLE))) {
+    detail.lastIndex = elementEnd;
+    if (!detail.test(raw)) continue;
+    result += `${raw.slice(lastIndex, elementEnd)}. `;
+    lastIndex = elementEnd;
+  }
+  return result + raw.slice(lastIndex);
+}
+
 export function factClaims(text, sourceNormalized = null) {
-  const clean = stripMarkup(text);
+  const clean = stripMarkup(separateCredentialTitles(text));
   const claims = [];
   const patterns = [
     // The TRIGGER is case-insensitive, the CAPTURE is not. Both patterns used
@@ -4490,6 +4515,35 @@ export function auditClaims(targetText, sourceText, config = {}) {
     .filter(Boolean)
     .filter(phrase => targetPlain.includes(String(phrase).toLowerCase()));
   return { invented, forbidden };
+}
+
+/**
+ * Metrics the original bullet states that a one-bullet rewrite leaves out
+ * (#9917). A warning, not a refusal: shortening a bullet is a fair choice. This
+ * is auditClaims read the other way round, so the same value written another
+ * way (40% and 40 percent) is not counted as lost.
+ */
+export function droppedMetricClaims(rewriteText, originalText) {
+  // Both ends of an original "3-5 engineers" count; the plain read keeps only the second.
+  const missing = text => new Set([
+    ...auditClaims(originalText, text).invented,
+    ...auditClaims(spellRanges(originalText), text).invented,
+  ]);
+  // A range the rewrite words another way keeps both ends: "3 to 5 engineers"
+  // and "to 5 minutes from 10" are read as "from 3 to 5 engineers" and "from 10
+  // to 5 minutes". A claim is dropped only if no reading of the rewrite has it.
+  // A starting number with a unit of its own ("from 3 teams") keeps that unit;
+  // any other word after it ("from 10 using Python") does not stop the reading.
+  const readings = [
+    rewriteText,
+    rewriteText.replace(/(?<![\p{L}\p{N}.,-])(?<!from\s)(\d[\d,.]*)\s+to\s+(?=\d)/gu, 'from $1 to '),
+    rewriteText.replace(
+      /\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)(?![\d,.]*\d)(?=(\s+\p{L}+)?)/gu,
+      (match, end, unit, start, next) =>
+        next && ENGLISH_AND_SINGULARS.has(next.trim().toLowerCase()) ? match : `from ${start} to ${end} ${unit}`,
+    ),
+  ].map(missing);
+  return [...readings[0]].filter(claim => readings.every(reading => reading.has(claim)));
 }
 
 /**

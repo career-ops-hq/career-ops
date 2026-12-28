@@ -16,7 +16,13 @@
 // liveness), and the t.me permalink travels in `description` as `Source:`.
 // Posts that name no employer, link only to Telegram/social/footer hosts,
 // hide the employer ("название скрыто", "our client"), or bundle several
-// vacancies are not emitted. Measured 2026-09-03 over 809 posts from 17
+// vacancies are not emitted. Opt-in: an entry with `post_link_fallback: true`
+// keeps an attributable post that has no link at all or only links to the
+// channel itself and uses its t.me permalink as the Job url (that url points to
+// the post, not to an employer), so a channel whose posts apply through a
+// contact handle is still readable. A post linking to a form, shortener,
+// homepage or digest-post stays dropped. 
+// Measured 2026-09-03 over 809 posts from 17
 // public channels, before hashtag-template support: 137 pass (25% of the
 // RU/CIS corpus, none of the EN one, whose channels mirror boards career-ops
 // already scans or link through
@@ -34,6 +40,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { isOwnTelegramChannelLink, telegramPostTarget } from '../lib/telegram-url.mjs';
 
 const CHANNEL_RE = /^[a-z0-9_]{5,32}$/i;
 const MAX_PAGES_CAP = 10;
@@ -51,6 +58,8 @@ const NON_APPLY_HOSTS = /(^|\.)(t\.me|telegram\.me|telegram\.org|telegra\.ph|tel
 const SHORTENER_HOSTS = /(^|\.)(goo\.gl|bit\.ly|t\.co|cjl\.ist|clck\.ru|tglink\.io|tinyurl\.com|cutt\.ly|is\.gd|ow\.ly|rb\.gy|surl\.li)$/i;
 // A form names no employer and cannot be checked for liveness.
 const FORM_HOSTS = /(^|\.)(forms\.gle|docs\.google\.com|forms\.yandex\.ru|typeform\.com|tally\.so|airtable\.com|notion\.site|notion\.so)$/i;
+// Telegram's own pages: a post linking only here has no application path.
+const TELEGRAM_HOSTS = /(^|\.)(t\.me|telegram\.me|telegram\.org)$/i;
 // Multi-employer boards that channels mirror. A per-vacancy page there is the
 // shortest path the post exposes and is accepted; the board's own company or
 // category pages are not a listing. When the post also carries the
@@ -431,19 +440,27 @@ export function classifyLink(href) {
 }
 
 /**
- * The link a Job should carry, from the post's hrefs, or null.
+ * The link a Job should carry, from the post's hrefs.
  *
  * The employer's own page beats a board mirror of the same vacancy; within a
  * class the first link in the post wins. A post that carries two or more
- * distinct vacancy pages is a digest, not a listing, and yields null: the
- * scanner has no way to split it into the jobs it bundles.
+ * distinct vacancy pages is a digest, not a listing, and yields
+ * `{ url: null, kind: null, isFallbackEligible: false }`: the scanner has no
+ * way to split it into the jobs it bundles.
+ *
+ * When nothing qualifies, returns `{ url: null, kind: null, isFallbackEligible }`,
+ * where `isFallbackEligible` is true only for a post with no links at all or
+ * with links only to the channel itself.
  *
  * Exported for tests.
  *
  * @param {string[]} hrefs
- * @returns {{ url: string, kind: 'employer' | 'board' } | null}
+ * @param {string} [channel] - The channel the post came from; lets own-channel
+ *   links (`t.me/<channel>`, its `t.me/s/<channel>` preview, relative `?q=`
+ *   hashtag links) count as "the channel itself" for fallback eligibility.
+ * @returns {{ url: string | null, kind: 'employer' | 'board' | null, isFallbackEligible?: boolean }}
  */
-export function applicationLink(hrefs) {
+export function applicationLink(hrefs, channel = '') {
   const seen = new Set();
   const qualified = [];
   for (const href of hrefs) {
@@ -454,15 +471,27 @@ export function applicationLink(hrefs) {
     seen.add(key);
     qualified.push({ url: href, kind });
   }
-  if (qualified.length === 0) return null;
+  if (qualified.length === 0) {
+    const channelOnly = hrefs.length > 0
+      && Boolean(channel)
+      && hrefs.every((href) => isOwnTelegramChannelLink(href, channel));
+    return { url: null, kind: null, isFallbackEligible: hrefs.length === 0 || channelOnly };
+  }
+
   // A digest lists several vacancies of one kind (three board pages, or two
   // employer pages; every qualifying link is a vacancy page by now). One
   // board page plus the employer's own page is the same vacancy mirrored,
   // which is the normal shape and must not count.
-  for (const kind of ['employer', 'board']) {
-    if (qualified.filter((q) => q.kind === kind).length > 1) return null;
+  const employerPages = qualified.filter((q) => q.kind === 'employer');
+  const boardPages = qualified.filter((q) => q.kind === 'board');
+  // A digest (several vacancy pages of one kind) cannot be split into jobs,
+  // and it did carry links on purpose: never eligible for the fallback.
+  if (employerPages.length > 1 || boardPages.length > 1) {
+    return { url: null, kind: null, isFallbackEligible: false };
   }
-  return qualified.find((q) => q.kind === 'employer') || qualified[0];
+
+  // Prefer the employer's own page; otherwise take whatever is there.
+  return employerPages[0] ?? qualified[0];
 }
 
 /**
@@ -543,15 +572,23 @@ export function parseChannelPage(html, channel) {
  * it. Exported for tests.
  *
  * @param {ReturnType<typeof parseChannelPage>['posts'][number]} post
+ * @param {{ postLinkFallback?: boolean, channel?: string }} [options]
  * @returns {{ title: string, url: string, company: string, location: string, description: string, postedAt?: number } | null}
  */
-export function postToJob(post) {
+export function postToJob(post, options = {}) {
   const company = employerName(post.lines);
   if (!company) return null;
   if (ANONYMOUS_RE.test(post.lines.slice(0, 3).join('\n'))) return null;
   if (DISCLOSED_HIDDEN_RE.test(post.description)) return null;
-  const link = applicationLink(post.hrefs);
-  if (!link) return null;
+  const channel = String(options.channel || telegramPostTarget(post.url)?.channel || '').replace(/^@/, '').trim();
+  const appLink = applicationLink(post.hrefs, channel);
+  const link = appLink.url;
+  // Opt-in `post_link_fallback`: a post with no qualifying vacancy link may
+  // use its own permalink as the Job url when it carries no link at all or
+  // only links to the channel itself. That url points to the post, not to an
+  // employer page. A rejected form/shortener/homepage link stays dropped.
+  const usePostLink = link === null && options.postLinkFallback === true && appLink.isFallbackEligible === true;
+  if (!link && !usePostLink) return null;
   // A hashtag-first post needs a later title: skip tags, the matched employer
   // (bare or recognized metadata), and bare links. An empty first line below
   // reuses only employerName's metadata rules, preserving "Title @ Employer"
@@ -574,7 +611,7 @@ export function postToJob(post) {
   const source = `\n\nSource: ${post.url}`;
   return {
     title,
-    url: link.url,
+    url: link ?? post.url,
     company,
     location: '',
     description: post.description + source,
@@ -594,7 +631,7 @@ export default {
   id: 'telegram-channel',
 
   /**
-   * @param {{ name?: string, channel?: string, max_pages?: number|string, since_days?: number|string }} entry
+   * @param {{ name?: string, channel?: string, max_pages?: number|string, since_days?: number|string, post_link_fallback?: boolean }} entry
    * @param {{ fetchText: Function, sleep?: Function, maxPages?: number, sinceMs?: number }} ctx
    */
   async fetch(entry, ctx) {
@@ -648,7 +685,7 @@ export default {
       read += posts.length;
       for (const post of posts) {
         if (post.postedAt !== undefined && post.postedAt < cutoff) { reachedCutoff = true; continue; }
-        const job = postToJob(post);
+        const job = postToJob(post, { postLinkFallback: entry.post_link_fallback === true, channel });
         if (job) jobs.push(job);
       }
       if (reachedCutoff) break;

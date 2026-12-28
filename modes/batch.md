@@ -158,5 +158,6 @@ The worker produces:
 | Portal changes layout | Conductor reasons about HTML, adapts |
 | Worker crashes | Conductor marks `failed`, continues. Retry with `--retry-failed` |
 | Claude session/usage limit | Runner marks the current offer `paused_rate_limit`, stops scheduling new offers, preserves retries. Resume with `--resume-paused` after reset. |
+| 3 offers in a row fail in the worker CLI (outage, expired login, broken install, timeout) | Runner stops starting offers and lets running workers finish; the offers not started keep their status and retries. Fix the CLI, then run the same command again. |
 | Conductor crashes | Re-run → reads state → skip completed jobs |
 | PDF fails | .md report is saved. PDF remains pending |
