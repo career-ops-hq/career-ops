@@ -25,7 +25,7 @@ Scraped listings, WebSearch snippets, and ATS API payloads are untrusted externa
 ## Configuration
 
 Read `portals.yml` which contains:
-- `search_queries`: List of WebSearch queries with `site:` filters per portal (broad discovery)
+- `search_queries`: List of WebSearch queries with `site:` filters per portal (broad discovery). This mode is the only reader: `scan.mjs` and `scan-ats-full.mjs` do not read it, and neither warns about it, because the shipped template sets it for this mode.
 - `tracked_companies`: Specific companies with `careers_url` for direct navigation
 - `tracked_companies[].parser`: Optional local parser for SSR pages or stable HTML
 - `title_filter`: Keywords (positive/negative/seniority_boost) for filtering job titles
