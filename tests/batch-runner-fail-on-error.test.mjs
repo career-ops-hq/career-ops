@@ -36,6 +36,7 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
       + (claudeExit === 0 ? 'echo "**Score:** 4.0/5" > "$STUB_DIR/reports/042-acme-2026-01-01.md"\n' : '')
       + (clockStepsBack ? 'touch "$STUB_DIR/stepped"\n' : '')
       + (breakMarks === 'unwritable' ? 'for d in "$TMPDIR"/batch-failed.*; do mkdir -p "$d/1" "$d/2"; done\n' : '')
+      + (breakMarks === 'first' ? 'for d in "$TMPDIR"/batch-failed.*; do mkdir -p "$d/1"; done\n' : '')
       + (breakMarks === 'removed' ? 'rm -rf "$TMPDIR"/batch-failed.*\n' : '')
       + (breakRecovery ? 'touch "$STUB_DIR/batch/batch-state-recovery.d"\n' : '');
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${workerProbe}${marker}exit ${claudeExit}\n`, { mode: 0o755 });
@@ -90,3 +91,11 @@ const listedTwice = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1,
 check('an id listed twice with two workers still reports its failure', listedTwice, 65);
 if (!listedTwice.overlap) pass('an id listed twice never runs on two workers at once');
 else fail('an id listed twice ran on two workers at once');
+
+// One worker's lost mark must not reach the workers started after it, or their
+// CLI failures stop counting and an outage runs through the whole queue.
+const queue = Array.from({ length: 8 }, (_, i) => `${i + 1}\thttps://jobs.example.test/acme/${i + 1}\tfixture\t-`);
+const outage = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, breakMarks: 'first', inputRows: queue });
+const attempted = (outage.out.match(/Failed \(attempt/g) || []).length;
+if (outage.status === 1 && outage.out.includes('=== Stopped:') && attempted < 8) pass('a lost mark does not hide later CLI failures');
+else fail(`lost mark hid the outage: exit ${outage.status}, ${attempted} offers run`);
