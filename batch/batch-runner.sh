@@ -2168,7 +2168,6 @@ process_offer() {
       # A near-empty or taken-down page is a failure there, so the word floor
       # below only has to stop a login wall or an error page full of navigation.
       local be_out be_err be_words=0 be_code=""
-      local jd_thin_terminal=0   # a browser verdict that must not be retried
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
       if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
@@ -2212,10 +2211,12 @@ process_offer() {
           sign_in_required)
             # Terminal: a sign-in wall (LinkedIn's, logged out) came back in
             # place of the posting, and the LinkedIn JD loading guard (#4121)
-            # allows one browser attempt per posting. jd_thin_terminal keeps the
-            # curl transport override below from making it retryable again.
-            jd_thin_terminal=1
+            # allows one browser attempt per posting.
             jd_thin_note="browser-extract: a sign-in wall was served instead of the posting — paste the JD text or use the employer's posting URL"
+            ;;
+          bot_challenge)
+            # Terminal: only a person can pass it, so another try meets it again.
+            jd_thin_note="browser-extract: a CAPTCHA or bot challenge was served instead of the posting — paste the JD text or use the employer's posting URL"
             ;;
         esac
       fi
@@ -2225,16 +2226,19 @@ process_offer() {
       jd_thin_skip=1
       # curl never got an HTTP response (DNS, refused, timeout, TLS): a transport
       # problem, not a page that cannot be read. 'skipped' is terminal and
-      # --retry-failed would never pick it up again, so it stays retryable.
+      # --retry-failed would never pick it up again, so it stays retryable. A
+      # failure that browser-extract named after it (be_code) keeps its own
+      # outcome, here and below: the browser did reach a verdict.
       case "$curl_status" in
         6|7|28|35|52|55|56)
-          [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
-          [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          fi
           ;;
       esac
       # 429 and 5xx: the site is rate limiting or failing, which says nothing
-      # about the posting. Any other HTTP error stays terminal. A failure that
-      # browser-extract named after it (be_code) keeps its own outcome.
+      # about the posting. Any other HTTP error stays terminal.
       case "$jd_http_status" in
         429|5[0-9][0-9])
           if [[ -z "${be_code:-}" ]]; then

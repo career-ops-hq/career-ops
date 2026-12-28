@@ -38,8 +38,9 @@ const page = {
   context: fakeCdpContext(async (_fn, req) => {
     const name = new URL(req.url).hostname.split('.')[0];
     log('request ' + name);
-    const failure = failsOnce[name];
-    delete failsOnce[name];
+    // One answer, or a list of them, one per request.
+    const failure = Array.isArray(failsOnce[name]) ? failsOnce[name].shift() : failsOnce[name];
+    if (!Array.isArray(failsOnce[name])) delete failsOnce[name];
     if (failure) return failure;
     if (refused.includes(name)) return { status: 429, ok: false, retryAfter: null, cfMitigated: null, body: '' };
     return { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 1, jobPostings: [
@@ -128,4 +129,13 @@ test('after a challenge nothing more is asked of that board: no probe, no other 
     const r = scan({ browser: true, provider, extra, boards: ['alpha'], failsOnce: { alpha: captcha } });
     assert.equal(r.browser.filter((l) => l === 'request alpha').length, 1, `${provider} ${extra}: ${r.browser.join('\n')}${r.out}`);
   }
+});
+
+test('a challenge after an earlier failure still ends the tries of that board', () => {
+  const answer = (status, body = '') => ({ status, ok: false, retryAfter: null, cfMitigated: null, body });
+  const queries = ['    eightfold:', '      queries: [engineer, designer, analyst]'];
+  const r = scan({ browser: true, provider: 'eightfold', extra: queries, boards: ['alpha'], retries: 2,
+    failsOnce: { alpha: [answer(503), answer(403, '<title>Access to this page has been denied</title>')] } });
+  assert.equal(r.browser.filter((l) => l === 'request alpha').length, 2, r.browser.join('\n') + r.out);
+  assert.match(r.out, /CAPTCHA/, 'the challenge is the reason reported');
 });

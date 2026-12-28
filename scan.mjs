@@ -6383,11 +6383,13 @@ async function main() {
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
       idCache: idCaches.forProvider(provider.id),
     };
+    // Browser pass: a challenge ends this try of the board. Whatever the provider
+    // would ask next (another keyword, a posting's details) gets the same answer
+    // unsent, and a failed fetch is reported as the challenge, so that an earlier
+    // error the provider throws instead does not earn the board another try.
+    /** @type {any} */ let challenge = null;
     if (browserSession) {
       const session = browserSession;
-      // A challenge ends this try of the board: whatever the provider would ask
-      // next (another keyword, a posting's details) gets the same answer unsent.
-      /** @type {any} */ let challenge = null;
       const observed = (send) => async (url, opts = {}) => {
         if (challenge) throw challenge;
         observation.requests++;
@@ -6456,7 +6458,7 @@ async function main() {
       try {
         jobs = await provider.fetch(company, ctx);
       } catch (parserErr) {
-        if (provider.id !== 'local-parser') throw parserErr;
+        if (provider.id !== 'local-parser') throw challenge ?? parserErr;
         const fallback = resolveProvider(company, providers, { skipIds: ['local-parser'] });
         if (!fallback || fallback.error) throw parserErr;
         provider = fallback.provider;
