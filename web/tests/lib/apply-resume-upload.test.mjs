@@ -30,6 +30,9 @@ const { fillSession } = await import("../../src/lib/apply/session.ts");
 const resume = { id: "resume", type: "file", label: "Resume", required: true };
 const cover = { id: "cover", type: "file", label: "Cover letter", required: false };
 
+/** What the stand-in form holds: every box the page reader tagged, and no password box. */
+const onForm = (selector) => (selector.startsWith("[data-co-field=") ? 1 : 0);
+
 async function withSession(frame, page, fn) {
   const id = `fixture-${crypto.randomUUID()}`;
   globalThis.__coApplySessions.set(id, { id, frame, page });
@@ -46,7 +49,7 @@ for (const exactFails of [false, true]) {
     const frame = {
       url: () => "about:blank",
       locator: (selector) => ({
-        count: async () => 0,
+        count: async () => onForm(selector),
         first: () => ({ setInputFiles: async (file) => {
           if (exactFails && selector === '[data-co-field="resume"]') throw new Error("tagged input replaced");
           uploads.push({ selector, file });
@@ -63,6 +66,20 @@ for (const exactFails of [false, true]) {
   });
 }
 
+test("a resume box that is gone is reported at once, without trying the upload", async () => {
+  let tried = 0;
+  const frame = {
+    url: () => "about:blank",
+    // Playwright waits for a missing box until its timeout: 8 s in the app.
+    locator: () => ({ count: async () => 0, first: () => ({ setInputFiles: async () => { tried++; throw new Error("Timeout 8000ms exceeded."); } }) }),
+    evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
+  };
+  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const { steps } = await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
+  assert.equal(tried, 0);
+  assert.deepEqual(steps.map((step) => [step.fieldId, step.ok]), [["resume", false]]);
+});
+
 // #6399: the employer sees the uploaded file's name, so the CV goes up as
 // First-Last-Role-CV.pdf while the file on disk keeps the name the manifest
 // and matchers depend on.
@@ -76,7 +93,7 @@ test("CV upload carries the display name and leaves the file on disk as it was",
   const frame = {
     url: () => "about:blank",
     locator: (selector) => ({
-      count: async () => 0,
+      count: async () => onForm(selector),
       first: () => ({ setInputFiles: async (file) => { uploads.push({ selector, file }); } }),
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
@@ -98,7 +115,7 @@ test("CV upload without a display name still sends the path", async () => {
   const frame = {
     url: () => "about:blank",
     locator: (selector) => ({
-      count: async () => 0,
+      count: async () => onForm(selector),
       first: () => ({ setInputFiles: async (file) => { uploads.push(file); } }),
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
@@ -122,9 +139,6 @@ test("a re-rendered resume field never receives its CV through the cover input",
   }
   t.after(() => browser.close());
   const page = await browser.newPage();
-  // The replaced-input fill below waits this long for a field that is gone, so
-  // keep it under Playwright's 30s, but not so short that a busy runner trips it.
-  page.setDefaultTimeout(5_000);
   await page.setContent('<label for="cover">Cover letter</label><input id="cover" type="file"><label for="resume">Resume</label><input id="resume" type="file">');
   const form = await extractForm(page.mainFrame());
   assert.equal(form.fields.length, 2);
