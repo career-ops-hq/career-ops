@@ -141,3 +141,43 @@ test("a CRLF bare URL row still parses", () => {
   assert.ok(!jobs[0].url.includes("\r"));
   assert.equal(jobs[0].company, "");
 });
+
+// #9162: the shapes the CLI writes that the inbox used to drop.
+test("a - [!] row (JD unavailable) appears in the inbox, marked blocked", () => {
+  const jobs = parseInbox(
+    `- [!] ${URL} | Acme | Product Lead | Berlin | posted: 2026-10-27 — JD unavailable; paste text`,
+  );
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].url, URL);
+  assert.equal(jobs[0].company, "Acme");
+  assert.equal(jobs[0].role, "Product Lead");
+  assert.equal(jobs[0].location, "Berlin");
+  assert.equal(jobs[0].done, false);
+  assert.equal(jobs[0].blocked, true);
+});
+
+test("a trailing note does not swallow a pending row's posted date", () => {
+  const jobs = parseInbox(
+    `- [ ] ${URL} | Zeta | Head of Product | Remote | posted: 2026-11-06 — needs_confirmation: agency`,
+  );
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].postedAt, "2026-11-06");
+  assert.equal(jobs[0].location, "Remote");
+});
+
+test("a struck-out processed row still yields its URL, company and role", () => {
+  const jobs = parseInbox(`- [x] ~~${URL} | Globex | TPM~~ — skipped: triage FAIL 1.5/5`);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].url, URL);
+  assert.equal(jobs[0].company, "Globex");
+  assert.equal(jobs[0].role, "TPM");
+  assert.equal(jobs[0].done, true);
+});
+
+test("a processed row's trailing note stays out of the last column", () => {
+  const jobs = parseInbox(`- [x] #143 | ${URL} | Initech | Head of Product | 3.6/5 | PDF ✅ — via LinkedIn https://www.linkedin.com/jobs/view/42/`);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].url, URL);
+  assert.equal(jobs[0].compensation, "PDF ✅");
+  assert.equal(jobs[0].location, "3.6/5");
+});

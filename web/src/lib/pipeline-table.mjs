@@ -34,6 +34,26 @@ const LABELED_SEGMENT = /^(posted|trust|yrs|note|rank):\s(.*)$/i;
  *  (`local:jds/…`, the row modes/scan.md writes for a pasted posting). */
 const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
 
+/**
+ * The CLI appends a note to a row after a spaced em dash (`~~…~~ — skipped:
+ * triage FAIL`, `… | PDF ✅ — via LinkedIn …`). The note is not a column, and
+ * left in place it lands in the last cell: on a labeled row it turns
+ * `posted: 2026-11-06` into `2026-11-06 — needs_confirmation: agency`, which
+ * then fails the date check and loses the posting date.
+ *
+ * Only a note-shaped tail is cut, because the dash is also ordinary punctuation
+ * inside a value: `rank: 4.2/5 — Strong match` and `USD 80k — 100k` keep it. A
+ * tail that opens a label (`word:`) or names a URL is the note.
+ */
+const NOTE_TAIL = /^(?:[a-z][a-z_]*:|[^|]*?https?:\/\/)/i;
+const cutNote = (cell) => {
+  const m = cell.match(/\s\u2014\s(.*)$/);
+  return m && NOTE_TAIL.test(m[1]) ? cell.slice(0, m.index).trim() : cell;
+};
+
+/** A struck-out cell (`~~URL | Co | Role~~`) keeps its text, without the marks. */
+const unStrike = (cell) => cell.replace(/^~~+/, "").replace(/~~+$/, "").trim();
+
 /** Parse data/pipeline.md — `- [ ] URL | Company | Role [| Location [| Compensation]] [| label: …]*`.
  *  The http(s) or `local:` cell is the URL, so `#NNN | URL | …` and a bare
  *  checkbox URL both survive. Company and role are the first two cells after that URL and
@@ -47,9 +67,12 @@ const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
 export function parseInbox(md) {
   const jobs = [];
   for (const line of splitLines(md)) {
-    const m = line.match(/^\s*-\s*\[([ xX])\]\s*(.+)$/);
+    // `- [!]` is a posting the CLI kept in Pending because its JD could not be
+    // fetched (AGENTS.md, LinkedIn JD loading guard; modes/pipeline.md). It is
+    // exactly the row that needs the user, so it belongs in the inbox.
+    const m = line.match(/^\s*-\s*\[([ xX!])\]\s*(.+)$/);
     if (!m) continue;
-    const all = m[2].split("|").map((s) => s.trim());
+    const all = m[2].split("|").map((s) => unStrike(cutNote(s.trim())));
     const urlIndex = all.findIndex((seg) => ROW_TARGET.test(seg));
     if (urlIndex < 0) continue;
     const labels = new Map();
@@ -62,10 +85,19 @@ export function parseInbox(md) {
       if (lm) labels.set(lm[1].toLowerCase(), lm[2].trim());
       else positional.push(seg);
     }
-    const posted = labels.get("posted");
+    // A `posted:` value is a date, so anything after a spaced em dash there is
+    // the row's note even when it does not look like one.
+    const postedRaw = labels.get("posted");
+    const posted = postedRaw && !/^\d{4}-\d{2}-\d{2}$/.test(postedRaw)
+      ? postedRaw.split(/\s\u2014\s/)[0].trim()
+      : postedRaw;
     const rankStamp = labels.get("rank");
+    const blocked = m[1] === "!";
     jobs.push({
       done: m[1].toLowerCase() === "x",
+      // Present only on a `- [!]` row, so a row that never carried the mark
+      // keeps the same shape it had before.
+      ...(blocked ? { blocked: true } : {}),
       url: all[urlIndex],
       company: positional[0] ?? "",
       role: positional[1] ?? "",
