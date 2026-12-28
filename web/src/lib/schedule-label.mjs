@@ -48,7 +48,7 @@ export function jobScopeLabel(job) {
 export function scanScopeDetail(scope) {
   return scope === "company-only"
     ? "Checks only the companies you saved. Your search queries do not run."
-    : "Checks your saved companies and runs the search_queries in portals.yml, so new employers can show up.";
+    : "Checks your saved companies. With the claude CLI it also runs the search_queries in portals.yml, so new employers can show up.";
 }
 
 /**
