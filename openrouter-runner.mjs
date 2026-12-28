@@ -13,8 +13,9 @@
  *   node openrouter-runner.mjs help              → Show this help
  *
  * Setup:
- *   1. copy .env.example .env
- *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
+ *   1. Copy .env.example to .env in your data root (`node doctor.mjs --json`
+ *      prints it as data_root; the checkout unless you set one)
+ *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to that .env
  *   3. Free API key: https://openrouter.ai
  */
 
@@ -40,6 +41,7 @@ import {
   appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
+import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
@@ -75,8 +77,13 @@ let activeModel = null;
 // in test-all.mjs) must NOT mutate process.env — a module-level loader here
 // leaked every .env key (including CAREER_OPS_CLI) into the importing process
 // and broke later CLI-resolution tests.
+//
+// The .env is user data, so it is read from the data root, the same file
+// scan.mjs, doctor.mjs and the other evaluators read. Reading the one beside the
+// code let a key left in the checkout stand in for one the data root's .env
+// did not set.
 function loadEnvFile() {
-  const envPath = path.join(__dirname, '.env');
+  const envPath = path.join(DATA_ROOT, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
     const m = line.trim().match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
@@ -348,7 +355,7 @@ async function loadFreeModels() {
     throw new Error(
       `[models] Failed to fetch free model list: ${reason}. ` +
       (hasKey ? 'Check that your API key is valid and that network access to OpenRouter is available.'
-        : 'OPENROUTER_API_KEY is not set — copy .env.example to .env and add your key.')
+        : `OPENROUTER_API_KEY is not set — add your key to ${path.join(DATA_ROOT, '.env')}.`)
     );
   }
 
@@ -455,7 +462,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
   if (!key) {
     throw new Error(
       'OPENROUTER_API_KEY not found.\n' +
-      'Copy .env.example to .env and add your API key.\n' +
+      `Add your API key to ${path.join(DATA_ROOT, '.env')} (see .env.example).\n` +
       'Free key: https://openrouter.ai'
     );
   }
@@ -1025,22 +1032,18 @@ export function parsePortals(rawOverride) {
 // ---------------------------------------------------------------------------
 // pipeline.md management
 // ---------------------------------------------------------------------------
+function isOpenRow(entry) {
+  return !entry.finished && !entry.indented && !entry.expired;
+}
+
 function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
   let content = '';
   try { content = fs.readFileSync(pipelinePath, 'utf-8'); } catch { content = ''; }
-  const pending = [];
-  for (const line of content.split('\n')) {
-    const m = line.match(/^- \[ \] (.+)/);
-    if (m) {
-      const parts = m[1].split(' | ');
-      pending.push({
-        url: parts[0]?.trim() ?? '',
-        company: parts[1]?.trim() ?? 'Unknown',
-        role: parts[2]?.trim() ?? 'Unknown',
-      });
-    }
-  }
-  return pending;
+  return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
+    url: cells[0],
+    company: cells[1] || 'Unknown',
+    role: cells[2] || 'Unknown',
+  }));
 }
 
 // Tick the pending row whose URL is exactly `url`. The previous version matched
@@ -1055,10 +1058,11 @@ export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath
   let done = false;
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
-    const lines = fs.readFileSync(pipelinePath, 'utf-8').split('\n');
-    const i = lines.findIndex(line => /^- \[ \] /.test(line) && line.slice(6).split(' | ')[0].trim() === url);
-    if (i === -1) return;
-    lines[i] = lines[i].replace('- [ ]', '- [x]');
+    const content = fs.readFileSync(pipelinePath, 'utf-8');
+    const row = pipelineEntries(content).find(entry => isOpenRow(entry) && entry.cells[0] === url);
+    if (!row) return;
+    const lines = content.split('\n');
+    lines[row.index] = setEntryChecked(lines[row.index], true);
     atomicWriteFile(pipelinePath, lines.join('\n'));
     done = true;
   });
@@ -1501,7 +1505,7 @@ COMMANDS:
   node openrouter-runner.mjs models            → List available free models from OpenRouter
 
 SETUP:
-  1. Copy .env.example to .env
+  1. Copy .env.example to ${path.join(DATA_ROOT, '.env')}
   2. Add your key: OPENROUTER_API_KEY=sk-or-v1-...
   3. Free API key: https://openrouter.ai
 

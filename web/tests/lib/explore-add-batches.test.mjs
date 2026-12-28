@@ -286,7 +286,7 @@ test("a broken 200 stops the run and keeps what the earlier batches added", asyn
 
 test("a valid body still reports what the route added", async () => {
   const r = new Response(JSON.stringify({ added: 3 }), { status: 200, headers: { "content-type": "application/json" } });
-  assert.deepEqual(await readAddOutcome(r), { ok: true, added: 3, status: 200, error: undefined });
+  assert.deepEqual(await readAddOutcome(r), { ok: true, added: 3, status: 200, error: undefined, historyError: undefined });
 });
 
 test("a 200 carrying an error is still a failure", async () => {
@@ -296,16 +296,24 @@ test("a 200 carrying an error is still a failure", async () => {
 
 test("a refusal keeps the fallback body, so its reason still reads", async () => {
   const refused = new Response(JSON.stringify({ added: 0, error: "too large" }), { status: 413, headers: { "content-type": "application/json" } });
-  assert.deepEqual(await readAddOutcome(refused), { ok: false, added: 0, status: 413, error: "too large" });
+  assert.deepEqual(await readAddOutcome(refused), { ok: false, added: 0, status: 413, error: "too large", historyError: undefined });
   // A gateway error page is not JSON at all, and must not throw: the status
   // already says the batch failed.
   const html = new Response("<html>gateway</html>", { status: 502, headers: { "content-type": "text/html" } });
-  assert.deepEqual(await readAddOutcome(html), { ok: false, added: 0, status: 502, error: undefined });
+  assert.deepEqual(await readAddOutcome(html), { ok: false, added: 0, status: 502, error: undefined, historyError: undefined });
+});
+
+test("a failed scan-history write rides along without failing the add", async () => {
+  const r = new Response(JSON.stringify({ added: 2, historyError: "scan-history.tsv is locked" }), { status: 200, headers: { "content-type": "application/json" } });
+  const outcome = await readAddOutcome(r);
+  assert.equal(outcome.ok, true, "the rows were written, so the add did not fail");
+  assert.equal(outcome.added, 2);
+  assert.equal(outcome.historyError, "scan-history.tsv is locked");
 });
 
 test("the provider reads the add response through readAddOutcome", () => {
   assert.match(PROVIDER, /import\s*{\s*addInBatches,\s*batchOffersForAdd,\s*readAddOutcome\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
-  assert.match(PROVIDER, /return readAddOutcome\(r\);/);
+  assert.match(PROVIDER, /const outcome = await readAddOutcome\(r\);/);
   // The exact inline parse the add flow used to run, so this cannot pass on the
   // old code: it swallowed a successful response's body failure into `{}`.
   assert.doesNotMatch(PROVIDER, /const d = \(await r\.json\(\)\.catch\(\(\) => \(\{\}\)\)\) as \{ added\?: number; error\?: string \};/);

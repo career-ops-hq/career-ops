@@ -12,6 +12,7 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -207,6 +208,10 @@ export function TodayDashboard({
     () => selectDueFollowups(followups, Math.max(followups.length, 1)),
     [followups],
   );
+  // Cards outlive a reload, so each needs a key of its own even when the tracker
+  // repeats a row: its number and company, and which one of those rows it is.
+  const followupKey = (f: FollowUp, i: number) =>
+    `${f.num}-${f.company}-${dueFollowups.slice(0, i).filter((other) => other.num === f.num && other.company === f.company).length}`;
   const queueLead = orderTodayQueue([
     { kind: "follow-up", due: true, count: shown.overdue },
     { kind: "match", due: false, count: shown.newThisWeek },
@@ -286,18 +291,17 @@ export function TodayDashboard({
       )}
 
       {/* A. Follow-ups due (demand loop) */}
-      {followupsLoading ? (
-        <FollowupsDueSectionSkeleton />
-      ) : followupsError ? (
-        null
-      ) : dueFollowups.length > 0 ? (
-        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")}>
+      {followupsLoading && <FollowupsDueSectionSkeleton />}
+      {/* Hidden, not removed, while the list loads or could not load: only the
+          card itself knows that its save failed. */}
+      {dueFollowups.length > 0 && (
+        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")} hidden={followupsLoading || followupsError}>
           <div className="grid gap-2.5">
-            {dueFollowups.map((f) => (
+            {dueFollowups.map((f, i) => (
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={`${f.num}-${f.company}`} followup={f} onLogged={refetch} />
+              <FollowUpCard key={followupKey(f, i)} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
@@ -306,7 +310,7 @@ export function TodayDashboard({
             </Link>
           )}
         </Section>
-      ) : null}
+      )}
 
       {!followupsLoading && !followupsError && upcoming.length > 0 && (
         <Section icon={Bell} title={t("Upcoming")} hint={t("Not due yet")}>
@@ -330,6 +334,18 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range.startsWith("below ") ? t("below {score}", { score: band.range.slice(6) }) : t("{score} and up", { score: band.range.replace(" and up", "") })}</span> = {t(band.label).toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . {t("Skip here marks the role Discarded. Applied records that you sent it.")}
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
@@ -413,9 +429,9 @@ export function TodayDashboard({
   );
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
+function Section({ icon: Icon, title, hint, hidden, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; hidden?: boolean; children: React.ReactNode }) {
   return (
-    <section className="mt-10">
+    <section className="mt-10" hidden={hidden}>
       <div className="mb-3 flex items-center gap-2">
         <Icon className="size-4 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>

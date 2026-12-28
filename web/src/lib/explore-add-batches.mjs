@@ -100,12 +100,22 @@ export async function addInBatches({ batches, post, onAdded }) {
  * not JSON at all when a gateway answers.
  *
  * @param {Response} response
- * @returns {Promise<{ok: boolean, added: number, status: number, error?: string}>}
+ * `historyError` rides along untouched: the scan-history write is separate from
+ * the pipeline rows, so a failed one is reported to the user without turning a
+ * successful add into a failure.
+ *
+ * @returns {Promise<{ok: boolean, added: number, status: number, error?: string, historyError?: string}>}
  * @throws when a successful response's body cannot be read as JSON
  */
 export async function readAddOutcome(response) {
   const body = response.ok
     ? await response.json()
     : await response.json().catch(() => ({}));
-  return { ok: response.ok && !body?.error, added: body?.added ?? 0, status: response.status, error: body?.error };
+  return {
+    ok: response.ok && !body?.error,
+    added: body?.added ?? 0,
+    status: response.status,
+    error: body?.error,
+    historyError: body?.historyError,
+  };
 }

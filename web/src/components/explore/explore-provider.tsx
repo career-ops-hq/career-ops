@@ -452,6 +452,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // below runs whatever happened, including a fetch that rejects part way.
     let total = 0;
     let failure: Awaited<ReturnType<typeof addInBatches>>["failure"] = null;
+    // The scan history is a separate write from the pipeline rows: main reports
+    // it on its own so a failed history write is not read as a failed add.
+    let historyError = false;
     try {
       const run = await addInBatches({
         batches: batchOffersForAdd(fresh),
@@ -462,7 +465,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
             body: JSON.stringify({ offers: batch }),
           });
           // A successful response has to carry a JSON body: see readAddOutcome.
-          return readAddOutcome(r);
+          const outcome = await readAddOutcome(r);
+          if (outcome.historyError) historyError = true;
+          return outcome;
         },
         onAdded: (batch) => setAdded((s) => new Set([...s, ...batch.map((o) => o.url)])),
       });
@@ -486,6 +491,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
           ? msg("Couldn't add roles to Inbox; the connection dropped.")
           : failure.error ? rawMsg(failure.error) : msg("Couldn't add roles to Inbox ({status}).", { status: failure.status ?? 0 });
         setError(total > 0 ? msg("Added {done} of {total}; the rest did not go through.", { done: total, total: fresh.length }) : why);
+      } else if (historyError) {
+        setError(msg("The scan history could not be updated."));
       } else {
         setError(null);
       }
