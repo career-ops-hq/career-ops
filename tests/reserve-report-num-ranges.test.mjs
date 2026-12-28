@@ -69,7 +69,7 @@ test('the command prints one number for --count 1, and refuses counts and ranges
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], {
     encoding: 'utf8',
     timeout: 15_000,
-    env: { ...process.env, CAREER_OPS_REPORTS_DIR: f.options.reportsDir, CAREER_OPS_TRACKER: f.options.trackerPath, CAREER_OPS_BATCH_STATE: f.options.batchStateFile },
+    env: { ...process.env, CAREER_OPS_ROOT: f.options.rootDir, CAREER_OPS_REPORTS_DIR: f.options.reportsDir, CAREER_OPS_TRACKER: f.options.trackerPath, CAREER_OPS_BATCH_STATE: f.options.batchStateFile },
   });
   assert.equal(run('--count', '1').stdout, '001\n');
   for (const args of [['--count', '0'], ['--count', '999'], ['--release', '009-004'], ['--release', '1-9007199254740992'], ['--release', '1-51']]) {
