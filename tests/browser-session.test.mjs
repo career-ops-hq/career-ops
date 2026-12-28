@@ -305,6 +305,11 @@ test('a paced host family covers the browser: its slots, a hold already running,
     const refusedAt = clock;
     await s.fetchJson(API);
     assert.ok(clock - refusedAt >= 90_000, 'and waits it out');
+    const wall = session(fakeChromium({ answers: [{ body: '<title>Just a moment...</title><body>Checking</body>' }, { body: '{"jd":"Please verify that you are human"}' }] }), { now: () => clock, sleep });
+    await assert.rejects(wall.fetchJson(API), (err) => err.code === 'bot_challenge');
+    assert.equal(pacer.stats().rateLimited, 3, 'a challenge page served as 200 is a refusal too');
+    await wall.fetchJson(API);
+    assert.equal(pacer.stats().rateLimited, 3, 'JSON that quotes one is not');
   } finally {
     resetHostPacing();
   }

@@ -110,7 +110,9 @@ export function workdayBudgetKey(url) {
 
 // Total backoff time one tenant may spend per run (default 10 min). Once spent,
 // the tenant is skipped for the rest of the run, so a WAF that keeps answering
-// 429 cannot stretch a scan past its unit timeout.
+// 429 cannot stretch a scan past its unit timeout. The scan's own rounds between
+// board reads (rate_limit_retry, browser_retry) have limits of their own and do
+// not count towards it.
 // CAREER_OPS_WORKDAY_RETRY_BUDGET_MS overrides it.
 export const WORKDAY_TENANT_RETRY_BUDGET_MS = envLimit('CAREER_OPS_WORKDAY_RETRY_BUDGET_MS', 600_000);
 const tenantRetryState = new Map();

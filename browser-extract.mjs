@@ -1541,7 +1541,9 @@ export function sameDocumentUrl(a, b) {
 const TRACKING_PARAM_RE = /^(?:utm_.*|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi)$/i;
 
 // Query parameters that name the posting, also with an id too short for JOB_ID_PATTERN.
-const POSTING_PARAM_RE = /^(?:id|pid|jid|gh_jid|(?:job|req|requisition|posting|position|vacancy|opening)[_-]?(?:id|no|number)?)$/i;
+// The longer names are those of posting URLs the providers emit (career_job_req_id,
+// JobOpeningId, jobUnionId, postId, opportunityId).
+const POSTING_PARAM_RE = /^(?:id|pid|jid|jk|gh_jid|(?:job|req|requisition|posting|position|vacancy|opening)[_-]?(?:id|no|number)?|(?:career_)?job[_-]?(?:req|requisition|posting|opening|union)[_-]?id|(?:post|opportunity)[_-]?id|offerApiId)$/i;
 
 /**
  * Whether `toUrl` names another posting than `fromUrl`: every id-shaped token
@@ -1583,13 +1585,23 @@ function namedByUrl(url) {
   return { params, ids: [...postingIds(pathOnly), ...params] };
 }
 
+/** Whether both URLs name one Greenhouse job, whose id is unique across boards. @param {string} fromUrl @param {string} toUrl */
+function sameGreenhouseJob(fromUrl, toUrl) {
+  const [from, to] = [fromUrl, toUrl].map((url) => {
+    const named = resolveAtsApi(url);
+    return /^greenhouse(?:-embedded)?$/.test(named?.ats ?? '') ? /** @type {any} */ (named).parts : null;
+  });
+  return Boolean(from && to) && from.id === to.id && (!from.board || !to.board || from.board.toLowerCase() === to.board.toLowerCase());
+}
+
 /**
  * Whether `toUrl` is shown to be the posting `fromUrl` names, for text that is
  * saved under `fromUrl` after a redirect. Every id in the posting's path and
- * posting parameters must be in the landing's, on whatever host. A URL without
- * one, a bare slug, only counts on its own site at the same path and query, give
- * or take a language. Stricter than the absence of namesAnotherPosting(): there a
- * slug can lead anywhere. Pure — exported for tests.
+ * posting parameters must be in the landing's, on the same host: on another, the
+ * same number can be another employer's job, so there both must name one Greenhouse
+ * job. A URL without an id, a bare slug, only counts at the same path and query,
+ * give or take a language. Stricter than the absence of
+ * namesAnotherPosting(): there a slug can lead anywhere. Pure — exported for tests.
  */
 export function staysOnPosting(fromUrl, toUrl) {
   if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
@@ -1599,25 +1611,29 @@ export function staysOnPosting(fromUrl, toUrl) {
   if (routed !== toRouted && namedByUrl(from).ids.length === 0) [from, to] = [new URL(fromUrl), new URL(toUrl)];
   if (sameDocument(from.href, to.href)) return true;
   if (postingParamChanged(from, to)) return false;
+  if (sameGreenhouseJob(fromUrl, toUrl)) return true;
   const [here, there] = [from, to].map((url) => url.hostname.replace(/^www\./, ''));
+  if (here !== there) return false;
   const path = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(/\/+$/, '').replace(LOCALE_PREFIX_RE, '');
   const { ids } = namedByUrl(from);
   if (ids.length > 0) {
     const landed = new Set(namedByUrl(to).ids);
-    // An id too short to be unique, `?id=42`, means something on its own site only:
-    // there /jobs/42 and /jobs/42-engineer name it too.
+    // An id too short for JOB_ID_PATTERN, `?id=42`: /jobs/42 and /jobs/42-engineer name it too.
     const isLong = (/** @type {string} */ id) => new RegExp(`^(?:${JOB_ID_PATTERN})$`, 'i').test(id);
     const inPath = (/** @type {string} */ id) => path(to).split('/').some((segment) => segment === id || segment.startsWith(`${id}-`));
-    return ids.every((id) => (isLong(id) ? landed.has(id) : here === there && (landed.has(id) || inPath(id))));
+    return ids.every((id) => (isLong(id) ? landed.has(id) : landed.has(id) || inPath(id)));
   }
-  return here === there && path(from) === path(to)
+  return path(from) === path(to)
     && [...from.searchParams].every(([key, value]) => TRACKING_PARAM_RE.test(key) || to.searchParams.getAll(key).includes(value));
 }
 
 // An address that says a posting is gone and names none: /closedjob, /job-not-found,
-// /404. A whole path segment, so the slug closed-loop-engineer is not one.
+// /404. A whole path segment, so the slug closed-loop-engineer is not one, and
+// beside it only segments that name no posting: /closed/jobs/analyst names one.
 const CLOSURE_NOUN = '(?:job|position|posting|vacancy|requisition|opening|page)s?';
 const CLOSURE_SEGMENT_RE = new RegExp(`^(?:${CLOSURE_NOUN}[-_]?)?(?:closed|expired|filled|removed|unavailable|not[-_]?(?:found|available)|no[-_]?longer[-_]?available|404|410)(?:[-_]?${CLOSURE_NOUN})?(?:\\.[a-z]+)?$`);
+
+const GENERIC_SEGMENT_RE = new RegExp(`^(?:-|careers?|${CLOSURE_NOUN}|vacancies|job[-_]?(?:search|board|postings?|openings?)|recruiting|recruitment|search|external|errors?|status|index(?:\\.[a-z]+)?|[a-z]{2}(?:[-_][a-z]{2})?)$`);
 
 /**
  * Whether a closure notice read at `toUrl` is about the posting `fromUrl` names:
@@ -1630,7 +1646,12 @@ export function closesPosting(fromUrl, toUrl) {
   if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
   const { url: to } = withHashRoute(toUrl);
   if (namedByUrl(to).ids.length > 0) return false;
-  return to.searchParams.get('error') === 'true' || to.pathname.toLowerCase().split('/').some((segment) => CLOSURE_SEGMENT_RE.test(segment));
+  const segments = (/** @type {URL} */ url) => url.pathname.toLowerCase().split('/').filter(Boolean);
+  // A segment of the posting's own URL, the employer's board say, names no other one.
+  const own = new Set(segments(withHashRoute(fromUrl).url));
+  const closure = segments(to).filter((segment) => CLOSURE_SEGMENT_RE.test(segment));
+  return (closure.length > 0 || to.searchParams.get('error') === 'true')
+    && segments(to).every((segment) => closure.includes(segment) || own.has(segment) || GENERIC_SEGMENT_RE.test(segment));
 }
 
 /** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
@@ -1932,7 +1953,9 @@ export async function readDom(page) {
 
     // The document's own title, which `title` above passes over for an <h1>:
     // challengeFailure() reads it.
-    return { title, text, anchors, jsonLdDescription, jsonLdTitle, bodyText, pageTitle: document.title || '', document: documentInfo };
+    // `href`: the address this text was shown at. page.url(), asked before or
+    // after, can name another route of a single-page site.
+    return { title, text, anchors, jsonLdDescription, jsonLdTitle, bodyText, pageTitle: document.title || '', href: location.href, document: documentInfo };
   });
 }
 
@@ -2040,6 +2063,11 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
     if (failure) return { failure };
     raw = await readNow();
   }
+  if (raw.href) {
+    finalUrl = raw.href;
+    failure = cannotRead(finalUrl);
+    if (failure) return { failure };
+  }
   // The document read, as it reports itself (readDom). It is another
   // document than the posting's when the page replaced itself: its URL
   // differs (a client-side redirect, landing mid-read, during the hydration
@@ -2060,10 +2088,11 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   // followed by the real page under the same URL. A reload that answers while
   // the page is being read does not speak for the text read.
   const own = readDocument?.url ? served.slice(0, servedBefore.get(readDocument.timeOrigin)).findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
-  const mitigated = (own ?? (loadedAnotherDocument ? null : response))?.headers?.()['cf-mitigated'] ?? '';
+  const headers = (own ?? (loadedAnotherDocument ? null : response))?.headers?.() ?? {};
+  const mitigated = headers['cf-mitigated'] ?? '';
   // With the fragment the page shows now: a single-page site changes route without loading a document.
   const landedAt = !readDocument?.url || sameDocumentUrl(readDocument.url, finalUrl) ? finalUrl : readDocument.url;
-  return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: landedAt, loadedAnotherDocument };
+  return { raw, finalUrl, postingUrl, documentStatus, mitigated, retryAfter: headers['retry-after'] ?? null, documentUrl: landedAt, loadedAnotherDocument };
 }
 
 /**
@@ -2122,9 +2151,11 @@ function embeddedGreenhouseJob(page) {
  * watching it, so half of one must not pass for all of it. `embeds: false` keeps
  * to the page: a Greenhouse job it frames is not read from Greenhouse's API.
  *
+ * `onAnswer` hears how the site answered, for a caller that paces its requests.
+ *
  * @returns {Promise<{ result?: any, failure?: { error: string, code: string, status?: number }, documentUrl?: string }>}
  */
-export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false, embeds = true } = {}) {
+export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url: string, status: number, challenged: boolean, retryAfter: string | null }} */ _answer) => {}, maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false, embeds = true } = {}) {
   const framedJob = () => (embeds ? embeddedGreenhouseJob(page) : null);
   let late = settle;
   const jdText = (raw) => normalizeJd(raw, url, maxChars).text;
@@ -2150,7 +2181,11 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   const signIn = linkedInWallFailure(url, documentUrl);
   if (signIn) return { failure: signIn };
   const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}`, url: finalUrl, settled: settle, mitigated });
-  if (wall) return { failure: wall };
+  const heard = (/** @type {{ code: string } | null} */ refusal) => onAnswer({ url: documentUrl, status: documentStatus, challenged: refusal?.code === 'bot_challenge', retryAfter: read.retryAfter });
+  if (wall) {
+    heard(wall);
+    return { failure: wall };
+  }
   const result = normalizeJd(raw, finalUrl, maxChars);
 
   // Judged whenever the page loaded another document on its own, whether
@@ -2158,6 +2193,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   // history.replaceState() did to its URL since.
   const failure = (loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, documentUrl) : null)
     || jdFailure(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
+  heard(failure);
 
   // The careers page is a frame around the employer's Greenhouse board
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.

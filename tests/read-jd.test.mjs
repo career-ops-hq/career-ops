@@ -79,7 +79,7 @@ function fakeBrowser(sites) {
       if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
       if (current.duringRead) serve(200, current.duringRead);
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
-      return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
+      return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', href: current.shownAt, document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
     },
   };
   const session = createBrowserSession({
@@ -399,7 +399,7 @@ test('text is kept only from a page shown to be this posting', async () => {
     [slug, 'https://jobs.delta.example/jobs/quant-engineer', false],
     [slug, 'https://jobs.delta.example/jobs/100009', false],
     ['https://boards.greenhouse.io/gamma/jobs/8411390', 'https://careers.gamma.example/open?gh_jid=8411390', true],
-    [`https://jobs.gamma.example/${uuid}`, `https://careers.gamma.example/role/${uuid.toUpperCase()}/quant`, true],
+    [`https://jobs.gamma.example/${uuid}`, `https://jobs.gamma.example/role/${uuid.toUpperCase()}/quant`, true],
     [`${C}?ref=777777`, 'https://careers.gamma.example/en/jobs/100003/quant', true],
     ['https://jobs.example/company-12345/jobs/100001', 'https://jobs.example/company-12345/jobs/100002', false],
     ['https://jobs.example/company-12345/jobs?jobId=100001', 'https://jobs.example/company-12345/jobs', false],
@@ -419,6 +419,16 @@ test('text is kept only from a page shown to be this posting', async () => {
     ['https://jobs.example/careers#/jobs/engineer', 'https://jobs.example/careers#/en-US/jobs/engineer', true],
     ['https://jobs.example/careers#/jobs/london', 'https://jobs.example/careers#/jobs/paris', false],
     ['https://jobs.example/careers#/job?id=42', 'https://jobs.example/careers#/job?id=43', false],
+    [C, 'https://careers.delta.example/jobs/100003', false],
+    [C, 'https://jobs.gamma.example/en/jobs/100003', false],
+    ['https://acme.board.example/jobs/100003', 'https://beta.board.example/jobs/100003', false],
+    ['https://jobs.github.io/jobs/100003', 'https://careers.github.io/jobs/100003', false],
+    [`https://jobs.gamma.example/${uuid}`, `https://jobs.delta.example/${uuid}`, false],
+    ['https://boards.greenhouse.io/gamma/jobs/8411390', 'https://job-boards.greenhouse.io/gamma/jobs/8411390', true],
+    ['https://boards.greenhouse.io/gamma/jobs/8411390', 'https://job-boards.greenhouse.io/delta/jobs/8411390', false],
+    ['https://boards.greenhouse.io/gamma/jobs/8411390', 'https://careers.delta.example/jobs/8411390', false],
+    ['https://jobs.example/careers?career_job_req_id=123456', 'https://jobs.example/en/position/123456', true],
+    ['https://jobs.example/careers?career_job_req_id=123456', 'https://jobs.example/en/position/999999?next=123456', false],
     [slug, `${slug}#section-100009`, true],
     [C, `${C}#apply`, true],
   ]) assert.equal(staysOnPosting(from, to), stays, `${from} -> ${to}`);
@@ -427,6 +437,9 @@ test('text is kept only from a page shown to be this posting', async () => {
     ['https://careers.gamma.example/jobs?error=true', true], [slug.replace('/jobs', '/en/jobs'), true],
     ['https://jobs.delta.example/jobs/100009', false], ['https://jobs.delta.example/jobs/analyst', false],
     ['https://careers.gamma.example/jobs/closed-loop-engineer', false], ['https://careers.gamma.example/closed/100009', false],
+    ['https://careers.gamma.example/closed/jobs/analyst', false], ['https://careers.gamma.example/jobs/analyst/closed', false],
+    ['https://careers.gamma.example/jobs/analyst?error=true', false], [`${slug}/closed`, true],
+    ['https://careers.gamma.example/en/careers/jobs/closed', true], ['https://careers.gamma.example/404', true],
   ]) assert.equal(closesPosting(slug, to), closes, to);
   const go = async (landsOn, text) => (await inBrowser([slug], { gamma: () => ({ landsOn, at: [[0, text]] }) }, { retries: 0 })).results[slug];
   const other = 'https://jobs.delta.example/jobs/100009';
@@ -434,6 +447,31 @@ test('text is kept only from a page shown to be this posting', async () => {
   assert.equal((await go(other, 'This job is no longer available')).code, 'moved', 'nor does it close this one');
   assert.equal((await go('https://jobs.delta.example/jobs/analyst', 'This job is no longer available')).code, 'moved', 'also when only its slug names it');
   assert.equal((await go(slug.replace('/jobs', '/en/jobs'), JD)).ok, true);
+});
+
+test('the text is judged by the address it was read at, not the one asked for before', async () => {
+  const app = 'https://careers.gamma.example/#/jobs/100003';
+  const at = async (shownAt) => (await inBrowser([app], { gamma: () => ({ shownAt, at: [[0, JD]] }) }, { retries: 0 })).results[app];
+  assert.equal((await at(app)).ok, true);
+  assert.equal((await at('https://careers.gamma.example/#/jobs/999999')).code, 'moved');
+});
+
+test('a page that answers 429 or a challenge holds its paced host family', async () => {
+  const { readPostingPage } = await import('../browser-extract.mjs');
+  const { configureHostPacing, hostPacingStats, resetHostPacing } = await import('../providers/_host-pacing.mjs');
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-100001';
+  const other = 'https://careers.gamma.example/x';
+  try {
+    for (const [page, signals] of [[refusedPage(), 1], [{ status: 403, headers: { 'cf-mitigated': 'challenge' }, at: [[0, 'Hold on']] }, 1], [{ at: [[0, 'Press & hold to confirm you are a human (and not a bot).']] }, 1], [{ ...refusedPage(), landsOn: other }, 0], [readable(), 0]]) {
+      let clock = 0;
+      configureHostPacing({ workday: { requests_per_minute: 60 } }, { now: () => clock, sleep: async (ms) => { clock += ms; } });
+      const { session } = fakeBrowser({ acme: () => page });
+      await session.withPage(job, (tab, report) => readPostingPage(tab, job, { onAnswer: report }));
+      assert.equal(hostPacingStats().workday.rateLimited, signals, JSON.stringify(page).slice(0, 80));
+    }
+  } finally {
+    resetHostPacing();
+  }
 });
 
 test('a closed sibling does not close this posting; an expired-page address does', async () => {
