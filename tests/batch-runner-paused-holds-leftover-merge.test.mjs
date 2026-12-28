@@ -81,8 +81,8 @@ test('a paused offer holds the merge of the results its earlier attempt left', (
   assert.equal(result.status, 0, describeSpawn(result, '\n'));
 
   assert.equal(f.mergeRan(), false, 'the leftover row of an unfinished offer is not merged');
-  assert.match(result.stdout, /offer #1 is not finished/,
-    'the run says which offer is holding the merge');
+  assert.match(result.stdout, /offer #1 is paused/,
+    'the run says which offer is holding the merge, and that it is paused');
   assert.doesNotMatch(result.stdout, /Merging results that an earlier run left/,
     'and does not claim to be merging them');
 });
@@ -97,4 +97,19 @@ test('with nothing left unfinished, the same leftovers are merged', (t) => {
   assert.equal(result.status, 0, describeSpawn(result, '\n'));
 
   assert.equal(f.mergeRan(), true, 'leftovers of a finished offer are merged');
+});
+
+test('the held message names the flag that gets a paused offer finished', (t) => {
+  // A plain rerun skips a paused offer, so the merge would stay held on every
+  // rerun of the command the message used to print.
+  const f = fixture('paused_rate_limit');
+  t.after(f.cleanup);
+  const result = f.run();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, describeSpawn(result, '\n'));
+
+  assert.match(result.stdout, /--resume-paused/,
+    'a paused offer needs --resume-paused, and the message has to say so');
+  assert.doesNotMatch(result.stdout, /Run batch-runner\.sh without filters to finish it/,
+    'and must not send the reader to a command that leaves the merge held');
 });

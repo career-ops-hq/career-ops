@@ -3012,10 +3012,18 @@ merge_leftover_results() {
     [[ -f "$tsv" ]] && { found=true; break; }
   done
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
-  while IFS=$'\t' read -r id report_num listed; do
+  local status
+  while IFS=$'\t' read -r id report_num listed status; do
     if [[ "$listed" == "yes" ]]; then
-      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
-      echo "Run batch-runner.sh without filters to finish it and merge them."
+      # A paused offer is skipped by a plain run, so "run it without filters"
+      # would leave the merge held on every rerun: name the flag that starts it.
+      if [[ "$status" == "paused_rate_limit" ]]; then
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is paused after a session or rate limit."
+        echo "Once the limit clears, run batch-runner.sh --resume-paused (without --limit, --company or --start-from) to finish it and merge them."
+      else
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+        echo "Run batch-runner.sh without filters to finish it and merge them."
+      fi
       return 0
     fi
     for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
@@ -3027,7 +3035,7 @@ merge_leftover_results() {
   done < <(awk -F '\t' '
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
     $3 == "processing" || $3 == "rate_limited" || $3 == "paused_rate_limit" {
-      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
+      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no") "\t" $3
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
