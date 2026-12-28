@@ -25,6 +25,10 @@ export function parseTokenVal(str) {
 }
 
 
+// The steps the report starts with; a log naming one of them in another case
+// belongs in that row.
+const KNOWN_STEPS = ['scan', 'evaluation', 'pdf payload'];
+
 function main() {
   if (!fs.existsSync(STATE_FILE)) {
     console.log('No state file found.');
@@ -95,10 +99,12 @@ function main() {
       for (const line of stepLines) {
         const m = line.match(/^\s*([\w\s]+):\s*(.*)/);
         if (m) {
-          // The worker writes the step names; a log that capitalises one
-          // ("Evaluation:") must land in the same row as the rest, not beside
-          // it as a second step with no tokens.
-          const stepName = m[1].trim().toLowerCase();
+          // A log that capitalises a step the report already has ("Evaluation:")
+          // must land in that step's row, not beside it as a second one with no
+          // tokens. Only those three names are folded: a worker's own step names
+          // stay as written, so two of them that differ only by case stay apart.
+          const written = m[1].trim();
+          const stepName = KNOWN_STEPS.includes(written.toLowerCase()) ? written.toLowerCase() : written;
           const val = m[2].trim();
           if (stepName === 'total') continue;
 

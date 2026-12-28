@@ -83,3 +83,20 @@ test('the report total counts each offer once', (t) => {
   const aggregate = f.run.stdout.split('=== Aggregated Token Breakdown ===')[1] ?? '';
   assert.match(aggregate, /total:\s+3\.0k tokens/, `1200+300 twice is 3.0k: ${aggregate}`);
 });
+
+test('two custom steps that differ only by case stay apart', (t) => {
+  // Only the three steps the report starts with are folded. A worker's own
+  // step names are its own: merging them case-insensitively would overwrite
+  // one row's tokens with the other's.
+  const f = fixture({
+    stateLines: [HEADER, row(1, 'completed', '001'), row(2, 'completed', '002')],
+    logs: {
+      '001-1.log': 'Token breakdown:\n  Job Analysis: 1.0k prompt / 0.1k completion\n  job analysis: 0.5k prompt / 0.2k completion\n  total: 1.8k\n\n',
+      '002-2.log': proseLog,
+    },
+  });
+  t.after(f.cleanup);
+  assert.equal(f.run.status, 0, f.run.stderr);
+  assert.match(f.run.stdout, /Job Analysis:\s+1\.0k prompt \/ 0\.1k completion/, `the first row keeps its tokens: ${f.run.stdout}`);
+  assert.match(f.run.stdout, /job analysis:\s+0\.5k prompt \/ 0\.2k completion/, `and the second its own: ${f.run.stdout}`);
+});
