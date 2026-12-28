@@ -437,12 +437,24 @@ export function parsePluginConfig(raw, file) {
   if (typeof cfg !== 'object' || Array.isArray(cfg)) {
     throw new Error(`${file} does not contain a YAML mapping — refusing to overwrite it. Nothing was changed.`);
   }
+  if (Object.hasOwn(cfg, 'plugins')) {
+    const isMapping = value => value !== null && typeof value === 'object'
+      && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+    if (!isMapping(cfg.plugins)) {
+      throw new Error(`${file}: plugins must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+    }
+    for (const [id, entry] of Object.entries(cfg.plugins)) {
+      if (!isMapping(entry)) {
+        throw new Error(`${file}: plugins.${id} must be a YAML mapping — refusing to overwrite it. Nothing was changed.`);
+      }
+    }
+  }
   return cfg;
 }
 
 /**
  * Why `list` and `run` stop. Scan keeps loadPluginConfig's fail-open read.
- * Null when the file is absent, empty, or a YAML mapping.
+ * Null when the file is absent, empty, or has valid plugin mappings.
  * @param {string|null} raw
  * @param {string} [file]
  * @returns {string|null}
@@ -455,7 +467,7 @@ export function pluginConfigListError(raw, file = 'config/plugins.yml') {
   } catch (err) {
     const first = String(err.message).split('\n')[0];
     const yaml = first.match(/valid YAML \((.*)\) —/);
-    const detail = yaml ? yaml[1] : (first.includes('YAML mapping') ? 'the file is not a YAML mapping' : first);
+    const detail = yaml ? yaml[1] : first;
     return `${file}: ${detail}. A broken file is not the same as every plugin being off. Fix ${file}, then run: node plugins.mjs list`;
   }
 }
@@ -489,8 +501,8 @@ export function setPluginEnabled(root, id, on, settings) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const cfg = parsePluginConfig(raw, file);
-  if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
-  const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
+  if (!Object.hasOwn(cfg, 'plugins')) cfg.plugins = {};
+  const prev = Object.hasOwn(cfg.plugins, id) ? cfg.plugins[id] : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
   const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
