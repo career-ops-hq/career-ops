@@ -379,8 +379,11 @@ function resolveTrackerHeaderTable(lines, options = {}) {
       const asPipe = allowTabs ? splitTrackerCells(candidate).join('|') : candidate;
       if (isSeparatorRow(asPipe)) { endIdx = j + 1; continue; }
       // A header with its own separator under it is the next table, not a row of
-      // this one.
-      if (headerWithSeparatorAt(lines, j, options)) break;
+      // this one - but only when the line is not an application row itself. A
+      // separator row pasted into the middle of the table (`row1, row2, SEP,
+      // row3`) used to end the scan at row2, dropping it and everything after it
+      // from every reader (coderabbit Minor on #10433).
+      if (headerWithSeparatorAt(lines, j, options) && parseTrackerRow(lines[j], map, options) === null) break;
       // A row that cannot be read is skipped, not treated as the end: one
       // incomplete row (`| 8 | incomplete |`) between two applications must not
       // hide the applications after it from the readers that slice by this
