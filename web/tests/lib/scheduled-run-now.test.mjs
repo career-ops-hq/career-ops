@@ -6,10 +6,10 @@ import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { isSafeScheduledId } from "../../src/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { scheduledRunFeedback } from "../../src/lib/scheduled-run-feedback.mjs";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const routeSource = readFileSync(new URL("../../src/app/api/scheduled-jobs/[id]/run/route.ts", import.meta.url), "utf8");
-const cardSource = readFileSync(new URL("../../src/components/scheduled-scans/job-card.tsx", import.meta.url), "utf8");
 
 // Execute the route itself with synthetic children and a clock that never waits.
 function routeHarness(job = {}, env = {}) {
@@ -48,27 +48,11 @@ function routeHarness(job = {}, env = {}) {
   };
 }
 
-async function runCard(body, status = 200) {
-  const source = /const handleRunNow = (async \(\) => \{[\s\S]*?\n  \});/.exec(cardSource)?.[1];
-  assert.ok(source, "handleRunNow changed shape; update the harness");
-  const seen = { running: [], message: null, refreshed: 0 };
-  const stubs = {
-    job: { id: ID },
-    fetch: async () => Response.json(body, { status }),
-    setRunning: (value) => seen.running.push(value),
-    setRunMessage: (value) => { seen.message = value; },
-    onRunFinished: () => { seen.refreshed += 1; },
-  };
-  const code = stripTypeScriptTypes(`const run = ${source};`);
-  await new Function(...Object.keys(stubs), `${code}\nreturn run;`)(...Object.values(stubs))();
-  return seen;
-}
-
 for (const [label, summary, success, message] of [
   ["completed", { status: "success", state: "success", rolesFound: 2 }, true, " Completed! Found 2 matching roles."],
   ["resumable", { status: "stopped", state: "failed", resumable: true, rolesFound: 2, message: "Sweep stopped before it finished. Saved 2 matching roles. The next run continues this sweep." }, false, "Sweep stopped before it finished. Saved 2 matching roles. The next run continues this sweep."],
 ]) {
-  test(`Run now preserves the ${label} result through route and card`, async () => {
+  test(`Run now preserves the ${label} result through route and feedback`, async () => {
     const harness = routeHarness();
     const { response } = await harness.start();
     harness.child.stdout.emit("data", Buffer.from(JSON.stringify(summary)));
@@ -77,16 +61,18 @@ for (const [label, summary, success, message] of [
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.deepEqual(body, { success, rolesFound: 2, summary });
-    assert.deepEqual(await runCard(body), { running: [true, false], message, refreshed: 1 });
+    assert.equal(scheduledRunFeedback(body), message);
     assert.ok(harness.timers.every((timer) => timer.cleared));
     assert.deepEqual(harness.kills, []);
   });
 }
 
-test("the card gives a resumable fallback instead of claiming completion", async () => {
-  const seen = await runCard({ success: false, summary: { status: "stopped", resumable: true } });
-  assert.equal(seen.message, "Scan incomplete. The next run continues this sweep.");
-  assert.equal(seen.refreshed, 1);
+test("feedback gives stopped fallbacks instead of claiming completion", () => {
+  assert.equal(scheduledRunFeedback({ summary: { status: "stopped", resumable: true } }),
+    "Scan incomplete. The next run continues this sweep.");
+  assert.equal(scheduledRunFeedback({ summary: { status: "stopped", resumable: false } }),
+    "Scan stopped before it finished.");
+  assert.equal(scheduledRunFeedback({}), " Completed! Found 0 matching roles.");
 });
 
 test("a failed child remains an error rather than a stopped or completed run", async () => {
@@ -96,7 +82,5 @@ test("a failed child remains an error rather than a stopped or completed run", a
   harness.child.emit("close", 1);
   const res = await response;
   assert.equal(res.status, 500);
-  assert.deepEqual(await runCard(await res.json(), res.status), {
-    running: [true, false], message: " Error: Synthetic scanner failure", refreshed: 0,
-  });
+  assert.equal((await res.json()).error, "Synthetic scanner failure");
 });

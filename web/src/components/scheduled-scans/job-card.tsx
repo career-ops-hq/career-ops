@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Clock, Edit3, Globe, Loader2, MoreVertical, Pause, Play, Trash2, Zap } from "lucide-react";
 import type { ScheduledJob } from "@/lib/scheduled-jobs";
 import { scanEngineLabel, scheduleCadenceLabel, scheduleWeekdaysLabel } from "@/lib/schedule-label.mjs";
+import { scheduledRunFeedback } from "@/lib/scheduled-run-feedback.mjs";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 
@@ -53,13 +54,7 @@ export function JobCard({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Run failed");
 
-      if (data.summary?.status === "stopped") {
-        setRunMessage(data.summary.message || (data.summary.resumable
-          ? "Scan incomplete. The next run continues this sweep."
-          : "Scan stopped before it finished."));
-      } else {
-        setRunMessage(` Completed! Found ${data.rolesFound || 0} matching roles.`);
-      }
+      setRunMessage(scheduledRunFeedback(data));
       onRunFinished();
     } catch (err) {
       setRunMessage(` Error: ${err instanceof Error ? err.message : "Run failed"}`);
