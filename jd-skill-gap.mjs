@@ -87,14 +87,17 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
 
 // Headings some large employers use in place of "Requirements" and "Nice to
 // have". Each also opens ordinary sentences ("What we require is patience",
-// "We'd love to see your GitHub"), so it counts only as a whole line.
+// "You might thrive in this role if you know Go"), so it counts only as a
+// whole line.
 const WHOLE_LINE_END = '(?=[\\s#\u3011:\uFF1A]*$)';
+const THRIVE_IF = 'thrive\\s+(?:in\\s+this\\s+role\\s+)?if(?:\\s+you(?:\\s+(?:have|are))?)?';
 const EMPLOYER_REQUIREMENT_TERMS = [
   'what\\s+we\\s+need\\s+to\\s+see',                              // NVIDIA
   'what\\s+we\\s+require',                                       // Palantir
   'what\\s+we\\s+look\\s+for',                                   // Databricks
   "you(?:(?:'|’)ll|\\s+will)\\s+need(?:\\s+to(?:\\s+have)?)?", // Bloomberg
   "what\\s+you(?:(?:'|’)ll|\\s+will)?\\s+need",
+  "you(?:(?:'|’)ll|\\s+(?:may|might|could|will))\\s+" + THRIVE_IF, // OpenAI
 ].map((term) => term + WHOLE_LINE_END);
 const EMPLOYER_PREFERRED_TERMS = [
   'ways\\s+to\\s+stand\\s+out(?:\\s+from\\s+the\\s+crowd)?',      // NVIDIA
@@ -204,8 +207,6 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'about\\s+you',
     'your\\s+(?:background|experience|profile)',
     'you\\s+(?:may|might|could)\\s+be\\s+a\\s+good\\s+fit',
-    // OpenAI: "You might thrive in this role if you:"
-    "you(?:(?:'|’)ll|\\s+(?:may|might|could|will))\\s+thrive\\s+(?:in\\s+this\\s+role\\s+)?if",
     ...EMPLOYER_REQUIREMENT_TERMS,
     // Ashby's default template ships a bare "YOU HAVE:" heading (no markdown
     // hashes - already allowed by the ^#{0,6} prefix). Without this the whole
@@ -330,7 +331,7 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     // its duties as required skills.
     // "You will need:" and "You will thrive in this role if" are requirement
     // headings for the same reason.
-    'you\\s+will(?!\\s+have|\\s+thrive\\s+(?:in\\s+this\\s+role\\s+)?if|\\s+need(?:\\s+to(?:\\s+have)?)?' + WHOLE_LINE_END + ')',
+    'you\\s+will(?!\\s+have|\\s+(?:' + THRIVE_IF + '|need(?:\\s+to(?:\\s+have)?)?)' + WHOLE_LINE_END + ')',
     'benefits?', 'perks?', 'benefits\\s+and\\s+perks', 'compensation', 'salary', 'pay\\s+range',
     'what\\s+we\\s+offer', 'why\\s+(?:join|work|this\\s+role)',
     'about\\s+(?:us|the\\s+company|the\\s+team|the\\s+role)',
@@ -542,8 +543,9 @@ function isPreferredSectionHeader(line) {
   // requirement; requirementLineClass() still reads that line as preferred.
   if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
   // "Ways to stand out from the crowd": the whole line is the label, however
-  // long, so the five-word cap below does not apply.
-  if (EMPLOYER_PREFERRED_RE.test(label)) return true;
+  // long, so the five-word cap below does not apply. "##Ways to stand out"
+  // without a space still has its hashes here.
+  if (EMPLOYER_PREFERRED_RE.test(label.replace(/^#{1,6}/, ''))) return true;
   // "歓迎スキル(経験者)": a complete preferred label with a parenthetical.
   if (JA_PAREN_HEADING_RE.test(text.trim())) return true;
   if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)

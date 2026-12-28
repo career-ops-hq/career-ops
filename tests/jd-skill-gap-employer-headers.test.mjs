@@ -17,7 +17,7 @@ const BULLETS = '\n- Python\n- Kubernetes\n- Terraform\n';
 const EXPECTED = ['Python', 'Kubernetes', 'Terraform'];
 
 for (const heading of [
-  'What we need to see:', 'What we need to see', '**What we need to see:**', '## What we need to see',
+  'What we need to see:', 'What we need to see', '**What we need to see:**', '## What we need to see', '##What we need to see',
   'What We Require', '**What We Require**', '## What We Require ##',
   'What we look for:', '**What we look for:**',
   "You'll need to have:", 'You’ll need to have:', "You'll need to:", 'You will need to have:', 'You will need:',
@@ -35,7 +35,7 @@ for (const heading of [
 
 for (const heading of [
   'Ways to stand out from the crowd:', 'Ways to stand out from the crowd', '**Ways to stand out from the crowd**',
-  '## Ways to stand out', "We'd love to see:", 'We’d love to see', 'We would love to see:',
+  '## Ways to stand out', '##Ways to stand out from the crowd', "We'd love to see:", 'We’d love to see', 'We would love to see:',
 ]) {
   test(`"${heading}" opens a nice-to-have block`, () => {
     const scan = extractJdSkillsByClass(`${heading}${BULLETS}`);
@@ -54,11 +54,25 @@ for (const prose of [
   "We'd love to see your GitHub.",
   'Ways to stand out from the crowd are listed on our blog.',
   'You might thrive in a small team.',
+  'You might thrive in this role if you know Kubernetes.',
 ]) {
   test(`the sentence "${prose}" does not open a block`, () => {
     assert.deepEqual(extractJdSkills(`${prose}${BULLETS}`), []);
   });
 }
+
+test('a sentence that starts like a heading keeps its skills', () => {
+  assert.deepEqual(
+    extractJdSkills('What We Require\n- Python\nYou might thrive in this role if you know Kubernetes.\n- Terraform\n'),
+    EXPECTED,
+  );
+});
+
+test('a nice-to-have heading without a space after its hashes ends the required block', () => {
+  const scan = extractJdSkillsByClass('What We Require\n- Python\n##Ways to stand out from the crowd\n- Kubernetes\n');
+  assert.deepEqual(scan.required, ['Python']);
+  assert.deepEqual(scan.preferred, ['Kubernetes']);
+});
 
 test('a duties heading that starts with "You will" still closes the block', () => {
   assert.deepEqual(extractJdSkills('What We Require\n- Python\nYou will:\n- Ship Terraform modules\n'), ['Python']);
