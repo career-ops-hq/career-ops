@@ -94,6 +94,15 @@ test("a skip can say why, and undo takes the reason back", { skip: liveServerSki
   await page.keyboard.type("reason");
   await page.keyboard.press("Enter");
   await page.getByRole("alert").filter({ hasText: "the reason was not saved" }).waitFor();
+
+  // An undo that leaves the reason behind stays on screen for another try, and a
+  // finished undo also clears the message about the reason.
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "The skip reason could not be removed" }).waitFor();
   await page.unrouteAll({ behavior: "wait" });
+  await page.getByRole("button", { name: "Retry undo", exact: true }).click();
+  await skipButton(left).waitFor();
+  assert.equal(await page.getByRole("alert").filter({ hasText: /reason/ }).count(), 0);
+  assert.deepEqual(stored(), []);
   assert.deepEqual(errors, []);
 });

@@ -34,6 +34,22 @@ const ERROR_MSG: Record<string, string> = {
   "busy": "The pipeline is being written right now (CLI or another tab). Try again.",
 };
 
+// A skip writes two files, one after the other. Without an order, an undo from another
+// tab could finish between the two, and the older skip would then save its reason.
+const running = new Map<string, Promise<unknown>>();
+async function inOrder<T>(url: string, run: () => Promise<T>): Promise<T> {
+  // Both spellings the core accepts for a URL wait in the same line.
+  const key = url.trim().replaceAll("\\", "");
+  const mine = (running.get(key) ?? Promise.resolve()).then(run);
+  const settled = mine.catch(() => {});
+  running.set(key, settled);
+  try {
+    return await mine;
+  } finally {
+    if (running.get(key) === settled) running.delete(key);
+  }
+}
+
 export async function POST(req: Request) {
   const body = await readJsonObject<{ url?: unknown; done?: unknown; reason?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
@@ -56,33 +72,35 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await setInboxSkip(file, url, done, { lockModule });
-    if (!result.ok) {
-      const code = result.error;
-      return NextResponse.json(
-        { error: ERROR_MSG[code] ?? "skip failed", code },
-        {
-          status: ERROR_HTTP[code] ?? 400,
-          ...(code === "busy" ? { headers: { "Retry-After": "5" } } : {}),
-        },
-      );
-    }
-    const asked = done && body.reason != null;
-    const reason = asked ? cleanSkipReason(body.reason, loadSkipPicks(codeRoot)) : null;
-    let reasonFailed = asked && !reason;
-    // A repeated skip without a reason changes no row, so it leaves the stored reason alone.
-    if (reason || !done || result.changed > 0) {
-      try {
-        await saveSkipReason(root, url.trim(), reason, {
-          today: localDay(),
-          write: (target, text) => atomicWrite(resolveUserFileWriteTarget(target), text),
-        });
-      } catch (error) {
-        console.error("[inbox/skip] skip reason not updated:", error);
-        reasonFailed = true;
+    return await inOrder(url, async () => {
+      const result = await setInboxSkip(file, url, done, { lockModule });
+      if (!result.ok) {
+        const code = result.error;
+        return NextResponse.json(
+          { error: ERROR_MSG[code] ?? "skip failed", code },
+          {
+            status: ERROR_HTTP[code] ?? 400,
+            ...(code === "busy" ? { headers: { "Retry-After": "5" } } : {}),
+          },
+        );
       }
-    }
-    return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed, ...(reasonFailed ? { reasonFailed } : {}) });
+      const asked = done && body.reason != null;
+      const reason = asked ? cleanSkipReason(body.reason, loadSkipPicks(codeRoot)) : null;
+      let reasonFailed = asked && !reason;
+      // A repeated skip without a reason changes no row, so it leaves the stored reason alone.
+      if (reason || !done || result.changed > 0) {
+        try {
+          await saveSkipReason(root, result.target, reason, {
+            today: localDay(),
+            write: (target, text) => atomicWrite(resolveUserFileWriteTarget(target), text),
+          });
+        } catch (error) {
+          console.error("[inbox/skip] skip reason not updated:", error);
+          reasonFailed = true;
+        }
+      }
+      return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed, ...(reasonFailed ? { reasonFailed } : {}) });
+    });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });
   }

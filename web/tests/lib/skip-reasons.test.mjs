@@ -133,6 +133,20 @@ test("the route saves with the skip, and undo removes both", async (t) => {
   assert.equal((await post({ url: "https://example.com/none", done: true, reason })).code, "unmatched");
   assert.deepEqual(entries(), []);
 
+  // Requests that arrive together keep their order, so the undo wins.
+  await Promise.all([post({ url: alpha, done: true, reason }), post({ url: alpha, done: false })]);
+  assert.ok(pipeline().includes(`- [ ] ${alpha}`));
+  assert.deepEqual(entries(), []);
+
+  // The stored and the plain spelling of a URL are the same posting.
+  const plain = "https://example.com/jobs?q=[one]";
+  const escaped = "https://example.com/jobs?q=\\[one\\]";
+  fs.appendFileSync(path.join(root, "data/pipeline.md"), `- [ ] ${escaped} | Fixture Gamma | Analyst\n`);
+  await post({ url: escaped, done: true, reason });
+  assert.deepEqual(entries().map((e) => e.url), [plain]);
+  await post({ url: plain, done: false });
+  assert.deepEqual(entries(), []);
+
   // The row is ticked even when the reason cannot be written, and the answer says so.
   fs.rmSync(file);
   fs.mkdirSync(file);

@@ -92,6 +92,8 @@ export function InboxTriage({
   const [cursor, setCursor] = useState(-1);
   const [undo, setUndo] = useState<UndoNotice | null>(null);
   const [writeError, setWriteError] = useState("");
+  // the skipped posting whose reason was not saved
+  const [unsavedReason, setUnsavedReason] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [hasCli, setHasCli] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -259,11 +261,10 @@ export function InboxTriage({
 
   const persistSkip = async (url: string, done: boolean, reason: Parameters<typeof queueInboxSkip>[4] = null) => {
     const { reasonFailed } = await queueInboxSkip(skipChain.current, url, done, undefined, reason);
-    if (reasonFailed) {
-      setWriteError(done
-        ? t("The posting was skipped, but the reason was not saved.")
-        : t("The posting is back, but its skip reason is still in data/learning/skip-reasons.jsonl."));
-    }
+    // Failing here keeps the undo on screen, so it can be tried again.
+    if (reasonFailed && !done) throw new Error(t("The skip reason could not be removed. Please try again."));
+    if (reasonFailed) setUnsavedReason(url);
+    if (!done) setUnsavedReason((current) => current === url ? null : current);
     router.refresh();
   };
   const handleUndo = async (notice: UndoNotice) => {
@@ -288,6 +289,7 @@ export function InboxTriage({
   const skip = (job: InboxJob, answer: SkipAnswer | null) => {
     setAskingSkip(null);
     setWriteError("");
+    setUnsavedReason(null);
     const reason = answer && { ...answer, company: job.company, role: job.role };
     setSelected((current) => selectionWithout(current, job.url));
     setHidden((h) => (h.includes(job.url) ? h : [...h, job.url]));
@@ -468,6 +470,7 @@ export function InboxTriage({
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
+      {unsavedReason && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{t("The posting was skipped, but the reason was not saved.")}</p>}
       {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
       <div hidden={inbox.length === 0}>
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}
