@@ -24,6 +24,8 @@ expect("AUD 90,000 pa", { min: 90000, max: 90000 });
 expect("₹12-15 Lakhs PA", { min: 1200000, max: 1500000 });
 expect("$100,000/annum", { min: 100000, max: 100000 });
 expect("£30,000 p.a.", { min: 30000, max: 30000 });
+expect("£30kpa", { min: 30000, max: 30000 });
+expect("₹12 LPA", { min: 1200000, max: 1200000 });
 expect("$100,000 PAYE", null);
 expect("100,000 Papa", null);
 
@@ -39,6 +41,12 @@ for (const [raw, want] of [
   ["$9,000/annum", "annual"],
   ["60k CAD pa", "annual"],
   ["9,000 € pa", "annual"],
+  ["£30kpa", "annual"],
+  ["£30,000 Pa", "annual"],
+  ["£30,000.00 pa", "annual"],
+  ["£90,000 gbp pa", "annual"],
+  ["₹12-15 LAKHS PA", "annual"],
+  ["5,000 CAD • Band 3 PA", null],
   ["100 Tampa", null],
   ["$5,000 for PA residents", null],
   ["Pittsburgh, PA", null],
