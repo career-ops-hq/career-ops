@@ -1250,11 +1250,32 @@ export async function mergeTracker(options = {}) {
     const trailing = physical - notesAt;
     const tailStart = parts.length - (closed ? 1 : 0) - trailing;
     if (trailing < 0 || tailStart <= notesAt) return parts;
-    return [
+    const folded = [
       ...parts.slice(0, notesAt),
       parts.slice(notesAt, tailStart).join(' | '),
       ...parts.slice(tailStart),
     ];
+    // Do not assume every surplus cell originated in Notes. When a row has an
+    // extra trailing cell past declared columns (`note | url | email | keep-me`),
+    // folding shifts aligned columns right and corrupts the posting key (#10331).
+    const looksLikeUrl = (v) => /^https?:\/\//i.test(extractCellUrl(v));
+    const looksLikeDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '').trim());
+    const looksLikeNum = (v) => /^\d+$/.test(String(v ?? '').trim());
+    const urlIdx = COLMAP.url;
+    if (urlIdx != null && urlIdx !== notesAt) {
+      if (looksLikeUrl(parts[urlIdx]) && !looksLikeUrl(folded[urlIdx])) return parts;
+      if (isUnsetUrlCell(parts[urlIdx]) && !isUnsetUrlCell(folded[urlIdx]) && !looksLikeUrl(folded[urlIdx])) return parts;
+    }
+    for (const [key, matches] of [
+      ['score', looksLikeScoreCell],
+      ['date', looksLikeDate],
+      ['num', looksLikeNum],
+    ]) {
+      const idx = COLMAP[key];
+      if (idx == null || idx === notesAt) continue;
+      if (matches(parts[idx]) && !matches(folded[idx])) return parts;
+    }
+    return folded;
   }
 
   function buildRow(o) {
@@ -1993,7 +2014,7 @@ export async function mergeTracker(options = {}) {
       // the problem this sort exists to solve. The sentinels that matter (`N/A`,
       // `—`, `-`) are NaN under both readings and land at the end either way.
       const numOf = (line) => {
-        const parts = line.split('|').map(s => s.trim());
+        const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
         const n = parseInt(parts[COLMAP.num], 10);
         return Number.isNaN(n) ? null : n;
       };
@@ -2163,7 +2184,7 @@ export async function mergeTracker(options = {}) {
     const MAX_COL_IDX = Math.max(...Object.values(COLMAP));
     for (const line of appLines) {
       if (!line.startsWith('|')) continue;
-      const parts = line.split('|').map(s => s.trim());
+      const parts = foldStrayNote(line.split('|').map(s => s.trim()), line);
       if (parts.length <= MAX_COL_IDX) continue;
       const n = parseInt(parts[COLMAP.num]);
       if (!isNaN(n) && n !== 0) {

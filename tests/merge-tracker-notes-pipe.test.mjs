@@ -35,6 +35,7 @@ async function reevaluate({ header, row, notes = 'newer evaluation' }) {
     ].join('\n'));
     const code = await mergeTracker({
       appsFile: tracker, dataRoot: root,
+      batchStateFile: join(root, 'batch', 'batch-state.tsv'),
       logger: { log() {}, warn() {}, error() {} },
     });
     assert.equal(code, 0);
@@ -98,4 +99,56 @@ test('a cell past a header with no Notes column is still kept', async () => {
   });
   assert.match(row, /\| an earlier note \|$/);
   assert.match(row, /\| Applied \|/);
+});
+
+test('an extra trailing cell does not fold aligned URL and Contact columns into Notes', async () => {
+  const header = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL | Contact |';
+  const { row } = await reevaluate({
+    header,
+    row: `| 7 | 2026-12-01 | Fixture Co | Platform Lead | 3.5/5 | Applied | ❌ | — | note | ${URL} | recruiter@example.test | keep-me |`,
+  });
+  const cells = cellsOf(row);
+  assert.equal(cells.length, cellsOf(header).length + 1, `trailing cell dropped or folded: ${row}`);
+  assert.equal(extractCellUrl(cells[9]), URL);
+  assert.equal(cells[10], 'recruiter@example.test');
+  assert.equal(cells[11], 'keep-me');
+});
+
+test('Notes left of # with a pipe keeps its row number reserved and sorted', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tracker-notes-left-pipe-'));
+  const followups = process.env.CAREER_OPS_FOLLOWUPS;
+  process.env.CAREER_OPS_FOLLOWUPS = join(root, 'data', 'follow-ups.md');
+  try {
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
+    const tracker = join(root, 'data', 'applications.md');
+    writeFileSync(tracker, [
+      '# Applications Tracker', '',
+      '| Notes | # | Date | Company | Role | Score | Status | PDF | Report | URL |',
+      '|---|---|---|---|---|---|---|---|---|---|',
+      `| asked about C|C++ | 42 | 2026-12-01 | Fixture Co | Platform Lead | 3.5/5 | Applied | ❌ | — | ${URL} |`,
+      '| plain | 10 | 2026-12-02 | Other Co | Backend Engineer | 3.2/5 | Applied | ❌ | — | https://jobs.other-co.example/10 |',
+      '',
+    ].join('\n'));
+    writeFileSync(join(root, 'batch', 'tracker-additions', '42-new-co.tsv'), [
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl',
+      '42\t2026-12-20\tNew Co\tStaff Engineer\tEvaluated\t4.4/5\t❌\t—\tnew note\thttps://jobs.new-co.example/42',
+      '',
+    ].join('\n'));
+    const code = await mergeTracker({
+      appsFile: tracker, dataRoot: root,
+      batchStateFile: join(root, 'batch', 'batch-state.tsv'),
+      logger: { log() {}, warn() {}, error() {} },
+    });
+    assert.equal(code, 0);
+    const dataRows = readFileSync(tracker, 'utf8').split('\n').filter((line) => line.startsWith('| ') && !line.startsWith('| Notes |'));
+    assert.equal(dataRows.length, 3);
+    assert.equal(cellsOf(dataRows[0])[1], '10');
+    assert.equal(cellsOf(dataRows[1])[2], '42', `expected folded #42 in second position: ${dataRows[1]}`);
+    assert.equal(cellsOf(dataRows[2])[1], '43', `expected collision fallback #43 instead of duplicate #42: ${dataRows[2]}`);
+  } finally {
+    if (followups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = followups;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
