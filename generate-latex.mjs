@@ -38,7 +38,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
+import { callsTexCommand, definesTexCommand, expandTexForFactCheck } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -419,6 +419,11 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   const missing = extraPaths.filter(p => !existsSync(p));
   if (missing.length) return { verdict: 'block', reason: `--source file not found: ${missing.join(', ')}` };
   const sourcePaths = [cvPath, join(root, 'article-digest.md'), ...extraPaths];
+  try {
+    content = expandTexForFactCheck(content);
+  } catch (err) {
+    return { verdict: 'block', reason: err.message };
+  }
   // The voice check allows wording the candidate wrote: cv.md, any --source
   // file, voice-dna.md, and the cv-facts allow lists. article-digest.md
   // backs facts, not phrasing.
