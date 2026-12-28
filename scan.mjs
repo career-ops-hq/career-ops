@@ -1879,11 +1879,14 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
-  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
-    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+  const currency = salaryFilter.currency || '';
+  const filterCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  // Jobs carry one code, so any other text ("USD, EUR", "US Dollar") would drop
+  // nearly every job that states a currency.
+  if (filterCurrency !== '' && !/^[A-Z]{3}$/.test(filterCurrency ?? '')) {
+    console.error('Warning: salary_filter.currency must be one three-letter currency code such as USD (use min_by_currency for several) — salary filter disabled');
     return () => true;
   }
-  const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
     console.error('Warning: salary_filter.min/max must be non-negative numbers — salary filter disabled');
@@ -5740,7 +5743,12 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
-    writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    try {
+      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    } catch (err) {
+      console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
+      process.exit(1);
+    }
     console.error(indexAnswerLine(parsed.answer));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
@@ -5968,7 +5976,8 @@ async function main() {
   if (filterCompanyRaw == null && indexDecision.ask) {
     indexDecision = { ...indexDecision, ...(await settleIndexUse({ setting: indexSetting.setting, dataRoot: DATA_ROOT, interactive: indexInteractive, dryRun })) };
     // Once, right after the answer is given and saved: how to change it.
-    if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
+    else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -7093,22 +7102,23 @@ async function main() {
       // file holds a limited number and keeps the first ones.
       // One date for all searches covers these, unless it was ahead of the clock
       // when this scan started, and so not used. The clock may have passed it since.
-      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
-      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
-      const stored = { ...searches };
-      for (const search of indexPlan.searches) {
-        const key = indexSearchKey(search);
-        const read = indexState.searches?.[key];
-        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
-      }
-      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      await writeIndexState(DATA_ROOT, ({ searches, lastBuiltAt }) => {
+        const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
+        const stored = { ...searches };
+        for (const search of indexPlan.searches) {
+          const key = indexSearchKey(search);
+          const read = indexState.searches?.[key];
+          if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+        }
+        const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+        return (searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key]) ? { searches: { ...kept, ...stored } } : null;
+      });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      writeIndexState(DATA_ROOT, {
+      await writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });
@@ -7267,11 +7277,11 @@ async function main() {
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped. A busy Map
-  // has its own line above, which says whether the next scan goes on.
+  // Searches with more than one scan reads. The next scan goes on from there
+  // only if this one saved the place. A busy Map has its own line above.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
-    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${indexContinues ? '; the next scan goes on from where it stopped' : ''}.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
