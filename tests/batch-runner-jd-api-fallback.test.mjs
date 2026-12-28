@@ -98,7 +98,9 @@ if (!bash || !apiBlock) {
       "import { appendFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const mode = process.env.STUB_MODE;",
+      `const stub = ${JSON.stringify(`Engineer\n\nLocation: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${Array(76).fill('word').join(' ')}`)};`,
       "if (mode === 'miss') process.exitCode = 1;",
+      "else if (mode === 'header') process.stdout.write(stub);",
       "else if (mode === 'truncated') process.stdout.write(" + JSON.stringify(long + '\n\n[Job description truncated here: the posting is longer than 20000 characters. This text is NOT the complete job description.]') + ");",
       "else if (mode === 'closed') { process.stdout.write('CLOSED_POSTING page text: this job is closed'); process.exitCode = 3; }",
       `else process.stdout.write(mode === 'short' ? ${JSON.stringify(short)} : ${JSON.stringify(long)});`,
@@ -117,6 +119,7 @@ if (!bash || !apiBlock) {
         '#!/usr/bin/env bash',
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'no-such-project'))}`,
+        `BATCH_DIR=${JSON.stringify(join(ROOT, 'batch'))}`,
         'prefetch_min_words=80',
         'jd_closed_note=""',
         'url="$OFFER_URL"',
@@ -171,6 +174,10 @@ if (!bash || !apiBlock) {
     const thin = run({ mode: 'short', url: 'https://jobs.ashbyhq.com/acme/123' });
     if (thin.jd === '') pass('API text under the word threshold is not used as a JD');
     else fail('API text under the word threshold was written to the JD file');
+
+    const padded = run({ mode: 'header', url: 'https://jobs.ashbyhq.com/acme/123' });
+    if (padded.jd === '') pass('ATS header lines do not lift a short description over the threshold');
+    else fail('a 76-word description with an ATS header was written as the JD');
 
     const kept = run({ mode: 'hit', url: 'https://boards.greenhouse.io/acme/jobs/1', seed: 'the curl prefetch already wrote a real JD' });
     if (kept.jd === 'the curl prefetch already wrote a real JD' && kept.trace === '') pass('non-empty JD file: fetch-jd.mjs is not called');

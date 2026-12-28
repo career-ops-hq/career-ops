@@ -54,7 +54,7 @@
 
 import fs from 'node:fs';
 import { isMainModule } from '../lib/is-main-module.mjs';
-import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount, floorWordCount } from '../lib/jd-parse.mjs';
+import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount, floorWordCount, stripAtsHeader } from '../lib/jd-parse.mjs';
 import { pageClosureEvidence, inspectPage, sameDocument } from '../lib/jd-page-fetch.mjs';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -87,7 +87,8 @@ export async function fromKnownApi(url, fetchJd) {
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, locationSource: result.text, method: `ats-api:${result.ats}` };
+    // The floor counts the description and title, not the header lines above it.
+    return { text, floorWords: wordCount(stripAtsHeader(text)), locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
@@ -181,6 +182,7 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   node batch/jd-rescue.mjs <url> <raw-html-file> <out-file> [stripped-words]
+  node batch/jd-rescue.mjs --strip-header <jd-file>   (print it without ATS header lines)
   node batch/jd-rescue.mjs --help
 
 Recover a JD from a page's structured data (JSON-LD, ATS API, embedded payload)
@@ -189,6 +191,11 @@ when its visible text is too thin. Prints "<words>\\t<method>"; exit 0 on succes
 Options:
   --help, -h  Print this usage block and exit`);
     process.exit(0);
+  }
+  // For the runner's word floors on text an ATS reader wrote.
+  if (args[0] === '--strip-header') {
+    try { process.stdout.write(stripAtsHeader(fs.readFileSync(args[1], 'utf-8'))); } catch { process.exitCode = 1; }
+    return;
   }
   const [url, rawFile, outFile, strippedArg, finalUrl] = args;
   const minWords = Number(process.env.JD_RESCUE_MIN_WORDS || 80);

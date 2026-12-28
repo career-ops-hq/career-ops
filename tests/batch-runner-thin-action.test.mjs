@@ -55,6 +55,8 @@ if (!bash || !detect || !act) {
       "import { appendFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const m = process.env.STUB_MODE;",
+      `const stub = ${JSON.stringify(`Location: Berlin\nAdditional locations: Madrid | New York City\nWork model: Remote\n\n${words(190)}`)};`,
+      "if (m === 'header') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: stub })); else",
       `if (m === 'ok') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(250))} }));`,
       `else if (m === 'short') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(words(20))} }));`,
       `else if (m === 'invisible') process.stdout.write(JSON.stringify({ url: 'u', title: 't', text: ${JSON.stringify(Array(250).fill('\u200B').join(' '))} }));`,
@@ -78,6 +80,7 @@ if (!bash || !detect || !act) {
         '#!/usr/bin/env bash',
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'nope'))}`,
+        `BATCH_DIR=${JSON.stringify(join(ROOT, 'batch'))}`,
         `THIN_ACTION=${JSON.stringify(action)}`,
         `curl_status=${curl}`,
         `jd_http_status=${JSON.stringify(http)}`,
@@ -136,6 +139,9 @@ if (!bash || !detect || !act) {
     const thin = run({ action: 'browser-extract', mode: 'short' });
     if (/^skip=1 retryable=0/.test(thin.out) && thin.jd === '') pass('browser-extract: a near-empty page is not used and the offer is skipped');
     else fail(`browser-extract short: ${thin.out}`);
+    const padded = run({ action: 'browser-extract', mode: 'header' });
+    if (/^skip=1 /.test(padded.out) && padded.jd === '') pass('browser-extract: ATS header lines do not lift a short description over the threshold');
+    else fail(`browser-extract header padding: ${padded.out}`);
     const failed = run({ action: 'browser-extract', mode: 'fail' });
     if (/^skip=1 retryable=1 .*navigation_error/.test(failed.out) && failed.jd === '') pass('browser-extract: navigation_error is on the retry allowlist');
     else fail(`browser-extract navigation_error: ${failed.out}`);
