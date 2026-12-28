@@ -50,9 +50,12 @@ export function progressStateLimit(savedStateBytes) {
 
 /**
  * Compact JSON size of a state, in UTF-8 bytes, counting every tick and every
- * task's `done` at its longer spelling (`false`). Ticking or unticking a box
- * therefore never changes the measure, so a save can't shrink or grow the
- * allowance the next one gets.
+ * task's `done` at its longer spelling (`false`). Re-ticking or unticking a box
+ * already ticked once, and a task's `done` flag, therefore never change the
+ * measure, so those saves can't shrink or grow the allowance the next save
+ * gets. The first tick of a guide item adds a key and grows the measure like
+ * any other addition, so on a state already at its limit (including a
+ * grandfathered one) that first tick is refused.
  */
 export function progressBytes(state) {
   const ticks = Object.fromEntries(Object.keys(state.ticks || {}).map((k) => [k, false]));
