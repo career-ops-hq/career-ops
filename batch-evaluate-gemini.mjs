@@ -507,7 +507,11 @@ export function captureJdBody(raw) {
   const rule = /^---[ \t]*$/m.exec(text);
   if (!rule) return text.trim();
   const head = text.slice(0, rule.index);
-  const provenance = /^#\s+\S/m.test(head) && /^- \*\*URL:\*\*/m.test(head) && /^- \*\*Captured:\*\*/m.test(head);
+  // capture-jd.mjs writes `**URL:**` for a fetched page and `**Source:**` for a
+  // pasted one (there is no URL to record), and both carry `**Captured:**`.
+  const provenance = /^#\s+\S/m.test(head)
+    && /^- \*\*(?:URL|Source):\*\*/m.test(head)
+    && /^- \*\*Captured:\*\*/m.test(head);
   return (provenance ? text.slice(rule.index + rule[0].length) : text).trim();
 }
 
