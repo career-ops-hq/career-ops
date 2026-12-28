@@ -56,6 +56,7 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { entryLocalRef, entryPostingRef, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
 import { cutText } from './lib/cut-text.mjs';
@@ -76,7 +77,7 @@ export function atomicWrite(filePath, text, { followSymlinks = true } = {}) {
   if (!followSymlinks && fileStat?.isSymbolicLink()) {
     throw new Error('Refusing atomic write to a symlink capture output');
   }
-  const targetPath = followSymlinks && fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = followSymlinks && fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   try {

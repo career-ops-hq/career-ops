@@ -42,6 +42,7 @@ import {
 } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -172,7 +173,7 @@ function parseItems() {
 // same-directory temp file and rename, through a symlink, keeping the mode).
 // MUST be called with the queue lock held.
 function writeQueue(lines) {
-  const real = realpathSync(PATH);
+  const real = canonicalSavePath(PATH);
   writeFileAtomic(real, lines.join('\n'), { mode: statSync(real).mode & 0o7777 });
 }
 

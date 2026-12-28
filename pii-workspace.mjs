@@ -14,6 +14,7 @@ import {
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { canonicalLockPath } from './lib/lock-path.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import {
   replaceUserFile,
@@ -64,7 +65,7 @@ function isInside(dir, target) {
 /** True when `rel` is the token map under another name (a symbolic link to it). */
 function isTokenMapAlias(rel) {
   try {
-    return fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(tokenMapPath);
+    return canonicalLockPath(path.resolve(root, rel)) === canonicalLockPath(tokenMapPath);
   } catch {
     return false;
   }
@@ -72,14 +73,15 @@ function isTokenMapAlias(rel) {
 
 /**
  * True when `rel` resolves inside the data root once symbolic links are
- * followed. A path that does not exist yet is judged by its nearest existing
- * folder, so `notes/me.md` under a `notes` link to another folder is outside.
+ * followed, the way replaceUserFile() follows them. A path that does not exist
+ * yet is judged by its nearest existing folder, so `notes/me.md` under a `notes`
+ * link to another folder is outside.
  */
 function resolvesInsideRoot(rel) {
   let p = path.resolve(root, rel);
   for (;;) {
     try {
-      return isInside(fs.realpathSync(root), fs.realpathSync(p));
+      return isInside(canonicalLockPath(root), canonicalLockPath(p));
     } catch (err) {
       if (err.code !== 'ENOENT' || path.dirname(p) === p) return false;
       p = path.dirname(p);

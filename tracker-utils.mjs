@@ -16,6 +16,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 // The lock protocol is lib/dir-lock.mjs, shared with every other core lock.
 // This module only picks the tracker's lock directory, timing and error.
 import { acquireDirLock } from './lib/dir-lock.mjs';
+import { canonicalLockPath, canonicalSavePath } from './lib/lock-path.mjs';
 // The Windows rename retry (#3006) lives in a dependency-free module so
 // plugins/_lock.mjs can use it without loading js-yaml through this file.
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -933,15 +934,15 @@ export function backupFileAtomically(filePath, suffix) {
  * atomic replacement is a new file, which would otherwise turn a symlinked
  * cv.md into a regular file and drop the file's permissions; writing through
  * the real path and carrying the mode over keeps both. A symlink whose target
- * does not exist yet (article-digest.md before its first entry) is followed by
- * hand, since realpathSync cannot resolve it, so the target is created.
+ * does not exist yet (article-digest.md before its first entry) is followed
+ * too, so the target is created.
  *
  * @param {string} path - The file to replace (may be a symlink, or not exist yet).
  * @param {string} content - Complete file content to write.
  * @returns {void}
  */
 export function replaceUserFile(path, content) {
-  const target = userFileWriteTarget(path);
+  const target = canonicalSavePath(path);
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
   // file the user made read-only. The in-place write refused; so does this
@@ -954,21 +955,15 @@ export function replaceUserFile(path, content) {
 }
 
 /**
- * The file replaceUserFile() should write: the real path, or for a dangling
- * symlink chain the path at its end, which an in-place write would have created.
+ * The file replaceUserFile() writes, for a lock beside it: the real path, or for
+ * a dangling symlink chain the path at its end, which an in-place write would
+ * have created. It has that name before its folder is there, too.
  *
  * @param {string} path
  * @returns {string}
  */
 export function userFileWriteTarget(path) {
-  let current = canonicalizeTrackerPath(path);
-  for (let hops = 0; hops < 40; hops++) {
-    let stat;
-    try { stat = lstatSync(current); } catch { return current; }
-    if (!stat.isSymbolicLink()) return current;
-    current = resolve(dirname(current), readlinkSync(current));
-  }
-  throw new Error(`${path}: too many levels of symbolic links`);
+  return canonicalLockPath(path);
 }
 
 /**

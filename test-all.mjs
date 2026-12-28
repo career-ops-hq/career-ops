@@ -10201,6 +10201,8 @@ try {
       copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(e2eTmp, 'lib', 'dir-lock.mjs'));
       // ...and tracker-utils imports its rename retry from lib/rename-retry.mjs.
       copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(e2eTmp, 'lib', 'rename-retry.mjs'));
+      // ...and the file a save replaces from lib/lock-path.mjs.
+      copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(e2eTmp, 'lib', 'lock-path.mjs'));
       copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(e2eTmp, 'lib', 'yaml-document.mjs'));
       // ...and followup-cadence now delegates flag validation to the shared
       // lib/cli-flags.mjs helper, so the fixture carries that too.
