@@ -263,12 +263,10 @@ function lineVisibility() {
       const quotesHold = fence.quotes.every((column) => expanded[column] === '>');
       const itemsHold = fence.items.every((column) => firstNonSpace >= column);
       if (quotesHold && itemsHold) {
-        let i = 0;
-        for (const column of fence.quotes) {
-          i = column + 1;
-          if (expanded[i] === ' ') i += 1;
-        }
-        const text = expanded.slice(i).replace(/^[ \t]{0,3}/, '');
+        // The closing marker sits at most 3 columns inside the container the
+        // fence was opened in; deeper is code, not a marker.
+        const base = fence.items.length ? fence.items[fence.items.length - 1] : 0;
+        const text = firstNonSpace - base <= 3 ? expanded.slice(firstNonSpace) : '';
         const close = /^(`+|~+)$/.exec(text);
         if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
         return '';
@@ -286,39 +284,56 @@ function lineVisibility() {
       }
       if (end === -1) return '';
       comment = null;
-      return expanded.slice(end + 3).trim();
+      // Another comment may open on the same line; its backticks are text too.
+      const suffix = expanded.slice(end + 3).trim();
+      const opened = suffix.lastIndexOf('<!--');
+      if (opened !== -1 && opened > suffix.lastIndexOf('-->')) {
+        comment = /<!--\s*competency:/.test(suffix.slice(opened)) ? 'annotation' : 'other';
+      }
+      return suffix;
     }
 
     // Containers this line opens, in the order they are written: a list marker
-    // may hold a quote (`- > ``` `), and a quote may hold a list.
+    // may hold a quote (`- > ``` `), and a quote may hold a list. A container
+    // marker sits at most 3 columns inside its parent; deeper is content, which
+    // is what keeps a 4-column-indented fence from opening one.
     const quotes = [];
-    let i = firstNonSpace;
+    let i = 0;
     for (;;) {
-      if (expanded[i] === '>') {
-        quotes.push(i);
-        i = expanded[i + 1] === ' ' ? i + 2 : i + 1;
+      // Depth is measured from the list item the line is in, so a fence four
+      // columns in is valid inside an item whose content starts at column 2.
+      const base = items.length ? items[items.length - 1] : 0;
+      const indent = /^[ \t]*/.exec(expanded.slice(i))[0].length;
+      const at = i + indent;
+      if (at - base > 3) break;
+      if (expanded[at] === '>') {
+        quotes.push(at);
+        i = expanded[at + 1] === ' ' ? at + 2 : at + 1;
         continue;
       }
       // "* * *" is a horizontal rule, not three list items.
-      const item = i - firstNonSpace <= 3 && ruleColumn(expanded) !== i
-        ? /^([-*+]|\d{1,9}[.)])( +|$)/.exec(expanded.slice(i))
+      const item = ruleColumn(expanded) !== at
+        ? /^([-*+]|\d{1,9}[.)])( +|$)/.exec(expanded.slice(at))
         : null;
       if (item) {
-        items.push(i + item[0].length);
-        i += item[0].length;
+        items.push(at + item[0].length);
+        i = at + item[0].length;
         continue;
       }
+      i = at;
       break;
     }
-    const content = expanded.slice(i).replace(/^[ \t]{0,3}/, '');
+    const content = expanded.slice(i);
     const marker = /^(`{3,}(?!.*`)|~{3,})/.exec(content);
     if (marker) {
       fence = { char: marker[1][0], length: marker[1].length, quotes, items: [...items] };
       return '';
     }
-    // Backticks inside an HTML comment are text, not a fence opener.
-    if (content.includes('<!--') && !content.includes('-->')) {
-      comment = /<!--\s*competency:/.test(content) ? 'annotation' : 'other';
+    // Backticks inside an HTML comment are text, not a fence opener. A line may
+    // close one comment and open another, so what matters is the last opener.
+    const opened = content.lastIndexOf('<!--');
+    if (opened !== -1 && opened > content.lastIndexOf('-->')) {
+      comment = /<!--\s*competency:/.test(content.slice(opened)) ? 'annotation' : 'other';
     }
     return expanded;
   };

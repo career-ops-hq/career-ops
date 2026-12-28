@@ -240,3 +240,65 @@ test('text after a comment terminator is content again', () => {
   }));
   assert.deepEqual(parsed.competencyTags, ['sql']);
 });
+
+test('an indented marker is a fence only inside its container, and only 3 columns in', () => {
+  // A list item numbered 10 leaves its content at column 4. A marker one column
+  // in has left the item, so it is an ordinary top-level fence, and the
+  // annotation after its closing marker counts.
+  const afterItem = parseSessionFile(session({
+    body: [
+      '10. Example',
+      ' ```',
+      ' code',
+      ' ```',
+      ' <!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(afterItem.competencyTags, ['sql']);
+
+  // Four columns at top level is an indented code block, not a fence.
+  const indentedCode = parseSessionFile(session({
+    body: [
+      '    ```',
+      '    <!-- competency: kubernetes -->',
+      '    ```',
+      '',
+      '<!-- competency: pricing -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(indentedCode.competencyTags, ['kubernetes', 'pricing'],
+    'an indented code block does not hide what follows it');
+
+  // Four columns inside a list item whose content starts at column 2 is inside
+  // that item, so it is a fence.
+  const insideItem = parseSessionFile(session({
+    body: [
+      '- item',
+      '',
+      '    ```',
+      '    <!-- competency: kubernetes -->',
+      '    ```',
+      '',
+      '<!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(insideItem.competencyTags, ['sql']);
+});
+
+test('a comment opened after a terminator keeps its backticks as text', () => {
+  const parsed = parseSessionFile(session({
+    body: [
+      '<!-- note --> <!-- another note',
+      '```',
+      '-->',
+      '',
+      '<!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(parsed.competencyTags, ['sql'],
+    'the fence inside the second comment does not swallow the real annotation');
+});
