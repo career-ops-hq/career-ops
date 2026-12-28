@@ -742,7 +742,9 @@ test("persistEvaluation: an inbox toggle that cannot be synced to disk warns and
       ? { exitCode: 0 }
       : { exitCode: 0, stdout: "035\n" },
     "persist-evaluation-report.mjs": writerSpec(),
-    "merge-tracker.mjs": { exitCode: 0 },
+    // A merged addition moves to merged/: the inbox toggle is only reached
+    // when merge-tracker.mjs took the addition.
+    "merge-tracker.mjs": mergedAll,
   });
   // The rename lands, but the directory cannot be opened for its fsync (0o300
   // has no read bit): the checkbox IS flipped in the file, and setInboxSkip
