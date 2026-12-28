@@ -775,8 +775,11 @@ function cmdEnable(args) {
     return;
   }
   // Before the consent pin: a config that cannot record the activation must
-  // stop the command while nothing has been written, not after the pin.
-  assertConfigWritable(ROOT);
+  // stop the command while nothing has been written, not after the pin. The
+  // writer updates DATA_ROOT's config, so that is the one to check: with
+  // separate roots, a broken checkout config used to block an enable it had no
+  // part in, and a broken data-root config used to pass.
+  assertConfigWritable(DATA_ROOT);
   const tree = hashPluginTree(m.dir);
   writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
@@ -838,7 +841,7 @@ function cmdRemove(args) {
   // lock entry and the real delete can follow in any order of failure.
   // Before anything is moved or unpinned: a remove that cannot record the
   // disable is not a remove, and half of one leaves the operator to finish it.
-  assertConfigWritable(ROOT);
+  assertConfigWritable(DATA_ROOT);
   const dir = path.join(DATA_ROOT, 'plugins.local', id);
   const hidden = path.join(DATA_ROOT, 'plugins.local', `.removing-${id}`);
   const hasDir = existsSync(dir);
@@ -921,7 +924,10 @@ async function cmdAdd(args) {
   // the next add refuses because it already exists.
   try {
     readLockForUpdate(DATA_ROOT, ROOT);
-    assertConfigWritable(ROOT);
+    // Only a confirmed install records the activation in config/plugins.yml,
+    // so only that one needs a config it can write; an install without
+    // --confirm writes the lock and leaves activation to a later `enable`.
+    if (confirm) assertConfigWritable(DATA_ROOT);
   } catch (err) {
     console.error(`✗ ${err.message}`);
     process.exit(1);
