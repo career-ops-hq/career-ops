@@ -22,6 +22,7 @@ import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { acquireReportLock } from './lib/report-lock.mjs';
 import { NS, SHIFT_FIELDS, parseShiftFields, readShiftFields, writeShiftFields } from './lib/shift-fields.mjs';
+import { machineSummaryFence } from './lib/machine-summary-section.mjs';
 import { reportUrlToken, writeFileAtomic } from './tracker-utils.mjs';
 
 const USAGE = `Usage:
@@ -57,7 +58,10 @@ async function fillReport(path, { jdsDir, jdPath, apply = false }) {
     const md = readFileSync(path, 'utf-8');
     if (same(readShiftFields(md), fields)) return { state: 'unchanged', fields };
     const next = writeShiftFields(md, fields);
-    return next === null ? { state: 'no_machine_summary', fields } : { state: 'would_write', fields, next };
+    if (next !== null) return { state: 'would_write', fields, next };
+    // A summary that is there but cannot be rewritten is a failure, not a skip.
+    if (machineSummaryFence(md)) throw new Error('the Machine Summary would not read back after the write; report left untouched');
+    return { state: 'no_machine_summary', fields };
   };
   if (!apply) return plan();
   const lock = await acquireReportLock(path);
@@ -116,7 +120,7 @@ async function main(args) {
     const path = resolveUserPath(file, root);
     const { state, fields } = await fillReport(path, { jdsDir: join(root, 'jds'), jdPath: jd && resolveUserPath(jd, root), apply });
     const said = {
-      no_jd: 'no saved JD text for its URL', no_machine_summary: 'no Machine Summary that can be written to',
+      no_jd: 'no saved JD text for its URL', no_machine_summary: 'no Machine Summary to write to',
       unchanged: 'unchanged', would_write: 'would write', written: 'written',
     }[state];
     console.log(`${path}: ${said}${fields ? ` (shift: ${fields.shift_class})` : ''}`);
