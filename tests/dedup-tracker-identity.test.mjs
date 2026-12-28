@@ -11,7 +11,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dedup-tracker.mjs');
 
-/** Dedups rows given as [num, company, role, score, status, report, via]; returns what is left in the same shape. */
+/** Dedups rows given as [num, company, role, score, status, report, via]; returns a lookup of what is left. */
 function dedup(t, rows) {
   const root = mkdtempSync(join(tmpdir(), 'dedup-identity-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -32,7 +32,7 @@ function dedup(t, rows) {
   const left = readFileSync(tracker, 'utf8').split('\n').filter((line) => /^\| \d/.test(line)).map((line) => line.split('|').map((cell) => cell.trim()));
   return (company, role) => left
     .filter((cells) => cells[3].startsWith(company) && cells[5] === role)
-    .map((cells) => `#${cells[1]} ${cells[6]} ${cells[7]}`);
+    .map((cells) => `#${cells[1]} ${cells[3]}${cells[4] === '—' ? '' : ` via ${cells[4]}`} ${cells[6]} ${cells[7]}`);
 }
 
 test('rows merge on an exact title only, and never over an application in progress', (t) => {
@@ -58,18 +58,18 @@ test('rows merge on an exact title only, and never over an application in progre
     [36, 'NumCo', 'Data Engineer', '3.9', 'Applied'],
     [36, 'NumCo', 'ML Engineer', '4.5', 'Evaluated', 37],
   ]);
-  assert.deepEqual(left('Acme', 'Full Stack Engineer, Foundation'), ['#21 3.9/5 Applied']);
-  assert.deepEqual(left('Acme', 'Full Stack Engineer, Guarded Releases'), ['#22 4.3/5 Evaluated']);
-  assert.deepEqual(left('Acme', 'Staff Software Engineer, API'), ['#23 4.0/5 Evaluated']);
-  assert.deepEqual(left('Acme', 'Staff Software Engineer, SDK'), ['#24 4.2/5 Evaluated']);
-  assert.deepEqual(left('Acme', 'Product Engineer, Growth'), ['#26 4.0/5 Evaluated']);
-  assert.deepEqual(left('Acme', 'Solutions Engineer, Revenue'), ['#27 3.0/5 Applied', '#28 4.6/5 Evaluated']);
-  assert.deepEqual(left('Acme', 'Data Engineer, Search'), ['#29 4.1/5 Applied']);
-  assert.deepEqual(left('Cohere', 'Software Engineer, Data Infrastructure'), ['#31 3.4/5 Evaluated']);
-  assert.deepEqual(left('Cohere', 'Senior Software Engineer, Agent Infrastructure'), ['#32 4.0/5 Evaluated']);
-  assert.deepEqual(left('HiredCo', 'Platform Engineer'), ['#34 3.8/5 Hired', '#35 4.2/5 Evaluated']);
-  assert.deepEqual(left('NumCo', 'Data Engineer'), ['#36 3.9/5 Applied']);
-  assert.deepEqual(left('NumCo', 'ML Engineer'), ['#36 4.5/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Full Stack Engineer, Foundation'), ['#21 Acme 3.9/5 Applied']);
+  assert.deepEqual(left('Acme', 'Full Stack Engineer, Guarded Releases'), ['#22 Acme 4.3/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Staff Software Engineer, API'), ['#23 Acme 4.0/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Staff Software Engineer, SDK'), ['#24 Acme 4.2/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Product Engineer, Growth'), ['#26 Acme 4.0/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Solutions Engineer, Revenue'), ['#27 Acme 3.0/5 Applied', '#28 Acme 4.6/5 Evaluated']);
+  assert.deepEqual(left('Acme', 'Data Engineer, Search'), ['#29 Acme 4.1/5 Applied']);
+  assert.deepEqual(left('Cohere', 'Software Engineer, Data Infrastructure'), ['#31 Cohere 3.4/5 Evaluated']);
+  assert.deepEqual(left('Cohere', 'Senior Software Engineer, Agent Infrastructure'), ['#32 Cohere 4.0/5 Evaluated']);
+  assert.deepEqual(left('HiredCo', 'Platform Engineer'), ['#34 HiredCo 3.8/5 Hired', '#35 HiredCo 4.2/5 Evaluated']);
+  assert.deepEqual(left('NumCo', 'Data Engineer'), ['#36 NumCo 3.9/5 Applied']);
+  assert.deepEqual(left('NumCo', 'ML Engineer'), ['#36 NumCo 4.5/5 Evaluated']);
 });
 
 test('companies and agencies keep their identity in any script', (t) => {
@@ -89,10 +89,10 @@ test('companies and agencies keep their identity in any script', (t) => {
     [75, 'Globex', 'Platform Engineer', '3.9'],
     [76, 'Globant', 'Platform Engineer', '4.0'],
   ]);
-  assert.deepEqual(left('?', 'Backend Engineer, Payments'), ['#61 4.0/5 Evaluated', '#62 4.1/5 Evaluated'], 'two agencies');
-  assert.deepEqual(left('?', 'Frontend Engineer, Checkout'), ['#63 3.8/5 Evaluated', '#64 4.2/5 Evaluated'], 'no agency and an agency');
-  assert.deepEqual(left('?', 'Data Engineer, Warehouse'), ['#66 4.4/5 Evaluated'], 'one agency twice');
-  assert.deepEqual(left('', 'Backend Engineer'), ['#71 4.2/5 Evaluated', '#72 3.0/5 Evaluated'], 'two Japanese companies');
-  assert.deepEqual(left('Acme', 'Data Engineer'), ['#74 4.5/5 Evaluated'], 'one company, punctuated differently');
-  assert.deepEqual(left('', 'Platform Engineer'), ['#75 3.9/5 Evaluated', '#76 4.0/5 Evaluated'], 'two companies that start alike');
+  assert.deepEqual(left('?', 'Backend Engineer, Payments'), ['#61 ? via リクルート 4.0/5 Evaluated', '#62 ? via パーソル 4.1/5 Evaluated'], 'two agencies');
+  assert.deepEqual(left('?', 'Frontend Engineer, Checkout'), ['#63 ? 3.8/5 Evaluated', '#64 ? via リクルート 4.2/5 Evaluated'], 'no agency and an agency');
+  assert.deepEqual(left('?', 'Data Engineer, Warehouse'), ['#66 ? via リクルート 4.4/5 Evaluated'], 'one agency twice');
+  assert.deepEqual(left('', 'Backend Engineer'), ['#71 アクメ株式会社 4.2/5 Evaluated', '#72 グロベックス合同会社 3.0/5 Evaluated'], 'two Japanese companies');
+  assert.deepEqual(left('Acme', 'Data Engineer'), ['#74 Acme Inc 4.5/5 Evaluated'], 'one company, punctuated differently');
+  assert.deepEqual(left('', 'Platform Engineer'), ['#75 Globex 3.9/5 Evaluated', '#76 Globant 4.0/5 Evaluated'], 'two companies that start alike');
 });

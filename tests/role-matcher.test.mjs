@@ -21,6 +21,8 @@ const DIFFERENT = [
   ['a shared "Member of Technical Staff" prefix', `${MTS}, Connector Platform`, `${MTS}, Backend Platform`],
   ['the same prefix with one-word suffixes', `${MTS}, Connector`, `${MTS}, Backend`],
   ['"technical" outside that prefix', 'Technical Writer, API Docs', 'Technical Writer, Onboarding Guides'],
+  ['one shared word', 'Payments Lead', 'Payments'],
+  ['two shared words out of five', `${MTS}, Payments Backend`, `${MTS}, Payments Platform`],
   // "Sênior" once split into "s" and "nior". Every accented title shared "nior".
   ['accented titles with different specialties (#2207)', 'Software Engineer Node.js Sênior', 'Software Engineer Flutter Sênior'],
   ['accented senior and junior (#2207)', 'Engenheiro de Dados Sênior', 'Engenheiro de Dados Júnior'],
