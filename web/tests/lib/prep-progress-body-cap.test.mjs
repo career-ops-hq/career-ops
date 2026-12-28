@@ -216,3 +216,35 @@ test("a stale revision is a 409 before the size limit applies, and nothing is wr
   assert.equal((await put(huge)).status, 409);
   assert.equal(fs.readFileSync(file, "utf8"), onDisk);
 });
+
+// The write budget comes from the file as it is when the write happens, not as
+// it was when the request started: a grandfathered file replaced by a small one
+// while a big body uploads must not let that body through.
+test("a revisionless save is sized against the state on disk at write time", async t => {
+  const root = useRoot(t);
+  const file = path.join(root, "data", "prep-progress.json");
+  const legacy = fullLists(50, CJK);
+  assert.ok(progressBytes(legacy) > PROGRESS_STATE_MAX_BYTES);
+  seed(root, legacy);
+  const big = JSON.stringify(fullLists(50, CJK));
+  assert.ok(Buffer.byteLength(big) > PROGRESS_STATE_MAX_BYTES);
+  const bytes = new TextEncoder().encode(big);
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const body = new ReadableStream({
+    async pull(c) {
+      c.enqueue(bytes.subarray(0, 1024));
+      await gate;
+      c.enqueue(bytes.subarray(1024));
+      c.close();
+    },
+  });
+  const pending = PUT(new Request("http://fixture.invalid/api/prep-progress", { method: "PUT", body, duplex: "half" }));
+  await new Promise(r => setTimeout(r, 50));
+  const small = JSON.stringify({ ticks: {}, tasks: { a: [{ id: "x", text: "small", done: false }] } }, null, 2);
+  fs.writeFileSync(file, small);
+  release();
+  const res = await pending;
+  assert.equal(res.status, 413);
+  assert.equal(fs.readFileSync(file, "utf8"), small);
+});

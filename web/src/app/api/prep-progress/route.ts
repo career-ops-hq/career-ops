@@ -70,8 +70,8 @@ export async function PUT(req: Request) {
   } catch {
     return damaged();
   }
-  const tooLarge = () => Response.json(
-    { error: `Your prep progress is over ${mib(maxState)} MiB. Remove some tasks, then try again.` },
+  const tooLarge = (limit: number) => Response.json(
+    { error: `Your prep progress is over ${mib(limit)} MiB. Remove some tasks, then try again.` },
     { status: 413 },
   );
   let bytes: Uint8Array | null;
@@ -80,7 +80,7 @@ export async function PUT(req: Request) {
   } catch {
     return Response.json({ error: "Expected a JSON object." }, { status: 400 }); // the upload broke off
   }
-  if (bytes === null) return tooLarge();
+  if (bytes === null) return tooLarge(maxState);
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -99,16 +99,17 @@ export async function PUT(req: Request) {
   // progress back and puts its own change on top (lib/prep-progress.mjs).
   // Optional: a caller that sends no revision replaces the file as before.
   // No await from here to the write, so no other request comes in between.
-  if (body.revision !== undefined) {
-    let saved: ReturnType<typeof current>;
-    try {
-      saved = current();
-    } catch {
-      return damaged();
-    }
-    if (body.revision !== saved.revision) {
-      return Response.json({ error: "Your progress changed in another tab.", ...saved }, { status: 409 });
-    }
+  // The state on disk is read here, once, after the upload: another request may
+  // have changed it while the body was arriving, and both the revision and the
+  // size budget are measured against what the write will replace.
+  let saved: ReturnType<typeof current>;
+  try {
+    saved = current();
+  } catch {
+    return damaged();
+  }
+  if (body.revision !== undefined && body.revision !== saved.revision) {
+    return Response.json({ error: "Your progress changed in another tab.", ...saved }, { status: 409 });
   }
   // After the revision check: an older list may be full where the newer one has room.
   const limit = taskLimitError(body);
@@ -116,7 +117,8 @@ export async function PUT(req: Request) {
   const next = withRevision(normalizeProgress(body));
   // Also after it, for the same reason: an older state may be over the size
   // limit where the newer one is not.
-  if (progressBytes(next) > maxState) return tooLarge();
+  const writeLimit = progressStateLimit(progressBytes(saved));
+  if (progressBytes(next) > writeLimit) return tooLarge(writeLimit);
   try {
     atomicWrite(file(), JSON.stringify({ ticks: next.ticks, tasks: next.tasks }, null, 2));
     return Response.json({ ok: true, ...next }); // what is on disk now, which the viewer then displays
