@@ -113,3 +113,25 @@ test('the held message names the flag that gets a paused offer finished', (t) =>
   assert.doesNotMatch(result.stdout, /Run batch-runner\.sh without filters to finish it/,
     'and must not send the reader to a command that leaves the merge held');
 });
+
+test('a run that starts other offers still holds a paused offer\'s waiting row', (t) => {
+  // The leftover guard only runs when nothing is pending. With a paused offer
+  // and a pending one, the run processes the pending offer and its end-of-run
+  // merge takes every waiting row, the paused offer's included.
+  const f = fixture('paused_rate_limit');
+  t.after(f.cleanup);
+  // Offer 2 is pending, so this run starts it; the stub worker fails it, which
+  // is enough to reach the merge decision.
+  writeFileSync(join(f.root, 'batch', 'batch-state.tsv'), [
+    HEADER,
+    `1\thttp://localhost/jobs/1\tpaused_rate_limit\t2026-12-28T10:00:00Z\t2026-12-28T10:00:00Z\t001\t-\tsession limit\t1`,
+    '',
+  ].join('\n'));
+  const result = f.run();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, describeSpawn(result, '\n'));
+
+  assert.equal(f.mergeRan(), false, 'the paused offer row is not merged by a run that started another offer');
+  assert.match(result.stdout, /offer #1 /, 'and the run says which offer holds it');
+  assert.match(result.stdout, /--resume-paused/, 'and how to finish it');
+});
