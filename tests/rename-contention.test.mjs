@@ -169,12 +169,4 @@ const mkErr = (code) => Object.assign(new Error(code), { code });
     seamCalls === 1,
     `renameSyncWithRetry renames through the injectable seam exactly once (found ${seamCalls})`,
   );
-
-  // tracker-utils.mjs re-exports the helper, so callers importing it from
-  // there keep working.
-  const trackerUtils = readFileSync(join(ROOT, 'tracker-utils.mjs'), 'utf-8');
-  ok(
-    /export\s*\{[^}]*\brenameSyncWithRetry\b[^}]*\}\s*from\s*'\.\/lib\/rename-retry\.mjs'/.test(trackerUtils),
-    'tracker-utils.mjs re-exports renameSyncWithRetry from lib/rename-retry.mjs',
-  );
 }

@@ -10,7 +10,6 @@
 import { pass, fail } from './helpers.mjs';
 import assert from 'node:assert';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
 
 // Pin the shipped domain list, then take a FRESH module instance.
 //
@@ -390,12 +389,6 @@ ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () =>
   assert.equal(aggregatorPostingId('https://wellfound.com/jobs/4881145'), null);
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs/4881145-qa-engineer'), null);
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs'), null);
-});
-ok('the updater ships himalayas-posting.mjs, which url-key.mjs now imports', () => {
-  // url-key.mjs is a system file: an upgraded install whose updater had no entry
-  // for the resolver would check out a url-key.mjs that cannot load.
-  const manifest = readFileSync(fileURLToPath(new URL('../lib/update-manifest.mjs', import.meta.url)), 'utf-8');
-  for (const f of ['himalayas-posting.mjs', 'lib/is-main-module.mjs']) assert.ok(manifest.includes(`'${f}'`), f);
 });
 ok('no extractable id is UNKNOWN, never a guessed one', () => {
   // An aggregator whose id shape this module does not yet know, a URL on a

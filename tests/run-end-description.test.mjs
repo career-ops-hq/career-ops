@@ -79,7 +79,7 @@ try {
   const howVar = howLine && howLine.match(/^\s*const\s+(\w+)\s*=/);
   if (howLine && howVar && site && site.includes('${' + howVar[1] + '}')) pass('the web-unit batch failure line reports describeRunEnd()');
   else fail('the web-unit batch failure line must report describeRunEnd(lastRunFailure(), budget)');
-  const decl = m && src.match(new RegExp(`const\\s+${m[1]}\\s*=\\s*Math\\.max\\(\\s*180_?000\\s*,\\s*webUnits\\.length\\s*\\*`));
+  const decl = m && src.match(new RegExp(`const\\s+${m[1]}\\s*=\\s*Math\\.max\\(\\s*180_?000\\s*,\\s*webUnits\\.length\\s*\\*\\s*1_?000\\s*\\)`));
   if (m && decl && howLine && howLine.includes(m[1])) pass('the web-unit batch timeout and its message share one budget const, 180 s floor scaled by file count');
   else fail('the web-unit batch run() timeout and message must share one const declared as Math.max(180_000, webUnits.length * …)');
 } finally {

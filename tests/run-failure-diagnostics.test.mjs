@@ -218,18 +218,4 @@ const OK_CHILD = 'console.log("OK");';
     fail("describeRunEnd must read code 'ETIMEDOUT' and report the budget in seconds — node --test exits 1 with signal null on a timeout");
   }
 
-  const runLine = src.split('\n').find((l) => l.includes('...webUnits]') && l.includes('{ timeout:'));
-  if (!runLine) {
-    fail('no web-unit batch run() line found — this check has lost its subject');
-  } else if (/\{\s*timeout:\s*180_?000\s*\}/.test(runLine)) {
-    fail(`the web-unit batch timeout must scale with the file count, not a fixed 180000: ${runLine.trim()}`);
-  } else {
-    pass('the web-unit batch timeout is not a fixed 180000 literal');
-  }
-
-  if (/WEB_UNIT_BUDGET_MS\s*=\s*Math\.max\(\s*180_?000\s*,\s*webUnits\.length\s*\*\s*1_?000\s*\)/.test(src)) {
-    pass('the web-unit batch timeout is 1 s per discovered file, with the old 180 s as the floor');
-  } else {
-    fail('the web-unit batch timeout must be Math.max(180_000, webUnits.length * 1_000) — 1 s per file, floor 180 s');
-  }
 }

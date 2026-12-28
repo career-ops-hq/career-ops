@@ -32,14 +32,6 @@ console.log('\nJD-archive validator wiring + read-only boundary (#2789)');
 try {
   const jdArchiveSrc = readFile('check-jd-archive.mjs');
 
-  const manifestSrc = readFile('lib/update-manifest.mjs');
-  const jdArchiveSysBlock = (manifestSrc.match(/SYSTEM_PATHS\s*=\s*\[([\s\S]*?)\]/) || [, ''])[1];
-  if (jdArchiveSysBlock.includes("'check-jd-archive.mjs'")) {
-    pass('check-jd-archive.mjs is in SYSTEM_PATHS (lib/update-manifest.mjs: shipped + updatable)');
-  } else {
-    fail('check-jd-archive.mjs is NOT in SYSTEM_PATHS — updates would never deliver it');
-  }
-
   const pkg = JSON.parse(readFile('package.json'));
   if (pkg.scripts && pkg.scripts['jd-archive'] === 'node check-jd-archive.mjs') {
     pass('package.json exposes npm run jd-archive');

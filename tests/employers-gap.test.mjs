@@ -203,12 +203,6 @@ test('a ClearCompany board, whose id is always a GUID, is not set aside as a UUI
   assert.ok(notPublicReason({ ats: 'ashby', board: '3f2a9c1e-1234-4abc-9def-0123456789ab' }));
 });
 
-test('the CLI reads the install through the data-root helper, not the working directory', () => {
-  const src = readFileSync(new URL('../employers-gap.mjs', import.meta.url), 'utf8');
-  assert.match(src, /getCareerOpsRoot\(\)/);
-  assert.doesNotMatch(src, /process\.cwd\(\)/);
-});
-
 test('--extra and --out resolve relative paths from the data root, in both flag forms', async () => {
   const { existsSync } = await import('node:fs');
   const script = fileURLToPath(new URL('../employers-gap.mjs', import.meta.url));

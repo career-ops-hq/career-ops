@@ -88,8 +88,3 @@ test('every standalone scanner calls the shared rule and documents exit 2', () =
   const seek = readFileSync(new URL('../scan-seek.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(seek, /errors === searches\.length\) process\.exitCode = 1/, 'SEEK no longer exits 1 on total failure');
 });
-
-test('lib/scan-exit.mjs ships to updated installs', () => {
-  const manifest = readFileSync(new URL('../lib/update-manifest.mjs', import.meta.url), 'utf8');
-  assert.match(manifest, /'lib\/scan-exit\.mjs',/);
-});

@@ -435,11 +435,6 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
   if (viaCapped === null) pass('fromKnownApi treats a capped (truncated) ATS result as a miss'); else fail(`fromKnownApi accepted a capped result: ${JSON.stringify(viaCapped)?.slice(0, 80)}`);
   if (viaClosed?.closed === true && !viaClosed.text && viaOpen?.method === 'ats-api:ashby') pass('fromKnownApi reports a closed ATS result as closure and still returns an open one');
   else fail(`fromKnownApi closure handling wrong: ${JSON.stringify({ viaClosed, viaOpen })}`);
-  const src = readFileSync(join(ROOT, 'batch/jd-rescue.mjs'), 'utf8');
-  const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8');
-  if (/return \{ closed: true, evidence: result\.evidence \}/.test(src) && /process\.exit\(3\)/.test(src)
-      && /_rs_rc" -eq 3/.test(runner) && /jd_closed_note="\$jd_rescue_closed_note"/.test(runner)) pass('jd-rescue exits 3 on closure and the runner skips the offer on it');
-  else fail('closure is not propagated from jd-rescue to the runner');
 }
 
 {

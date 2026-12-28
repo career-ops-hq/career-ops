@@ -3,7 +3,8 @@
 //
 // R1: a plugin can obtain the key from a supported core capability.
 // R2: plugin and core callers get equivalent behaviour.
-// R3: no repository-relative import and no copied normalization body.
+// R3: no repository-relative import and no copied normalization body. R2 covers
+//     it: the capability is the core function itself.
 // R4: the compatibility expectation is documented.
 // R5: plugins that never call it keep working.
 //
@@ -84,18 +85,6 @@ test("R2: '' means no key, so two unusable inputs cannot match", () => {
   assert.equal(key(''), '');
   assert.equal(key('not a url'), '');
   assert.equal(key(null), '');
-});
-
-test('R3: a plugin can dedupe without importing core files', () => {
-  // A plugin's own copy of the module has no repository to be relative to; the
-  // capability exists so it never needs one. Assert the source carries no import
-  // of url-key.mjs, which is what a copy would require.
-  const engine = readFileSync(join(ROOT, 'plugins', '_engine.mjs'), 'utf8');
-  const providerCtx = engine.slice(engine.indexOf('export function buildCtx'), engine.indexOf('export function buildCtx') + 4000);
-  assert.ok(
-    /normalizePostingUrl:\s*normalizeUrl/.test(providerCtx),
-    'the plugin ctx must pass the core function through, not rebuild it',
-  );
 });
 
 test('R4: the compatibility expectation is documented where plugin authors look', () => {

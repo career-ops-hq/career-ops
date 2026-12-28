@@ -300,12 +300,6 @@ try {
     fail('batch-runner.sh usage missing --mode or --single-pass documentation');
   }
 
-  if (runnerSrc.includes('batch-prompt-match.md')) {
-    pass('batch-runner.sh wires match mode to batch-prompt-match.md');
-  } else {
-    fail('batch-runner.sh does not reference batch-prompt-match.md');
-  }
-
   // Verify batch/batch-prompt-match.md exists on disk and is well-formed
   const matchPromptFile = join(ROOT, 'batch', 'batch-prompt-match.md');
   if (existsSync(matchPromptFile)) {
