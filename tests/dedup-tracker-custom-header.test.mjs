@@ -98,3 +98,25 @@ for (const [where, lines] of [
     assert.equal(dedup(t, input).contents, input);
   });
 }
+
+// Discarded loses to Evaluated, so the higher-scored row takes the other row's
+// status and is rewritten. These check that only its Status cell changes.
+test('a status promotion keeps the notes of a row with no closing pipe', t => {
+  const top = ['| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', separator];
+  const input = [...top,
+    '| 50 | 2026-02-01 | Globex | Widget Engineer | 4.5/5 | Discarded | ❌ | — | keep me',
+    '| 51 | 2026-02-02 | Globex | Widget Engineer | 3.0/5 | Evaluated | ❌ | — | — |', ''].join('\n');
+  const [, , kept, ...rest] = dedup(t, input).contents.split('\n');
+  assert.match(kept, /^\| 50 \| 2026-02-01 \| Globex \| Widget Engineer \| 4\.5\/5 \| Evaluated \| ❌ \| — \| keep me/);
+  assert.deepEqual(rest, ['']);
+});
+
+test('a status promotion finds the Status cell past a Location column', t => {
+  const top = ['| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|---|'];
+  const input = [...top,
+    '| 60 | 2026-02-01 | Globex | Widget Engineer | Berlin | 4.5/5 | Discarded | ❌ | — | keep me |',
+    '| 61 | 2026-02-02 | Globex | Widget Engineer | Berlin | 3.0/5 | Evaluated | ❌ | — | — |', ''].join('\n');
+  const [, , kept, ...rest] = dedup(t, input).contents.split('\n');
+  assert.match(kept, /^\| 60 \| 2026-02-01 \| Globex \| Widget Engineer \| Berlin \| 4\.5\/5 \| Evaluated \| ❌ \| — \| keep me/);
+  assert.deepEqual(rest, ['']);
+});
