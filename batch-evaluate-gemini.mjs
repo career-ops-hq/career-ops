@@ -478,7 +478,9 @@ export function readLocalJd(ref) {
   const dir = realpathSync(join(DATA_ROOT, 'jds'));
   const real = realpathSync(file);
   const inside = relative(dir, real);
-  if (!inside || inside.startsWith('..') || isAbsolute(inside)) {
+  // A parent segment, not any name that starts with two dots: `..capture.md` is
+  // a legal capture name (LOCAL_JD_REF accepts it) and lives in jds/.
+  if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside)) {
     throw new Error(`cached JD ${ref} resolves outside ${basename(dir)}/`);
   }
   return readFileSync(real, 'utf-8');
@@ -490,16 +492,23 @@ export function readLocalJd(ref) {
  * capture-jd.mjs writes a heading, a few `- **Field:** value` lines and a
  * `---` rule before the text it captured. Measuring the whole file let a
  * capture whose body was empty or one line pass the length check on its own
- * header, and the model then evaluated the header. A file with no rule is read
- * whole.
+ * header, and the model then evaluated the header.
+ *
+ * Only a header that IS that provenance block is stripped. A hand-written
+ * `local:jds/…` capture has no required shape (modes/_files.md: any filename is
+ * valid behind the reference), and a `---` rule inside such a file is the
+ * user's own separator: cutting at it would drop the requirements above it.
  *
  * @param {string} raw
  * @returns {string}
  */
 export function captureJdBody(raw) {
   const text = String(raw ?? '').replace(/\r\n/g, '\n');
-  const rule = text.match(/^---[ \t]*$/m);
-  return rule ? text.slice(rule.index + rule[0].length).trim() : text.trim();
+  const rule = /^---[ \t]*$/m.exec(text);
+  if (!rule) return text.trim();
+  const head = text.slice(0, rule.index);
+  const provenance = /^#\s+\S/m.test(head) && /^- \*\*URL:\*\*/m.test(head) && /^- \*\*Captured:\*\*/m.test(head);
+  return (provenance ? text.slice(rule.index + rule[0].length) : text).trim();
 }
 
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {

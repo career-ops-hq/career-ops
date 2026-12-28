@@ -91,16 +91,16 @@ const MODEL_REPLY = [
  * @param {string|null} [opts.symlinkTo] Name of a file outside jds/ to point
  *   the capture name at instead of writing one.
  */
-function runOffer({ capture = CAPTURE, reply = MODEL_REPLY, symlinkTo = null } = {}) {
+function runOffer({ capture = CAPTURE, reply = MODEL_REPLY, symlinkTo = null, captureName = 'pasted-pm.md', row = ROW } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cops-local-jd-'));
   mkdirSync(join(dir, 'jds'), { recursive: true });
   mkdirSync(join(dir, 'reports'), { recursive: true });
-  writeFileSync(join(dir, 'pipeline.md'), ['# Pipeline', '', '## Pending', ROW, ''].join('\n'));
+  writeFileSync(join(dir, 'pipeline.md'), ['# Pipeline', '', '## Pending', row, ''].join('\n'));
   if (symlinkTo) {
     writeFileSync(join(dir, symlinkTo), 'PRIVATE KEY MATERIAL THAT MUST NEVER LEAVE THE MACHINE\n'.repeat(4));
-    symlinkSync(join('..', symlinkTo), join(dir, 'jds', 'pasted-pm.md'));
+    symlinkSync(join('..', symlinkTo), join(dir, 'jds', captureName));
   } else if (capture !== null) {
-    writeFileSync(join(dir, 'jds', 'pasted-pm.md'), capture);
+    writeFileSync(join(dir, 'jds', captureName), capture);
   }
 
   const script = `
@@ -108,7 +108,7 @@ function runOffer({ capture = CAPTURE, reply = MODEL_REPLY, symlinkTo = null } =
     const seen = { evaluate: null, liveness: 0 };
     const evaluate = async (text) => { seen.evaluate = text; return ${JSON.stringify(reply)}; };
     const liveness = async () => { seen.liveness += 1; return { status: 'active' }; };
-    const row = ${JSON.stringify(ROW)};
+    const row = ${JSON.stringify(row)};
     const result = await mod.processOffer(null, row, 1, evaluate, liveness);
     process.stdout.write('<<<OUT>>>' + JSON.stringify({ result, seen }) + '<<<END>>>');
   `;
@@ -232,4 +232,33 @@ test('a capture the model calls closed is a failure, not a liveness check', (t) 
   assert.equal(result.outcome, 'failed', 'a capture has no URL, so closure cannot be confirmed');
   assert.equal(seen.liveness, 0, 'a local: reference is never handed to the liveness checker');
   assert.equal(run.reports.length, 0);
+});
+
+test('a capture name that begins with two dots is still inside jds/', (t) => {
+  // `..capture.md` is a legal capture name; only a parent SEGMENT is outside.
+  const run = runOffer({ capture: CAPTURE, captureName: '..capture.md', row: '- [ ] local:jds/..capture.md | Acme Payments | Senior Product Manager' });
+  t.after(run.cleanup);
+  assert.ok(run.parsed, `the child printed a result (stderr: ${run.stderr.slice(0, 800)})`);
+  assert.equal(run.parsed.result.processed, true, 'the file is inside jds/, so it is read');
+  assert.equal(run.reports.length, 1);
+});
+
+test('a hand-written capture keeps the text above its own horizontal rule', (t) => {
+  // No provenance header, so a `---` rule is the user's own separator and the
+  // requirements above it are part of the posting.
+  const handwritten = [
+    'Requirements:',
+    '6+ years of product management, payments or fintech experience,',
+    'a track record of shipping APIs, and strong written communication.',
+    '',
+    '---',
+    '',
+    'About the team: checkout platform, four engineers.',
+  ].join('\n');
+  const run = runOffer({ capture: handwritten });
+  t.after(run.cleanup);
+  assert.ok(run.parsed, `the child printed a result (stderr: ${run.stderr.slice(0, 800)})`);
+  assert.equal(run.parsed.result.processed, true);
+  assert.match(String(run.parsed.seen.evaluate), /6\+ years of product management/,
+    'the text above the rule is not treated as a header to drop');
 });
