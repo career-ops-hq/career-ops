@@ -351,22 +351,39 @@ function resolveTrackerHeaderTable(lines, options = {}) {
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
     const map = headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')));
     if (!map) continue;
-    // The table's own separator sits directly under its header.
-    const separator = allowTabs ? splitTrackerCells(lines[i + 1]).join('|').trimStart() : lines[i + 1];
+    // The table's own separator sits directly under its header. Indentation is
+    // stripped on its own flag, not on the tab flag: `allowIndentation` alone
+    // describes a table indented as a block, and its separator carries the same
+    // indentation as its header and rows.
+    const sepLine = allowIndentation ? lines[i + 1].trimStart() : lines[i + 1];
+    const separator = allowTabs ? splitTrackerCells(sepLine).join('|') : sepLine;
     if (!isSeparatorRow(separator)) continue;
+    // Before the rows are parsed, not after: an unmapped column (`Contact`)
+    // makes a row carry more cells than the map names, and the reader folds that
+    // cell into the previous one only when it knows the header's width. Without
+    // it the probe read `hello | 1 | Acme | ...` with the number folded into
+    // Notes and Company shifted, and returned null for a row detectColumns reads
+    // correctly (coderabbit Minor on #10426).
+    COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
     let rows = 0;
+    // Where the table stops. A caller that scans the file for rows has to stop
+    // here: a second table below the tracker is not part of it, and a scan that
+    // ran to the end of the file read an example pasted under the real table as
+    // an application - and a merge kept the example, with its higher score, in
+    // place of the live row it matched (coderabbit Major on #10432).
+    let endIdx = i + 2;
     for (let j = i + 2; j < lines.length; j++) {
       const candidate = allowIndentation ? lines[j].trimStart() : lines[j];
       if (!candidate.startsWith('|')) break;
-      const asPipe = allowTabs ? splitTrackerCells(lines[j]).join('|').trimStart() : lines[j];
-      if (isSeparatorRow(asPipe)) continue;
+      const asPipe = allowTabs ? splitTrackerCells(candidate).join('|') : candidate;
+      if (isSeparatorRow(asPipe)) { endIdx = j + 1; continue; }
       if (parseTrackerRow(lines[j], map, options) === null) break;
       rows++;
+      endIdx = j + 1;
     }
     if (rows === 0) continue;
     if (!best || rows >= best.rows) {
-      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
-      best = { map, rows, headerIdx: i, separatorIdx: i + 1 };
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx };
     }
   }
   return best;
@@ -536,8 +553,16 @@ export function replaceTrackerCell(line, colmap, index, value, options = {}) {
   const closed = body.trimEnd().endsWith('|');
   // Keep the cell's own padding: the raw cell that was there had it, and the
   // table's alignment lives in those spaces.
-  const lead = (raw[start] ?? '').match(/^\s*/)[0];
-  const trail = (raw[end - 1] ?? '').match(/\s*$/)[0];
+  let lead = (raw[start] ?? '').match(/^\s*/)[0];
+  let trail = (raw[end - 1] ?? '').match(/\s*$/)[0];
+  // One whitespace-only cell matches the same spaces twice, so `|   |` became
+  // `|   X   |`: the cell grew by its own padding on every writer pass. The two
+  // runs are made disjoint and the cell keeps its width where the value fits.
+  if (start === end - 1 && lead.length + trail.length > (raw[start] ?? '').length) {
+    const slack = Math.max(0, (raw[start] ?? '').length - String(value).length);
+    lead = ' '.repeat(Math.ceil(slack / 2));
+    trail = ' '.repeat(Math.floor(slack / 2));
+  }
   const parts = [...raw.slice(0, start), `${lead}${value}${trail}`, ...raw.slice(end)];
   const prefix = parts[0];
   const after = closed ? parts[parts.length - 1] : '';

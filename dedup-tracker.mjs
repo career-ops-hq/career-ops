@@ -616,12 +616,16 @@ function setRowCell(lineIdx, colIndex, value) {
 const entries = [];
 
 // Rows start after the separator of the table the tracker actually is, not the
-// first separator in the file: an example table above the real header is not part
-// of the tracker, and reading one as a row let a merge keep the example and delete
-// the application it matched.
+// first separator in the file, and stop where that table ends: an example table
+// above OR below the real header is not part of the tracker, and reading one as a
+// row let a merge keep the example and delete the application it matched. The
+// scan used to skip anything that was not a row and run to the end of the file, so
+// a second table pasted under the tracker was read as more applications
+// (coderabbit Major on #10432).
 const trackerTable = resolveTrackerTable(lines, PARSE_OPTIONS);
 const rowStart = trackerTable && trackerTable.separatorIdx >= 0 ? trackerTable.separatorIdx + 1 : 0;
-for (let i = rowStart; i < lines.length; i++) {
+const rowEnd = trackerTable && trackerTable.endIdx > rowStart ? trackerTable.endIdx : lines.length;
+for (let i = rowStart; i < rowEnd; i++) {
   if (!lines[i].trimStart().startsWith('|')) continue;
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {

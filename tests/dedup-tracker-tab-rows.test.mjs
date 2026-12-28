@@ -162,3 +162,38 @@ function readable(md) {
     fail(`keeper corrupted or donor removed: rows=${JSON.stringify(rows)} parsed=${JSON.stringify(parsed.map(r => r && { num: r.num, company: r.company, role: r.role }))}`);
   }
 }
+
+// A second table pasted BELOW the tracker is not part of it either. The row scan
+// started at the tracker's separator but ran to the end of the file, so an
+// indented example table under the real one was read as more applications: the
+// example's higher score made it the keeper and the live row it matched was
+// deleted (coderabbit Major on #10432).
+{
+  const EXAMPLE_BELOW = [
+    '# Applications Tracker',
+    '',
+    HEADER,
+    SEP,
+    PIPE(1, 'Acme Corp', '4.0/5', 'live'),
+    PIPE(2, 'Beta Ltd', '4.0/5', 'live'),
+    '  ' + HEADER,
+    '  ' + SEP,
+    '  | 9 | 2026-01-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Evaluated | ✅ | — | example |',
+    '',
+  ].join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'dedup-below-'));
+  const tracker = join(dir, 'applications.md');
+  writeFileSync(tracker, EXAMPLE_BELOW);
+  const out = run(NODE, ['dedup-tracker.mjs'], {
+    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md') },
+  });
+  const md = readFileSync(tracker, 'utf-8');
+  const liveOne = md.includes('| 1 | 2026-09-01 | Acme Corp');
+  const example = md.includes('| 9 | 2026-01-09 | Acme Corp');
+  if (out !== null && liveOne && example) {
+    pass('an example table below the tracker is not read as applications');
+  } else {
+    fail(`example below the table was read as a row: ${JSON.stringify(md.split('\n').filter(l => l.includes('Acme Corp')))}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
