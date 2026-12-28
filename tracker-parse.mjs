@@ -1027,6 +1027,17 @@ export function unwrapReportUrlToken(token) {
 }
 
 /**
+ * True when `name` is the report file numbered `reportNum`. A reservation
+ * (`042-RESERVED.md`) and a scan digest (`2026-11-01.md`) are not reports. Same
+ * rule as findReportNames() in lib/output-names.mjs, spelled out here because
+ * this module imports only Node built-ins.
+ */
+function isReportNumbered(name, reportNum) {
+  if (/^\d+-RESERVED\.md$/i.test(name) || /^\d{4}-\d{2}-\d{2}\.md$/.test(name)) return false;
+  return Number(/^(\d+)-.*\.md$/i.exec(name)?.[1]) === Number(reportNum);
+}
+
+/**
  * The posting URL recorded in the first of `reportNumbers` whose report file in
  * `reportsRoot` has a `**URL:**` line that `accept` takes. Lives here, not in
  * history-ats-seeds.mjs, because liveness-core.mjs needs it and the web app
@@ -1038,7 +1049,7 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
   let filenames;
   try { filenames = readdirSync(reportsRoot); } catch { return null; }
   for (const reportNum of reportNumbers) {
-    const reportName = filenames.find((name) => new RegExp(`^0*${reportNum}-.*\\.md$`, 'i').test(name));
+    const reportName = filenames.find((name) => isReportNumbered(name, reportNum));
     if (!reportName) continue;
     let report;
     try { report = readFileSync(join(reportsRoot, reportName), 'utf-8'); } catch { continue; }
