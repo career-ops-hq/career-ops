@@ -1,0 +1,104 @@
+// tests/dedup-tracker-tab-rows.test.mjs
+//
+// A tracker row whose cells are tab-separated, or that is indented, is a live
+// application: set-status.mjs, followup-cadence.mjs, close-stale.mjs and the
+// dashboard all read one. dedup-tracker.mjs read the tracker with the pipe-only
+// split, so a duplicate pair involving such a row was invisible: a run over a
+// tracker holding one printed "1 entries loaded / 0 duplicates removed" while
+// set-status could address both rows.
+//
+// Reading them is half the fix. This writer used to rebuild every row it touched
+// as pipes, which is why it declined to read these rows at all; the write now
+// keeps the row's own separator and closing-pipe style, so a merged keeper stays
+// the row the user wrote.
+import { pass, fail, run, formatRunFailure, NODE } from './helpers.mjs';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parseTrackerRow, resolveColumns } from '../tracker-parse.mjs';
+
+console.log('\ndedup-tracker.mjs — tab-separated and indented rows');
+
+const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
+const SEP = '|---|------|---------|------|-------|--------|-----|--------|-------|';
+const PIPE = (num, company, score, notes) =>
+  `| ${num} | 2026-09-0${num} | ${company} | Fullstack Engineer | ${score} | Evaluated | ✅ | [${num}](reports/${num}.md) | ${notes} |`;
+// Same row, cells separated by tabs, closing pipe kept.
+const TAB = (num, company, score, notes) =>
+  `| ${num}\t2026-09-0${num}\t${company}\tFullstack Engineer\t${score}\tEvaluated\t✅\t[${num}](reports/${num}.md)\t${notes} |`;
+
+function dataRows(md) {
+  return md.split('\n').filter((l) => l.trimStart().startsWith('|') && !l.includes('|---') && !l.startsWith('| #'));
+}
+
+function runDedup(rows) {
+  const dir = mkdtempSync(join(tmpdir(), 'dedup-tabs-'));
+  const tracker = join(dir, 'applications.md');
+  writeFileSync(tracker, ['# Applications Tracker', '', HEADER, SEP, ...rows, ''].join('\n'));
+  const out = run(NODE, ['dedup-tracker.mjs'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker } });
+  // A crashed child leaves the fixture untouched, so reading it without this
+  // guard turns a crash into a vacuous pass.
+  if (out === null) throw new Error(`dedup-tracker.mjs run failed: ${formatRunFailure()}`);
+  return { out, md: readFileSync(tracker, 'utf-8') };
+}
+
+function readable(md) {
+  const lines = md.split('\n');
+  const colmap = resolveColumns(lines, { allowTabs: true, allowIndentation: true });
+  return lines
+    .filter((line) => line.trimStart().startsWith('|') && !line.includes('|---') && !line.startsWith('| #'))
+    .map((line) => parseTrackerRow(line, colmap, { allowTabs: true, allowIndentation: true }));
+}
+
+// 1. A pipe row and the same offer written as a tab row are one application.
+{
+  const { md } = runDedup([
+    PIPE(1, 'Acme Corp', '4.0/5', 'first'),
+    TAB(2, 'Acme Corp', '4.2/5', 'second'),
+  ]);
+  const rows = dataRows(md);
+  const keeper = rows[0] || '';
+  const parsed = readable(md).filter(Boolean);
+  const merged = parsed[0];
+  if (rows.length === 1 && keeper.includes('\t') && !keeper.includes(' | ')
+    && merged && merged.num === 2 && merged.notes.includes('first') && merged.notes.includes('second')) {
+    pass('a duplicate written as a tab row is merged, and the keeper keeps its tabs');
+  } else {
+    fail(`pipe+tab duplicate not merged in place: rows=${JSON.stringify(rows)} parsed=${JSON.stringify(parsed.map(r => r && { num: r.num, notes: r.notes }))}`);
+  }
+}
+
+// 2. An indented row is a row too.
+{
+  const { md } = runDedup([
+    PIPE(1, 'Beta Ltd', '4.0/5', 'first'),
+    '  ' + PIPE(2, 'Beta Ltd', '4.2/5', 'second'),
+  ]);
+  const rows = dataRows(md);
+  if (rows.length === 1 && /4\.2\/5/.test(rows[0])) {
+    pass('an indented duplicate row is merged, not skipped');
+  } else {
+    fail(`indented duplicate not merged: ${JSON.stringify(rows)}`);
+  }
+}
+
+// 3. A pipe typed into a tab row's Notes must not move the columns the merge
+// writes into: the reader folds it into Notes, so the writer has to as well.
+// The row has no closing pipe: with one, three pipes make the line ambiguous
+// with a pipe row and trackerRowSeparator reads it as pipes.
+{
+  const { md } = runDedup([
+    PIPE(1, 'Gamma Inc', '4.0/5', 'first'),
+    '| 2\t2026-09-02\tGamma Inc\tFullstack Engineer\t4.2/5\tEvaluated\t✅\t[2](reports/2.md)\tasked about C|C++',
+  ]);
+  const parsed = readable(md).filter(Boolean);
+  const keeper = parsed[0];
+  if (parsed.length === 1 && keeper && keeper.num === 2
+    && keeper.report === '[2](reports/2.md)'
+    && keeper.notes.replace(/ \| /g, '|').includes('asked about C|C++')
+    && keeper.notes.includes('first')) {
+    pass('a pipe in a tab row’s Notes does not move the cells the merge writes');
+  } else {
+    fail(`merge misplaced a cell on a tab row with a pipe in Notes: ${JSON.stringify(parsed.map(r => r && { num: r.num, report: r.report, notes: r.notes, pdf: r.pdf }))}`);
+  }
+}

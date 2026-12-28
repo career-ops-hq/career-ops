@@ -28,7 +28,7 @@ import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
-  openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
+  openTrackerTransaction, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
@@ -37,6 +37,7 @@ import {
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
+  trackerRowCells, rebuildTrackerRow,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -510,9 +511,17 @@ function roleMatch(a, b) {
  * @param {string} line - One line from applications.md.
  * @returns {object|null} Parsed tracker row, or null for non-application lines.
  */
+// A row whose cells are tab-separated, or that is indented, is a live
+// application: set-status.mjs, followup-cadence.mjs, close-stale.mjs and the
+// dashboard all read one. Reading without these options made a duplicate pair
+// involving such a row invisible here, so a run reported "0 duplicates removed"
+// over a tracker that held one.
+const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+
 function parseAppLine(line) {
-  return parseTrackerRow(line, COLMAP);
+  return parseTrackerRow(line, COLMAP, PARSE_OPTIONS);
 }
+
 
 // Read
 // A linked tracker is followed on read: `main` supports data/applications.md
@@ -580,14 +589,37 @@ const content = trackerTransaction
   ? trackerTransaction.read()
   : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
-// Only the header can use a legacy layout. This writer still rebuilds pipe rows.
+// Only the header can use a legacy layout, and it is still resolved the way it
+// always was: an indented or tab-separated example table above the tracker must
+// not be taken for its header (tests/dedup-tracker-custom-header.test.mjs pins
+// that). Only the ROWS opt into those layouts, and every write keeps the row's
+// own separator and closing-pipe style (setRowCell), so a tab-separated or
+// indented row is merged in place instead of being skipped or rewritten.
 COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
+/**
+ * Set one cell of a tracker row, in the layout that row already uses.
+ *
+ * The reader folds a stray pipe in Notes back into Notes, so a raw
+ * `line.split('|')` indexes a different cell than the reader did, and a rebuild
+ * that always emits pipes turns a tab-separated row into another layout. Both
+ * come from tracker-parse, so a write lands where the read was.
+ */
+function setRowCell(lineIdx, colIndex, value) {
+  const line = lines[lineIdx];
+  const layout = trackerRowCells(line, COLMAP, PARSE_OPTIONS);
+  if (!layout) throw new Error(`Row ${lineIdx + 1} could not be read back in this tracker's layout`);
+  const cells = layout.cells.slice();
+  while (cells.length <= colIndex) cells.push('');
+  cells[colIndex] = value;
+  lines[lineIdx] = rebuildTrackerRow(cells, line) + (line.endsWith('\r') ? '\r' : '');
+  return cells;
+}
 
 // Parse all entries
 const entries = [];
 
 for (let i = 0; i < lines.length; i++) {
-  if (!lines[i].startsWith('|')) continue;
+  if (!lines[i].trimStart().startsWith('|')) continue;
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {
     app.lineIdx = i;
@@ -788,9 +820,7 @@ for (const [company, companyEntries] of groups) {
         // the row's last real transition, and the Applied/Interview hooks below
         // never ran.
         const promoted = stripStatusDecoration(bestStatus);
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.status] = promoted;
-        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
+        setRowCell(lineIdx, COLMAP.status, promoted);
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
         promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
@@ -877,9 +907,7 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.notes] = mergedNotes;
-        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
+        setRowCell(lineIdx, COLMAP.notes, mergedNotes);
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
@@ -895,9 +923,8 @@ for (const [company, companyEntries] of groups) {
     if (COLMAP.url != null && !normalizeUrl(keeper.url) && keeper.lineIdx !== undefined) {
       const donor = cluster.slice(1).find(e => e.lineIdx !== undefined && normalizeUrl(e.url));
       if (donor) {
-        const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
-        lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
+        const donorCells = trackerRowCells(lines[donor.lineIdx], COLMAP, PARSE_OPTIONS);
+        setRowCell(keeper.lineIdx, COLMAP.url, donorCells ? (donorCells.cells[COLMAP.url] ?? '') : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }
