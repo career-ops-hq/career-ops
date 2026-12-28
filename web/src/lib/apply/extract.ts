@@ -42,7 +42,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
   // This read's own mark on each control. When a later read has marked them since, this
   // one leaves that read's ids alone: the form may have changed.
   const read = tag ? crypto.randomUUID() : "";
-  const data = await ctx.evaluate((read) => {
+  const knownAs = Object.fromEntries((known ?? []).map((q) => [q.id, q.label]));
+  const data = await ctx.evaluate(({ read, knownAs }) => {
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
     // before this cut, so a star past 160 characters is not lost and a star
@@ -151,7 +152,32 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return current === document.body;
     }
 
-    function labelFor(el: Element): string {
+    // An answer can add a follow-up box next to its question, and then the box that
+    // holds both no longer says whose title it has. The title is still this control's
+    // when an earlier read knew it by exactly these words, and no other title or
+    // control has come between the two.
+    function keptTitle(el: Element, options = new Set<string>()): string {
+      const words = knownAs[el.getAttribute("data-co-field") ?? ""];
+      if (!words) return "";
+      const titles = 'label, legend, h1, h2, h3, h4, h5, h6, [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]';
+      const nodes = Array.from(document.querySelectorAll(`${titles}, input, textarea, select`));
+      for (const node of nodes.slice(0, nodes.indexOf(el)).reverse()) {
+        if (node.contains(el)) continue;
+        if (node.matches("input, textarea, select")) {
+          if (isEligibleControl(node)) return "";
+          continue;
+        }
+        // Only a whole title counts, not a part such as the words without the star.
+        const whole = node.parentElement?.closest(titles);
+        if (whole && !whole.contains(el)) continue;
+        const text = pure(node);
+        if (text.length <= 2 || options.has(text.toLowerCase()) || !isVisibleNode(node)) continue;
+        return text === words ? text : "";
+      }
+      return "";
+    }
+
+    function labelFor(el: Element, isOption = false): string {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria!;
       const labelledby = el.getAttribute("aria-labelledby");
@@ -182,6 +208,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
           .find((node) => isVisibleNode(node));
         if (lab && ok(pure(lab))) return pure(lab);
       }
+      const kept = isOption ? "" : keptTitle(el);
+      if (kept) return kept;
       const ph = (el as HTMLInputElement).placeholder;
       if (ok(ph)) return ph;
       const name = (el as HTMLInputElement).name;
@@ -221,7 +249,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
           if (t && t.length > 2 && !optSet.has(t.toLowerCase()) && !isUuid(t) && !isGenericPh(t)) return t;
         }
       }
-      return "";
+      return keptTitle(firstRadio, optSet);
     }
 
     // Collected here: the tags are written once each question has its id.
@@ -272,7 +300,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
         }
         const allRadios = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`)).filter((r) => sameForm(r, el));
         if (name) allRadios.forEach((r) => seenRadio.add(r));
-        const allLabels = allRadios.map((r) => normalize(labelFor(r)));
+        const allLabels = allRadios.map((r) => normalize(labelFor(r, true)));
         // Only the options the person can see: a hidden choice gets no handle.
         const group = allRadios.filter(isEligibleControl);
         const fullLabels = group.map((r) => allLabels[allRadios.indexOf(r)]);
@@ -316,7 +344,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
             continue;
           }
           allBoxes.forEach((box) => seenCheckbox.add(box));
-          const allLabels = allBoxes.map((box) => normalize(labelFor(box)));
+          const allLabels = allBoxes.map((box) => normalize(labelFor(box, true)));
           // Only the options the person can see: a hidden choice gets no handle.
           const boxes = allBoxes.filter(isEligibleControl);
           const fullLabels = boxes.map((box) => allLabels[allBoxes.indexOf(box)]);
@@ -391,7 +419,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
-  }, read);
+  }, { read, knownAs });
 
   const { ids, asked } = askedAs(data.questions ?? [], known, "co");
   const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));

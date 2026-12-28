@@ -99,11 +99,11 @@ describe("a fill puts each answer in the box it was given for", () => {
     assert.ok(opened.id, JSON.stringify(opened).slice(0, 300));
     t.after(() => closeSession(opened.id));
     const { page } = getSession(opened.id);
-    const fillById = async (answers, fields = opened.fields) => {
+    const fillById = async (answers, fields = opened.fields, edited = []) => {
       const res = await POST(new Request("http://fixture.invalid/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: opened.id, fields, answers, handoff: true }),
+        body: JSON.stringify({ sessionId: opened.id, fields, answers, edited, handoff: true }),
       }));
       return res.json();
     };
@@ -534,6 +534,95 @@ describe("a fill puts each answer in the box it was given for", () => {
     await finalizeDrivenSession(s.id);
     await s.fill({ Travel: "Yes", ...ANSWERS });
     assert.deepEqual(await s.values(), want);
+  });
+
+  const VISA = "Do you need visa sponsorship?";
+  const yesNo = (name) => ["Yes", "No"].map((v) => `<label><input type="radio" name="${name}" value="${v}">${v}</label>`).join("");
+  const pick = (name) => `<select name="${name}"><option value="">Select</option><option>Yes</option><option>No</option></select>`;
+  /** Yes to the visa question brings up `more` in the same block, and No takes it away. */
+  const visaForm = (control, more, { drawn = false } = {}) => `${NAME}<div class="field"><h4>${VISA}</h4>${control}<div id="more" ${drawn ? "hidden" : ""}>${drawn ? more : ""}</div></div>
+    <script>for (const el of document.querySelectorAll("[name=visa]")) el.onchange = () => {
+      const yes = el.value === "Yes";
+      ${drawn ? "document.querySelector('#more').hidden = !yes" : `document.querySelector('#more').innerHTML = yes ? ${JSON.stringify(more)} : ''`};
+    };</script>`;
+  // The visa answer is one the person typed: the app does not fill one it made up.
+  const fillVisa = async (s, visa) => {
+    const [name, asked] = s.fields.map((f) => f.id);
+    return s.fillById({ [name]: "Jane Doe", [asked]: visa }, s.fields, [asked]);
+  };
+
+  browserTest("a corrected answer, once Yes brought up a follow-up box under the same heading", async (t) => {
+    const which = '<label>Which visa? <input name="which"></label>';
+    for (const control of [yesNo("visa"), pick("visa")]) for (const drawn of [false, true]) {
+      const s = await open(t, visaForm(control, which, { drawn }));
+      assert.deepEqual(s.fields.map((f) => f.label), ["Full name", VISA]);
+      // More than one round: the follow-up box has an id of its own from the second fill on.
+      for (const visa of ["Yes", "Yes", "No", "Yes", "No"]) {
+        const result = await fillVisa(s, visa);
+        const values = await s.values();
+        assert.equal(values.visa, visa, `drawn: ${drawn}, ${control}`);
+        assert.equal(values.which ?? "", "");
+        assert.deepEqual(result.issues, []);
+      }
+      // A read in between shows the question, not the control's name.
+      await fillVisa(s, "Yes");
+      const { fields } = await finalizeDrivenSession(s.id);
+      assert.deepEqual(fields.map((f) => f.label), ["Full name", VISA, "Which visa?"]);
+      assert.equal(fields[1].id, s.fields[1].id);
+    }
+  });
+
+  browserTest("a second question under the heading of the first one does not get its answer", async (t) => {
+    // Neither the new question nor its box has words of its own, only a name.
+    for (const more of [yesNo("relocate"), pick("relocate"), '<input name="relocate">']) {
+      const s = await open(t, visaForm(yesNo("visa"), more));
+      await fillVisa(s, "Yes");
+      const { fields } = await finalizeDrivenSession(s.id);
+      assert.deepEqual(fields.map((f) => f.label), ["Full name", VISA, "relocate"]);
+      await s.page.evaluate(() => { for (const el of document.querySelectorAll("[name=visa]")) el.onchange = null; });
+      const result = await fillVisa(s, "No");
+      const { visa, relocate = "" } = await s.values();
+      assert.deepEqual({ visa, relocate }, { visa: "No", relocate: "" }, more);
+      assert.deepEqual(result.issues, []);
+    }
+  });
+
+  browserTest("several questions under one heading from the start", async (t) => {
+    const s = await open(t, `${NAME}<div class="field"><h4>Work authorization</h4>${yesNo("authorized")}${yesNo("sponsor")}</div>`);
+    for (const sponsor of ["Yes", "No"]) {
+      assert.deepEqual(s.fields.map((f) => f.label), ["Full name", "authorized", "sponsor"]);
+      const [name, authorized, visa] = s.fields.map((f) => f.id);
+      const result = await s.fillById({ [name]: "Jane Doe", [authorized]: "Yes", [visa]: sponsor }, s.fields, [authorized, visa]);
+      assert.deepEqual(await s.values(), { name: "Jane Doe", authorized: "Yes", sponsor });
+      assert.deepEqual(result.issues, []);
+    }
+  });
+
+  browserTest("a control that asks something else, once the follow-up box is there", async (t) => {
+    // The heading has other words, or something new stands between it and the control.
+    for (const [heading, between] of [["Do you need visa sponsorship later?", ""], [`<span class="label">${VISA}</span> Answer for your partner`, ""], [VISA, "<h5>Do you hold a work permit?</h5>"], [VISA, '<input name="new">']]) {
+      for (const control of [yesNo("visa"), pick("visa")]) {
+        const s = await open(t, visaForm(`<div>${control}</div>`, '<label>Which visa? <input name="which"></label>'));
+        await fillVisa(s, "Yes");
+        await s.page.evaluate(([heading, between]) => {
+          document.querySelector("h4").innerHTML = heading;
+          document.querySelector("[name=visa]").closest("div").insertAdjacentHTML("afterbegin", between);
+        }, [heading, between]);
+        const result = await fillVisa(s, "No");
+        assert.equal((await s.values()).visa, "Yes", `${heading} ${between} ${control}`);
+        assert.match(unread(result), /visa sponsorship/);
+      }
+    }
+  });
+
+  browserTest("a group whose last option has no label, only text and a box for more", async (t) => {
+    const other = '<div><span><input type="radio" name="visa" value="Other">Other</span> <input name="other"></div>';
+    const s = await open(t, `${NAME}<div><div><h4>${VISA}</h4>${yesNo("visa")}</div>${other}</div>`);
+    for (const visa of ["Yes", "No"]) {
+      const result = await fillVisa(s, visa);
+      assert.deepEqual(await s.values(), { name: "Jane Doe", visa, other: "" });
+      assert.deepEqual(result.issues, []);
+    }
   });
 
   browserTest("an ordinary form that was reloaded, or drew a box again", async (t) => {
