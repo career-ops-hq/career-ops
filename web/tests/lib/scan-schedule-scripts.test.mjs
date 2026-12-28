@@ -347,5 +347,6 @@ test("install keeps the Cellar path when there is no opt link", { skip }, () => 
 
 test("windows task sets no time limit, so follow-up steps are not cut off", () => {
   const script = fs.readFileSync(path.join(repo, "web/scripts/install-scan-schedule.ps1"), "utf8");
-  assert.match(script, /-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
+  // The live settings line only: a commented-out one must not satisfy this.
+  assert.match(script, /^\$settings = New-ScheduledTaskSettingsSet [^\r\n]*-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/m);
 });
