@@ -162,7 +162,7 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
     const read = savable(await readJdPlain(job.url));
     // The browser would only read the same long text again.
     if (read.ok || !browser || read.code === 'truncated' || !worthBrowser(read)) await settle(1)(job, read);
-    else missed.push(job);
+    else missed.push({ ...job, oneTry: read.code === 'bot_challenge' });
   }
   await readJdsInBrowser(missed, {
     policy: loadBrowserRetry(portalsPath, (m) => log(`⚠️  ${m}`)),

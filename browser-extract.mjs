@@ -54,7 +54,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
-import { isCaptchaPage, markCaptcha } from './lib/challenge-page.mjs';
+import { isCaptchaPage, markChallenge } from './lib/challenge-page.mjs';
 import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
@@ -386,7 +386,7 @@ async function fetchWorkdayJd(apiUrl, postingUrl, textCap, timeoutMs, onFailure)
     });
     return normalizeWorkdayJob(json, postingUrl, textCap);
   } catch (err) {
-    onFailure?.(markCaptcha(err));
+    onFailure?.(markChallenge(err));
     return null;
   }
 }
@@ -1258,7 +1258,7 @@ async function fetchEightfoldJd(resolved, url, textCap, timeoutMs, onFailure) {
     const json = await fetchApiJson(resolved.apiUrl, { headers: { accept: 'application/json' }, redirect: 'error', timeoutMs });
     return normalizeEightfoldJob(json, resolved.parts.id, url, textCap);
   } catch (err) {
-    onFailure?.(markCaptcha(err));
+    onFailure?.(markChallenge(err));
     return null;
   }
 }

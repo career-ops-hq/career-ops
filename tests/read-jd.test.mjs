@@ -468,6 +468,23 @@ test('prefetch: a read that would not count as a JD is a recorded miss, not a sa
   }
 });
 
+test('prefetch: a posting Cloudflare challenged on plain HTTP gets one browser try, whatever that try meets', async () => {
+  const rows = [`- [ ] ${A} | Alpha | Engineer`, `- [ ] ${C} | Gamma | Engineer`, `- [ ] ${site(1)} | Company 1 | Engineer`];
+  const challenges = [
+    () => html('Hold on', 429, { 'cf-mitigated': 'challenge' }),
+    () => html('<title>Just a moment...</title><main>Checking</main>', 403),
+    () => html('<title>Just a moment...</title><main>Checking</main>'),
+  ];
+  for (const [i, alpha] of challenges.entries()) {
+    const r = await runPrefetch(rows, { routes: { alpha, gamma: () => html('', 429), site1: () => html(posting(JD)) }, sites: { alpha: refusedPage, gamma: refusedPage } });
+    const visits = (url) => r.seen.visits.filter((v) => v === url).length;
+    assert.deepEqual([visits(A), visits(C)], [1, 4], `challenge ${i}: a plain 429 keeps its tries`);
+    assert.deepEqual(r.first.failed.map((f) => [f.url, f.code]).sort(), [[A, 'rate_limited'], [C, 'rate_limited']]);
+  }
+  const read = await runPrefetch(rows.slice(0, 1), { routes: { alpha: challenges[0] }, sites: { alpha: readable } });
+  assert.deepEqual(read.first.saved.map((s) => s.url), [A]);
+});
+
 test('pass 1: a CAPTCHA in an error page or an API answer is not sent to the browser', async () => {
   const check = '<title>Acme</title><main>Please verify that you are human to continue</main>';
   const page = 'https://careers.alpha.example/job';

@@ -47,14 +47,14 @@ const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget r
 const TIMEOUT_MS = 15_000;
 
 // Tier 3, only with --browser: the same reader prefetch-jds.mjs ends with.
-async function readInBrowser(url, pageOnly) {
+async function readInBrowser(url, pageOnly, oneTry) {
   const { loadBrowserRetry, readJdsInBrowser } = await import('./lib/read-jd.mjs');
   const { snapshotBrowserProcessEnv } = await import('./lib/browser-launch.mjs');
   const { getDataRoot } = await import('./path-resolver.mjs');
   const dataRoot = getDataRoot();
   const log = (line) => console.error(`fetch-jd: ${line}`);
   let read;
-  await readJdsInBrowser([{ url }], {
+  await readJdsInBrowser([{ url, oneTry }], {
     policy: loadBrowserRetry(process.env.CAREER_OPS_PORTALS || join(dataRoot, 'portals.yml'), log),
     launchProbe: { projectRoot: dataRoot, processEnv: snapshotBrowserProcessEnv() },
     textCap: TEXT_CAP,
@@ -81,8 +81,9 @@ Options:
                when it is posting-sized (for callers whose own WebFetch is blocked)
   --browser    After those tiers miss, read the page in a headless browser. A refusal
                is waited out and tried again (portals.yml browser_retry), which can
-               take minutes. A miss prints its reason on stderr. Never opens LinkedIn
-               or a page that already asked for a CAPTCHA
+               take minutes; after a Cloudflare challenge it gets one try. A miss
+               prints its reason on stderr. Never opens LinkedIn or a page that
+               already asked for a CAPTCHA
   --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
@@ -117,12 +118,16 @@ Options:
   // HTML carries no JD at all.
   const browser = args.includes('--browser');
   let captcha = null;
-  const onFailure = (err) => { if (err?.captcha) captcha = err; };
+  let challenged = false;
+  const onFailure = (err) => {
+    if (err?.captcha) captcha = err;
+    if (err?.code === 'bot_challenge') challenged = true;
+  };
   let result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS, { onFailure }))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible, onFailure }));
   // Only a person can pass a CAPTCHA, so the browser is not sent to one.
   if (!result && browser && captcha) console.error(`fetch-jd: ${captcha.code}: ${captcha.message}`);
-  else if (!result && browser) result = await readInBrowser(url, args.includes('--page-only'));
+  else if (!result && browser) result = await readInBrowser(url, args.includes('--page-only'), challenged);
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.
