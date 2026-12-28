@@ -836,3 +836,20 @@ test('a block header indentation digit decides which # lines are content', () =>
     assert.match(out, /^# ask the recruiter$/m, header);
   }
 });
+
+test('a shift experience stated as gained on the job is the offered shift', () => {
+  for (const [text, cls] of [
+    ['You will have to gain night shift experience on the job.', 'night'],
+    ['You will need to gain night shift experience on the job.', 'night'],
+    ['You will have to gain rotating shift experience on the job.', 'rotating'],
+  ]) {
+    assert.equal(parseShiftFields(text).shift_class, cls, text);
+  }
+  for (const text of [
+    'You must first gain night shift experience before applying.',
+    'You need to gain night shift experience on the job before applying.',
+    'You must have night shift experience on the job.',
+  ]) {
+    assert.equal(parseShiftFields(`Schedule: Day shift.\n${text}`).shift_class, 'day', text);
+  }
+});
