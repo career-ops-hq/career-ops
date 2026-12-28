@@ -77,6 +77,9 @@ describe("a fill puts each answer in the box it was given for", () => {
         const newPage = context.newPage.bind(context);
         context.newPage = async () => {
           const page = await newPage();
+          // openSession waits over a second for a real page to finish drawing. These forms are whole when they load.
+          const wait = page.waitForTimeout.bind(page);
+          page.waitForTimeout = (ms) => wait(Math.min(ms, 20));
           await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: `<title>Fictional role</title><form>${html}</form>` }));
           return page;
         };
