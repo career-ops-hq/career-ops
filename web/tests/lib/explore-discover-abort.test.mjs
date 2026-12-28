@@ -132,6 +132,42 @@ test("successful discovery merges fanout results and detaches abort listeners", 
   assert.ok(children.every((child) => child.kills.length === 0));
 });
 
+for (const cancelled of [false, true]) {
+  test(`forced shutdown ${cancelled ? "discards cancelled" : "preserves timed-out"} buffered JSON`, async (t) => {
+    const children = scannerFixture(t, { stubborn: true });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const abort = new AbortController();
+    const events = [];
+    const pending = runDiscovery(abortFilters, (event) => events.push(event), abort.signal);
+    t.mock.timers.tick(230_000);
+    for (const [index, child] of children.entries()) {
+      assert.deepEqual(child.kills, ["SIGTERM"]);
+      child.stdout.write(JSON.stringify({ offers: [{ company: "Fixture", title: "Engineer", url: `https://fixture.invalid/${index}` }], companiesScanned: 3, unreachableBoards: 1 }));
+    }
+    if (cancelled) abort.abort();
+    t.mock.timers.tick(5_000);
+    if (cancelled) {
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.equal(events.length, 0);
+    } else {
+      const offers = await pending;
+      assert.deepEqual(offers.map((offer) => offer.url), ["https://fixture.invalid/0", "https://fixture.invalid/1"]);
+      const summary = events.find((event) => event.kind === "summary");
+      assert.equal(summary.companiesScanned, 6);
+      assert.equal(summary.unreachable, 2);
+      assert.deepEqual(summary.incomplete, abortFilters.ats);
+      assert.ok(events.some((event) => event.kind === "error" && /didn't finish within 230s/i.test(event.message)));
+    }
+    assert.deepEqual(children.map((child) => child.kills), [["SIGTERM", "SIGKILL"], ["SIGTERM", "SIGKILL"]]);
+    assert.ok(children.every((child) => child.stdin.destroyed && child.stdout.destroyed && child.stderr.destroyed));
+    assert.ok(children.every((child) => !fs.existsSync(child.portals)));
+    assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+    const eventCount = events.length;
+    for (const child of children) child.emit("close", null, "SIGKILL");
+    assert.equal(events.length, eventCount);
+  });
+}
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
 const provider = readFileSync(join(ROOT, "components/explore/explore-provider.tsx"), "utf8");
 const scan = readFileSync(join(ROOT, "lib/core/scan.ts"), "utf8");

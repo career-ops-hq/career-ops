@@ -250,7 +250,7 @@ function runScanner(
         child.stdin.destroy();
         child.stdout.destroy();
         child.stderr.destroy();
-        settle({ json: null, timedOut });
+        finalize();
       }, 5_000);
       try {
         child.kill("SIGTERM");
@@ -372,7 +372,7 @@ function runScanner(
     child.on("error", (e) => {
       settle({ json: null, timedOut, failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
-    child.on("close", () => {
+    const finalize = () => {
       if (settled) return;
       if (signal?.aborted) {
         settle({ json: null, timedOut });
@@ -385,7 +385,8 @@ function runScanner(
       }
       if (outBuf.trim()) handleLine(outBuf);
       settle({ json: null, timedOut });
-    });
+    };
+    child.on("close", finalize);
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) onAbort();
   });
