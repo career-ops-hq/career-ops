@@ -261,12 +261,12 @@ async function readIsolated(request) {
       : await fetchJdViaKnownApi(selected.originalURL, KNOWN_JD_TEXT_CAP, 15_000);
   } catch {
     packet.error = 'source_read_failed';
-    // The header is only for the batch runner's word floors, and can be large.
-    if (packet.result) delete packet.result.header;
   } finally {
     globalThis.fetch = nativeFetch;
     packet.transport.fetchCallCount = records.length;
   }
+  // The header is only for the batch runner's word floors, and can be large.
+  if (packet.result) delete packet.result.header;
   return packet;
 }
 
