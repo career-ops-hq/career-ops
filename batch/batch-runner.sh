@@ -2129,8 +2129,10 @@ process_offer() {
     jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || jd_api_count_file=""
     if [[ -n "$jd_api_count_file" ]]; then
       # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+      # If cygpath is missing or fails, keep the path: the text is then counted here.
+      local count_path
       case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_api_count_file="$(cygpath -m "$jd_api_count_file")" ;;
+        MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$jd_api_count_file" 2>/dev/null)" && jd_api_count_file="$count_path" ;;
       esac
       track_offer_file "$jd_api_count_file"
     fi
@@ -2191,8 +2193,10 @@ process_offer() {
       be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || be_count_file=""
       if [[ -n "$be_count_file" ]]; then
         # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+        # If cygpath is missing or fails, keep the path: the text is then counted here.
+        local count_path
         case "$(uname -s)" in
-          MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && be_count_file="$(cygpath -m "$be_count_file")" ;;
+          MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$be_count_file" 2>/dev/null)" && be_count_file="$count_path" ;;
         esac
         track_offer_file "$be_count_file"
       fi

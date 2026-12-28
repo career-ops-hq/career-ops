@@ -72,7 +72,7 @@ if (!bash || !detect || !act) {
     ].join('\n'));
 
     let n = 0;
-    const run = ({ action, mode = 'ok', seed = '', curl = 0, http = '', withStub = true, failCountFile = false }) => {
+    const run = ({ action, mode = 'ok', seed = '', curl = 0, http = '', withStub = true, failCountFile = false, failCygpath = false }) => {
       n += 1;
       const jd = join(work, `jd-${n}.txt`);
       const trace = join(work, `trace-${n}.txt`);
@@ -83,6 +83,8 @@ if (!bash || !detect || !act) {
         '#!/usr/bin/env bash',
         'track_offer_file() { :; }',
         // As under the runner: errexit, and mktemp refusing only the count file.
+        // As on Git Bash with a cygpath that cannot convert the path.
+        ...(failCygpath ? ['set -euo pipefail', 'uname() { echo MINGW64_NT; }', 'cygpath() { return 1; }'] : []),
         ...(failCountFile ? ['set -euo pipefail', 'mktemp() { case "$1" in *batch-jd-count*) return 1 ;; *) command mktemp "$@" ;; esac; }'] : []),
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'nope'))}`,
@@ -152,6 +154,9 @@ if (!bash || !detect || !act) {
     const noTmp = run({ action: 'browser-extract', failCountFile: true });
     if (/^skip=0 /.test(noTmp.out) && /words=250/.test(noTmp.out)) pass('browser-extract: a count file that cannot be made leaves the read working');
     else fail(`browser-extract without a count file: ${noTmp.out}`);
+    const noPath = run({ action: 'browser-extract', failCygpath: true });
+    if (/^skip=0 /.test(noPath.out) && /words=250/.test(noPath.out)) pass('browser-extract: a failing cygpath leaves the read working');
+    else fail(`browser-extract with a failing cygpath: ${noPath.out}`);
     const failed = run({ action: 'browser-extract', mode: 'fail' });
     if (/^skip=1 retryable=1 .*navigation_error/.test(failed.out) && failed.jd === '') pass('browser-extract: navigation_error is on the retry allowlist');
     else fail(`browser-extract navigation_error: ${failed.out}`);
