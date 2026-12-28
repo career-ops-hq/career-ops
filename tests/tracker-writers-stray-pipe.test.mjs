@@ -415,8 +415,10 @@ describe('a link that may be a piece of the note is not the link of the row', ()
       ['Notes | Report | URL', 'see | [9](reports/009-bolt.md) | https://acme.test/faq | not available'],
       ['Notes | URL | PDF | Report', 'see | also | https://acme.test/faq | ❌ | [7](../reports/007-acme.md) | draft'],
       // The link is in its own cell here: a CV or a report kept online is not the job link.
-      ['Notes | PDF | URL', 'sent CV | ✅ | [cv](https://acme.test/faq) | acme.test/jobs/1'],
-      ['Notes | Report | URL', 'early |  | [7](https://acme.test/faq) | not available'],
+      ...['[cv](https://acme.test/faq)', 'https://acme.test/faq'].flatMap((link) => [
+        ['Notes | PDF | URL', `sent CV | ✅ | ${link} | acme.test/jobs/1`],
+        ['Notes | Report | URL', `early |  | ${link} | not available`],
+      ]),
     ]) {
       const header = `| # | Date | Company | Role | Score | Status | ${columns} |`;
       const tracker = [header, header.replace(/[^|]+/g, '---'), `${start} ${end} |`].join('\n');
@@ -431,6 +433,9 @@ describe('a link that may be a piece of the note is not the link of the row', ()
       ['Notes | PDF | Report', 'early |  | [cv](../output/7.pdf) | 7'],
       ['Notes | PDF | Report', 'sent CV | ✅ | [cv](../output/7.pdf) | TBD'],
       ['PDF | Notes | URL | Report', '❌ | early |  | [careers](acme.test/jobs/1) | TBD'],
+      // An empty cell typed at the end: the report and the CV are where they belong.
+      ['Notes | Report | PDF', 'early | [report](../reports/acme.md) | [cv](../output/7.pdf) | '],
+      ['Notes | Report | PDF', 'early | [7](https://acme.test/r7) | [cv](https://acme.test/cv.pdf) | '],
     ]) {
       const row = `${start} ${end} |`;
       const { rows } = run('fix-report-links.mjs', [], `| # | Date | Company | Role | Score | Status | ${columns} |`, [row]);

@@ -362,9 +362,10 @@ export function resolveColumns(lines, options) {
 // on it.
 const COLMAP_WIDTH = new WeakMap();
 
-const hasLink = (v) => parseMarkdownLinks(v).length > 0;
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
+// A link of any kind, bare or labelled, that names no report.
+const isOtherLink = (v) => (isLink(v) || parseMarkdownLinks(v).length > 0) && !FITS.report(v);
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
 const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
 // Whether a filled cell looks like a value of its column. A company or a role can
@@ -392,15 +393,15 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  *
  * A reading is ruled out when two or more of its cells don't fit their columns
  * and another reading has none that don't. One is not enough: people type `TBD`
- * for a score or `7.` for a number, and then the right reading has one too.
+ * for a score or `7.` for a number, and then the right reading has one too. A link
+ * that names no report never counts here: it may be the CV, the report or the job
+ * link, so it doesn't tell which column it is in.
  *
  * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
  * not certain: a link in a split note, or the job link with a cell typed after it.
- * Both are read as a split note. Scripts discard rows and replace cells by what a
- * link names, so two more rules keep a link where it is. One that may be the last
- * piece of the note stays there, whatever else is in the row. And a labelled one
- * that names no report, like `[cv](…)`, never counts as a cell that doesn't fit a
- * split note: it could be the PDF, the report or the job link.
+ * Both are read as a split note. A link that may be the last piece of the note
+ * stays in it, whatever else is in the row: scripts discard rows and delete files by
+ * what a link names.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
@@ -423,11 +424,10 @@ function readExtraCells(parts, line, colmap) {
   const misfits = counts.map((n) => Object.keys(FITS).filter((k) => colmap[k] > notesAt)
     .map((k) => [k, String(parts[colmap[k] + n] ?? '').trim()])
     .filter(([k, v]) => !isUnsetUrlCell(v) && !FITS[k](v)).map(([, v]) => v));
-  const odd = misfits.map((cells, n) => cells.filter((v) => n < extra || !hasLink(v) || FITS.report(v)).length);
-  const fits = odd.includes(0);
-  const possible = counts.filter((n) => odd[n] < 2 || !fits);
+  const fits = misfits.some((cells) => cells.length === 0);
+  const possible = counts.filter((n) => !fits || misfits[n].filter((v) => !isOtherLink(v)).length < 2);
   const lastPiece = String(parts[notesAt + extra] ?? '').trim();
-  const linked = isLink(lastPiece) || hasLink(lastPiece) || FITS.report(lastPiece);
+  const linked = isOtherLink(lastPiece) || FITS.report(lastPiece);
   const joined = possible.length === 1 && possible[0] === extra - 1 && !linked ? extra - 1 : extra;
   return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: misfits[joined].length };
 }

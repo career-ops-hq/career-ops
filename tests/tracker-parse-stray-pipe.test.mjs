@@ -98,6 +98,24 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.deepEqual([r.notes, r.score, r.status, r.pdf, r.report], ['early', '4.2/5', 'Applied', '✅', '—']);
   });
 
+  test('a report link in the PDF cell tells that a cell was typed at the end, another link does not', () => {
+    const start = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied |';
+    const header = '| # | Date | Company | Role | Score | Status | Notes | PDF | Report |';
+    const read = (link) => {
+      const row = `${start} early | ✅ | ${link} | ask Sam |`;
+      const r = parse([header, row], row);
+      return [r.notes, r.pdf, r.report];
+    };
+    assert.deepEqual(read('[1](reports/1-acme.md)'), ['early', '✅', '[1](reports/1-acme.md)']);
+    assert.deepEqual(read('[cv](output/1.pdf)'), ['early | ✅', '[cv](output/1.pdf)', 'ask Sam']);
+  });
+
+  test('a link at the end of a split note is not the status', () => {
+    const header = '| # | Date | Company | Role | Score | Notes | Status | Location | PDF | Contact | Report |';
+    const row = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4/5 | see | [doc](notes/x.md) | Applied |  | yes |  | TBD |';
+    assert.equal(parse([header, row], row).status, 'Applied');
+  });
+
   test('a cell that may be another one is not handed to a script that writes it', () => {
     const cells = (end, columns, header = HEADER) => splitTrackerRow(START + end, resolveColumns([header]), columns);
     // A second link: a piece of the note, or typed after the job link.
@@ -109,6 +127,10 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     const oneLink = ` see|${FAQ} | |`;
     assert.equal(cells(oneLink, ['url']), null);
     assert.equal(cells(oneLink, ['notes'])[9], ' see');
+    // A link does not tell its column, so it can't rule out either reading.
+    const statusLate = '| # | Date | Company | Role | PDF | Notes | Report | Location | Status | Score |';
+    const typedAtEnd = '| 1 | 2026-12-01 | Acme | Engineer | ❌ | early | [1](https://acme.test/r1) |  | Evaluated | TBD |  |';
+    assert.equal(splitTrackerRow(typedAtEnd, resolveColumns([statusLate]), ['status']), null);
     // C++ may also be what the user typed in place of a job link.
     assert.equal(cells(` C|C++ | ${JOB} |`, ['notes'])[9], ' C');
     // A script that removes the row must not drop text, or miss its job link.
