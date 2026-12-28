@@ -313,6 +313,77 @@ export function splitTrackerCells(line) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Explicit legacy-layout support.
  * @returns {Object<string,number>|null}
  */
+/**
+ * The header of the tracker TABLE, not of a table that merely looks like one.
+ *
+ * `detectColumns` returns the first line whose labels resolve, which is enough
+ * for a file that holds one table. A tracker file can hold more: a user pastes an
+ * example above the real header, and that example then supplies the column map
+ * for the rows below it - on a tracker whose header orders Status before Score,
+ * a row is read with the two cells swapped, and a writer replaces the wrong one.
+ *
+ * A header counts here only when the line under it is the table's separator and
+ * the first row under the separator parses with that map. A single-line array
+ * (the unit-test shape) keeps the plain `detectColumns` behaviour.
+ *
+ * @param {string[]} lines - All lines of applications.md.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerTable(lines, options = {}) {
+  return resolveTrackerHeaderTable(lines, options);
+}
+
+function resolveTrackerHeaderTable(lines, options = {}) {
+  const { allowTabs = false, allowIndentation = false } = options;
+  if (!Array.isArray(lines)) return null;
+  if (lines.length < 2) {
+    const map = detectColumns(lines, options);
+    return map ? { map, rows: 0, headerIdx: 0, separatorIdx: -1 } : null;
+  }
+  // A file can hold more than one table. The tracker is the one with the most
+  // rows; on a tie the later table wins, because an example sits above the real
+  // header and never below it.
+  let best = null;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
+    const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+    const map = headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')));
+    if (!map) continue;
+    // The table's own separator sits directly under its header.
+    const separator = allowTabs ? splitTrackerCells(lines[i + 1]).join('|').trimStart() : lines[i + 1];
+    if (!isSeparatorRow(separator)) continue;
+    let rows = 0;
+    for (let j = i + 2; j < lines.length; j++) {
+      const candidate = allowIndentation ? lines[j].trimStart() : lines[j];
+      if (!candidate.startsWith('|')) break;
+      const asPipe = allowTabs ? splitTrackerCells(lines[j]).join('|').trimStart() : lines[j];
+      if (isSeparatorRow(asPipe)) continue;
+      if (parseTrackerRow(lines[j], map, options) === null) break;
+      rows++;
+    }
+    if (rows === 0) continue;
+    if (!best || rows >= best.rows) {
+      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1 };
+    }
+  }
+  return best;
+}
+
+/**
+ * The tracker's own column map. See resolveTrackerTable for the row boundary.
+ *
+ * @param {string[]} lines
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerHeader(lines, options = {}) {
+  const table = resolveTrackerTable(lines, options);
+  return table ? table.map : null;
+}
+
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
