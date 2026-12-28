@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
 
 // The Hub provider — board-wide aggregator feed (Nordic / EU startups):
 // https://thehub.io/api/v2/jobsandfeatured
@@ -42,10 +43,8 @@ const DEFAULT_MAX_PAGES = 3;
 const MAX_PAGES_CAP = 67;
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+function resolveMaxPages(entry, ctx) {
+  return resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
 }
 
 /**
@@ -173,7 +172,7 @@ export default {
   id: 'thehub',
 
   async fetch(entry, ctx) {
-    const maxPages = resolveMaxPages(entry);
+    const maxPages = resolveMaxPages(entry, ctx);
     const { countryCode, includeRemote } = parseThehubConfig(entry);
     const fallbackCompany = entry?.name;
     const byUrl = new Map();
