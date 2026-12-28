@@ -166,6 +166,9 @@ function contactRowIndex(lines, contact, legacySender) {
   return { index: legacyCount === 1 ? legacyIndex : -1 };
 }
 
+// Only complete stamps with a label emitted by classifyReply are safe to replace.
+const IMPORT_NOTE = /^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: (?:Noise|Rejected|Offer|Interview|Auto-confirmation|Need Action|Responded|Unknown)$/;
+
 /**
  * Create or update one contact row in data/contacts.tsv. Existing contacts are
  * matched by case-insensitive name + company, the same identity used by the
@@ -193,14 +196,15 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
       ? lines[existingIndex].split('\t').map(unescapeFormulaCell)
       : [];
     const savedNotes = previous.slice(8).join(' ');
-    // Keep hand-written notes across the rename and subsequent imports. The
-    // date and classification on our own generated import note can refresh.
-    const keepNotes = legacySender && savedNotes && !/^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: (?:Need Action|[\w-]+)$/.test(savedNotes);
+    // An automatic import note can fill a blank or refresh an earlier stamp.
+    // Callers supplying notes explicitly can still update an ordinary contact.
+    const keepNotes = (contact.importNote || legacySender) && savedNotes && !IMPORT_NOTE.test(savedNotes);
+    const notes = keepNotes ? savedNotes : contact.notes || contact.importNote || savedNotes;
     const values = [
       contact.name, contact.company, contact.type || previous[2] || '',
       contact.title || previous[3] || '', contact.phone || previous[4] || '',
       contact.email || previous[5] || '', contact.linkedin || previous[6] || '',
-      contact.tracker || previous[7] || '-', keepNotes ? savedNotes : contact.notes || savedNotes,
+      contact.tracker || previous[7] || '-', notes,
     ].map(sanitizeCell);
     const row = values.join('\t');
     if (existingIndex >= 0) lines[existingIndex] = row;
@@ -388,7 +392,7 @@ async function main() {
     type: contactType,
     email,
     tracker: trackerNum,
-    notes: `extracted from pasted reply, ${today}; reply type: ${replyType}`,
+    importNote: `extracted from pasted reply, ${today}; reply type: ${replyType}`,
   };
 
   console.log('\nDiscovered contact:');
