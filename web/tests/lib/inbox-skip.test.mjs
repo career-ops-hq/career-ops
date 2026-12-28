@@ -229,3 +229,44 @@ test("setInboxSkip refuses an unmatched URL and leaves the file untouched", asyn
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #9162: a `- [!]` row is a posting kept in Pending because its JD could not be
+// fetched. The inbox shows it, so Skip has to be able to check it off, and undo
+// has to put it back to Pending rather than restore the JD-unavailable mark.
+test("Skip checks off a blocked [!] row, and undo returns it to Pending", () => {
+  const md = [
+    "# Pipeline",
+    "",
+    "## Pending",
+    "",
+    `- [!] ${ACME} | Acme | Staff Engineer — JD unavailable; paste text`,
+    "",
+    "## Processed",
+    "",
+  ].join("\n");
+  const skipped = applyInboxSkip(md, ACME, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.matched, 1);
+  assert.equal(skipped.changed, 1);
+  assert.match(skipped.text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/1 \| Acme \| Staff Engineer — JD unavailable; paste text$/m);
+  const undone = applyInboxSkip(skipped.text, ACME, false);
+  assert.equal(undone.ok, true);
+  assert.match(undone.text, /^- \[ \] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/1 /m);
+});
+
+test("Skip finds a blocked row whose note sits in the URL cell", () => {
+  const md = [
+    "# Pipeline",
+    "",
+    "## Pending",
+    "",
+    `- [!] ${ACME} — JD unavailable; paste text or provide employer URL`,
+    "",
+    "## Processed",
+    "",
+  ].join("\n");
+  const skipped = applyInboxSkip(md, ACME, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.changed, 1);
+  assert.match(skipped.text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/1 — JD unavailable/m);
+});
