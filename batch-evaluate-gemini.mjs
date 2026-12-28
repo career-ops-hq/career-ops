@@ -12,8 +12,8 @@
  *  - Inline updates of data/pipeline.md (marks [ ] as [x])
  */
 
-import { readFileSync, existsSync, readdirSync } from 'fs';
-import { join, dirname } from 'path';
+import { lstatSync, readFileSync, existsSync, readdirSync, realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from './lib/hardened-chromium.mjs';
 import { execFileSync } from 'child_process';
@@ -453,6 +453,55 @@ export function localJdPath(ref) {
   return join(DATA_ROOT, 'jds', String(ref).slice('local:jds/'.length));
 }
 
+/**
+ * Read a cached-JD capture, and only from inside the data root's `jds/`.
+ *
+ * The capture's text goes to the model, so the file has to be the capture: a
+ * symlink planted at that name would otherwise send whatever it points at
+ * (`~/.ssh/id_rsa`, a private repo checkout) to a third-party API. A symlink is
+ * refused outright, and the resolved path must stay under `jds/` even for a
+ * hard link or a path the reference could not express. The reference form
+ * itself cannot contain a separator (LOCAL_JD_REF), so this is the belt to that
+ * brace.
+ *
+ * @param {string} ref
+ * @returns {string} The capture's text.
+ * @throws {Error} When the reference is not a capture, or the file is not a
+ *   regular file inside `jds/`.
+ */
+export function readLocalJd(ref) {
+  const file = localJdPath(ref);
+  if (!file) throw new Error(`not a cached-JD reference: ${ref}`);
+  const stat = lstatSync(file);
+  if (stat.isSymbolicLink()) throw new Error(`cached JD ${ref} is a symlink; refusing to read through it`);
+  if (!stat.isFile()) throw new Error(`cached JD ${ref} is not a regular file`);
+  const dir = realpathSync(join(DATA_ROOT, 'jds'));
+  const real = realpathSync(file);
+  const inside = relative(dir, real);
+  if (!inside || inside.startsWith('..') || isAbsolute(inside)) {
+    throw new Error(`cached JD ${ref} resolves outside ${basename(dir)}/`);
+  }
+  return readFileSync(real, 'utf-8');
+}
+
+/**
+ * The job description inside a capture: what follows its provenance header.
+ *
+ * capture-jd.mjs writes a heading, a few `- **Field:** value` lines and a
+ * `---` rule before the text it captured. Measuring the whole file let a
+ * capture whose body was empty or one line pass the length check on its own
+ * header, and the model then evaluated the header. A file with no rule is read
+ * whole.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function captureJdBody(raw) {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n');
+  const rule = text.match(/^---[ \t]*$/m);
+  return rule ? text.slice(rule.index + rule[0].length).trim() : text.trim();
+}
+
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
   const entry = parsePipelineEntry(line);
   if (!entry || entry.checked || entry.expired) return { line, processed: false };
@@ -490,16 +539,19 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
   try {
     let jdText;
     if (localRow) {
-      // Read the capture. A reference whose file is missing or thin is a real
-      // failure of this offer, not a closed posting: there is no URL to check
-      // and no evidence the posting went away, so the row stays Pending.
-      const jdPath = localJdPath(localRef);
+      // Read the capture. A reference whose file is missing, thin or outside
+      // jds/ is a real failure of this offer, not a closed posting: there is no
+      // URL to check and no evidence the posting went away, so the row stays
+      // Pending. The body is measured after the capture's provenance header, so
+      // a header-only file does not pass for a job description.
+      let raw;
       try {
-        jdText = readFileSync(jdPath, 'utf-8');
+        raw = readLocalJd(localRef);
       } catch (err) {
         throw new Error(`cached JD ${localRef} could not be read (${err?.code ?? err?.message ?? 'error'})`);
       }
-      if (!jdText || jdText.trim().length < 100) {
+      jdText = captureJdBody(raw);
+      if (jdText.length < 100) {
         throw new Error(`cached JD ${localRef} holds no usable job description`);
       }
     } else {
@@ -523,6 +575,11 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
 
     // Parse output
     if (/^---DEAD_POSTING---\s*$/m.test(evaluationText)) {
+      // A capture has no URL, so there is nothing to verify closure against:
+      // the liveness checker answers `unsupported_protocol` for a `local:`
+      // reference, which is not closure evidence. Fail the offer instead of
+      // asking, so the row stays Pending and the run counts it honestly.
+      if (localRow) throw new Error(`model reported the cached JD ${localRef} as a closed posting, and a capture has no URL to verify`);
       return await resolveDeadPosting();
     }
 
