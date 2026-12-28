@@ -956,7 +956,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "The scanner isn't available.": "Skanneren er ikke tilgjengelig.",
   "The status change could not be confirmed. Check the current tracker status before trying again.": "Statusendringen kunne ikke bekreftes. Sjekk den gjeldende sporingsstatusen før du prøver på nytt.",
   "The write could not be confirmed.": "Skrivingen kunne ikke bekreftes.",
-  "The tracker row gets the new score, date and report. Its status and notes stay, and its tailored CV mark is cleared.": "Raden i trackeren får ny poengsum, dato og rapport. Status og notater beholdes, og merket for skreddersydd CV fjernes.",
+  "The tracker row gets the new score, date and report. Its status and notes stay. Re-scoring does not rebuild the tailored CV, and an existing PDF stays marked as ready.": "Raden i trackeren får ny poengsum, dato og rapport. Status og notater beholdes. Ny vurdering lager ikke den skreddersydde CV-en på nytt, og en eksisterende PDF forblir merket som klar.",
   "These are live roles that match your CV. <free>Nothing here cost you a token.</free> Pick the one you're most curious about — Evaluate it and I'll tell you exactly how you score, and why.": "Dette er ledige stillinger som samsvarer med CV-en din. <free>Ingenting her koster deg et token.</free> Velg den du er mest nysgjerrig på — vurder den, så skal jeg fortelle deg nøyaktig hvordan du scorer, og hvorfor.",
   "These do not move the score: {items}.": "Disse påvirker ikke poengsummen: {items}.",
   "These have a next date and are not due yet.": "Disse har en neste dato og har ikke forfall ennå.",

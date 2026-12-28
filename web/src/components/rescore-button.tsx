@@ -61,7 +61,7 @@ export function RescoreButton({ n, url, company, role }: { n: string; url: strin
       {open && (
         <div role="group" aria-label={t("Re-score")} className="basis-full rounded-2xl border border-border bg-surface/50 p-4">
           <EvaluationOptions sections={sections} onChange={setSections} />
-          <p className="mt-3 text-xs text-muted">{t("The tracker row gets the new score, date and report. Its status and notes stay, and its tailored CV mark is cleared.")}</p>
+          <p className="mt-3 text-xs text-muted">{t("The tracker row gets the new score, date and report. Its status and notes stay. Re-scoring does not rebuild the tailored CV, and an existing PDF stays marked as ready.")}</p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <button type="button" onClick={confirm} className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground shadow-sm transition-colors hover:bg-brand-200 max-sm:min-h-[44px]">
               <RotateCcw className="size-3.5" /> {t("Re-score now")}
