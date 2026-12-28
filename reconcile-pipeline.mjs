@@ -40,7 +40,7 @@ import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
-import { isLossyPostingKey, normalizeUrl } from './url-key.mjs';
+import { isLossyPostingKey, normalizeUrl, stripTrackingParams } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -155,7 +155,9 @@ const DONE = new Map(); // url key -> { reportNum, score }
 // local:jds/ row has no key, so it compares as written. Lossy keys can name
 // several postings (notably hash routes); href preserves their full identity
 // while still matching the host case and origin slash recorded by the batch.
-const urlKey = (url) => isLossyPostingKey(url) ? new URL(url).href : normalizeUrl(url) || url;
+// Only known outer tracking params are spelling aliases; unknown fragment
+// contents and functional query params must retain their posting identity.
+const urlKey = (url) => isLossyPostingKey(url) ? new URL(stripTrackingParams(url)).href : normalizeUrl(url) || url;
 for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/) : []) {
   if (!line.trim() || line.startsWith('id\t')) continue;
   const c = line.split('\t');

@@ -93,6 +93,34 @@ test('an existing processed hash posting does not suppress a different completed
   assert.ok(processed.includes(`| ${old} |`), processed);
 });
 
+test('tracking aliases of an unknown hash route consume the same completion', () => {
+  const done = 'https://careers.acme.test/?utm_source=batch#/position/101';
+  const same = 'https://careers.acme.test/?utm_source=inbox#/position/101';
+  const other = 'https://careers.acme.test/?utm_source=inbox#/position/202';
+  const [pending, processed] = reconcile([same, other], done).split('## Processed');
+  assert.deepEqual(pending.split('\n').filter(line => line.startsWith('- [ ]')), [
+    `- [ ] ${other} | Acme | Engineer`,
+  ]);
+  assert.ok(processed.includes(`| ${same} |`), processed);
+  assert.ok(!processed.includes(other), processed);
+});
+
+test('tracking aliases do not add a second Processed hash posting', () => {
+  const old = 'https://careers.acme.test/?utm_source=old#/position/101';
+  const done = 'https://careers.acme.test/?utm_source=new#/position/101';
+  const oldRow = `- [x] SKIP | ${old} | Acme | Engineer | N/A | PDF ❌`;
+  const [pending, processed] = reconcile(done, done, `\n${oldRow}\n`).split('## Processed');
+  assert.ok(!pending.includes('- [ ]'), pending);
+  assert.deepEqual(processed.split('\n').filter(line => line.startsWith('- [x]')), [oldRow]);
+});
+
+test('unknown fragment queries and functional outer queries remain distinct', () => {
+  for (const [pending, done] of [
+    ['https://careers.acme.test/#/position/101?utm_source=a', 'https://careers.acme.test/#/position/101?utm_source=b'],
+    ['https://careers.acme.test/?tenant=a#/position/101', 'https://careers.acme.test/?tenant=b#/position/101'],
+  ]) assert.equal(isMoved(reconcile(pending, done)), false);
+});
+
 test('local JD references match only as written', () => {
   assert.ok(isMoved(reconcile('local:jds/acme-101.md', 'local:jds/acme-101.md')));
   assert.equal(isMoved(reconcile('local:jds/acme-202.md', 'local:jds/acme-101.md')), false);
