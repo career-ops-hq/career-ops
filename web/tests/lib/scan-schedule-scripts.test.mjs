@@ -344,3 +344,8 @@ test("install keeps the Cellar path when there is no opt link", { skip }, () => 
   const [line] = sb.cronLines();
   assert.ok(line.includes(`'${brew.cellarNode}' 'web/scripts/scheduled-jobs-runner.mjs'`), line);
 }));
+
+test("windows task sets no time limit, so follow-up steps are not cut off", () => {
+  const script = fs.readFileSync(path.join(repo, "web/scripts/install-scan-schedule.ps1"), "utf8");
+  assert.match(script, /-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
+});
