@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync, openSync, closeSync, fstatSync, lstatSync, linkSync, readdirSync, renameSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync, openSync, closeSync, fstatSync, lstatSync, linkSync, readdirSync, renameSync, chmodSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -725,4 +725,47 @@ test("reportSlug: folds accents instead of dropping the letters", async () => {
   assert.equal(reportSlug("Škoda Auto", null), "skoda-auto");
   assert.equal(reportSlug("Nestlé", null), "nestle");
   assert.equal(reportSlug("?", "Müller Personal"), "confidential-muller-personal");
+});
+
+test("persistEvaluation: an inbox toggle that cannot be synced to disk warns and stays a success", async (t) => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    t.skip("needs a directory that refuses to be opened for reading");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "co-evalpersist-unsynced-"));
+  const dataDir = join(root, "data");
+  mkdirSync(dataDir);
+  writeFileSync(join(dataDir, "pipeline.md"), "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n");
+  writeFileSync(join(root, "pipeline-lock.mjs"), `export { withPipelineLock } from ${JSON.stringify(new URL("../../../pipeline-lock.mjs", import.meta.url).href)};\n`);
+  const { spawnFn } = makeRouterSpawn({
+    "reserve-report-num.mjs": (args) => args.includes("--release")
+      ? { exitCode: 0 }
+      : { exitCode: 0, stdout: "035\n" },
+    "persist-evaluation-report.mjs": writerSpec(),
+    "merge-tracker.mjs": { exitCode: 0 },
+  });
+  // The rename lands, but the directory cannot be opened for its fsync (0o300
+  // has no read bit): the checkbox IS flipped in the file, and setInboxSkip
+  // answers ok with durabilityError. The evaluation stays a success and the
+  // warning says the inbox change may not be durable.
+  chmodSync(dataDir, 0o300);
+  try {
+    const result = await persistEvaluation({
+      spawnFn, execPath: "node", root, markdown: REPORT,
+      url: "https://acme.com/jobs/7", today: "2026-08-04",
+    });
+    assert.equal(result.ok, true, "the report was saved: the evaluation is still a success");
+    assert.equal(result.num, "035");
+    assert.ok(
+      result.warnings.some((w) => /inbox checkbox change could not be synced to disk/.test(w)),
+      result.warnings.join("\n"),
+    );
+    assert.match(
+      readFileSync(join(dataDir, "pipeline.md"), "utf8"),
+      /^- \[x\] https:\/\/acme\.com\/jobs\/7 \| Acme \| Engineer$/m,
+    );
+  } finally {
+    chmodSync(dataDir, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

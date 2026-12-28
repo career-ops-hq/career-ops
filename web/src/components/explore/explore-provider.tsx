@@ -657,6 +657,12 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       // A Skip queued for this posting before the hold finishes first: it may
       // close a row this undo is about to reopen.
       await ready;
+      // A newer Skip for this posting installed a notice of its own while this
+      // undo waited: it owns the card and its own rows, so this undo must not
+      // write the stale row back open. A partial-undo retry still runs, since
+      // its own showCard() already cleared this entry.
+      const owner = skipNoticeByUrl.current.get(notice.url);
+      if (owner !== undefined && owner !== notice.id) return;
       while (pending.length > 0) {
         const unsynced = await queueInboxSkip(inner, pending[0].url, false, undefined, {
           row: pending[0].row,

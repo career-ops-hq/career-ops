@@ -291,6 +291,79 @@ test('a posting the pipeline holds as a local:jds/ row is closed by that referen
   assert.equal(text.split('\n').filter((line) => line.includes('acme-7')).length, 1, 'no second row for the posting');
 }));
 
+test('a URL quoted in a local row note neither closes that row nor counts the posting closed', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.mkdirSync(path.join(root, 'jds'));
+  fs.writeFileSync(path.join(root, 'jds/acme-70.md'), '---\nurl: https://boards.greenhouse.io/acme/jobs/70\ncompany: Acme\n---\n\nJob text.\n');
+  const platform = path.join(root, 'data/pipeline.md');
+  const before = [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] local:jds/acme-70.md | Acme | Data Analyst 70 | note: related to https://boards.greenhouse.io/acme/jobs/7',
+    '', '## Processed', '',
+  ].join('\n');
+  fs.writeFileSync(platform, before);
+  // The quoted link is a note, not the posting the row names: the row is keyed
+  // by its cached JD's frontmatter URL, so the posting is not closed...
+  const closedRead = call(root, { closed: [offer('7').url] });
+  assert.equal(closedRead.status, 0, describeSpawn(closedRead, 'the closed read ignores a URL quoted in a note'));
+  assert.deepEqual(JSON.parse(closedRead.stdout), { closed: [] }, 'a note URL does not count the posting closed');
+  // ...and Skip does not close the local row for it either.
+  const result = call(root, { offers: [offer('7')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip does not close a local row for a note URL'));
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.skipped, 0);
+  assert.deepEqual(out.rows, []);
+  assert.match(out.error, /no Pending pipeline row to close/);
+  assert.equal(fs.readFileSync(platform, 'utf8'), before, 'the local row is left open');
+}));
+
+test('a cached-JD row is matched by its own frontmatter URL, not a link quoted in its note', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.mkdirSync(path.join(root, 'jds'));
+  fs.writeFileSync(path.join(root, 'jds/acme-7.md'), '---\nurl: https://boards.greenhouse.io/acme/jobs/7\ncompany: Acme\n---\n\nJob text.\n');
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] local:jds/acme-7.md | Acme | Data Analyst 7 | note: reposted at https://boards.greenhouse.io/acme/jobs/70',
+    '', '## Processed', '',
+  ].join('\n'));
+  // The note's link does not make the row the posting it quotes...
+  const closedRead = call(root, { closed: [offer('70').url] });
+  assert.equal(closedRead.status, 0, describeSpawn(closedRead, 'the closed read keys a local row by its frontmatter'));
+  assert.deepEqual(JSON.parse(closedRead.stdout), { closed: [] });
+  // ...and the posting its frontmatter names closes that row.
+  const result = call(root, { offers: [offer('7')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the cached-JD row by its frontmatter URL'));
+  const out = assertSkipped(result, 1, ['local:jds/acme-7.md']);
+  assert.equal(out.rows[0].row, '- [x] local:jds/acme-7.md | Acme | Data Analyst 7 | note: reposted at https://boards.greenhouse.io/acme/jobs/70');
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[x\] local:jds\/acme-7\.md \| Acme \| Data Analyst 7 \| note: reposted at https:\/\/boards\.greenhouse\.io\/acme\/jobs\/70$/m);
+}));
+
+test('a mixed batch fails and names the posting it could not close, keeping the rows it did close', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/20 | Acme | Data Analyst 20', '',
+    '## Watching', '',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/21 | Acme | Data Analyst 21', '',
+    '## Processed', '',
+  ].join('\n'));
+  // jobs/20 closes in Pending; jobs/21 has a row only outside the Pending
+  // scope, which Skip may not edit: the batch is an error naming jobs/21,
+  // and the row it did close keeps its undo handle.
+  const result = call(root, { offers: [offer('20'), offer('21')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'the mixed batch reports the posting it could not close'));
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.skipped, 1, 'the posting that closed is still counted');
+  assert.deepEqual(out.rows.map((row) => row.url), ['https://boards.greenhouse.io/acme/jobs/20'], 'its undo handle travels with the error');
+  assert.match(out.error, /could not close https:\/\/boards\.greenhouse\.io\/acme\/jobs\/21: no Pending pipeline row to close/);
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/20 \| Acme \| Data Analyst 20$/m);
+  assert.match(text, /^- \[ \] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/21 \| Acme \| Data Analyst 21$/m, 'the row outside Pending is left alone');
+}));
+
 test('the undo reopens the line Skip closed and leaves an already checked row with the same URL checked', () => withRoot((root) => {
   fs.mkdirSync(path.join(root, 'data'));
   const platform = path.join(root, 'data/pipeline.md');

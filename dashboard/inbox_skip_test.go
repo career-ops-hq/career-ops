@@ -280,3 +280,38 @@ func TestInboxXWithNoScriptSaysSo(t *testing.T) {
 		t.Errorf("the missing script is not named:\n%s", view)
 	}
 }
+
+func TestInboxXShowsADurabilityWarningAndStillOffersUndo(t *testing.T) {
+	root, _ := writeInboxRoot(t)
+	writeSkipScript(t, root)
+	fakeSkipNode(t)
+	// The script changed the row and exited 0, but its directory sync failed:
+	// it says so on stderr with exit 0. No CAREER_OPS_TEST_SKIP_EXIT, so the
+	// stand-in flips the checkbox and exits 0 like a real durability warning.
+	t.Setenv("CAREER_OPS_TEST_SKIP_STDERR", "data/pipeline.md changed but could not be synced to disk: fsync dir: permission denied")
+	m := newInboxApp(t, root)
+	m, _ = sendKey(t, m, "left") // ALL → Inbox
+
+	m = pressSkip(t, m, "x")
+
+	view := ansi.Strip(m.pipeline.View())
+	if !strings.Contains(view, "could not be synced to disk: fsync dir: permission denied") {
+		t.Errorf("the durability warning is not shown:\n%s", view)
+	}
+	if !strings.Contains(view, "u puts it back") || strings.Contains(view, "Could not skip the row") {
+		t.Errorf("the warned skip is not shown as a success with undo:\n%s", view)
+	}
+	if !strings.Contains(view, "INBOX (2)") {
+		t.Errorf("the skipped row did not leave the Inbox:\n%s", view)
+	}
+	// The skip stands, so the undo is still armed for the row it closed.
+	next, cmd := m.Update(keyMsg("u"))
+	if cmd == nil {
+		t.Fatal("u after a warned skip did not ask for an undo")
+	}
+	req, ok := cmd().(screens.PipelineSkipMsg)
+	if !ok || !req.Undo || req.URL != "https://jobs.example.com/acme/1" {
+		t.Fatalf("u after a warned skip = %#v, want an undo for the skipped row", req)
+	}
+	_ = next
+}

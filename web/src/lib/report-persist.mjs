@@ -365,6 +365,14 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
       if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
         warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
       }
+      if (completed.ok && completed.durabilityError) {
+        // The checkbox changed in the file, but the directory sync after the
+        // rename failed: the evaluation is still a success, and the warning
+        // says the inbox change may not survive a crash.
+        warnings.push(
+          `Evaluation saved, but the inbox checkbox change could not be synced to disk: ${completed.durabilityError}`,
+        );
+      }
     } catch {
       warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
     }

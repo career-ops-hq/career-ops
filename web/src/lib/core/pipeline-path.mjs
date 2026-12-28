@@ -7,9 +7,10 @@ import { resolveCodeRoot } from "./code-root.mjs";
  * The pipeline inbox, resolved the way the core resolves it.
  *
  * The core rule is path-resolver.mjs `resolvePipelinePath(rootDir)`:
- * CAREER_OPS_PIPELINE when set, else <dataRoot>/data/pipeline.md. Two things
- * the web process cannot take from its own environment, and that this mirror
- * adds because core children do see them:
+ * CAREER_OPS_PIPELINE when set, else defaultPipelinePath(rootDir) —
+ * <dataRoot>/data/pipeline.md, or a legacy <dataRoot>/pipeline.md when only
+ * that one exists. Two things the web process cannot take from its own
+ * environment, and that this mirror adds because core children do see them:
  *
  *  - A lane chosen only in <dataRoot>/.env. scan.mjs loads that file with
  *    dotenv (they run with the data root's config), so the Skip child writes
@@ -32,7 +33,21 @@ import { resolveCodeRoot } from "./code-root.mjs";
 export function resolvePipelinePath(root, { env = process.env, cwd = process.cwd() } = {}) {
   const lane = laneOverride(root, env);
   if (lane) return path.resolve(resolveCodeRoot(cwd, env), lane);
-  return path.join(root, "data", "pipeline.md");
+  return defaultPipelinePath(root);
+}
+
+/**
+ * The default pipeline inbox, whatever lane is set: <root>/data/pipeline.md,
+ * or a legacy <root>/pipeline.md when only that one exists. Mirrors the core's
+ * defaultPipelinePath in path-resolver.mjs.
+ *
+ * @param {string} root Absolute data root (careerOpsRoot()).
+ * @returns {string} absolute path to the default pipeline inbox
+ */
+export function defaultPipelinePath(root) {
+  const current = path.join(root, "data", "pipeline.md");
+  const legacy = path.join(root, "pipeline.md");
+  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
 }
 
 /** The CAREER_OPS_PIPELINE value the core child would see: the shell's, or —

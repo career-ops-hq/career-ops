@@ -116,6 +116,9 @@ process.stdin.on("end", async () => {
     let err = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    // A child that closes stdin early (EPIPE) must not crash the server: the
+    // message joins stderr, so the close handler reports the failure.
+    child.stdin.on("error", (e: Error) => { err += `${err ? "\n" : ""}stdin: ${e.message}`; });
     child.on("error", (e) => resolve({ added: 0, error: e instanceof Error ? e.message : "spawn failed" }));
     child.on("close", (code, signal) => resolve(pipelineWriterResult(out, err, { code, signal })));
     child.stdin.write(JSON.stringify(clean));
@@ -188,10 +191,12 @@ function coreChildPaths(): CoreChildPaths | null {
  * rule and closed by another: a row names its posting by its http(s) URL — the
  * stored spelling, its markdown escapes undone — or, for a cached-JD row
  * (`local:jds/…`), by the URL that file's frontmatter records, the same rule
- * the scanner's own dedup uses (keysInPipeline in scan.mjs). The key is the
- * core's canonicalJobKey, so `?gh_src=…` and the like name the same posting as
- * the link without it. A row counts as closed when it is checked, struck
- * through (expired), or filed under Processed (finished).
+ * the scanner's own dedup uses (keysInPipeline in scan.mjs). The posting cell
+ * is entryPostingRef's — the first cell holding a URL or a local ref — so a
+ * URL quoted in a note cell names nothing. The key is the core's
+ * canonicalJobKey, so `?gh_src=…` and the like name the same posting as the
+ * link without it. A row counts as closed when it is checked, struck through
+ * (expired), or filed under Processed (finished).
  *
  * The scope rule is Skip's own: rows in the section the writer edits (the first
  * Pending section, lib/inbox-skip.mjs skipScope) decide, and a posting with no
@@ -208,12 +213,13 @@ const keyOf = (url) => canonicalJobKey((url || "").replace(/\\|/g, "%7C"));
 // The stored URL is the escaped spelling the row was written with (its
 // brackets backslash-escaped), while an offer carries the plain URL, so the
 // inverse (scan.mjs unescapeMarkdownField) is applied before the key is
-// computed. The row's own stored text is left alone: the close writer compares
-// that cell exactly.
+// computed. Only the row's posting cell counts (entryPostingRef): a URL
+// quoted in a note cell names nothing. The row's own stored text is left
+// alone: the close writer compares that cell exactly.
 const rowUrl = (row) => {
-  const stored = entryUrl(row);
-  if (stored) return unescapeMarkdownField(stored);
-  return entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null;
+  const ref = entryPostingRef(row);
+  if (!ref) return null;
+  return LOCAL_JD_REF.test(ref) ? localJdPostingUrl(ref) : unescapeMarkdownField(ref);
 };
 const isClosed = (row) => row.finished || row.expired;
 const rowsFor = (text, key) => (key ? pipelineEntries(text).filter((e) => keyOf(rowUrl(e)) === key) : []);
@@ -270,7 +276,7 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
   const { codeRoot, scanUrl, pipelineMdUrl, inboxSkipUrl, lockUrl, urlKeyUrl } = paths;
   const code = `
 import { appendToPipeline, atomicWriteFile, formatPipelineOffer, PIPELINE_PATH, localJdPostingUrl, pipelineUrlCellLength, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
-import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
+import { pipelineEntries, entryPostingRef, LOCAL_JD_REF } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
 import { inboxRowTarget, MAX_URL_LEN, removeRows, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { withPipelineLock } from ${JSON.stringify(lockUrl)};
@@ -363,7 +369,14 @@ process.stdin.on("end", async () => {
           return counts;
         };
         const begin = countLines(before);
-        const now = countLines(read());
+        let now;
+        try {
+          now = countLines(read());
+        } catch {
+          // A re-read that fails cannot prove the rows are gone: keep the
+          // stranded-row warning rather than hide it.
+          return true;
+        }
         const left = new Map();
         for (const row of proposedRows) {
           if (!left.has(row)) left.set(row, Math.max(0, (now.get(row) ?? 0) - (begin.get(row) ?? 0)));
@@ -444,12 +457,19 @@ process.stdin.on("end", async () => {
           return;
         }
       }
-      if (closed === 0 && skipped === 0) {
+      // Every offer must be closed in the file now: a batch that closed one
+      // posting and left another without a Pending row is an error naming the
+      // first unclosed offer, not a success. The rows appended for the rest are
+      // taken back, while the rows already closed keep their undo handles.
+      const final = read();
+      const scopeFinal = skipScope(final);
+      const unclosed = offers.find((offer) => !postingClosed(final, scopeFinal, offer.url));
+      if (unclosed) {
         const stranded = dropAppended();
         process.stdout.write(JSON.stringify({
-          skipped: 0,
-          rows: [],
-          error: "could not close " + offers[0].url + ": no Pending pipeline row to close"
+          skipped: skipped + closed,
+          rows: rowsClosed,
+          error: "could not close " + unclosed.url + ": no Pending pipeline row to close"
             + (stranded ? strandedNote : ""),
         }));
         return;
@@ -489,6 +509,9 @@ process.stdin.on("end", async () => {
     let err = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    // A child that closes stdin early (EPIPE) must not crash the server: the
+    // message joins stderr, so the close handler reports the failure.
+    child.stdin.on("error", (e: Error) => { err += `${err ? "\n" : ""}stdin: ${e.message}`; });
     child.on("error", (e) => resolve({ skipped: 0, rows: [], error: e instanceof Error ? e.message : "spawn failed" }));
     child.on("close", (code, signal) => {
       const last = out.trim().split("\n").pop()?.trim() ?? "";
@@ -556,7 +579,7 @@ export function closedOffersInPipeline(urls: string[]): Promise<ClosedResult> {
   const { codeRoot, scanUrl, pipelineMdUrl, inboxSkipUrl, urlKeyUrl } = paths;
   const code = `
 import { PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
-import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
+import { pipelineEntries, entryPostingRef, LOCAL_JD_REF } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
 import { skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { existsSync, readFileSync } from "node:fs";
@@ -592,6 +615,9 @@ process.stdin.on("end", () => {
     let err = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    // A child that closes stdin early (EPIPE) must not crash the server: the
+    // message joins stderr, so the close handler reports the failure.
+    child.stdin.on("error", (e: Error) => { err += `${err ? "\n" : ""}stdin: ${e.message}`; });
     child.on("error", (e) => resolve({ closed: [], error: e instanceof Error ? e.message : "spawn failed" }));
     child.on("close", (exit, signal) => {
       const last = out.trim().split("\n").pop()?.trim() ?? "";
