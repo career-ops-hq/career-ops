@@ -35,7 +35,12 @@ function runDedup(rows) {
   const dir = mkdtempSync(join(tmpdir(), 'dedup-tabs-'));
   const tracker = join(dir, 'applications.md');
   writeFileSync(tracker, ['# Applications Tracker', '', HEADER, SEP, ...rows, ''].join('\n'));
-  const out = run(NODE, ['dedup-tracker.mjs'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker } });
+  // Isolate the follow-up log too: each fixture merges #1 into #2, and an
+  // inherited CAREER_OPS_FOLLOWUPS would take a fixture-generated
+  // "moved #1 -> #2" entry into a developer's own file.
+  const out = run(NODE, ['dedup-tracker.mjs'], {
+    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md') },
+  });
   // A crashed child leaves the fixture untouched, so reading it without this
   // guard turns a crash into a vacuous pass.
   if (out === null) throw new Error(`dedup-tracker.mjs run failed: ${formatRunFailure()}`);

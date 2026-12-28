@@ -37,7 +37,7 @@ import {
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
-  trackerRowCells, rebuildTrackerRow,
+  trackerRowCells, replaceTrackerCell, isSeparatorRow,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -606,19 +606,20 @@ COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
  */
 function setRowCell(lineIdx, colIndex, value) {
   const line = lines[lineIdx];
-  const layout = trackerRowCells(line, COLMAP, PARSE_OPTIONS);
-  if (!layout) throw new Error(`Row ${lineIdx + 1} could not be read back in this tracker's layout`);
-  const cells = layout.cells.slice();
-  while (cells.length <= colIndex) cells.push('');
-  cells[colIndex] = value;
-  lines[lineIdx] = rebuildTrackerRow(cells, line) + (line.endsWith('\r') ? '\r' : '');
-  return cells;
+  const next = replaceTrackerCell(line, COLMAP, colIndex, value, PARSE_OPTIONS);
+  if (next === null) throw new Error(`Row ${lineIdx + 1} could not be read back in this tracker's layout`);
+  lines[lineIdx] = next;
+  return next;
 }
 
 // Parse all entries
 const entries = [];
 
-for (let i = 0; i < lines.length; i++) {
+// Rows start after the header's separator line: an indented example table above
+// the tracker is not part of it, and reading one as a row let a merge keep the
+// example and delete the application it matched.
+const separatorIdx = lines.findIndex((line) => isSeparatorRow(line));
+for (let i = Math.max(separatorIdx + 1, 0); i < lines.length; i++) {
   if (!lines[i].trimStart().startsWith('|')) continue;
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {
@@ -907,7 +908,17 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
+        const before = lines[lineIdx];
         setRowCell(lineIdx, COLMAP.notes, mergedNotes);
+        // The merged Notes can carry a pipe of their own, and a row whose pipes
+        // outnumber its cells stops reading as a tab row on the next read. The
+        // donor is removed a few lines below, so an unreadable keeper would take
+        // the application with it: put the row back and leave both alone.
+        if (!parseAppLine(lines[lineIdx])) {
+          lines[lineIdx] = before;
+          console.warn(`⚠️  Skipping merge into #${keeper.num}: the merged Notes would not read back in this row's layout`);
+          continue;
+        }
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
