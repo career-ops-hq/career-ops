@@ -5179,8 +5179,8 @@ function dashboardInputsChangedSinceHead() {
   }
 }
 
-function rebuildDashboardBinaryIfNeeded() {
-  if (!dashboardInputsChangedSinceHead()) return;
+function rebuildDashboardBinaryIfNeeded(inputsChanged = dashboardInputsChangedSinceHead()) {
+  if (!inputsChanged) return true;
 
   const binary = dashboardBinaryName();
   try {
@@ -5190,8 +5190,10 @@ function rebuildDashboardBinaryIfNeeded() {
       stdio: 'pipe',
     });
     console.log(`dashboard binary rebuilt (dashboard/${binary})`);
+    return true;
   } catch {
     console.log('dashboard binary rebuild skipped -- run `npm run build:dashboard` manually');
+    return false;
   }
 }
 
@@ -8007,12 +8009,18 @@ function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  if (!claimUpdateLock(ROOT)) {
+    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    process.exitCode = 1;
+    return;
+  }
   try {
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
       console.error('No backup branches found. Nothing to rollback.');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     console.log(`Rolling back to: ${latest}`);
@@ -8247,6 +8255,10 @@ function rollback() {
     const stagedRollbackPaths = gitRaw('diff', '--cached', '--name-only', '-z')
       .split('\0')
       .filter((path) => path !== '' && rollbackPathSet.has(path));
+    // Rebuild whenever rollback restores build inputs, even if their bytes
+    // already match: a previous rollback may have restored them but failed
+    // to commit or rebuild, leaving the binary at the updated version.
+    const dashboardInputsChanged = dashboardBuildInputsChanged(concreteRollbackPaths);
     // A second rollback has nothing staged, and so nothing to commit.
     if (stagedRollbackPaths.length > 0) {
       const message = `chore: rollback system files from ${latest}`;
@@ -8330,24 +8342,32 @@ function rollback() {
     // holds what the update installed, and package-lock.json is not tracked,
     // so the backup did not carry one to restore.
     const dependencies = refreshDependencies();
+    const dashboardRebuilt = rebuildDashboardBinaryIfNeeded(dashboardInputsChanged);
 
     const summary = `Restored ${restored.length} file(s) from ${latest}, removed ${removed.length} target-only file(s).`;
     if (!overlayBaseRestored) {
       console.error(`Rollback incomplete. ${summary} Overlaid files or their merge base were not restored (see above).`);
       process.exitCode = 1;
-    } else if (dependencies.ok) {
+    } else if (dependencies.ok && dashboardRebuilt) {
       console.log(`Rollback complete. ${summary}`);
     } else {
       console.error(`Rollback incomplete. ${summary}`);
+      process.exitCode = 1;
+    }
+    if (!dependencies.ok) {
       console.error(`npm install failed: ${dependencies.reason}`);
       console.error('node_modules still holds the dependencies of the version you rolled back from.');
       console.error('Run `npm install` so it matches the restored package.json.');
-      process.exitCode = 1;
+    }
+    if (!dashboardRebuilt) {
+      console.error('The dashboard binary was not rebuilt from the restored sources. Run `npm run build:dashboard`.');
     }
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
   } catch (err) {
     console.error('Rollback failed:', err.message);
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    releaseUpdateLock(ROOT);
   }
 }
 
