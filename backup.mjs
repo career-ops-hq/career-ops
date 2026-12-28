@@ -137,6 +137,8 @@ const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-
 // - config/system-overlay.txt: it steers what update-system.mjs merges.
 // - the tracker and status log in the original root layout: two files written
 //   apart, so a copy can hold one without the other's latest change.
+// - reply-watch-seen.tsv in that layout: without it, reply-watch only shows
+//   replies you already reviewed once more.
 const MORE_USER_FILES = ['config/benchmarks.yml'];
 
 /**

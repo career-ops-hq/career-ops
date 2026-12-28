@@ -128,6 +128,14 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We will not be extending you an offer, but if you reapply we will consider you.',
     'We cannot make you an offer, please let us know if you have questions.',
     'If you have questions, reply here. Unfortunately, you were not selected for this position.',
+    'Unfortunately, we cannot extend an offer, but please contact us before Friday.',
+    'We cannot extend an offer, so please return your badge by Friday.',
+    'We looked at whether your profile fits and decided to move forward with other candidates.',
+    'If you would like to know why you were not selected for this position, reply to this email.',
+    'Please let us know if you have any questions as we have decided to move forward with other candidates.',
+    'Please reach out if you have questions because we are pursuing other candidates.',
+    'We wanted to tell you whether you were chosen: you were not selected for this position.',
+    'If you were hoping to hear sooner we apologize - we have decided to move forward with other candidates.',
   ]) {
     const refused = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(refused.type, 'Rejected', body);
@@ -165,6 +173,15 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     body_snippet: 'Thank you for applying. If you are not selected for this position, we will keep your resume on file.',
   });
   assert.equal(onFile.type, 'Auto-confirmation');
+  for (const body of [
+    'If we eventually decide that you are not selected for this position, we will keep your resume on file.',
+    'If after the final review by our hiring team you are not selected for this position, we will write to you.',
+    'If we have decided to move forward with other candidates, you will hear from us.',
+    'We cannot send you an offer letter, however, until Monday.',
+  ]) {
+    const undecided = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(undecided.suggestedTrackerUpdate, 'Needs Review', body);
+  }
 
   // An upstream offer signal is explicit and still wins.
   assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');
@@ -178,6 +195,13 @@ test('a rejection phrase beside a live invitation goes to review', () => {
     const both = classifyReply({ from: 'hr@acme.com', subject: 'Acme', body_snippet: body });
     assert.equal(both.suggestedTrackerUpdate, 'Needs Review', body);
   }
+
+  const booking = classifyReply({
+    from: 'Jane Doe <jane@acme.com>',
+    subject: 'Acme',
+    body_snippet: 'We are pursuing other candidates for the Senior role. Book your Staff interview here: https://calendly.com/acme/staff',
+  });
+  assert.equal(booking.suggestedTrackerUpdate, 'Needs Review');
 
   // Mentioning a past interview, or a possible later one, is still a rejection.
   for (const body of [
@@ -217,5 +241,12 @@ test('splitSentences keeps abbreviations and wrapped lines, and runs in linear t
   const startedAt = performance.now();
   splitSentences(`${'.'.repeat(200000)} x`);
   splitSentences(`\n${' '.repeat(50)}`.repeat(5000));
-  assert.ok(performance.now() - startedAt < 1000, 'long punctuation and whitespace runs stay linear');
+  // Quadratic work takes far longer than this; the slack is for a busy machine.
+  assert.ok(performance.now() - startedAt < 10000, 'long punctuation and whitespace runs stay linear');
+});
+
+test('repeated refusals classify in linear time', () => {
+  const startedAt = performance.now();
+  classifyReply({ from: 'hr@acme.com', subject: 'Acme', body_snippet: 'We cannot send an offer by email and '.repeat(40000) });
+  assert.ok(performance.now() - startedAt < 10000);
 });

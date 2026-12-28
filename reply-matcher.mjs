@@ -1214,11 +1214,21 @@ export function classifyReply(cand) {
   // offer, but if you reapply we will consider you" is not.
   const deniedRefusal = /\bnot mean\b(?:(?!\b(?:and|but)\b)[^,;])*$/;
   const refusalClause = (rest) => rest.split(/;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/)[0];
+  // A limit can follow a comma ("no offer, however, until Monday"), but not a new
+  // request: "we cannot extend an offer, but please contact us before Friday".
+  const limitClause = (rest) => rest.split(/;|\b(?:and|but|so|please)\b/)[0];
+  // Each refusal is read with this much text on either side, so an email that
+  // repeats one stays linear.
+  const REFUSAL_WINDOW = 300;
   // The same goes for classifyEmail's phrases: "If you are not selected for this
-  // position, we will keep your resume on file" rejects nobody. Only the first
-  // words of the condition count: "if you have questions about our decision to
-  // pursue other candidates" still states the decision.
-  const conditionalClause = /\b(?:if|unless|in case|whether|should (?:you|we|i|it|they|the|our))\b(?:\s+[^\s,;.!?]+){0,5}/gi;
+  // position, we will keep your resume on file" rejects nobody. The condition runs
+  // to the end of its clause, to a new statement ("if you have questions as we have
+  // decided to pursue other candidates"), or to words that point at a decision
+  // already made ("if you have questions about our decision to pursue others").
+  const newStatement = "because|but|(?:as|since) (?:we|you)|we(?:'ve|'re| have| are| apologi[sz]e| regret)"
+    + '|about|regarding|concerning|why|feedback|decision to|and (?:have )?decided';
+  const conditionalClause = new RegExp('\\b(?:if|unless|in case|whether|should (?=(?:you|we|i|it|they|the|our)\\b))\\b\\s*(?:we\\b)?'
+    + `(?:(?!\\b(?:${newStatement})\\b|\\n[^\\S\\n]*\\n|\\s[-\u2013\u2014]\\s)[^,;:.!?\u2014])*`, 'gi');
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -1264,14 +1274,22 @@ export function classifyReply(cand) {
     || checkFrench(FRENCH_OFFER, negated);
   const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
   const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
-  const refusals = sentences.flatMap(sentence => [...sentence.matchAll(negatedOffer)]);
+  const refusals = sentences.flatMap(sentence => {
+    const conditionAt = sentence.search(offerCondition);
+    return [...sentence.matchAll(negatedOffer)].map(({ 0: phrase, index }) => ({
+      phrase,
+      underCondition: conditionAt !== -1 && conditionAt < index,
+      before: sentence.slice(Math.max(0, index - REFUSAL_WINDOW), index),
+      after: sentence.slice(index + phrase.length, index + phrase.length + REFUSAL_WINDOW),
+    }));
+  });
   // One plain refusal decides it, even beside a limited or conditional one.
-  const plainRefusal = refusals.find(match => !offerCondition.test(match.input.slice(0, match.index))
-    && !deniedRefusal.test(match.input.slice(0, match.index))
-    && !offerCondition.test(refusalClause(match.input.slice(match.index + match[0].length)))
-    && !offerLimit.test(match.input.slice(match.index + match[0].length)));
+  const plainRefusal = refusals.find(({ underCondition, before, after }) => !underCondition
+    && !deniedRefusal.test(before)
+    && !offerCondition.test(refusalClause(after))
+    && !offerLimit.test(limitClause(after)));
   const refusesOffer = Boolean(plainRefusal);
-  if (refusesOffer) evidence.push(plainRefusal[0]);
+  if (refusesOffer) evidence.push(plainRefusal.phrase);
   const rejectionPhrases = classifyEmail(`${subject} ${body}`.replace(conditionalClause, '|'));
   // The full text has to read as a rejection too: cutting a condition can cut the
   // "not" from "if you worry we are not pursuing other candidates".
@@ -1279,14 +1297,17 @@ export function classifyReply(cand) {
     .every(({ phraseStrength, classification }) => phraseStrength === 'strong' && classification === 'rejection');
   if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
   // "We are pursuing other candidates for that role, but we would like to invite
-  // you to interview for this one" says both, so a person decides.
-  if (hasRejectionPhrases && signal !== 'rejection' && !hasRejectionKeywords && !refusesOffer
-    && inviteEvidence({ subject, text: body, from: cand.from || '' }).direct) {
-    return {
-      type: 'Unknown',
-      evidence: Array.from(new Set([...evidence, 'rejection and invitation wording'])),
-      suggestedTrackerUpdate: 'Needs Review'
-    };
+  // you to interview for this one" says both, so a person decides. A live booking
+  // link invites as much as the wording does.
+  if (hasRejectionPhrases && signal !== 'rejection' && !hasRejectionKeywords && !refusesOffer) {
+    const { direct, bookingLink } = inviteEvidence({ subject, text: body, from: cand.from || '' });
+    if (direct || bookingLink) {
+      return {
+        type: 'Unknown',
+        evidence: Array.from(new Set([...evidence, 'rejection and invitation wording'])),
+        suggestedTrackerUpdate: 'Needs Review'
+      };
+    }
   }
   const isRejected = signal === 'rejection' || hasRejectionKeywords || refusesOffer || hasRejectionPhrases;
   if (isRejected) {
