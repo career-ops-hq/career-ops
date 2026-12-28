@@ -1726,6 +1726,7 @@ function spellFrDates(value) {
 function dateEndpoints(value) {
   const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value))))
     .replace(/\s*--\s*/g, ' - ')
+    .replace(/^(\d{4}-\d{2})\s*\/\s*(\d{4}-\d{2})$/, '$1 - $2')
     // In 01/2021-10/2023, the 10 starts the second date. Keep the range separator.
     .replace(/\b((?:19|20)\d{2})-(\d{2})\b(?![/.]\d{4}\b)/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);

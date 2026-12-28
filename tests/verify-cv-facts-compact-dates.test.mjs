@@ -19,6 +19,7 @@ test('compact ranges match across month padding, separators and ISO notation', (
     ['5/2026-7/2026', '5/2026-07/2026'],
     ['9/2019-10/2020', '09/2019 - 10/2020'],
     ['01/2021-10/2023', '2021-01 - 2023-10'],
+    ['2026-05/2026-07', '5/2026-7/2026'],
     ['01/2021-10/2023', '01.2021-10.2023'],
   ]) {
     assert.deepEqual(check(source, dates), { blocked: [], advisory: [], warnings: [] }, dates);
@@ -31,6 +32,7 @@ test('changing either month in a compact range still blocks', () => {
     ['5/2026-07/2026', '5/2026-8/2026'],
     ['01/2021-10/2023', '01/2021-09/2023'],
     ['01/2021-10/2023', '01/2021-11/2023'],
+    ['10/2021 - 10/2023', '2021-10/2023-11'],
   ]) {
     const result = check(source, dates);
     assert.deepEqual(result.blocked.map(claim => claim.kind), ['employment-dates'], dates);
