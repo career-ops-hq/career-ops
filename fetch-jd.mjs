@@ -82,6 +82,7 @@ Options:
   --browser    After those tiers miss, read the page in a headless browser. A refusal
                is waited out and tried again (portals.yml browser_retry), which can
                take minutes. A miss prints its reason on stderr. Never opens LinkedIn
+               or a page that already asked for a CAPTCHA
   --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
@@ -114,9 +115,14 @@ Options:
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
-  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
-    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }))
-    ?? (args.includes('--browser') ? await readInBrowser(url, args.includes('--page-only')) : null);
+  const browser = args.includes('--browser');
+  let captcha = null;
+  const onFailure = (err) => { if (err?.captcha) captcha = err; };
+  let result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible, onFailure }));
+  // Only a person can pass a CAPTCHA, so the browser is not sent to one.
+  if (!result && browser && captcha) console.error(`fetch-jd: ${captcha.code}: ${captcha.message}`);
+  else if (!result && browser) result = await readInBrowser(url, args.includes('--page-only'));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.

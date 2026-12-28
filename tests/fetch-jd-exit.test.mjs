@@ -67,6 +67,26 @@ test('--visible on a page with several postings exits 4 as ambiguous, so the cal
   assert.equal(result.stderr, '');
 });
 
+test('--browser is not sent to a page that asks for a CAPTCHA, but is to a plain Cloudflare page', () => {
+  // The browser reader looks for portals.yml first, so its warning about a
+  // broken one shows that it ran; no Chromium is needed to tell.
+  const dir = mkdtempSync(join(tmpdir(), 'fetch-jd-captcha-'));
+  try {
+    const portals = join(dir, 'portals.yml');
+    writeFileSync(portals, 'browser_retry: [');
+    const read = (page) => runFetchJd(`process.env.CAREER_OPS_PORTALS = ${JSON.stringify(portals)};
+process.env.PLAYWRIGHT_BROWSERS_PATH = ${JSON.stringify(dir)};
+globalThis.fetch = async () => new Response(${JSON.stringify(page)}, { status: 200, headers: { 'content-type': 'text/html' } });`,
+    ['--page-only', '--browser'], 'https://careers.example.com/job/1');
+    const captcha = read('<title>Just a moment...</title><main>Please verify that you are human to continue</main>');
+    assert.equal(captcha.status, 1, describeSpawn(captcha));
+    assert.equal(captcha.stdout, '');
+    assert.match(captcha.stderr, /^fetch-jd: bot_challenge: [^\n]*\n$/);
+    const cloudflare = read('<title>Just a moment...</title><main>Checking</main>');
+    assert.match(cloudflare.stderr, /portals\.yml is not readable/, describeSpawn(cloudflare));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('an error after the request exits 1 with its message, without calling process.exit', () => {
   // A hit whose JD cannot be written: main() rejects after its request, which
   // is what sends it to the catch handler.

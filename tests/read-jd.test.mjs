@@ -425,6 +425,48 @@ test('pass 1: a denial page served as HTTP 200 is a challenge, not a JD', async 
   assert.equal((await readJdPlain(url)).ok, true, 'a posting whose form has such a check');
 });
 
+test('markup: a CAPTCHA outranks the Cloudflare title, and a heading is found beside other blocks', async () => {
+  const { htmlChallenge } = await import('../lib/challenge-page.mjs');
+  const check = 'Please verify that you are human to continue';
+  assert.equal(htmlChallenge(`<title>Just a moment...</title><main>${check}</main>`), 'captcha');
+  assert.equal(htmlChallenge('<title>Just a moment...</title><main>Checking</main>'), 'cloudflare');
+  for (const page of [
+    `<title>Engineer</title><main><h1>Responsibilities</h1><p>Build it.</p><form>${check}</form></main>`,
+    `<head><title>Engineer</title></head><body><nav>Home</nav><h2 class="x">Responsibilities</h2><form>${check}</form></body>`,
+    `<title>Engineer</title><span>Apply</span><div>Requirements</div><form>${check}</form>`,
+  ]) assert.equal(htmlChallenge(page), null, page);
+  assert.equal(htmlChallenge(`<title>Requirements</title><main>${check}</main>`), 'captcha', 'the title is not a section');
+  const body = `<main><h1>Responsibilities</h1><p>${'You will build and run payment services. '.repeat(20)}</p><form>${check}</form></main>`;
+  stubFetch({ '/job': () => html(`<title>Engineer</title>${body}`) });
+  assert.equal((await readJdPlain('https://careers.alpha.example/job')).ok, true);
+});
+
+test('prefetch: a read that would not count as a JD is a recorded miss, not a saved file', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-bullets-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const jds = join(dataRoot, 'jds');
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    const url = 'https://job-boards.greenhouse.io/acme/jobs/1234567';
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | Engineer\n`);
+    const content = `<ul>${'<li>Go and Kubernetes and Postgres</li>'.repeat(30)}</ul>`;
+    stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 1234567, title: 'Engineer', content, location: { name: 'Pune' } }), { status: 200 }) });
+    const options = { dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml') };
+    for (let run = 0; run < 2; run++) {
+      const r = await prefetch({ ...options, browser: false });
+      assert.deepEqual([r.saved.length, r.already, r.failed.map((f) => f.code)], [0, 0, ['empty_text']], `run ${run}`);
+    }
+    assert.equal(findCaptureForUrl(jds, url), null);
+    assert.equal(Object.keys(JSON.parse(readFileSync(join(dataRoot, 'data', 'cache', 'prefetch-jds.json'), 'utf-8'))).length, 1, 'the try is recorded');
+    const { session, seen } = fakeBrowser({ greenhouse: () => ({ at: [[0, JD]] }) });
+    const r = await prefetch({ ...options, browserOptions: { session } });
+    assert.equal(seen.visits.length, 1, JSON.stringify(r));
+    assert.equal(r.saved.length, 1, 'the page showed the whole posting');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test('a 429 page whose body is a CAPTCHA is not retried', async () => {
   const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 429, title: 'Acme careers', at: [[0, 'Please verify that you are human to continue']] }) });
   assert.equal(results[A].code, 'bot_challenge');
@@ -639,8 +681,8 @@ test('prefetch: an empty or chrome-only capture is read again and left in place'
     assert.deepEqual([again.saved.length, again.already], [0, 3]);
     const { saveJd } = await import('../prefetch-jds.mjs');
     const job = { url: site(4), company: 'Company 4', role: 'Engineer' };
-    assert.ok(await saveJd(jds, job, { text: 'Home Careers' }));
-    assert.equal(await saveJd(jds, job, { text: 'Home Careers' }), null, 'no pile of copies that are no better');
+    await assert.rejects(saveJd(jds, job, { text: 'Home Careers' }), /no job section/);
+    assert.equal(findCaptureForUrl(jds, job.url), null, 'nothing is written that the next run would not count');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

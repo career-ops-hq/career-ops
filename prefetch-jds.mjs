@@ -99,6 +99,16 @@ function hasCapture(jdsDir, url) {
   });
 }
 
+const NO_JD_REASON = 'the text has no job section and no full sentence: paste the JD instead';
+
+/** What was read, or a miss when it cannot be saved as the JD. */
+function savable(answer) {
+  if (!answer.ok) return answer;
+  // Saved, the start of a posting would pass for all of it.
+  if (isTruncatedJd(answer.text)) return { ok: false, code: 'truncated', reason: 'the posting is too long to save whole: paste the JD instead' };
+  return holdsJdText(answer.text) ? answer : { ok: false, code: 'empty_text', reason: NO_JD_REASON };
+}
+
 /** Pending postings without a saved JD, one per URL, in file order. */
 export function pendingWithoutCapture(pipelineText, jdsDir) {
   const jobs = [];
@@ -119,7 +129,8 @@ export function pendingWithoutCapture(pipelineText, jdsDir) {
  * Write one JD to jds/ and return its file name, or null when the posting already
  * has a readable capture. The first such copy stays, whichever run wrote it and under whatever
  * name, so the check and the write hold one lock. Throws on a URL that
- * `capture-jd.mjs --find` would refuse to look up.
+ * `capture-jd.mjs --find` would refuse to look up, and on text the next run
+ * would not count as a JD: null must always mean that a readable copy is there.
  */
 export async function saveJd(jdsDir, job, { title = '', text }, date = today()) {
   validateCaptureUrl(job.url);
@@ -129,8 +140,7 @@ export async function saveJd(jdsDir, job, { title = '', text }, date = today()) 
   const name = captureName({ company, role, url: job.url, date });
   return withCaptureLock(jdsDir, () => {
     if (hasCapture(jdsDir, job.url)) return null;
-    // No better than the copy on disk: do not add another one on every run.
-    if (!holdsJdText(text) && findCaptureForUrl(jdsDir, job.url)) return null;
+    if (!holdsJdText(text)) throw new Error(NO_JD_REASON);
     mkdirSync(jdsDir, { recursive: true });
     const file = freeCaptureName(jdsDir, name);
     atomicWrite(join(jdsDir, file), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
@@ -172,9 +182,7 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
   const saved = [];
   const failed = [];
   const settle = (pass) => async (job, answer) => {
-    // Saved, the start of a posting would pass for all of it.
-    const read = answer.ok && isTruncatedJd(answer.text)
-      ? { ok: false, code: 'truncated', reason: 'the posting is too long to save whole: paste the JD instead' } : answer;
+    const read = savable(answer);
     if (read.ok) {
       let file;
       try {
@@ -210,8 +218,9 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
       await settle(1)(job, { ok: false, code: 'invalid_url', reason: err.message });
       continue;
     }
-    const read = await readJdPlain(job.url);
-    if (read.ok || !browser || !worthBrowser(read)) await settle(1)(job, read);
+    const read = savable(await readJdPlain(job.url));
+    // The browser would only read the same long text again.
+    if (read.ok || !browser || read.code === 'truncated' || !worthBrowser(read)) await settle(1)(job, read);
     else missed.push(job);
   }
   await readJdsInBrowser(missed, {
