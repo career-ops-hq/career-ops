@@ -163,3 +163,17 @@ test('Check 11 warns on a direct listing and an agency repost with another URL',
   const ids = [{ ...direct, Notes: 'Req# A100' }, { ...agency, Notes: 'Req# B200' }];
   assert.match(verify(t, ids), /Via channels consistent/);
 });
+
+test('Check 11 names rows that can be one opening, and warns once per opening', t => {
+  const role = (Via, req) => ({ Via, Notes: req ? `Req ID: ${req}` : '—' });
+  const warnings = (rows) => verify(t, rows).split('\n').filter(line => line.includes('Cross-channel duplicate'))
+    .map(line => [...line.matchAll(/#(\d+) /g)].map(m => Number(m[1])));
+  // Two openings under one title, each sent directly and through an agency.
+  assert.deepEqual(warnings([role('—', 'JR-1001'), role('Hays', 'JR-2002'), role('—', 'JR-2002'), role('Hays', 'JR-1001')]), [[1, 4], [2, 3]]);
+  // A row with no job ID could be either opening. It is named with one of them.
+  assert.deepEqual(warnings([role('—', null), role('Hays', 'JR-1001'), role('Randstad', 'JR-2002')]), [[1, 2]]);
+  // Three channels for one opening stay one warning.
+  assert.deepEqual(warnings([role('—', null), role('Hays', null), role('Randstad', null)]), [[1, 2, 3]]);
+  // Different openings only.
+  assert.deepEqual(warnings([role('—', 'JR-1001'), role('Hays', 'JR-2002')]), []);
+});

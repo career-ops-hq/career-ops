@@ -628,18 +628,24 @@ for (const e of entries) {
   if (!rowsByRole.has(key)) rowsByRole.set(key, []);
   rowsByRole.get(key).push(e);
 }
+// Each warning names one row per channel, and no two of them have different job
+// IDs: the user marks one of these rows SKIP, so they must be able to be one
+// opening. A row is named in one warning at most.
 for (const rows of rowsByRole.values()) {
-  const channels = new Map();
-  for (const a of rows) {
-    const norm = normalizeChannel(a.via);
-    const doubled = rows.some(b => normalizeChannel(b.via) !== norm && !reqNumsConflict(a, b));
-    if (doubled && !channels.has(norm)) {
-      channels.set(norm, { raw: String(a.via || '').trim() || '—', num: a.num, label: `${String(a.company).trim()} / ${String(a.role || '').trim()}` });
+  const named = new Set();
+  for (const first of rows) {
+    if (named.has(first)) continue;
+    const channels = new Map([[normalizeChannel(first.via), first]]);
+    for (const row of rows) {
+      const channel = normalizeChannel(row.via);
+      if (named.has(row) || channels.has(channel)) continue;
+      if ([...channels.values()].some(other => reqNumsConflict(row, other))) continue;
+      channels.set(channel, row);
     }
-  }
-  if (channels.size > 1) {
+    if (channels.size === 1) continue;
     const list = [...channels.values()];
-    warn(`Cross-channel duplicate — ${list.map(v => `#${v.num} ${v.label} via ${v.raw}`).join(' AND ')} — double-submission risk, resolve by hand`,
+    for (const row of list) named.add(row);
+    warn(`Cross-channel duplicate — ${list.map(r => `#${r.num} ${String(r.company).trim()} / ${String(r.role || '').trim()} via ${String(r.via || '').trim() || '—'}`).join(' AND ')} — double-submission risk, resolve by hand`,
          "apply through one channel and mark the other row SKIP with node set-status.mjs --row <tracker#> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
   }
