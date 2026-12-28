@@ -37,7 +37,7 @@ import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelin
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
-import { writeFileAtomic, containedReportFile, reportUrlToken, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
+import { writeFileAtomic, containedReportFile, reportUrlToken, resolveWorkspaceRoot, resolveWorkspaceRootFor, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
@@ -390,7 +390,11 @@ function reconcile(lockedPath = null) {
       // A row the tracker marks SKIP was stopped on purpose, and the processed
       // row says so, as the batch path does: the tracker keeps the status but the
       // pipeline is where a later reader looks.
-      if (/^skip\b/i.test(String(tracked.status).trim())) {
+      // A tracker cell can carry the markdown a person typed around the word
+      // (`**SKIP**`, `~~SKIP~~`). Every other status reader strips that
+      // decoration first; this guard compared the raw cell, so a decorated SKIP
+      // moved as a numbered report instead of as a SKIP row.
+      if (/^skip\b/i.test(stripStatusDecoration(String(tracked.status ?? '')).trim())) {
         movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
         moved.push({ url, company, role, num: '-', score: 'SKIP, tracker' });
         procUrls.add(key);
