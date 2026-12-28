@@ -50,6 +50,10 @@ test("scheduled-scan copy talks about checking job boards", () => {
   assert.equal(copy.includes("Every 1 days"), false);
 });
 
+test("the saved-companies detail ties job boards to a broad search", () => {
+  assert.match(scanEngineDetail("portals"), /broad search also checks its job boards/i);
+});
+
 test("weekday labels name the common sets and list the rest", () => {
   assert.equal(scheduleWeekdaysLabel(undefined), "");
   assert.equal(scheduleWeekdaysLabel([]), "");

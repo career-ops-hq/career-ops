@@ -22,7 +22,7 @@ export function scanEngineLabel(engine) {
 export function scanEngineDetail(engine) {
   return engine === "full"
     ? "Checks public job boards (Greenhouse, Lever, Ashby, Workday)."
-    : "Checks every enabled company and job board in your portals.yml.";
+    : "Checks every enabled company in your portals.yml. A broad search also checks its job boards.";
 }
 
 /**
