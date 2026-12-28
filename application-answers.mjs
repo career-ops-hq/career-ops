@@ -290,9 +290,13 @@ function extractSectionSpan(report) {
     const nextHeading = findUnfencedHeading(structure, ANSWERS_SECTION_END_RE);
     return nextHeading ? afterHeading + nextHeading.index : report.length;
   };
+  const plainEnd = endIn(rest);
   let end = endIn(maskOldValueLines(rest));
   const past = report.slice(afterHeading, end);
-  if (!groupsPastOldValues(past) || unconsumedSectionLines(past).length > 0) end = endIn(rest);
+  // The formatter puts the indent on an empty line of a value too. So a heading
+  // after a line without it may start a section typed below the answers.
+  const typed = plainEnd < end && /\n {0,2}\n {0,3}#{1,2}(?:[ \t]|$)/m.test(report.slice(plainEnd - 4, end));
+  if (typed || !groupsPastOldValues(past) || unconsumedSectionLines(past).length > 0) end = plainEnd;
   return {
     start,
     afterHeading,

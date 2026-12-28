@@ -178,6 +178,19 @@ check('a section after an answers section without its files group is not read as
   assert.ok(upsertApplicationAnswersSection(old, withValue('Changed')).endsWith(notes));
 });
 
+// Edited by hand: the files group is gone, and the next section, set in, has one of its own.
+for (const [kind, answer, gap] of [
+  ['', 'One\ntwo', ''], [', also when the value has a # line', 'One\n# Lead', ''], [', also with a space on it', 'One\ntwo', ' '],
+]) {
+  check(`a section typed after an empty line is not read as a value${kind}`, () => {
+    const made = inOldForm(formatApplicationAnswersSection(withValue(answer)));
+    const notes = `\n   ## Portfolio\n   Links\n\n### Files used\n\n1. **Site:** site.pdf\n\n## Notes\n\nKeep\n`;
+    const old = made.slice(0, made.indexOf('\n### Files used')) + gap + notes;
+    assert.doesNotMatch(JSON.stringify(read(old)), /Portfolio|site\.pdf/);
+    assert.ok(upsertApplicationAnswersSection(old, withValue('Changed')).endsWith(notes));
+  });
+}
+
 // Edited by hand: the files group was moved in front of the values.
 check('a section after answers whose last group is a value is not read as a value', () => {
   const made = inOldForm(formatApplicationAnswersSection(withValue('One\ntwo')));
