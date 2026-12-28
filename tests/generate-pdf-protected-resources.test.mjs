@@ -464,6 +464,25 @@ test('protected CSS indexing skips /* inside an unquoted url() token', {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('protected CSS image-set() splitting skips /* inside an unquoted url() token', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-css-image-set-url-comment-'));
+  const inputDir = join(root, 'input');
+  mkdirSync(inputDir);
+  const href = (name) => pathToFileURL(join(inputDir, name)).href;
+  try {
+    // CSS Syntax 3: the `/*` inside an unquoted url() is URL content, so the
+    // image-set() candidate splitter must not stop there and must rewrite the
+    // string candidate that follows it.
+    const html = await rewriteCssInProtectedRender(
+      'a { background: image-set(url(foo/*bar) 1x, "photo.png" 2x) }',
+      root, inputDir);
+    assert.ok(html.includes(`a { background: image-set(url("${href('foo/*bar')}") 1x, "${href('photo.png')}" 2x) }`),
+      'the string candidate after a url() holding /* is still rewritten');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('protected CSS rewriting handles many unmatched image-set( groups in linear time', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async () => {

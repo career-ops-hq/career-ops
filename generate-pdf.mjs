@@ -3270,12 +3270,22 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
             let k = 0;
             while (k < args.length) {
               const ch = args[k];
+              if (isNameChar(ch) || ch === '\\') {
+                const end = identEnd(args, k);
+                // An unquoted url() token may hold `/*` as URL content (CSS
+                // Syntax 3): skip the whole token so the candidate splitter
+                // does not stop at a comment start before the `)`.
+                if (args[end] === '(' && identName(args.slice(k, end)) === 'url') {
+                  const token = urlToken(args, end);
+                  if (token) { k = token.end; continue; }
+                }
+                k = end; continue;
+              }
               if (ch === '/' && args[k + 1] === '*') {
                 const end = args.indexOf('*/', k + 2);
                 k = end < 0 ? args.length : end + 2; continue;
               }
               if (ch === '"' || ch === "'") { k = stringEnd(args, k); continue; }
-              if (ch === '\\') { k += 2; continue; }
               if (ch === '(') depth++;
               else if (ch === ')' && depth > 0) depth--;
               else if (ch === ',' && depth === 0) { parts.push(args.slice(from, k)); from = k + 1; }
