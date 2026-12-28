@@ -128,6 +128,27 @@ const all = () => true;
 // ── loadWorkableFeed ────────────────────────────────────────────────────
 {
   const text = feed(
+    job({ title: 'Blockchain Engineer', code: 'BAD1', company: 'Invalid Only', url: 'https://evil.example/j/BAD1', website: 'https://invalid-only.example' }),
+    job({ title: 'Office Manager', code: 'GOOD1', company: 'Mixed URLs', website: '' }),
+    job({ title: 'Blockchain Engineer', code: 'BAD2', company: 'Mixed URLs', url: 'https://evil.example/j/BAD2', website: 'https://mixed.example' }),
+  );
+  for (const domainFilter of [null, (title) => /blockchain/i.test(title)]) {
+    const { companies, stats } = await loadWorkableFeed({
+      cutoffMs: CUTOFF, titleFilter: all, domainFilter, fetchStream: streamOf(text), maxKeptRows: 1,
+    });
+    const invalid = companies.find((c) => c.company === 'Invalid Only');
+    const mixed = companies.find((c) => c.company === 'Mixed URLs');
+    const mode = domainFilter ? 'with domain filtering' : 'without domain filtering';
+    check(companies.length === 2 && invalid?.website === 'https://invalid-only.example' && invalid.jobs.length === 0,
+      `invalid-URL-only employer keeps its website and empty board ${mode}`);
+    check(mixed?.website === 'https://mixed.example' && mixed.jobs.length === 1 && mixed.jobs[0].title === 'Office Manager',
+      `rejected row supplies missing employer website but no posting ${mode}`);
+    check(companies.every((c) => !c.jobs.workableDomainMatched) && stats.keptRows === 1 && stats.postings === 1,
+      `invalid URLs supply neither domain evidence nor kept rows ${mode}`);
+  }
+}
+{
+  const text = feed(
     job({ title: 'Blockchain Engineer', code: 'DM1', company: 'Title Miss' }),
     job({ title: 'Office Manager', code: 'OM1', company: 'Title Miss' }),
     job({ title: 'Blockchain Engineer', code: 'DM2', company: 'Stale Match', date: 'Mon, 02 Nov 2026 10:00:00 UTC' }),

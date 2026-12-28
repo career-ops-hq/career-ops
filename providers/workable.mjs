@@ -678,7 +678,7 @@ export async function loadWorkableFeed({
   const splitter = createFeedJobSplitter((block) => {
     stats.rows++;
     const row = feedRowToWidgetRow(block);
-    if (!row || !row.company || !safeJobUrl(row.shortlink)) return;
+    if (!row || !row.company) return;
     let employer = employers.get(row.company);
     if (!employer) {
       employer = { website: row.website, domainMatched: false };
@@ -686,6 +686,7 @@ export async function loadWorkableFeed({
     } else if (!employer.website) {
       employer.website = row.website;
     }
+    if (!safeJobUrl(row.shortlink)) return;
     if (domainFilter && !employer.domainMatched && domainFilter(row.title)) employer.domainMatched = true;
     if (!titleFilter(row.title, row.company)) return;
     const key = row.shortlink;
