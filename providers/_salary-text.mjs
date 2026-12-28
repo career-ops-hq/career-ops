@@ -454,7 +454,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
+  if (/(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
@@ -469,7 +469,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // hour" and "$4,000 a month" read the same way, and the first one written
   // wins.
   const weak = [
-    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
+    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])|\d\s*(?:[km]|lakhs?|[a-z]{3})?\s*pa\b/i, 'annual'],
     [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
     [/\ba\s+day\b/i, 'daily'],
     [/\ba\s+week\b/i, 'weekly'],

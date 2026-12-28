@@ -3,7 +3,7 @@
 // UK, Australian and Indian postings write "£30,000 pa". Only "p.a." and "per annum"
 // were removed, so these came back null.
 import { pass, fail } from './helpers.mjs';
-import { parseAmount } from '../providers/_salary-text.mjs';
+import { compensationPeriod, parseAmount } from '../providers/_salary-text.mjs';
 
 console.log('\n_salary-text - "pa" and "/annum" as a year');
 
@@ -26,3 +26,15 @@ expect("$100,000/annum", { min: 100000, max: 100000 });
 expect("£30,000 p.a.", { min: 30000, max: 30000 });
 expect("$100,000 PAYE", null);
 expect("100,000 Papa", null);
+
+for (const [raw, want] of [
+  ["9,000 CAD pa", "annual"],
+  ["£30,000pa", "annual"],
+  ["₹12-15 Lakhs PA", "annual"],
+  ["$9,000/annum", "annual"],
+  ["Pittsburgh, PA", null],
+  ["$50/hour, Pittsburgh, PA", "hourly"],
+]) {
+  const got = compensationPeriod(raw);
+  got === want ? pass(`period of ${raw}: ${want}`) : fail(`period of ${raw}: ${got}, expected ${want}`);
+}
