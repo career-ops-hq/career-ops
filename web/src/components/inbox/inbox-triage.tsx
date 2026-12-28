@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationGateForJob, evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { browserEvaluations, browserFailure, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
+import { browserEvaluations, browserFailure, browserHoldStands, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -193,10 +193,10 @@ export function InboxTriage({
     }
     const m = new Map<string, RowScore>();
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: browserHoldStands({ needsReview: evaluationNeedsReview(j), startedAt: j.startedAt }, scoreStates[url]), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
     }
     return m;
-  }, [jobs]);
+  }, [jobs, scoreStates]);
 
   // facet options — only surface what's actually present in the (non-hidden) data
   const availSources = useMemo(() => {
