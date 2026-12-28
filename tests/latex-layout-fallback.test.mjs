@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -68,6 +68,15 @@ test('an unescaped percent after a number blocks; escaped, commented and URL per
   }
 });
 
+test('a percent stuck to a word warns, while deliberate comments and line joins do not', () => {
+  const glued = checkLayoutEdit(SOURCE, edit(BULLET, '  \\item Cut cost by half% of the old budget.'));
+  assert.equal(glued.valid, true);
+  assert.match(glued.warnings.join('\n'), /after a word/);
+  for (const line of ['  \\item Cut deploy time. % reviewer note', '  \\item Cut deploy time.%', '  \\item \\textbf{Cut} deploy time}%']) {
+    assert.deepEqual(checkLayoutEdit(SOURCE, edit(BULLET, line)).warnings.filter((w) => w.includes('after a word')), [], line);
+  }
+});
+
 test('a layout latex-tex already supports is refused', () => {
   const supported = readFileSync(join(ROOT, 'examples/latex-tex/resume-subheading.tex'), 'utf8');
   const result = checkLayoutEdit(supported, supported);
@@ -114,6 +123,18 @@ test('verbatim text is literal: its \\end{document} does not end the body and it
   const source = edit('\\begin{itemize}', block + '\\begin{itemize}');
   assert.equal(checkLayoutEdit(source, edit('40\\%', '40%', source)).valid, false, 'a bullet after the verbatim block went unchecked');
   assert.deepEqual(checkLayoutEdit(source, edit('Example 40% faster', 'Example 45% faster', source)).errors, []);
+});
+
+test('an \\iffalse inside a comment environment does not hide the document boundary', () => {
+  const source = edit('\\usepackage{enumitem}\n', '\\usepackage{enumitem}\n\\usepackage{comment}\n\\begin{comment}\n\\iffalse\n\\end{comment}\n');
+  assert.deepEqual(checkLayoutEdit(source, source), { valid: true, errors: [], warnings: [] });
+});
+
+test('commented verbatim markers open nothing, and text after \\end{verbatim} is checked', () => {
+  const commented = edit(BULLET, '% \\begin{verbatim}\nGrew revenue 40% in 2019\n% \\end{verbatim}');
+  assert.equal(checkLayoutEdit(SOURCE, commented).valid, false);
+  const trailing = edit(BULLET, '\\begin{verbatim}\nx\n\\end{verbatim} Grew revenue 40% in 2019');
+  assert.equal(checkLayoutEdit(SOURCE, trailing).valid, false);
 });
 
 test('a line moved out of a source verbatim block is checked like new text', () => {
@@ -190,7 +211,7 @@ test('generate-latex --layout-base takes exactly one non-empty path', () => fixt
 const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs', 'lib/tex-macros.mjs', 'lib/latex-content.mjs', 'lib/latex-escape.mjs'];
 const skipFakeEngine = process.platform === 'win32' && 'the fake pdflatex is a shebang script';
 
-test('generate-latex --layout-base compiles from the source folder and writes the PDF beside the copy', { skip: skipFakeEngine }, (t) => {
+test('generate-latex --layout-base searches the source folder and writes nothing there', { skip: skipFakeEngine }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'latex-layout-resources-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const file of SCRIPT_FILES) {
@@ -208,6 +229,7 @@ if (args[0] === '--version') {
   const input = args[args.length - 1];
   const outdir = args.find((a) => a.startsWith('-output-directory=')).slice('-output-directory='.length);
   appendFileSync(process.env.FAKE_PDFLATEX_CWD, process.cwd() + '\\n');
+  appendFileSync(process.env.FAKE_PDFLATEX_INPUT, input + '\\n');
   writeFileSync(join(outdir, basename(input, '.tex') + '.pdf'), '%PDF-1.4 fake');
 }
 `);
@@ -220,16 +242,59 @@ if (args[0] === '--version') {
   writeFileSync(join(sourceDir, 'layout.cls'), '% a class file the source would load\n');
   writeFileSync(join(outputDir, 'edited.tex'), edit(BULLET, String.raw`  \item Cut deploy time by 40\% with a shared build cache.`));
   const cwdLog = join(dir, 'cwd.log');
+  const inputLog = join(dir, 'input.log');
   const result = spawnSync(process.execPath, [join(dir, 'generate-latex.mjs'), join(outputDir, 'edited.tex'), join(outputDir, 'edited.pdf'),
     '--compile-only', '--skip-fact-check', '--layout-base', join(sourceDir, 'resume.tex')], {
     cwd: dir,
     encoding: 'utf-8',
     timeout: 30_000,
-    env: { ...process.env, PATH: dir, FAKE_PDFLATEX_CWD: cwdLog },
+    env: { ...process.env, PATH: dir, FAKE_PDFLATEX_CWD: cwdLog, FAKE_PDFLATEX_INPUT: inputLog },
   });
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(JSON.parse(result.stdout).compiled, true);
   for (const cwd of readFileSync(cwdLog, 'utf8').trim().split('\n')) assert.equal(cwd, sourceDir);
+  for (const input of readFileSync(inputLog, 'utf8').trim().split('\n')) assert.equal(dirname(input), outputDir);
   assert.deepEqual(readdirSync(sourceDir).sort(), ['layout.cls', 'resume.tex'], 'the compile snapshot was left in the source folder');
   assert.ok(readdirSync(outputDir).includes('edited.pdf'));
+});
+
+test('a cancelled --layout-base run removes its source snapshot', { skip: skipFakeEngine }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'latex-layout-signal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const file of SCRIPT_FILES) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    copyFileSync(join(ROOT, file), join(dir, file));
+  }
+  const started = join(dir, 'started');
+  const fake = join(dir, 'pdflatex');
+  writeFileSync(fake, `#!${process.execPath}
+const { writeFileSync } = require('fs');
+if (process.argv[2] === '--version') {
+  console.log('pdflatex 0.0.0-fake');
+} else {
+  writeFileSync(process.env.FAKE_PDFLATEX_STARTED, '');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  process.exitCode = 1;
+}
+`);
+  chmodSync(fake, 0o755);
+  const privateTmp = join(dir, 'tmp');
+  mkdirSync(privateTmp);
+  writeFileSync(join(dir, 'resume.tex'), SOURCE);
+  writeFileSync(join(dir, 'edited.tex'), SOURCE);
+  const child = spawn(process.execPath, [join(dir, 'generate-latex.mjs'), join(dir, 'edited.tex'),
+    '--compile-only', '--skip-fact-check', '--layout-base', join(dir, 'resume.tex')], {
+    cwd: dir,
+    env: { ...process.env, PATH: dir, TMPDIR: privateTmp, FAKE_PDFLATEX_STARTED: started },
+    stdio: 'ignore',
+  });
+  const exited = new Promise((resolveExit) => child.on('exit', (code, signal) => resolveExit({ code, signal })));
+  for (let i = 0; i < 200 && !readdirSync(dir).includes('started'); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(readdirSync(dir).includes('started'), 'the fake engine never started');
+  assert.equal(readdirSync(privateTmp).filter((name) => name.startsWith('career-ops-layout-base-')).length, 1);
+  child.kill('SIGTERM');
+  const { code, signal } = await exited;
+  assert.equal(signal, null, 'the run died to the signal instead of cleaning up');
+  assert.equal(code, 143);
+  assert.deepEqual(readdirSync(privateTmp).filter((name) => name.startsWith('career-ops-layout-base-')), []);
 });

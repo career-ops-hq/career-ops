@@ -232,10 +232,10 @@ export function validateLatexContent(content, compileOnly, engine = null) {
  * @param {string} content
  * @param {string|null} outputPath
  * @param {boolean} compileOnly
- * @param {{resourceDir?: string|null}} [opts] - resourceDir: the folder to
- *   compile from, so relative \documentclass, \input and image paths resolve
- *   as they do for the user's own file (--layout-base). Outputs still go to the
- *   input's folder.
+ * @param {{resourceDir?: string|null}} [opts] - resourceDir: a folder the
+ *   engine also searches, so relative \documentclass, \input and image paths
+ *   resolve as they do for the user's own file (--layout-base). Nothing is
+ *   written there: the snapshot and every output stay in the input's folder.
  * @returns {Promise<object>}
  */
 export async function compileLatexFile(absPath, content, outputPath, compileOnly, { resourceDir = null } = {}) {
@@ -294,15 +294,18 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
     : content;
   const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
-  const compileDir = resourceDir || texDir;
-  const compilePath = join(compileDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  // pdfLaTeX looks up relative files from its working directory; Tectonic
+  // from the input's folder and any -Z search-path.
+  const engineCwd = resourceDir || texDir;
   await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
 
   const compileBase = basename(compilePath, '.tex');
   try {
     if (engine === 'tectonic') {
-      execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
-        cwd: compileDir,
+      const searchPath = resourceDir ? ['-Z', `search-path=${resourceDir}`] : [];
+      execFileSync(resolvedEngineBin || 'tectonic', [...searchPath, '--outdir', texDir, compilePath], {
+        cwd: engineCwd,
         stdio: 'pipe',
         timeout: COMPILE_TIMEOUT_MS,
       });
@@ -314,8 +317,8 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         `-output-directory=${texDir}`,
         compilePath,
       ];
-      execFileSync('pdflatex', pdflatexArgs, { cwd: compileDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
-      execFileSync('pdflatex', pdflatexArgs, { cwd: compileDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: engineCwd, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: engineCwd, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
     }
 
     report.compiled = true;
@@ -577,6 +580,11 @@ async function main() {
     layoutSnapshotDir = mkdtempSync(join(tmpdir(), 'career-ops-layout-base-'));
     layoutSnapshot = join(layoutSnapshotDir, basename(layoutBase));
     await writeFile(layoutSnapshot, baseContent, 'utf-8');
+    // A cancelled run would skip 'exit'-time cleanup and leave a full copy of
+    // the CV in the temp folder. Exit with the shell's 128+N signal status.
+    for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15]]) {
+      process.once(signal, () => { dropSnapshot(); process.exit(128 + number); });
+    }
     for (const warning of layoutCheck.warnings) console.error(`⚠️  ${warning}`);
     if (!layoutCheck.valid) {
       for (const error of layoutCheck.errors) console.error(error);
