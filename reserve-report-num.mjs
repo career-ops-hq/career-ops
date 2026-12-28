@@ -5,9 +5,9 @@
  *
  * The CLI and every evaluator use the exported API below. Reservations account
  * for report files, reservation sentinels, tracker row IDs, report links in
- * the tracker, and tracker numbers the ledgers still name after their row was
- * deleted or merged away (status-log.tsv, follow-ups.md,
- * salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
+ * the tracker, numbers batch-state.tsv says an offer still holds, and tracker
+ * numbers the ledgers still name after their row was deleted or merged away
+ * (status-log.tsv, follow-ups.md, salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
  * creation run under the same lock as tracker writers, while O_CREAT|O_EXCL
  * keeps claims atomic across processes.
  *
@@ -23,7 +23,7 @@
 
 import {
   closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
-  openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
@@ -90,7 +90,20 @@ function batchStateFilesFor(options = {}) {
 // collected as stale only this row says whose number it is.
 const HOLDING_BATCH_STATUSES = new Set(['failed', 'processing', 'rate_limited', 'paused_rate_limit']);
 
-function occupiedFromBatchState(batchStateFiles) {
+// A dealbreaker skip has a SKIP tracker row and no report, so until the merge
+// takes that row nothing else says its number is in use once the sentinel is
+// collected. merge-tracker.mjs moves the row away under the tracker lock that a
+// reservation holds too. A row that cannot be looked up counts as waiting: a
+// number held too long is only a gap.
+function trackerRowWaits(additionsDir, offerId) {
+  try {
+    return statSync(join(additionsDir, `${offerId}.tsv`), { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+function occupiedFromBatchState(batchStateFiles, additionsDir) {
   const held = new Set();
   for (const batchStateFile of batchStateFiles) {
     if (!existsSync(batchStateFile)) continue;
@@ -100,7 +113,9 @@ function occupiedFromBatchState(batchStateFiles) {
       if (cols.length < 6) continue;
       const status = cols[2];
       const reportNum = cols[5];
-      if (HOLDING_BATCH_STATUSES.has(status) && reportNum && reportNum !== '-') {
+      const holds = HOLDING_BATCH_STATUSES.has(status)
+        || (status === 'skipped' && trackerRowWaits(additionsDir, cols[0]));
+      if (holds && reportNum && reportNum !== '-') {
         // Digits only, positive, safe: parseInt would accept "12abc" and
         // 9007199254740992, and an unsafe number in the occupied set makes
         // reserveReportNumbers throw "No safe report-number range remains".
@@ -239,7 +254,9 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
 function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
   const occupied = occupiedFromReports(reportsDir);
   for (const num of occupiedFromTracker(trackerPath)) occupied.add(num);
-  for (const num of occupiedFromBatchState(batchStateFiles)) occupied.add(num);
+  // Where batch-runner.sh has its workers write their tracker rows.
+  const additionsDir = join(options.rootDir || ROOT, 'batch', 'tracker-additions');
+  for (const num of occupiedFromBatchState(batchStateFiles, additionsDir)) occupied.add(num);
   for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
   return occupied;
 }

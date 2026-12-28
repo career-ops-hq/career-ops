@@ -27,6 +27,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stopSharedPdfServer } from "../../lib/pdf-server.mjs";
 import { REQUIRE_WEB_SERVER_ENV } from "./helpers/live-server.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,6 +35,7 @@ const LIB = path.join(WEB, "tests", "lib");
 const FIXTURES = path.join(WEB, "tests", "fixtures");
 const READY_TIMEOUT_MS = 90_000;
 const FAVICON_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "favicon-stub.mjs")).href;
+const USAGE_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "usage-stub.mjs")).href;
 
 // The suites refuse a data root outside os.tmpdir(), comparing it with the
 // root's realpath. On macOS TMPDIR is a /var symlink into /private/var, so the
@@ -90,6 +92,7 @@ const SUITES = {
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
   "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
+  "shortlist-score-one": { url: "SHORTLIST_SCORE_ONE_TEST_URL", fixture: "inbox-undo" },
   "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
@@ -134,14 +137,28 @@ function startServer(root, port, log) {
   env.CAREER_OPS_ALLOWED_ORIGINS = "";
   env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
   // Company logos get a fixed answer instead of a lookup at Google, so no suite
-  // depends on the internet for them. NODE_OPTIONS also reaches the next
+  // depends on the internet for them, and the usage meter gets one instead of
+  // asking the developer's own Claude. NODE_OPTIONS also reaches the next
   // process, which server.mjs spawns.
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB}`.trim();
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB} --import ${USAGE_STUB}`.trim();
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited };
+}
+
+// server.mjs also starts a PDF helper in a process group of its own. On macOS and
+// Linux stop() does not reach it, and it would wait 30 minutes for work. A socket
+// of its own per server lets stopSharedPdfServer() find that helper and no other:
+// both read the name from this variable. The socket and its pid file go in a new
+// folder only this user can open, because /tmp is shared on Linux. The names are
+// short, because a socket path is capped near 104 bytes. A Windows pipe is not a
+// file, so there only the folder's name is used. Returns the folder.
+function useOwnPdfSocket() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "co-pdf-"));
+  process.env.CAREER_OPS_PDF_SOCKET = WINDOWS ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, "pdf.sock");
+  return dir;
 }
 
 async function waitReady(url, server) {
@@ -226,6 +243,7 @@ async function attempt(name) {
   const file = path.join("tests", "lib", `${name}.browser.test.mjs`);
   let root;
   let server;
+  let pdfDir;
   let logPath;
   let problem = null;
   try {
@@ -234,9 +252,15 @@ async function attempt(name) {
     const url = `http://127.0.0.1:${port}`;
     logPath = path.join(root, "..", `${path.basename(root)}-server.log`);
     const log = fs.openSync(logPath, "w");
+    pdfDir = useOwnPdfSocket();
     server = startServer(root, port, log);
     fs.closeSync(log);
     await waitReady(url, server);
+    // Asked once, because a stub that no longer loads would go unnoticed: in CI
+    // the real route gives the same answer. The app has no such page, so without
+    // the stub this is a 404 and not a lookup through the developer's Claude.
+    const stub = await fetch(`${url}/__usage-stub`);
+    if (!stub.ok) throw new Error("the server did not load tests/helpers/usage-stub.mjs");
     // FORCE_COLOR=0: an inherited FORCE_COLOR colors the reporter's summary
     // lines, and count() would then find no tests.
     const env = { ...process.env, [REQUIRE_WEB_SERVER_ENV]: "1", FORCE_COLOR: "0" };
@@ -257,6 +281,12 @@ async function attempt(name) {
     problem = { message: err.message, retryable: true };
   } finally {
     if (server) await stop(server);
+    if (pdfDir) {
+      await stopSharedPdfServer();
+      // Except on Windows, a helper that is still starting finds no folder for its
+      // socket and exits.
+      fs.rmSync(pdfDir, { recursive: true, force: true, maxRetries: 5 });
+    }
     if (problem && logPath && fs.existsSync(logPath)) {
       console.log(`--- ${name} server log ---\n${fs.readFileSync(logPath, "utf8").slice(-8_000)}`);
     }
