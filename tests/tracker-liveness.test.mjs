@@ -200,13 +200,3 @@ test('--tracker --pipeline fails on a pipeline it cannot inspect', (t) => {
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /checking the tracker only/);
 });
-
-test('--tracker --pipeline fails on a pipeline it cannot inspect', (t) => {
-  const { trackerPath, runWith } = discardSandbox(t, [
-    '| 1 | 2026-09-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](../reports/001-acme.md) | |',
-  ], { '001-acme.md': EXPIRED_URL });
-  // A path under a file fails with ENOTDIR, which is not "no pipeline yet".
-  const result = runWith({ CAREER_OPS_PIPELINE: join(trackerPath, 'pipeline.md') }, '--pipeline');
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.doesNotMatch(result.stdout, /checking the tracker only/);
-});
