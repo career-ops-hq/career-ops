@@ -942,7 +942,7 @@ export function backupFileAtomically(filePath, suffix) {
  * @returns {void}
  */
 export function replaceUserFile(path, content) {
-  const target = canonicalSavePath(path);
+  const target = canonicalSavePath(path, { create: true });
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
   // file the user made read-only. The in-place write refused; so does this

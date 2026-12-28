@@ -11,7 +11,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,8 @@ import { replaceUserFile, userFileWriteTarget } from '../tracker-utils.mjs';
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'save-through-link-')));
 after(() => rmSync(base, { recursive: true, force: true }));
+
+const skipOnWindows = process.platform === 'win32' && 'Windows opens such a link';
 
 // A file symlink needs a privilege on Windows that an ordinary account lacks.
 const skip = (() => {
@@ -67,15 +69,6 @@ for (const [name, write] of Object.entries(WRITERS)) {
     assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link stays a link');
   });
 
-  test(`${name} creates the file of a link that has none yet`, { skip }, () => {
-    const { link, opened, other } = linkThroughBridge('digest.md');
-    rmSync(opened);
-    write(link, 'first\n');
-    assert.equal(readFileSync(opened, 'utf8'), 'first\n');
-    assert.equal(readFileSync(other, 'utf8'), 'another file\n');
-    assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link stays a link');
-  });
-
   test(`${name} creates nothing when the link leads to a folder that is not there`, { skip }, () => {
     const root = mkdtempSync(join(base, 'nowhere-'));
     symlinkSync('store/cv.md', join(root, 'cv.md'));
@@ -84,8 +77,33 @@ for (const [name, write] of Object.entries(WRITERS)) {
   });
 }
 
+test('replaceUserFile creates the file of a link that has none yet', { skip }, () => {
+  const { link, opened, other } = linkThroughBridge('digest.md');
+  rmSync(opened);
+  replaceUserFile(link, 'first\n');
+  assert.equal(readFileSync(opened, 'utf8'), 'first\n');
+  assert.equal(readFileSync(other, 'utf8'), 'another file\n');
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link stays a link');
+});
+
+test('a scan and a capture create nothing through a link that has no file', { skip }, () => {
+  for (const write of [atomicWriteFile, atomicWrite]) {
+    const { link, opened, other } = linkThroughBridge('pipeline.md');
+    rmSync(opened);
+    assert.throws(() => write(link, 'first\n'), { code: 'ENOENT' });
+    assert.equal(existsSync(opened), false);
+    assert.equal(readFileSync(other, 'utf8'), 'another file\n');
+  }
+});
+
+test('a link to a missing folder creates no file of that name', { skip: skip || skipOnWindows }, () => {
+  const root = mkdtempSync(join(base, 'slash-'));
+  symlinkSync('store/', join(root, 'cv.md'));
+  for (const [name, write] of Object.entries(WRITERS)) assert.throws(() => write(join(root, 'cv.md'), 'lost\n'), { code: 'ENOENT' }, name);
+  assert.deepEqual(readdirSync(root), ['cv.md']);
+});
+
 // Windows opens store/cv.md here, because it drops `missing/..` as text.
-const skipOnWindows = process.platform === 'win32' && 'Windows opens such a link';
 for (const [step, code] of [['missing', 'ENOENT'], ['notes.txt', 'ENOTDIR']]) {
   test(`a link through ${step}/.. opens nothing, so nothing is replaced`, { skip: skip || skipOnWindows }, () => {
     const root = mkdtempSync(join(base, 'no-folder-'));
