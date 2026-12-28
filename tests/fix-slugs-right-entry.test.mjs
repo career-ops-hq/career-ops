@@ -90,12 +90,34 @@ test('a search query with the company\'s name is never edited, before or after t
   }
 });
 
-test('a switched-off entry is not checked, so its twin gets the fix, also when that was edited meanwhile', async (t) => {
-  const text = list('tracked_companies', `${entry(DEAD)}    enabled: false\n`, entry(DEAD));
-  for (const now of [text, `${text}    notes: Mine\n`]) {
-    const { doc } = await fix(t, text, { now });
-    assert.deepEqual(urls(doc.tracked_companies), [DEAD, FOUND]);
+test('a switched-off entry is not checked, so its twin gets the fix, and neither does when that was edited meanwhile', async (t) => {
+  const off = `${entry(DEAD)}    enabled: false\n`;
+  const text = list('tracked_companies', off, entry(DEAD));
+  const { doc } = await fix(t, text);
+  assert.deepEqual(urls(doc.tracked_companies), [DEAD, FOUND]);
+
+  for (const edited of [entry(LIVE), `${entry(DEAD)}    notes: Mine\n`]) {
+    const now = list('tracked_companies', off, edited);
+    const { text: saved, changed } = await fix(t, text, { now });
+    assert.equal(saved, now);
+    assert.deepEqual(changed, [NAME]);
   }
+});
+
+test('of two entries with one name and link, the one whose check failed gets the fix', async (t) => {
+  // The sweep does not ask Ashby's API about a board that is read from its embed page.
+  const embed = `${entry(DEAD)}    ashby:\n      embed: true\n`;
+  for (const [entries, expected] of [[[embed, entry(DEAD)], [DEAD, FOUND]], [[entry(DEAD), embed], [FOUND, DEAD]]]) {
+    const { doc, fixes } = await fix(t, list('tracked_companies', ...entries));
+    assert.deepEqual(urls(doc.tracked_companies), expected);
+    assert.equal(fixes.length, 1);
+  }
+
+  // Nor does the other one get it when the one that failed is removed meanwhile.
+  const now = list('tracked_companies', embed);
+  const { text, changed } = await fix(t, list('tracked_companies', embed, entry(DEAD)), { now });
+  assert.equal(text, now);
+  assert.deepEqual(changed, [NAME]);
 });
 
 test('a switched-off entry higher up does not shift which link a result belongs to', async (t) => {

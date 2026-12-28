@@ -308,21 +308,28 @@ function applyFix(lines, block, { careersUrl, api }, note) {
 }
 
 /**
- * The place, in portalsEntries(), of the entry a result was checked from. A name
- * alone does not say which: two entries can share one, so its links count too. Of
- * two that also share those, one that is switched off goes last: it was not checked.
+ * The place, in portalsEntries(), of the entry a result was checked from: the one
+ * that is the same in every field, since two entries can share a name and even
+ * their links. One whose other fields changed meanwhile still counts when its links
+ * did not, but only if no other checked entry had its name and no other entry has
+ * it now.
  *
  * @param {Array<any>} entries - The entries as they are now.
  * @param {string} name
- * @param {any} checked - The entry as it was checked. Without it the name decides.
+ * @param {Array<any>|undefined} checkedEntries - The entries as they were checked. Without them the name decides.
+ * @param {number} i - Which of those the result belongs to.
  * @param {Set<number>} skip - Places not to return again.
- * @returns {number} -1 when no entry has that name and those links any more.
+ * @returns {number} -1 when no entry can be said to be that one.
  */
-function findEntry(entries, name, checked, skip) {
-  const sameLinks = (entry) => !checked
-    || isDeepStrictEqual([entry.careers_url, entry.api], [checked.careers_url, checked.api]);
-  const matches = [...entries.keys()].filter((i) => !skip.has(i) && entries[i]?.name === name && sameLinks(entries[i]));
-  return matches.find((i) => entries[i].enabled !== false) ?? matches[0] ?? -1;
+function findEntry(entries, name, checkedEntries, i, skip) {
+  const named = (list) => list.filter((entry) => entry?.name === name);
+  const checked = checkedEntries?.[i];
+  const same = entries.findIndex((entry, at) => !skip.has(at)
+    && (checked ? isDeepStrictEqual(entry, checked) : entry?.name === name));
+  if (same !== -1 || !checked) return same;
+  const [only, another] = named(entries);
+  const sameLinks = only?.careers_url === checked.careers_url && only?.api === checked.api;
+  return sameLinks && !another && named(checkedEntries).length === 1 ? entries.indexOf(only) : -1;
 }
 
 /**
@@ -386,9 +393,9 @@ function fixEntry(text, index, name, urls, note) {
  * @param {string} rawText - Current portals.yml contents.
  * @param {Array<object>} results - verifyCompanies()/verifyPortalsFile() rows.
  * @param {{dateStr?: string, checkedEntries?: Array<object>}} [opts] - `checkedEntries[i]`: the entry
- *   `results[i]` was checked from. When no entry has that name and those links any more, nothing is
- *   edited and the name is in `changed`: the suggestion was made for another link. Without it an entry
- *   is found by its name alone.
+ *   `results[i]` was checked from. When its links changed since, or it can't be told from another entry
+ *   of its name, nothing is edited and the name is in `changed`. Without it an entry is found by its
+ *   name alone.
  * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>, changed: string[], failed: Array<{name: string, linkOld: unknown, careersUrl: string, api: string|null}>}}
  *   `failed`: entries written in a way the edit cannot handle. They are as they were in `text`.
  */
@@ -412,7 +419,7 @@ export function computeFixes(rawText, results, { dateStr = localToday(), checked
     if (r.status !== 'missing' || !r.suggested) continue;
     if (!r.suggested.ats || !r.suggested.slug) continue;
     const entries = portalsEntries(loadYaml(text));
-    const index = findEntry(entries, r.name, checkedEntries?.[i], failedAt);
+    const index = findEntry(entries, r.name, checkedEntries, i, failedAt);
     if (index === -1) {
       changed.push(r.name);
       continue;
