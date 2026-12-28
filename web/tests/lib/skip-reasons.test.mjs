@@ -80,6 +80,16 @@ test("writes at the same time all land", async (t) => {
   assert.deepEqual(entries().map((e) => e.url).sort(), urls);
 });
 
+test("removing a reason waits for the lock only when that posting has one", async (t) => {
+  const { root, file, entries } = fixture(t);
+  await saveSkipReason(root, alpha, { text: "x", picks: [], company: "", role: "" }, { today: "2026-12-28", write });
+  fs.mkdirSync(path.join(path.dirname(file), ".lock"));
+  const remove = (url) => saveSkipReason(root, url, null, { today: "2026-12-28", write, timeoutMs: 100 });
+  await remove(beta);
+  await assert.rejects(remove(alpha));
+  assert.equal(entries().length, 1);
+});
+
 test("a file that cannot be read is not overwritten", async (t) => {
   const { root, file } = fixture(t);
   fs.mkdirSync(file, { recursive: true });

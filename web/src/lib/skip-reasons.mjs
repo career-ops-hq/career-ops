@@ -99,17 +99,23 @@ export function replaceSkipReason(text, url, entry) {
  */
 export async function saveSkipReason(root, url, reason, { today, write, timeoutMs = 5_000 }) {
   const file = path.join(/* turbopackIgnore: true */ root, SKIP_REASONS_FILE);
-  // Most undos have nothing stored. Do not create the folder or a lock for them.
-  if (!reason && !fs.existsSync(file)) return;
-  const lock = await acquireDirLock(path.join(/* turbopackIgnore: true */ root, LOCK_DIR), { timeoutMs, retryMs: 50, staleMs: 30_000, createParent: true });
-  try {
-    let before = "";
+  const read = () => {
     try {
-      before = fs.readFileSync(file, "utf8");
+      return fs.readFileSync(file, "utf8");
     } catch (error) {
       // Only a missing file is empty. Anything else must not be overwritten.
-      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return "";
+      throw error;
     }
+  };
+  // Most undos have nothing stored for this posting. They need no folder and no lock.
+  if (!reason) {
+    const text = read();
+    if (replaceSkipReason(text, url, null) === text) return;
+  }
+  const lock = await acquireDirLock(path.join(/* turbopackIgnore: true */ root, LOCK_DIR), { timeoutMs, retryMs: 50, staleMs: 30_000, createParent: true });
+  try {
+    const before = read();
     const after = replaceSkipReason(before, url, reason && { url, date: today, ...reason });
     if (after !== before) write(file, after);
   } finally {
