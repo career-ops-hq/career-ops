@@ -1,0 +1,27 @@
+% Fictional CV in a layout latex-tex does not extract (custom \cventry macros).
+% Fixture for the --layout-base fallback check. Not a real person.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=15mm]{geometry}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+
+\newcommand{\cvsection}[1]{\vspace{6pt}{\large\bfseries #1}\par\hrule\vspace{4pt}}
+\newcommand{\cventry}[4]{\textbf{#1} \hfill #2\par\textit{#3} \hfill #4\par}
+\newcommand{\cvskills}[2]{\textbf{#1:} #2\par}
+
+\begin{document}
+
+{\LARGE\bfseries Jordan Example}\par
+\href{mailto:jordan@example.com}{jordan@example.com} | \url{https://example.com/jordan_ex}
+
+\cvsection{Experience}
+\cventry{Platform Engineer}{2022 -- Present}{Example Corp}{Remote}
+\begin{itemize}[leftmargin=12pt]
+  \item Cut deploy time by 40\% by moving builds to a shared cache.
+  \item Ran on-call for 12 services with a 99.9\% uptime target.
+\end{itemize}
+
+\cvsection{Skills}
+\cvskills{Languages}{Go, Python, SQL}
+
+\end{document}

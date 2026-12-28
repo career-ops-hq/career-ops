@@ -1,0 +1,146 @@
+// tests/latex-layout-fallback.test.mjs — checkLayoutEdit() and
+// `generate-latex.mjs --layout-base` (#9920).
+//
+// latex-tex refuses layouts outside its two families. The fallback lets the
+// agent edit a copy of such a .tex directly; this gate blocks a changed
+// preamble or an unescaped `35%`, warns on format drift, and still hands the
+// result to the CV fact gate. Every CLI case exits before a LaTeX engine is
+// needed. Fixtures are fictional.
+//
+// Run:  node --test tests/latex-layout-fallback.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkLayoutEdit } from '../lib/latex-content.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SOURCE = readFileSync(join(ROOT, 'examples/latex-tex/custom-layout.tex'), 'utf8');
+const BULLET = String.raw`  \item Cut deploy time by 40\% by moving builds to a shared cache.`;
+
+const edit = (from, to, tex = SOURCE) => {
+  assert.ok(tex.includes(from), `fixture no longer contains: ${from}`);
+  return tex.replace(from, to);
+};
+
+test('an untouched copy passes with nothing to report', () => {
+  assert.deepEqual(checkLayoutEdit(SOURCE, SOURCE), { valid: true, errors: [], warnings: [] });
+});
+
+test('a copy with Windows line endings passes', () => {
+  assert.equal(checkLayoutEdit(SOURCE, SOURCE.replace(/\n/g, '\r\n')).valid, true);
+});
+
+test('rewording a bullet with the source macros passes', () => {
+  const edited = edit(BULLET, String.raw`  \item Cut \textbf{CI} deploy time by 40\% with a shared build cache.`)
+    .replace(String.raw`\cvskills{Languages}{Go, Python, SQL}`, String.raw`\cvskills{Languages}{Python, Go, SQL}`);
+  assert.deepEqual(checkLayoutEdit(SOURCE, edited), { valid: true, errors: [], warnings: [] });
+});
+
+test('a changed preamble blocks and names the line', () => {
+  const result = checkLayoutEdit(SOURCE, edit('margin=15mm', 'margin=10mm'));
+  assert.equal(result.valid, false);
+  assert.match(result.errors[0], /preamble differs .* line 4/);
+});
+
+test('a new package in the preamble blocks', () => {
+  const result = checkLayoutEdit(SOURCE, edit('\\usepackage{enumitem}\n', '\\usepackage{enumitem}\n\\usepackage{xcolor}\n'));
+  assert.equal(result.valid, false);
+});
+
+test('an unescaped percent after a number blocks; escaped, commented and URL percents do not', () => {
+  const blocked = checkLayoutEdit(SOURCE, edit('40\\%', '40%'));
+  assert.equal(blocked.valid, false);
+  assert.match(blocked.errors.join('\n'), /unescaped "%" after a number/);
+
+  for (const line of [
+    String.raw`  \item Cut deploy time by 45\% with a cache. % was 40`,
+    '% old bullet: grew revenue 45% in 2019',
+    String.raw`  \item Wrote the \href{https://example.com/a%20b}{migration guide}.`,
+  ]) {
+    const result = checkLayoutEdit(SOURCE, edit(BULLET, line));
+    assert.deepEqual(result.errors, [], line);
+  }
+});
+
+test('a layout latex-tex already supports is refused', () => {
+  const supported = readFileSync(join(ROOT, 'examples/latex-tex/resume-subheading.tex'), 'utf8');
+  const result = checkLayoutEdit(supported, supported);
+  assert.equal(result.valid, false);
+  assert.match(result.errors[0], /supported \(resumeSubheading\)/);
+});
+
+test('commands and environments the source never uses are warnings', () => {
+  const result = checkLayoutEdit(SOURCE, edit(BULLET, String.raw`  \item \textcolor{blue}{Cut} deploy time by 40\%. \begin{small}x\end{small}`));
+  assert.equal(result.valid, true);
+  assert.match(result.warnings.join('\n'), /\\textcolor/);
+  assert.match(result.warnings.join('\n'), /Environments .*small/);
+});
+
+test('stray special characters warn only on edited lines, and & is fine inside a table', () => {
+  const stray = checkLayoutEdit(SOURCE, edit(BULLET, '  \\item Built C# tools for R&D in snake_case.'));
+  assert.equal(stray.valid, true);
+  for (const ch of ['#', '&', '_']) assert.match(stray.warnings.join('\n'), new RegExp(`unescaped "\\${ch}"`));
+
+  const table = edit(BULLET, '\\begin{tabular}{ll}\nGo & Python \\\\\n\\end{tabular}');
+  assert.deepEqual(checkLayoutEdit(SOURCE, table).warnings.filter((w) => w.includes('"&"')), []);
+});
+
+test('added and removed sections warn', () => {
+  const result = checkLayoutEdit(SOURCE, edit('\\cvsection{Skills}', '\\cvsection{Hobbies}'));
+  assert.equal(result.valid, true);
+  assert.match(result.warnings.join('\n'), /not in the source: Hobbies/);
+  assert.match(result.warnings.join('\n'), /removed from the source: Skills/);
+});
+
+function fixtureRoot(run) {
+  const root = mkdtempSync(join(tmpdir(), 'latex-layout-fallback-'));
+  try {
+    const source = join(root, 'resume.tex');
+    const edited = join(root, 'edited.tex');
+    writeFileSync(source, SOURCE);
+    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'generate-latex.mjs'), ...args], {
+      cwd: ROOT,
+      env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '' },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    run({ root, source, edited, cli });
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+test('generate-latex --layout-base blocks a changed preamble before compiling', () => fixtureRoot(({ source, edited, cli }) => {
+  writeFileSync(edited, edit('margin=15mm', 'margin=10mm'));
+  const result = cli(edited, '--compile-only', '--layout-base', source);
+  assert.equal(result.status, 1, describeSpawn(result));
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.compiled, false);
+  assert.equal(report.layoutCheck.verdict, 'block');
+  assert.match(report.issues[0], /preamble differs/);
+}));
+
+test('generate-latex --layout-base still runs the fact gate on the edited file', () => fixtureRoot(({ root, source, edited, cli }) => {
+  writeFileSync(join(root, 'cv.md'), '# Jordan Example\n\n- Cut deploy time by 40% by moving builds to a shared cache.\n');
+  writeFileSync(edited, edit('40\\%', '85\\%'));
+  const result = cli(edited, '--compile-only', '--layout-base', source);
+  assert.equal(result.status, 1, describeSpawn(result));
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.compiled, false);
+  assert.equal(report.factCheck?.verdict, 'block', describeSpawn(result));
+}));
+
+test('generate-latex --layout-base takes exactly one non-empty path', () => fixtureRoot(({ source, edited, cli }) => {
+  writeFileSync(edited, SOURCE);
+  for (const args of [['--layout-base', source, '--layout-base', source], ['--layout-base=']]) {
+    const result = cli(edited, '--compile-only', ...args);
+    assert.ok(exitedNonZero(result), describeSpawn(result));
+    assert.doesNotMatch(result.stdout, /"compiled": true/);
+  }
+}));

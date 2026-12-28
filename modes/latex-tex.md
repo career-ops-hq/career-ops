@@ -16,7 +16,7 @@ Opt-in mode for candidates who already maintain a hand-tuned `.tex` CV. **Does n
 
 Extraction only reads the document body (preamble macro definitions are skipped) and ignores commented-out macro calls — old bullets kept as `%` comments never become editable slots.
 
-Any other layout → stop with the script error and suggest `/career-ops latex` (cv.md → career-ops template).
+Any other layout → show the script error and offer two choices: the [layout fallback](#layout-fallback-unsupported-layouts) below, which keeps their design, or `/career-ops latex` (cv.md → career-ops template).
 
 ## Source file resolution
 
@@ -60,6 +60,17 @@ latex:
 8. Run: `node generate-latex.mjs output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf --compile-only --source <source.tex>`
    - This runs the CV fact gate on the patched `.tex` before compiling, when `cv.md` exists. `--source <source.tex>` counts the user's own hand-tuned `.tex` as evidence alongside `cv.md` and `article-digest.md`, since it is user-authored. A blocked document is not compiled; the JSON report carries `factCheck.verdict: "block"` and the unsupported claims. Fix the patch text and re-run steps 7–8. Never pass `--skip-fact-check` unless the user explicitly asks for it.
 9. Report: family, slot count, patched count, `.tex` path, `.pdf` path (or compile error)
+
+## Layout fallback (unsupported layouts)
+
+Opt-in, only when step 3 reports `supported: false` and the user chooses to keep their own layout (AltaCV, moderncv, Awesome-CV, a custom class). There are no slots, so the agent edits a copy directly:
+
+1. Copy the source byte for byte with a shell command (do not retype it): `cp <source.tex> output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex`
+2. Tailor with targeted edits to that copy, same ethics as step 5. Change only text after `\begin{document}`: reword the text inside existing bullets, duplicate an existing bullet line to add one, delete lines to remove one. Reuse the source's own macros; add no packages, colors, font sizes or spacing. Escape what you write (`\%`, `\&`, `\#`, `\_`, `\$`).
+3. Run: `node generate-latex.mjs output/cv-{candidate}-{company}-{YYYY-MM-DD}.tex output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf --compile-only --layout-base <source.tex>`
+   - `--layout-base` blocks before compiling when the preamble differs from the source or an unescaped `%` follows a number (LaTeX drops the rest of that line). It warns on commands or environments the source body never uses, stray `& # _` and added or removed sections; fix those too. It refuses a layout that step 3 supports.
+   - The CV fact gate then runs on the edited file, with the source counted as evidence, exactly as in step 8. Same rules: fix and re-run, never `--skip-fact-check` unless the user asks.
+4. Report as step 9, with family `fallback` and the warnings that remain.
 
 **Requires:** `tectonic` or `pdflatex` (same as `latex` mode). If step 8's report carries `installHint`, follow the "No engine installed?" step in `modes/latex.md` — ask first, then `node install-latex-engine.mjs` and retry.
 
