@@ -15,13 +15,16 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import { dirname, extname, join } from 'node:path';
+import { jdHtmlToText } from './browser-extract.mjs';
 import { atomicWrite, captureBody, captureName, deriveLabels, today, withCaptureLock } from './capture-jd.mjs';
+import { detectNonContentMarker } from './check-jd-archive.mjs';
 import { findCaptureForUrl, validateCaptureUrl } from './jd-capture.mjs';
 import { snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { hasJdHeading, isCaptchaPage, wordCount } from './lib/jd-parse.mjs';
 import { entryPosting, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { loadBrowserRetry, readJdPlain, readJdsInBrowser, worthBrowser } from './lib/read-jd.mjs';
 import { getDataRoot, resolvePipelinePath } from './path-resolver.mjs';
@@ -52,14 +55,53 @@ function finishedPdf(path) {
   }
 }
 
+// The header captureBody() writes above the text of a capture.
+const CAPTURE_HEADER_RE = /^# [^\n]*\n[\s\S]*?\n> Captured verbatim from [^\n]*\n+---\n/;
+// A sign-in or error page is this short; a full JD may carry the same phrase.
+const WALL_MAX_CHARS = 600;
+const CHROME_LINE_RE = /\b(?:cookies?|privacy|sign in|log ?in|all rights reserved|copyright)\b|©/i;
+const CHROME_LINE_MAX_WORDS = 40;
+const SENTENCE_END_RE = /[.!?](?=["')\]]*(?:\s|$))|[\u3002\uff01\uff1f\u0964]/;
+
 /**
- * Whether the posting has a capture an evaluation can read. archive-posting.mjs
- * writes its PDF under the final name, so one still being written, or cut off by
- * a crash, is not a capture.
+ * Whether a saved text can be a JD: not empty, a wall, or only page chrome
+ * (menus, a cookie banner). Lenient on purpose, since a short JD saved by hand
+ * counts: a job section or one sentence outside the chrome is enough.
+ */
+export function holdsJdText(raw, ext = '.md') {
+  const source = String(raw).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const text = (/^\.html$/i.test(ext) ? jdHtmlToText(source) : source.replace(CAPTURE_HEADER_RE, '')).trim();
+  if (!text || isCaptchaPage({ text })) return false;
+  if (text.length <= WALL_MAX_CHARS && detectNonContentMarker(text)) return false;
+  return hasJdHeading(text) || text.split('\n').some((line) => SENTENCE_END_RE.test(line)
+    && !(CHROME_LINE_RE.test(line) && wordCount(line) <= CHROME_LINE_MAX_WORDS));
+}
+
+/**
+ * Whether the posting has a capture an evaluation can read: modes/pipeline.md
+ * skips one that is empty or holds only page chrome. archive-posting.mjs writes
+ * its PDF under the final name, so one still being written, or cut off by a
+ * crash, is not a capture. The text of a PDF is not checked here.
  */
 function hasCapture(jdsDir, url) {
-  const found = findCaptureForUrl(jdsDir, url);
-  return found !== null && (found.ext.toLowerCase() !== '.pdf' || found.candidates.some((name) => finishedPdf(join(jdsDir, name))));
+  return (findCaptureForUrl(jdsDir, url)?.candidates ?? []).some((name) => {
+    const path = join(jdsDir, name);
+    const ext = extname(name).toLowerCase();
+    if (ext === '.pdf') return finishedPdf(path);
+    try {
+      return holdsJdText(readFileSync(path, 'utf-8'), ext);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** `name`, or its first free `-2`, `-3`... form: a capture that was no JD is left as it is. */
+function freeName(jdsDir, name) {
+  const taken = (candidate) => lstatSync(join(jdsDir, candidate), { throwIfNoEntry: false })?.isFile() ?? false;
+  let free = name;
+  for (let n = 2; taken(free); n++) free = name.replace(/\.md$/, `-${n}.md`);
+  return free;
 }
 
 /** Pending postings without a saved JD, one per URL, in file order. */
@@ -80,7 +122,7 @@ export function pendingWithoutCapture(pipelineText, jdsDir) {
 
 /**
  * Write one JD to jds/ and return its file name, or null when the posting already
- * has a capture. The first copy stays, whichever run wrote it and under whatever
+ * has a readable capture. The first such copy stays, whichever run wrote it and under whatever
  * name, so the check and the write hold one lock. Throws on a URL that
  * `capture-jd.mjs --find` would refuse to look up.
  */
@@ -92,9 +134,12 @@ export async function saveJd(jdsDir, job, { title = '', text }, date = today()) 
   const name = captureName({ company, role, url: job.url, date });
   return withCaptureLock(jdsDir, () => {
     if (hasCapture(jdsDir, job.url)) return null;
+    // No better than the copy on disk: do not add another one on every run.
+    if (!holdsJdText(text) && findCaptureForUrl(jdsDir, job.url)) return null;
     mkdirSync(jdsDir, { recursive: true });
-    atomicWrite(join(jdsDir, name), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
-    return name;
+    const file = freeName(jdsDir, name);
+    atomicWrite(join(jdsDir, file), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
+    return file;
   });
 }
 

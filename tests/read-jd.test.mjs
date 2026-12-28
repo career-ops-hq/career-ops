@@ -590,6 +590,50 @@ test('prefetch: a run stopped during a wait has noted the try, and a cut-off PDF
   }
 });
 
+test('prefetch: an empty or chrome-only capture is read again and left in place', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-chrome-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const jds = join(dataRoot, 'jds');
+    mkdirSync(jds);
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n${[1, 2, 3].map((n) => `- [ ] ${site(n)} | Company ${n} | Engineer`).join('\n')}\n`);
+    const { captureBody, captureName, today } = await import('../capture-jd.mjs');
+    const put = (n, ext, text) => {
+      const name = captureName({ company: `Company ${n}`, role: 'Engineer', url: site(n), date: today() }).replace(/\.md$/, ext);
+      writeFileSync(join(jds, name), text);
+      return name;
+    };
+    const header = (n, text) => captureBody({ url: site(n), company: `Company ${n}`, role: 'Engineer', date: today(), text });
+    const empty = put(1, '.md', header(1, ''));
+    put(2, '.html', '<nav>Home Careers Contact</nav><p>We use cookies to improve this site.</p><footer>\u00a9 2026 Acme Inc.</footer>');
+    put(3, '.md', header(3, 'A short JD saved by hand.'));
+    stubFetch({ site: () => html(posting(JD)) });
+    const run = () => prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false });
+    const r = await run();
+    assert.deepEqual(r.saved.map((s) => s.url), [site(1), site(2)]);
+    assert.equal(r.already, 1);
+    assert.equal(readFileSync(join(jds, empty), 'utf-8'), header(1, ''), 'the old file is not overwritten');
+    for (const { url, file } of r.saved) assert.ok(findCaptureForUrl(jds, url).candidates.includes(file), 'the lookup finds the fresh copy');
+    const again = await run();
+    assert.deepEqual([again.saved.length, again.already], [0, 3]);
+    const { saveJd } = await import('../prefetch-jds.mjs');
+    const job = { url: site(4), company: 'Company 4', role: 'Engineer' };
+    assert.ok(await saveJd(jds, job, { text: 'Home Careers' }));
+    assert.equal(await saveJd(jds, job, { text: 'Home Careers' }), null, 'no pile of copies that are no better');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: what counts as a saved JD', async () => {
+  const { holdsJdText } = await import('../prefetch-jds.mjs');
+  const no = ['', '  \n', 'Home Products Pricing Careers Contact '.repeat(20), 'Home\nCareers\nWe use cookies to improve this site. Accept all', 'Sign in to view this job. Join LinkedIn to see who you know at Acme.', 'Page not found. Try our home page.'];
+  const yes = [JD, 'By hand.', 'Requirements\n- Go\n- Kubernetes', `Sign in to save this job.\n${JD}`, '\u30a8\u30f3\u30b8\u30cb\u30a2\u3092\u52df\u96c6\u3057\u307e\u3059\u3002'];
+  for (const text of no) assert.equal(holdsJdText(text), false, text);
+  for (const text of yes) assert.equal(holdsJdText(text), true, text);
+});
+
 test('a JD captured by hand and an automatic one take turns', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'capture-turns-'));
   try {
