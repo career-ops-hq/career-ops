@@ -3867,9 +3867,18 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // contribute no pair at all — see entryPosting in lib/pipeline-md.mjs. Same failure the
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
-  for (const { pair, postingUrl, ticked } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+  const pipelineRows = pipelineRoleRows(pipelineText, resolveLocalRef);
+  const released = ({ postingUrl, ticked }) => ticked && freesTickedRow?.(postingAttributeKey(postingUrl));
+  const roleKey = ({ pair }) => companyRoleDedupKey(pair.company, pair.role, canonicalize);
+  // A Telegram row seeds nothing, but one that was evaluated or is still queued
+  // keeps the employer's ticked row for the same role from letting go.
+  const heldByTelegram = new Set(pipelineRows
+    .filter((row) => isTelegramPostPermalink(row.postingUrl) && !released(row))
+    .map(roleKey));
+  for (const row of pipelineRows) {
+    const { pair, postingUrl } = row;
     if (isTelegramPostPermalink(postingUrl)) continue;
-    if (ticked && !trackedCompanies.has(companyKey(pair.company)) && freesTickedRow?.(postingAttributeKey(postingUrl))) continue;
+    if (!trackedCompanies.has(companyKey(pair.company)) && !heldByTelegram.has(roleKey(row)) && released(row)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {

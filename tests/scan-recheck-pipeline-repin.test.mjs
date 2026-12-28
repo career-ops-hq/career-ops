@@ -176,6 +176,8 @@ const TRACKER = `# Applications Tracker
 const tracked = (role, { url = '', company = 'Acme' } = {}) => `${TRACKER}| 143 | 2026-02-01 | ${company} | ${role} | 4.2/5 | Applied | ✅ | [143](reports/143-acme-2026-02-01.md) | | ${url} |\n`;
 const HISTORY_COLUMNS = `${HEADER}\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\trequisition_id`;
 const historyRow = ({ date = '2026-01-01', status = 'added', url = DONE } = {}) => `${url}\t${date}\tgreenhouse\tQuant\tAcme\t${status}\tNY\t\t\t\t\tacme\tR-1`;
+// A row with a Telegram post seeds no company and title of its own.
+const TELEGRAM = 'https://t.me/devjobs/123';
 const TICKED = `- [x] ${DONE} | Acme | Quant | NY`;
 const key = companyRoleDedupKey('Acme', 'Quant');
 
@@ -220,6 +222,7 @@ for (const [label, setup] of [
   ['the same, with a report about another posting', { report: `# Evaluation\n\n**URL:** ${OPEN}\n` }],
   ['the same, with a tracker row for another company', { tracker: tracked('Quant', { company: 'Globex' }) }],
   ['the same, with brackets in its URL', BRACKET_JOB],
+  ['the same, with its Telegram post ticked off too', { history: [historyRow(), historyRow({ url: TELEGRAM })], rows: [TICKED, `- [x] ${TELEGRAM} | Acme | Quant | NY`] }],
 ]) {
   check(comesBack(setup), `comes back after the window: ${label}`, `still blocked after the window: ${label}`);
 }
@@ -241,9 +244,11 @@ for (const [label, setup] of [
   ['the tracker has another title and no URL', { tracker: tracked('Researcher, Quantitative') }],
   ['the tracker is not there', { tracker: null }],
   ['the tracker has another job at the company', { tracker: tracked('Analyst', { url: OPEN }) }],
-  ['the tracker has another job at the company, under a Telegram post', { tracker: tracked('Analyst', { url: 'https://t.me/devjobs/123' }) }],
+  ['the tracker has another job at the company, under a Telegram post', { tracker: tracked('Analyst', { url: TELEGRAM }) }],
   ['the tracker names the company by an alias', { tracker: tracked('Quant', { url: OPEN, company: 'Acme Trading' }), canonicalize: (name) => (/^acme/i.test(name) ? 'acme' : String(name)) }],
   ['its report names the URL inline, in angle brackets', { report: `# Evaluation\n\n**Score:** 2.1/5 | **URL:** <${DONE}> | **Legitimacy:** High\n` }],
+  ['it was evaluated from its Telegram post: a report number leads that row', { rows: [TICKED, `- [x] #143 | ${TELEGRAM} | Acme | Quant | 4.2/5 | PDF ✅`] }],
+  ['it was evaluated from its Telegram post by a runner that only ticks the row', { history: [historyRow(), historyRow({ url: TELEGRAM })], rows: [TICKED, `- [x] ${TELEGRAM} | Acme | Quant | NY`], report: `# Evaluation\n\n**URL:** ${TELEGRAM}\n` }],
   ['a batch run skipped it', { rows: [`- [x] SKIP | ${DONE} | Acme | Quant | N/A | PDF ❌`] }],
   ['the tracker has the title, under another URL', { tracker: tracked('Quant', { url: OPEN }) }],
   ['the tracker has the URL under another title', { tracker: tracked('Researcher, Quantitative', { url: DONE }) }],
