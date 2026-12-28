@@ -1879,11 +1879,14 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
-  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
-    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+  const currency = salaryFilter.currency || '';
+  const filterCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  // Jobs carry one code, so any other text ("USD, EUR", "US Dollar") would drop
+  // nearly every job that states a currency.
+  if (filterCurrency !== '' && !/^[A-Z]{3}$/.test(filterCurrency ?? '')) {
+    console.error('Warning: salary_filter.currency must be one three-letter currency code such as USD (use min_by_currency for several) — salary filter disabled');
     return () => true;
   }
-  const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
     console.error('Warning: salary_filter.min/max must be non-negative numbers — salary filter disabled');
