@@ -282,3 +282,15 @@ for (const places of ['Northern California and Texas', 'Texas and Northern Calif
   const got = pickPayBand(bands, homePlace('Seattle, WA'));
   check(got === null, `"Western Washington and DC" is two places, not the city (got ${show(got)})`);
 }
+
+for (const plan of ['401(k)', '401 (k)', '403(b)']) {
+  const bands = parsePayBands(`Springfield, IL: $150,000 - $170,000; New York, NY: $180,000 - $205,000 USD, plus ${plan} match`);
+  check(bands.length === 2, `"${plan}" is not read as an "in thousands" label (got ${bands.length} bands)`);
+  const hourly = parsePayBands(`Springfield, IL: $70 - $80 ${plan} match; New York, NY: $90 - $95 USD`);
+  check(hourly.length === 2 && hourly[0].max === 80, `"${plan}" after a short figure is not read as grouped digits (got ${show(hourly.map((b) => b.max))})`);
+}
+
+for (const label of ['(k)', 'in thousands (k)', '(USD k)']) {
+  const got = parsePayBands(`Springfield, IL: $150 - $170; New York, NY: $180 - $205 ${label}, plus 401(k)`);
+  check(got.length === 0, `"${label}" still marks the figures as thousands (got ${got.length} bands)`);
+}
