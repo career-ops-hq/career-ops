@@ -388,7 +388,6 @@ function resolveTrackerHeaderTable(lines, options = {}) {
       if (parseTrackerRow(lines[j], map, options) !== null) rows++;
       endIdx = j + 1;
     }
-    if (rows === 0) continue;
     // Which table is the tracker. A pasted example is an indented block, so an
     // indented table never displaces one that is not: the tools in this repo
     // write the tracker flush left, and a one-row tracker followed by a
@@ -397,6 +396,12 @@ function resolveTrackerHeaderTable(lines, options = {}) {
     // #10426 and #10434). Within the same indentation class the table with more
     // rows wins, and the later one wins a tie, because an example sits above the
     // real header and never below it.
+    // An empty table is a candidate too. The guard that skipped a table with no
+    // rows dropped an empty flush-left tracker before the indentation rule could
+    // apply, so a populated indented example was selected in its place and the
+    // readers reported the example's rows as applications (coderabbit Minor on
+    // #10434). Within a class more rows still wins, so an empty table cannot
+    // displace a populated one of the same shape.
     const indented = line !== line.trimStart();
     const better = !best
       || (best.indented === indented ? rows >= best.rows : !indented);
@@ -424,7 +429,11 @@ function resolveTrackerHeaderTable(lines, options = {}) {
 export function trackerRowLines(lines, options = {}) {
   if (!Array.isArray(lines)) return [];
   const table = resolveTrackerTable(lines, options);
-  if (!table || table.separatorIdx < 0 || !(table.endIdx > table.separatorIdx + 1)) return lines;
+  if (!table || table.separatorIdx < 0) return lines;
+  // A selected table with no rows has no rows: falling back to every line here
+  // would hand the caller the example table below an empty tracker as if its
+  // rows were applications of the tracker (coderabbit Minor on #10434).
+  if (table.endIdx <= table.separatorIdx + 1) return [];
   return lines.slice(table.separatorIdx + 1, table.endIdx);
 }
 
