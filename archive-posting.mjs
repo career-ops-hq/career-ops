@@ -120,7 +120,7 @@ export function archiveExitCode(failed, { failuresOk = false, storageFailed = 0 
   return storageFailed > 0 || (failed > 0 && !failuresOk) ? 1 : 0;
 }
 
-const STORAGE_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENAMETOOLONG']);
+const STORAGE_ERROR_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENAMETOOLONG', 'ELOOP', 'EBUSY']);
 
 /** A filesystem fault, which --failures-ok must not hide. */
 export function isStorageError(err) {

@@ -29,3 +29,9 @@ if (isStorageError(thrown)) pass('a failed jds/ write is a storage error');
 else fail(`not a storage error: ${thrown?.code}`);
 if (!isStorageError(new Error('refusing to archive: HTTP 404'))) pass('a refused posting is not a storage error');
 else fail('a refused posting counted as a storage error');
+
+// A symlink loop at jds/ and a locked file are faults of this install too.
+for (const code of ['ELOOP', 'EBUSY']) {
+  if (isStorageError(Object.assign(new Error(code), { code }))) pass(`${code} is a storage error`);
+  else fail(`${code} not counted as a storage error`);
+}
