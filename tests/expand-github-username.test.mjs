@@ -7,9 +7,9 @@
 // so every profile copied from the example asked for
 // `/users/github.com/janesmith/repos` and got a 404.
 //
-// The normalization is prose the agent follows, so this suite pins the prose,
-// and replays the documented steps against the shipped example so a change to
-// either side is caught.
+// The normalization is prose the agent follows. A row in
+// tests/prompt-rules-contract.test.mjs pins the prose; this replays the documented
+// steps against the shipped example.
 
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -17,21 +17,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nexpand mode: candidate.github is normalized to a username');
 
-const flat = readFileSync(join(ROOT, 'modes/expand.md'), 'utf-8').replace(/\s+/g, ' ');
-const has = (probe) => flat.includes(probe.replace(/\s+/g, ' '));
 const ok = (name, condition, why) => (condition ? pass(name) : fail(`${name} — ${why}`));
-
-ok('Input normalizes candidate.github to a bare username',
-  has('Normalize `candidate.github` to a bare username'),
-  'the API URL would be built from a profile link such as github.com/janesmith');
-
-ok('Input lists the prefixes to strip',
-  has('a leading `https://` or `http://`') && has('a leading `github.com/`') && has('a leading `@`'),
-  'the agent is told to normalize but not what to remove');
-
-ok('Input stops on a value that is not a username',
-  has('stop and ask the user to fix `candidate.github`') && has('Never guess a username'),
-  'a repo link or junk value would be sent to the API or guessed at');
 
 // The steps exactly as modes/expand.md lists them, applied to the shipped
 // example. If the example changes shape, or the steps stop covering it, this

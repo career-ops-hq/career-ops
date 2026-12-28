@@ -44,16 +44,66 @@ const prose = (text) => new RegExp(text.trim().split(/\s+/).map(escape).join('\\
 /** One line that holds every part, in any order. `^` and `$` in a part mean that line's. */
 const line = (...parts) => new RegExp(`^${parts.map((part) => `(?=.*${source(part)})`).join('')}`, 'm');
 
+/** A `forbid` entry for wording that was removed, however a file wraps it. */
+const retired = (text) => [prose(text), text];
+
+// Documents an agent loads or is sent to, outside modes/.
+const AGENT_DOCS = [
+  '.agents/skills/career-ops/SKILL.md', '.github/copilot-instructions.md', '.opencode/commands/*.md', 'AGENTS.md',
+  'CLAUDE.md', 'CODEX.md', 'DATA_CONTRACT.md', 'GEMINI.md', 'KIMI.md', 'OPENCODE.md', 'batch/batch-prompt.md',
+];
+const SIGNAL_16 = 'modes/oferta-signals/16-fixed-term-contract-disclosure.md';
+const SIGNAL_17 = 'modes/oferta-signals/17-relocation-purchasing-power.md';
 const SV_HOLIDAY_ROW = /^\| \*\*Semesterlön och semesterersättning\*\*/;
 const SV_INBOX_STEP = /^1\. \*\*Läs\*\* inkorgen/;
 
 const RULES = [
   // ── Repository-wide ───────────────────────────────────────────────────────
   {
-    name: 'no document passes a report number as the bare set-status or outcome selector, which is the tracker #',
+    // The root scripts are here for the hints they print.
+    name: 'no document or script hint passes a report number as the bare set-status or outcome selector, which is the tracker #',
     ref: '#5204, #5681',
-    files: ['AGENTS.md', 'docs/SCRIPTS.md', 'modes/**/*.md'],
+    files: ['*.mjs', 'docs/SCRIPTS.md', 'modes/**/*.md', ...AGENT_DOCS],
     forbid: [[/node (?:set-status|outcome)\.mjs <report#/, '`node set-status.mjs <report#> Applied`']],
+  },
+  {
+    name: 'AGENTS.md says a bare number is the tracker #',
+    ref: '#5681, #8646',
+    files: ['AGENTS.md'],
+    require: ['a bare number is the tracker `#`, not the report number'],
+  },
+  {
+    name: 'no agent document names a slash command that does not exist',
+    ref: '#572, #8646',
+    files: ['modes/**/*.md', ...AGENT_DOCS],
+    forbid: [['tech-translate', '/tech-translate'], [/\/career-ops-scan\b/, '/career-ops-scan']],
+  },
+  {
+    name: "no agent document outside modes/ says to write in the JD's language",
+    ref: '#4727, #8646',
+    files: AGENT_DOCS,
+    forbid: [[
+      /(?:generate|write|answer|always)[^.\n]{0,40}in the (?:language of the JD|JD'?s language)|Keep output in the JD language/i,
+      'Always answer in the language of the JD.',
+    ]],
+  },
+  {
+    name: 'AGENTS.md puts language.output above the language of the JD',
+    ref: '#4727, #8646',
+    files: ['AGENTS.md'],
+    require: ['in `{language.output}` regardless of the language of these instructions or the job description'],
+  },
+  {
+    name: 'the evaluation and prep modes put language.output above the language of the JD',
+    ref: '#4727, #8646',
+    files: ['modes/_shared.md', 'modes/auto-pipeline.md', 'modes/interview-prep.md'],
+    require: [/language\.output[^\n]*whatever the language of the JD/],
+  },
+  {
+    name: 'the fan-out rules take report numbers from reserve-report-num.mjs',
+    ref: '#8646',
+    files: ['AGENTS.md', 'modes/_headless.md', 'modes/batch.md'],
+    require: ['node reserve-report-num.mjs'],
   },
   {
     name: 'apply selects the tracker row by report number in both of its set-status calls',
@@ -78,6 +128,25 @@ const RULES = [
     require: [/^@AGENTS\.md$/m],
   },
 
+  {
+    name: 'the router layers a market mode on the English canon, English rules first and no file read twice',
+    ref: '#2395, #6627',
+    files: ['.agents/skills/career-ops/SKILL.md'],
+    require: [
+      'always read the English version first (the English `modes/_shared.md` and the English `modes/{mode}.md`',
+      'the English rule wins',
+      "never adds a file the mode's section does not load",
+      'A mode whose section loads no `_shared.md` (such as `triage`) still loads only its mode file',
+      'when a localized file contradicts an English workflow rule, follow the English rule',
+      'already covered by the English read, so never read it twice',
+      "each declared modes_dir directory's version of that mode file, skipping a declared entry that resolves to the English modes directory already read",
+      // Once for direct modes, once for delegated ones.
+      /(?:skipping a declared entry that resolves to the English modes directory already read[\s\S]*){2}/,
+      "use only the FIRST entry's evaluation-mode file for Blocks A-F",
+      "only the FIRST entry's evaluation-mode file, later entries contribute context",
+    ],
+  },
+
   // ── Batch prompt ──────────────────────────────────────────────────────────
   {
     name: 'the batch prompt lists _custom.md as a source every worker reads',
@@ -91,6 +160,179 @@ const RULES = [
     files: ['batch/batch-prompt.md'],
     require: [/(?:cv-candidate-\{\{REPORT_NUM\}\}-\{company-slug\}[\s\S]*){3}/],
     forbid: [['cv-candidate-{company-slug}', 'output/cv-candidate-{company-slug}.html']],
+  },
+
+  // ── Evaluation ────────────────────────────────────────────────────────────
+  {
+    name: 'every path that reads a posting runs posting-guard and shows the agent the verdict alone',
+    ref: '#9083',
+    files: ['batch/batch-prompt-match.md', 'batch/batch-prompt.md', 'modes/auto-pipeline.md', 'modes/oferta.md'],
+    require: ['node posting-guard.mjs --in '],
+    forbid: [
+      [/node posting-guard\.mjs --in (?![^`\n]*--verdict\b)/, '`node posting-guard.mjs --in jd.txt --out clean.txt`'],
+      [/node posting-guard\.mjs --in [^`\n]*--json\b/, '`node posting-guard.mjs --in jd.txt --verdict --json`'],
+    ],
+  },
+  {
+    name: 'oferta runs the integrity gate always, not only when a guard ran',
+    ref: '#9083',
+    files: ['modes/oferta.md'],
+    require: ['## Integrity gate (always)', '**Posting integrity** (always'],
+    forbid: [retired('whenever `posting-guard.mjs` was run')],
+  },
+  {
+    name: 'auto-pipeline runs the integrity gate always',
+    ref: '#9083',
+    files: ['modes/auto-pipeline.md'],
+    require: ['**Integrity gate (always'],
+  },
+  {
+    name: "batch workers read the runner's posting-guard verdict",
+    ref: '#9083',
+    files: ['batch/batch-prompt-match.md', 'batch/batch-prompt.md'],
+    require: ['Posting guard verdict:'],
+  },
+  {
+    name: 'the confidence rubric is about score evidence, not legitimacy or outcomes',
+    ref: '#4452',
+    files: ['modes/_shared.md'],
+    require: [
+      '### Evidence confidence for the Global Score',
+      'The Machine Summary `confidence` describes the **evidence supporting this evaluation**',
+      "Block G's posting-legitimacy tier is a different judgment",
+      'all five dimensions are `supported`',
+    ],
+  },
+  {
+    name: 'interactive and batch evaluations share the low-confidence cap',
+    ref: '#4452',
+    files: ['batch/batch-prompt.md', 'modes/_shared.md'],
+    require: ['at least two dimensions are `unknown`', 'too incomplete to assess'],
+  },
+  {
+    name: 'the interactive report puts Score Evidence after Risk Summary, then one Positioning band line',
+    ref: '#4452, #4720',
+    files: ['modes/oferta.md'],
+    require: [
+      'After Risk Summary, include `## Score Evidence`', 'After `## Score Evidence`, add one line `**Positioning band:**',
+      'challenge | target | safety_net | out_of_scope | unknown', 'never changes it', 'never classify from the title alone',
+    ],
+  },
+  {
+    name: 'the batch report puts Score Evidence after Risk Summary and keeps High for full evidence',
+    ref: '#4452',
+    files: ['batch/batch-prompt.md'],
+    require: ['After Risk Summary in the saved report, include `## Score Evidence`', '- `## Score Evidence`', 'all five are `supported`'],
+  },
+  {
+    name: 'the positioning band is a label with stated evidence that never moves the score, the tracker or an application',
+    ref: '#4720',
+    files: ['batch/batch-prompt.md'],
+    require: [line(
+      /^- `positioning_band` is an optional positioning label/,
+      'sits **beside** the 1-5 `score` and **never changes it**',
+      'never triggers an application, a tracker status, or a score change',
+      '`challenge`', '`target`', '`safety_net`', '`out_of_scope`', '`unknown`',
+      'an easy role is **not** automatically a safety net',
+      '**never classify from the title alone**', 'never infer missing experience or scope evidence', 'never guess',
+      'Thresholds stay profile-defined', '`modes/_profile.md` or `config/profile.yml`',
+      '(`role_family`)', 'with required versus preferred gaps (`required_experience`)', '(`scope`)',
+      '`seniority` records the resulting level band',
+    )],
+  },
+  {
+    name: 'stories are appended in the story-bank template format',
+    ref: '#4684',
+    files: ['modes/interview-prep.md', 'modes/interview/debrief.md', 'modes/oferta.md'],
+    require: ['templates/story-bank.template.md'],
+  },
+  {
+    name: 'oferta appends stories even when story-bank.md does not exist yet',
+    ref: '#4684',
+    files: ['modes/oferta.md'],
+    forbid: [retired('If `interview-prep/story-bank.md` exists')],
+  },
+  {
+    name: 'batch workers never write story-bank.md',
+    ref: '#4684',
+    files: ['batch/batch-prompt.md'],
+    require: ['Never write to `interview-prep/story-bank.md`'],
+  },
+  {
+    name: 'Signal 16 recognizes stated fixed terms, ignores other contract wording and stays informational',
+    ref: '#4534',
+    files: [SIGNAL_16],
+    require: [
+      '18 month contract', '6-month contract', '2 year contract', 'fixed-term contract position', 'temporary position', 'term position',
+      'customer contracts', 'contract management', 'contract law', 'contractor-status', 'unqualified `contract position`',
+      /preserve it verbatim/i, /separate from Signal 6/i, /never changes the 1–5 Global Score/i,
+      /High Confidence \/ Proceed with Caution \/ Suspicious tier/i, /application recommendation/i, /never blocks or discourages/i,
+      /benefits coverage/i, /renewal uncertainty/i, /transition risk/i, /verify current benchmarks/i,
+      /Never state or invent a percentage premium, market rate, entitlement, or legal conclusion/i,
+    ],
+  },
+  {
+    name: 'oferta indexes Signal 16 and shows it in the Risk Summary',
+    ref: '#4534',
+    files: ['modes/oferta.md'],
+    require: [
+      `**16. Fixed-Term Contract Disclosure**. Read \`${SIGNAL_16}\``,
+      '| Fixed-term contract | Fixed-term disclosure signal in Block G (Signal 16) |',
+    ],
+  },
+  {
+    name: 'the batch prompt carries Signal 16, which never changes the tier',
+    ref: '#4534',
+    files: ['batch/batch-prompt.md'],
+    require: ['16. **Fixed-Term Contract Disclosure**', 'Signals 10-16 never change the tier'],
+  },
+  {
+    // The location comes from the posting. In a heredoc or a quoted argument it
+    // can end the string and run as shell (CWE-78).
+    name: 'Signal 17 passes the JD location to the shell as base64 only',
+    ref: '#4694, #4696',
+    files: ['batch/batch-prompt.md', 'modes/oferta.md', SIGNAL_17],
+    forbid: [
+      ['--posting-location "<JD', '--posting-location "<JD location>"'],
+      [/<<'?JD_LOCATION_EOF'?/, "<<'JD_LOCATION_EOF'"],
+      ["cat <<'", "cat <<'EOF'"],
+      [/node -e .*Buffer\.from/, 'node -e "console.log(Buffer.from(x))"'],
+      ['mktemp', 'f=$(mktemp)'],
+    ],
+  },
+  {
+    name: 'Signal 17 runs the real CLI and annualizes only a stated pay period',
+    ref: '#4694, #4696',
+    files: ['batch/batch-prompt.md', SIGNAL_17],
+    require: [
+      '--posting-location-b64', 'node salary-gap.mjs --relocation --gross', /not financial or tax advice/i,
+      /monthly[\s\S]{0,80}`midpoint × 12`/, /hourly[\s\S]{0,220}(?:JD states weekly hours|JD's stated weekly hours)/,
+      /`midpoint × (?:the JD's stated|stated) weekly hours × 52`/, 'never assume a 40-hour week or a 2,080-hour year',
+      /missing\/ambiguous period[\s\S]{0,100}(?:not evaluated|annual gross is unknown)/,
+    ],
+  },
+  {
+    name: 'oferta indexes Signal 17',
+    ref: '#4694',
+    files: ['modes/oferta.md'],
+    require: ['**17. Relocation Purchasing Power**'],
+  },
+  {
+    name: 'oferta treats recruiter contact as neutral and sends it to Signal 18',
+    ref: '#5079',
+    files: ['modes/oferta.md'],
+    require: ['Recruiter contact alone is Neutral, not a positive legitimacy signal: run Signal 18'],
+    forbid: [[/recruiter contact is itself a positive legitimacy signal/i, 'Recruiter contact is itself a positive legitimacy signal']],
+  },
+  {
+    name: 'the batch prompt mirrors Signal 18, its hard stop and its effect on the tier',
+    ref: '#5079',
+    files: ['batch/batch-prompt.md'],
+    require: [
+      '18. **Recruiter Identity Verification**', 'Never clone, install, open, or execute anything the recruiter supplied',
+      'Signals 1-5, 7-9 and 18 set the tier', 'including outreach that links a public posting', 'never Concerning.',
+    ],
+    forbid: [retired('a posting URL → `not evaluated`')],
   },
 
   // ── Pipeline and scan ─────────────────────────────────────────────────────
@@ -152,6 +394,165 @@ const RULES = [
     ],
   },
 
+  {
+    // A form filled from cv.md contradicts the tailored CV attached to it.
+    name: 'apply takes experience from the tailored CV, and cv.md is only the fallback',
+    ref: '#4412',
+    files: ['modes/apply.md'],
+    require: [
+      prose('## Step 4b — Resolve the tailored CV'), prose('const args = ["application-artifacts.mjs", "--report=" + p.report'),
+      'data/pdf-index.tsv', prose('the tailored CV wins'), prose('`cv.md` — the fallback, never the default'),
+    ],
+    forbid: [
+      retired('whose `kind` is `cv`'), // data/pdf-index.tsv has no such column
+      retired('a cover letter for the same report is its own'), // it replaces the CV's row
+      retired('generate response from the report + cv.md'),
+      retired('(`config/profile.yml` / `cv.md`)'),
+      retired('only when no tailored CV exists'),
+      retired('`cv.md` only when there is none'),
+    ],
+  },
+  {
+    name: 'apply sweeps every required control before the action that commits a step, and never submits',
+    ref: '#4412',
+    files: ['modes/apply.md'],
+    require: [
+      prose('## Step 7b — Pre-action required-field sweep'), prose('List every required control'),
+      prose('Read back the current value of each'), prose('Read state rather than value wherever a control has one'),
+      prose('unchecked is the answer and the field is not missing'), prose('Repeat 1-4 until the list stops changing'),
+      prose('Click Save, Next or Continue only once a full pass adds no new required control'),
+      prose("Submit is the candidate's click, never the agent's"),
+      prose('Before every Save, Next, Continue, or Submit on a multi-step form'),
+      prose('stop and ask before Save, Next, Continue, or Submit'),
+    ],
+    forbid: [retired('non-empty before Save/Submit'), retired('before Save or Submit')],
+  },
+  {
+    name: 'apply fills only consented referees and never contacts one',
+    ref: '#9421',
+    files: ['modes/apply.md'],
+    require: [
+      '## Step 6a — Reference fields (opt-in)', 'Enter only rows marked `yes`', 'never contact a referee for the user',
+      'only complete, eligible rows: `yes` with contact details', 'reconcile the live reference fields',
+    ],
+  },
+  {
+    name: 'the references template asks for consent, says rows reach the AI provider and pre-consents nobody',
+    ref: '#9421',
+    files: ['templates/references.example.md'],
+    require: [
+      '| Name | Relationship | Organization and dates | Contact | Consent | Notes |', '| ask-first |', '| no |',
+      'rows it reads reach its AI provider', 'enter references manually', 'do not let the assistant resume page inspection',
+    ],
+    forbid: [['| yes |', '| Jane | Manager | Acme | j@example.com | yes | |'], ['never leave your machine', 'never leave your machine']],
+  },
+  {
+    name: 'the data contract keeps data/references.md in the user layer and out of git',
+    ref: '#9421',
+    files: ['DATA_CONTRACT.md'],
+    require: ['`data/references.md`', 'configured data root’s own `.gitignore`', 'git check-ignore -q -- <path>` to exit successfully'],
+  },
+  {
+    name: 'apply, cover and email check the employer AI policy and point at the shared disclosure rule',
+    ref: '#8022',
+    files: ['modes/apply.md', 'modes/cover.md', 'modes/email.md'],
+    require: [prose('employer-policy check'), '`modes/_writing.md` → **AI-use disclosure**'],
+  },
+  {
+    name: 'the AI-use disclosure is opt-in, and a banned use stops the draft',
+    ref: '#8022',
+    files: ['modes/_writing.md'],
+    require: [
+      'Only the YAML boolean `include_repo_link: true`', prose('Only the YAML boolean `enabled: true` opts in'),
+      prose('missing or false, omit both the tool name and repository link, including in custom wording'),
+      prose('tell the candidate what the employer prohibits and stop preparing application material'),
+    ],
+  },
+  {
+    name: 'cover puts the AI-use note in the closing, before the language closing',
+    ref: '#8022',
+    files: ['modes/cover.md'],
+    require: [
+      /\[Closing[^\n]*\][\s\S]*\[AI-use disclosure[^\n]*\][\s\S]*\[Language closing/,
+      '"closing": "{approved closing, including the AI-use note if approved}"',
+    ],
+  },
+  {
+    name: 'email puts the AI-use note before the contact block and signature',
+    ref: '#8022',
+    files: ['modes/email.md'],
+    require: [/`hr_application` and `cold_application`, include the optional note[\s\S]*the contact block and signature/],
+  },
+  {
+    name: 'apply adds the AI-use note only to a free-text field it fits',
+    ref: '#8022',
+    files: ['modes/apply.md'],
+    require: [/only to the close of an appropriate free-text\s+field[\s\S]*no field naturally fits or when the note cannot fit the confirmed limit/],
+  },
+  {
+    name: "cover passes the candidate's typed answers through verbatim, not into cv.md",
+    ref: '#5495',
+    files: ['modes/cover.md'],
+    require: ['user_inputs', 'Step 6 answer D, verbatim', /do not\s+add\s+(?:a\s+|that\s+)?plan\s+to\s+cv\.md/i],
+  },
+  {
+    name: "tr: cover passes the candidate's typed answers through verbatim",
+    ref: '#5495',
+    files: ['modes/tr/cover.md'],
+    require: ['user_inputs', 'Adım 6 D yanıtı, olduğu gibi'],
+  },
+  {
+    name: 'contacto falls through to step 1 when a saved contact is missing or declined',
+    ref: '#4691',
+    files: ['modes/contacto.md'],
+    require: ['contact-lookup.mjs', /declines[\s\S]*?continue to step 1 as normal/, /no match exists[\s\S]*?continue straight to step 1/],
+  },
+  {
+    name: 'contacto calls a saved contact a referral only after the candidate confirms the relationship',
+    ref: '#4691',
+    files: ['modes/contacto.md'],
+    require: [
+      'internal-referral', 'Internal Referral', prose('only once the candidate has confirmed a real prior relationship'),
+      'saved as `peer` explicitly assumed NO prior relationship',
+    ],
+  },
+  {
+    name: 'the do-not-apply suggestions say CAREER_OPS_BLOCKLIST wins over CAREER_OPS_BLACKLIST',
+    ref: '#8929',
+    files: ['modes/followup.md', 'modes/interview-redflag.md'],
+    require: ['`CAREER_OPS_BLOCKLIST` when it is set, which wins over `CAREER_OPS_BLACKLIST` when both are set'],
+  },
+
+  // ── update ────────────────────────────────────────────────────────────────
+  {
+    name: 'update works on the target checkout, not the worktree it was started from',
+    ref: '#7092',
+    files: ['modes/update.md'],
+    require: [
+      'worktree-without-main', 'worktree list', 'CAREER_OPS_UPDATE_IN_WORKTREE',
+      'git -C "$TARGET_DIR" fetch', 'git -C "$TARGET_DIR" diff HEAD..FETCH_HEAD',
+      /PRE_UPDATE_REF=\$\(git -C ["']?\$TARGET_DIR["']? rev-parse HEAD\)/,
+      'in `TARGET_DIR`', 'node doctor.mjs', 'node verify-pipeline.mjs',
+      'treat validation as failed', 'treat it as informational only', // doctor gates, verify-pipeline informs
+      'suggest `git merge main` in the worktree', 'Run `git merge main` in this worktree',
+    ],
+  },
+  {
+    name: 'update states how the channel is chosen and never falls back to release silently',
+    ref: '#7092',
+    files: ['modes/update.md'],
+    require: [
+      '`--channel VALUE` or `--channel=VALUE` wins over `CAREER_OPS_UPDATE_CHANNEL`', 'if neither is set, use `release`',
+      'Do not silently substitute `release`', '`main` when `UPDATE_CHANNEL=main`', '`career-ops-v{remote}` when `UPDATE_CHANNEL=release`',
+    ],
+  },
+  {
+    name: 'the update preview quotes the script wildcard, so git expands it and not the shell',
+    ref: '#7092',
+    files: ['modes/update.md'],
+    require: [line(/^git -C "\$TARGET_DIR" diff HEAD\.\.FETCH_HEAD --stat/, "'*.mjs'")],
+  },
+
   // ── expand and ideas ──────────────────────────────────────────────────────
   {
     name: 'expand reads every page of the GitHub repo list, skips forks and stops at the rate limit',
@@ -166,6 +567,33 @@ const RULES = [
       prose('`X-RateLimit-Remaining: 0`'),
       prose('stop fetching and tell the user'),
     ],
+  },
+  {
+    name: 'expand reduces candidate.github to a username before it builds an API URL',
+    ref: '#5341',
+    files: ['modes/expand.md'],
+    require: [
+      prose('Normalize `candidate.github` to a bare username'),
+      prose('a leading `https://` or `http://`'), prose('a leading `github.com/`'), prose('a leading `@`'),
+      prose('stop and ask the user to fix `candidate.github`'), prose('Never guess a username'),
+    ],
+  },
+  {
+    name: 'expand reads a repo document only after the user confirms it, as untrusted text',
+    ref: '#5728',
+    files: ['modes/expand.md'],
+    require: [
+      prose('documents the evidence did not read'), prose("Ask which reflect the user's own work"),
+      prose('Read only what the user confirms'), prose('Never read source code'),
+      '`documents`', prose('Untrusted External Content'),
+      prose('the branch the way `encodeURIComponent` does'), prose('leave out `?ref=<branch>`'),
+    ],
+  },
+  {
+    name: 'add files a certification under Certifications',
+    ref: '#7957',
+    files: ['modes/add.md'],
+    require: ['| a certification / credential | `Certifications` (create if absent) |', '## Publications` or `## Certifications`'],
   },
   {
     name: 'ideas takes its gap list from upskill.mjs --url-text',
@@ -207,7 +635,91 @@ const RULES = [
     ],
   },
 
+  // ── Interview debrief ─────────────────────────────────────────────────────
+  {
+    // `\n` in a quote someone said must not turn into a newline in the YAML.
+    name: 'the debrief quote rule escapes backslashes before inner double quotes and keeps its omission rules',
+    ref: '#6540',
+    files: ['modes/interview/debrief.md'],
+    require: [line(
+      '`stated_priorities`', '`quote`', 'Double-quote every `quote`', 'escape backslashes before escaping inner double quotes',
+      /\\n/, 'stays two characters', 'input_source: recall', 'practice-session file',
+    )],
+  },
+  // fr has no stated_priorities rule (#3407).
+  ...Object.entries({
+    de: ['Backslashes zuerst escapen, dann innere', 'innere doppelte Anführungszeichen', 'zwei Zeichen'],
+    es: ['barras invertidas antes que las comillas dobles internas', 'dos caracteres'],
+    id: ['escape backslash terlebih dahulu sebelum meng-escape tanda kutip ganda', 'tanda kutip ganda di dalamnya', 'dua karakter'],
+    it: ['prima le barre rovesciate e poi le virgolette', 'virgolette doppie interne', 'due caratteri'],
+    ja: ['より先にバックスラッシュをエスケープ', '内側のダブルクォート', '2 文字'],
+    ko: ['큰따옴표보다 역슬래시를 먼저', '두 글자'],
+    pl: ['backslashe, a dopiero potem wewnętrzne', 'wewnętrzne podwójne cudzysłowy', 'dwoma znakami'],
+    pt: ['barras invertidas antes das aspas duplas internas', 'dois caracteres'],
+    ru: ['сначала обратные слэши, а уже потом внутренние двойные кавычки', 'двумя символами'],
+    ua: ['спочатку екрануйте зворотні скісні риски, а вже потім', 'внутрішні подвійні лапки', 'двома символами'],
+    zh: ['先转义反斜杠、再转义内部双引号', '两个字符'],
+  }).map(([lang, parts]) => ({
+    name: `${lang}: the debrief quote rule escapes backslashes before inner double quotes`,
+    ref: '#6540',
+    files: [`modes/${lang}/interview/debrief.md`],
+    require: [line('`stated_priorities`', '`quote`', ...parts)],
+  })),
+
   // ── Translations and market sets ──────────────────────────────────────────
+  {
+    // A localized mode can load without the English _shared.md. The floor is
+    // every set that ships today, so losing one fails.
+    name: 'every localized _shared.md keeps each safety guardrail directly above its RULE line',
+    ref: '#2395',
+    files: ['modes/*/_shared.md'],
+    atLeast: 24,
+    require: ['authorship', 'no-fabrication', 'source-exclusivity', 'human-approval', 'agency-confirmation']
+      .map((guardrail) => new RegExp(`^<!-- guardrail:${guardrail} -->\\n\\*\\*RULE\\s*[:/]\\s*\\S.*\\*\\*`, 'm')),
+  },
+  // The translated recruiter edge case stands alone: it is not a positive signal,
+  // it carries the five checks and the query budget, and it stops on recruiter files.
+  ...Object.entries({
+    'es/oferta': {
+      require: [
+        'señales de frescura no disponibles solo si no hay captura de la publicación', '(b), (c) y (e) no hacen búsquedas nuevas',
+        'añadir una nota breve y no acusatoria', '(a) ¿la página de empleo o el board ATS público de la propia empresa lista el rol?',
+        'Nunca clonar, instalar, abrir ni ejecutar repositorios, archivos o enlaces enviados por el recruiter',
+      ],
+      was: 'contacto activo del recruiter es señal positiva de legitimidad',
+    },
+    'ja/kyujin': {
+      require: [
+        'Posting snapshot がない場合のみ Freshness signals unavailable', '(b)、(c)、(e) は新しい検索をせず',
+        'non-accusatory な recruiter identity note', '(a) company 自身の careers page', 'clone / install / open / execute しない',
+      ],
+      was: 'Active recruiter contact 自体を positive legitimacy signal として note',
+    },
+    'ru/oferta': {
+      require: [
+        'сигналы свежести недоступны, только если снимка вакансии нет', '(b), (c) и (e) не делают новых поисков',
+        'добавить короткую, необвиняющую заметку',
+        '(a) есть ли эта роль на собственной странице карьеры или публичной ATS-доске компании',
+        'Никогда не клонировать, не устанавливать, не открывать и не запускать репозитории, архивы или ссылки от рекрутера',
+      ],
+      was: 'активный контакт рекрутера сам по себе — положительный сигнал легитимности',
+    },
+    'tr/is-ilani': {
+      require: [
+        "Tazelik sinyali sadece ilanın snapshot'ı yoksa alınamaz", '(b), (c) ve (e) yeni arama yapmaz',
+        'kısa ve suçlamayan bir not ekle',
+        "(a) şirketin kendi kariyer sayfası veya herkese açık ATS board'u bu rolü listeliyor mu",
+        "Recruiter'ın gönderdiği repo, arşiv veya linki asla klonlama, kurma, açma ya da çalıştırma",
+      ],
+      was: 'Aktif recruiter temasının kendisinin olumlu bir meşruiyet sinyali olduğunu not et',
+    },
+  }).map(([mode, { require, was }]) => ({
+    name: `${mode}: the recruiter edge case is self-contained and not a positive signal`,
+    ref: '#5079',
+    files: [`modes/${mode}.md`],
+    require,
+    forbid: [[was, was], ['modes/oferta.md の Signal 18', 'modes/oferta.md の Signal 18']],
+  })),
   {
     // modes/interview/README.md describes no evaluation mode.
     name: 'every translated mode README describes the evaluation report as A-H',

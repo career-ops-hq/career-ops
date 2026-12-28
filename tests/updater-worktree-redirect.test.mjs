@@ -209,29 +209,9 @@ function runUpdater(cwd, args, env) {
 }
 
 // ── 6. Interactive update mode instructions contract (#7092) ──
+// The rest of its wording is in tests/prompt-rules-contract.test.mjs.
 {
   const updateMd = readFileSync(join(ROOT, 'modes', 'update.md'), 'utf-8');
-
-  // Step 1 handles worktree-without-main status
-  if (updateMd.includes('worktree-without-main')) {
-    pass('Step 1 handles worktree-without-main status');
-  } else {
-    fail('Step 1 does not handle worktree-without-main status');
-  }
-
-  // Target checkout resolution described for worktree, normal checkout, and opt-out
-  if (updateMd.includes('TARGET_DIR') && updateMd.includes('worktree list') && updateMd.includes('CAREER_OPS_UPDATE_IN_WORKTREE')) {
-    pass('modes/update.md describes TARGET_DIR resolution from git worktree list');
-  } else {
-    fail('modes/update.md does not describe TARGET_DIR resolution from git worktree list');
-  }
-
-  // Step 2 diff and fetch use TARGET_DIR
-  if (updateMd.includes('git -C "$TARGET_DIR" fetch') && updateMd.includes('git -C "$TARGET_DIR" diff HEAD..FETCH_HEAD')) {
-    pass('Step 2 fetch and diff use TARGET_DIR');
-  } else {
-    fail('Step 2 fetch and diff do not use TARGET_DIR');
-  }
 
   // The preview records its commit and the apply command is pinned to it.
   {
@@ -244,33 +224,6 @@ function runUpdater(cwd, args, env) {
     }
   }
 
-  // The worktree suggestion to merge main stays.
-  if (updateMd.includes('suggest `git merge main` in the worktree') && updateMd.includes('Run `git merge main` in this worktree')) {
-    pass('modes/update.md keeps the git merge main suggestion for worktree updates');
-  } else {
-    fail('modes/update.md lost the git merge main suggestion for worktree updates');
-  }
-
-  // Step 4.1 captures PRE_UPDATE_REF in TARGET_DIR
-  if (/PRE_UPDATE_REF=\$\(git -C ["']?\$TARGET_DIR["']? rev-parse HEAD\)/.test(updateMd)) {
-    pass('Step 4.1 captures PRE_UPDATE_REF in TARGET_DIR');
-  } else {
-    fail('Step 4.1 does not capture PRE_UPDATE_REF in TARGET_DIR');
-  }
-
-  // Step 4.6 runs doctor and verify-pipeline in TARGET_DIR
-  if (updateMd.includes('in `TARGET_DIR`') && updateMd.includes('node doctor.mjs') && updateMd.includes('node verify-pipeline.mjs')) {
-    pass('Step 4.6 runs doctor and verify-pipeline in TARGET_DIR');
-  } else {
-    fail('Step 4.6 does not run doctor and verify-pipeline in TARGET_DIR');
-  }
-
-  // Doctor is a gate; verify-pipeline is informational
-  if (updateMd.includes('treat validation as failed') && updateMd.includes('treat it as informational only')) {
-    pass('Step 4.6 keeps doctor as gate and verify-pipeline as informational');
-  } else {
-    fail('Step 4.6 does not keep doctor as gate and verify-pipeline as informational');
-  }
 }
 
 // ── 7. Target checkout preview and baseline in linked worktree layout (#7092) ──
@@ -334,16 +287,10 @@ function runUpdater(cwd, args, env) {
   const updateMd = readFileSync(join(ROOT, 'modes', 'update.md'), 'utf-8');
   const checkCommand = updateMd.match(/Run `(node update-system\.mjs check[^`]+)`/)?.[1] || '';
   const applyCommand = updateMd.match(/Run `(node update-system\.mjs apply[^`]+)`/)?.[1] || '';
-  if (checkCommand.includes('--channel "$UPDATE_CHANNEL"') &&
-      applyCommand.includes('--channel "$UPDATE_CHANNEL"') &&
-      updateMd.includes('`--channel VALUE` or `--channel=VALUE` wins over `CAREER_OPS_UPDATE_CHANNEL`') &&
-      updateMd.includes('if neither is set, use `release`') &&
-      updateMd.includes('Do not silently substitute `release`') &&
-      updateMd.includes('`main` when `UPDATE_CHANNEL=main`') &&
-      updateMd.includes('`career-ops-v{remote}` when `UPDATE_CHANNEL=release`')) {
-    pass('check, preview and apply share the explicit channel, defaulting to release');
+  if (checkCommand.includes('--channel "$UPDATE_CHANNEL"') && applyCommand.includes('--channel "$UPDATE_CHANNEL"')) {
+    pass('check and apply both take the explicit channel');
   } else {
-    fail('check, preview and apply must share the explicit channel, defaulting to release');
+    fail('check and apply must both take the explicit channel');
   }
 
   // Resolve the actual documented command arguments without a shell or network.
@@ -389,12 +336,6 @@ function runUpdater(cwd, args, env) {
   }
 
   const previewCommand = updateMd.split('\n').find(line => line.startsWith('git -C "$TARGET_DIR" diff HEAD..FETCH_HEAD --stat')) || '';
-  if (previewCommand.includes("'*.mjs'")) {
-    pass('preview keeps the script wildcard literal for Git, not the calling shell');
-  } else {
-    fail('preview must quote the script wildcard so the caller cannot expand it');
-  }
-
   // The target can contain a root script absent from the calling worktree.
   // A literal Git pathspec includes it even though caller-side expansion cannot.
   const fx = makeFixture();

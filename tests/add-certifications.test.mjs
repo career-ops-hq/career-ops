@@ -1,5 +1,5 @@
-// tests/add-certifications.test.mjs — verify modes/add.md maps certifications
-// to a dedicated Certifications section and add-entry.mjs inserts & dedups it.
+// tests/add-certifications.test.mjs — add-entry.mjs inserts a certification
+// under its own section and does not add it twice.
 //
 // Run:  node --test tests/add-certifications.test.mjs
 
@@ -12,12 +12,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-
-test('modes/add.md maps certifications to Certifications (create if absent)', () => {
-  const md = readFileSync(join(ROOT, 'modes', 'add.md'), 'utf-8');
-  assert.match(md, /\| a certification \/ credential \| `Certifications` \(create if absent\) \|/);
-  assert.match(md, /## Publications` or `## Certifications`/);
-});
 
 test('add-entry.mjs creates ## Certifications and deduplicates on re-run', () => {
   const dir = mkdtempSync(join(tmpdir(), 'add-cert-'));

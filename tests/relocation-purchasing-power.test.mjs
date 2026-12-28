@@ -391,69 +391,6 @@ test('ad hoc --relocation mode: "Hamilton, QC" never false-matches CA-ON either'
   assert.equal(out.ok, false);
 });
 
-// ── Prompt-spec wiring: both files must instruct the safe (base64) form for the
-//    JD-controlled posting location, never the raw shell-argument form that
-//    motivated the CWE-78 finding. ──
-
-test('modes/oferta.md Signal 17 passes the JD location as base64, never --posting-location "<JD', () => {
-  const oferta = readFile('modes/oferta.md') + readFile('modes/oferta-signals/17-relocation-purchasing-power.md');
-  assert.match(oferta, /--posting-location-b64/, 'Signal 17 uses the base64 flag');
-  assert.doesNotMatch(oferta, /--posting-location "<JD/, 'the JD-controlled value is never shell-interpolated directly');
-});
-
-test('batch/batch-prompt.md Signal 17 passes the JD location as base64, never --posting-location "<JD', () => {
-  const batchPrompt = readFile('batch/batch-prompt.md');
-  assert.match(batchPrompt, /--posting-location-b64/, 'Signal 17 uses the base64 flag');
-  assert.doesNotMatch(batchPrompt, /--posting-location "<JD/, 'the JD-controlled value is never shell-interpolated directly');
-});
-
-test('both Signal 17 prompts annualize only explicit, sufficiently specified compensation periods', () => {
-  for (const path of ['modes/oferta-signals/17-relocation-purchasing-power.md', 'batch/batch-prompt.md']) {
-    const prompt = readFile(path);
-    assert.match(prompt, /monthly[\s\S]{0,80}`midpoint × 12`/, `${path} documents monthly-to-annual conversion`);
-    assert.match(prompt, /hourly[\s\S]{0,220}(?:JD states weekly hours|JD's stated weekly hours)/, `${path} requires JD-stated weekly hours for hourly annualization`);
-    assert.match(prompt, /`midpoint × (?:the JD's stated|stated) weekly hours × 52`/, `${path} documents hourly-to-annual conversion`);
-    assert.match(prompt, /never assume a 40-hour week or a 2,080-hour year/, `${path} forbids guessing hourly work schedules`);
-    assert.match(prompt, /missing\/ambiguous period[\s\S]{0,100}(?:not evaluated|annual gross is unknown)/, `${path} skips compensation with an unclear period`);
-  }
-});
-
-// ── #4696 CodeRabbit follow-up finding (second round): a single-quoted
-//    heredoc with a FIXED delimiter is still exploitable — a JD location
-//    containing a line identical to the delimiter closes the heredoc early
-//    and the rest of the "location" text is executed as shell commands,
-//    under --dangerously-skip-permissions in batch workers. The fix replaces
-//    the heredoc with base64 encoding (only the base64 alphabet, which has no
-//    shell-special characters, ever reaches a shell command line). These
-//    tests lock that fix in so it cannot silently regress back to a heredoc
-//    in either prompt file. ──
-
-test('modes/oferta.md Signal 17 no longer uses a heredoc to write the JD location (heredoc delimiter collision, CWE-78 round 2)', () => {
-  const oferta = readFile('modes/oferta.md') + readFile('modes/oferta-signals/17-relocation-purchasing-power.md');
-  assert.doesNotMatch(oferta, /<<'?JD_LOCATION_EOF'?/, 'the fixed-delimiter heredoc must be gone, not just renamed');
-  assert.doesNotMatch(oferta, /cat <<'/, 'no heredoc of any delimiter name should remain for the posting location');
-});
-
-test('batch/batch-prompt.md Signal 17 no longer uses a heredoc to write the JD location (heredoc delimiter collision, CWE-78 round 2)', () => {
-  const batchPrompt = readFile('batch/batch-prompt.md');
-  assert.doesNotMatch(batchPrompt, /<<'?JD_LOCATION_EOF'?/, 'the fixed-delimiter heredoc must be gone, not just renamed');
-  assert.doesNotMatch(batchPrompt, /cat <<'/, 'no heredoc of any delimiter name should remain for the posting location');
-});
-
-test('modes/oferta.md Signal 17 passes the location as --posting-location-b64, never as a shell-transformed value', () => {
-  const oferta = readFile('modes/oferta.md') + readFile('modes/oferta-signals/17-relocation-purchasing-power.md');
-  assert.match(oferta, /--posting-location-b64/, 'the documented command uses the base64 argument');
-  assert.doesNotMatch(oferta, /node -e .*Buffer\.from/, 'no shell-side decode step');
-  assert.doesNotMatch(oferta, /mktemp/, 'no temp file for the location');
-});
-
-test('batch/batch-prompt.md Signal 17 passes the location as --posting-location-b64, never as a shell-transformed value', () => {
-  const batchPrompt = readFile('batch/batch-prompt.md');
-  assert.match(batchPrompt, /--posting-location-b64/, 'the documented command uses the base64 argument');
-  assert.doesNotMatch(batchPrompt, /node -e .*Buffer\.from/, 'no shell-side decode step');
-  assert.doesNotMatch(batchPrompt, /mktemp/, 'no temp file for the location');
-});
-
 test('a base64 location round-trips a non-ASCII city byte-for-byte through the CLI', () => {
   // The prompt asks the agent to compute the base64 itself; the script decodes
   // it. Multi-byte UTF-8 (accented city names, em dashes) has to survive the
@@ -690,11 +627,8 @@ test('--summary mode renders the relocation line with the not-financial-advice c
 //    rather than a new inline section in test-all.mjs — see that file's own
 //    header: "NEW TESTS GO IN A FILE OF THEIR OWN") ──
 
-test('modes/oferta.md Block G carries Signal 17 and its Risk Summary row', () => {
-  const oferta = readFile('modes/oferta.md') + readFile('modes/oferta-signals/17-relocation-purchasing-power.md');
-  assert.match(oferta, /\*\*17\. Relocation Purchasing Power\*\*/, 'Signal 17 heading present');
-  assert.match(oferta, /node salary-gap\.mjs --relocation --gross/, 'Signal 17 instructs running the real CLI, not hand-computing the arithmetic');
-  assert.match(oferta, /Not financial or tax advice|not financial or tax advice/i, 'Signal 17 carries the not-financial/tax-advice disclaimer');
+test('modes/oferta.md Risk Summary carries the relocation purchasing-power row', () => {
+  const oferta = readFile('modes/oferta.md');
   // The end bound is searched from the section start, as in test-all.mjs's
   // #2892 check: a block placed before Risk Summary that shows its own
   // "Block format:" would otherwise end the slice before it starts.

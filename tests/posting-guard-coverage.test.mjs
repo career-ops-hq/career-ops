@@ -11,7 +11,8 @@
 //     without a guard fails here instead of shipping silently.
 //   * batch-runner.sh must guard $jd_file after the last extraction step writes
 //     it, so a new extraction step added below the guard fails too.
-//   * The agent-facing modes run the guard unconditionally.
+//
+// The agent-facing modes are rows in tests/prompt-rules-contract.test.mjs.
 //
 // Run:  node --test tests/posting-guard-coverage.test.mjs
 
@@ -171,36 +172,6 @@ test('guardPosting returns cleaned text and a Block G input that cites the verdi
   assert.match(r.blockG, /\*\*Integrity:\*\* flagged \(instruction-shaped lines, tampering characters\)/);
   assert.match(guardPosting('A plain posting.').blockG, /\*\*Integrity:\*\* clean/);
   assert.throws(() => guardPosting(undefined), TypeError);
-});
-
-test('the agent-facing modes run the guard unconditionally', () => {
-  const oferta = read('modes/oferta.md');
-  assert.match(oferta, /## Integrity gate \(always\)/);
-  assert.match(oferta, /node posting-guard\.mjs --in /);
-  assert.doesNotMatch(oferta, /whenever `posting-guard\.mjs` was run/);
-  assert.match(oferta, /\*\*Posting integrity\*\* \(always/);
-
-  const auto = read('modes/auto-pipeline.md');
-  assert.match(auto, /\*\*Integrity gate \(always/);
-  assert.match(auto, /node posting-guard\.mjs --in /);
-
-  for (const f of ['batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
-    const src = read(f);
-    assert.match(src, /Posting guard verdict:/, `${f} does not read the guard's verdict`);
-    assert.match(src, /node posting-guard\.mjs --in /, `${f} does not guard a WebFetch fallback`);
-  }
-});
-
-test('every agent-facing guard command prints the verdict alone', () => {
-  // The findings quote the hidden text the guard removed; an agent reads only the verdict.
-  for (const f of ['modes/oferta.md', 'modes/auto-pipeline.md', 'batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
-    const commands = read(f).match(/node posting-guard\.mjs --in [^`\n]*/g) ?? [];
-    assert.ok(commands.length > 0, `${f}: no guard command found; the pattern has drifted`);
-    for (const c of commands) {
-      assert.match(c, /--verdict\b/, `${f}: "${c}" shows the agent the findings`);
-      assert.doesNotMatch(c, /--json\b/, `${f}: "${c}" shows the agent the findings`);
-    }
-  }
 });
 
 test('--verdict prints the Integrity line and none of the hidden text', () => {

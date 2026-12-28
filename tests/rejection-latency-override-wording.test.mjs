@@ -17,13 +17,3 @@ test('the printed suggestion heading states which override wins', () => {
     /CAREER_OPS_BLOCKLIST when it is set \(it wins when both are set\), otherwise CAREER_OPS_BLACKLIST when that is set/,
   );
 });
-
-test('both mode instructions carry the same precedence', () => {
-  for (const path of ['../modes/followup.md', '../modes/interview-redflag.md']) {
-    assert.match(
-      source(path),
-      /`CAREER_OPS_BLOCKLIST` when it is set, which wins over `CAREER_OPS_BLACKLIST` when both are set/,
-      path,
-    );
-  }
-});

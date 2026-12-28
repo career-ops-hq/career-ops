@@ -357,21 +357,3 @@ test('npm run star names unreadable table rows instead of "no stories"', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-// ── 4. The English modes teach the contract ───────────────────────────
-
-const read = (p) => readFileSync(join(ROOT, p), 'utf-8');
-
-for (const file of ['modes/oferta.md', 'modes/interview-prep.md', 'modes/interview/debrief.md']) {
-  test(`${file} points story appends at the template`, () => {
-    assert.ok(read(file).includes('templates/story-bank.template.md'), `${file} names no entry format`);
-  });
-}
-
-test('oferta.md no longer appends only "if the file exists"', () => {
-  assert.doesNotMatch(read('modes/oferta.md'), /If `interview-prep\/story-bank\.md` exists/);
-});
-
-test('batch workers are told never to write story-bank.md', () => {
-  assert.match(read('batch/batch-prompt.md'), /Never write to `interview-prep\/story-bank\.md`/);
-});
