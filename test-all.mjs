@@ -2767,7 +2767,8 @@ if (/if \[\[ "\$status" == "completed" \|\| "\$status" == "skipped" \]\]/.test(b
 
 // The counters live in count_state_file() and the summary prints them, so the
 // check follows the names rather than one spelling of the declaration.
-if (/skipped\) STATE_SKIPPED=\$\(\(STATE_SKIPPED \+ 1\)\)/.test(batchRunnerSource) &&
+if (/count_state_file\(\) \{[\s\S]*?STATE_SKIPPED=0[\s\S]*?STATE_PENDING=0/.test(batchRunnerSource) &&
+    /skipped\) STATE_SKIPPED=\$\(\(STATE_SKIPPED \+ 1\)\)/.test(batchRunnerSource) &&
     /Total: \$STATE_TOTAL \| Completed: \$STATE_COMPLETED \| Skipped: \$STATE_SKIPPED \| Failed: \$STATE_FAILED \|[^\n]*Pending: \$STATE_PENDING/.test(batchRunnerSource)) {
   pass('Batch summary reports skipped offers separately from pending');
 } else {
