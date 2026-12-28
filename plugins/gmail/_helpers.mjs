@@ -7,9 +7,12 @@ import { decodeEntities } from '../../providers/_html-entities.mjs';
 import { HTML_TAG_RE } from '../../providers/_html-to-text.mjs';
 import { fragmentPostingId } from '../../url-key.mjs';
 
+/** `&` as HTML writes it in a link: `&amp;`, `&#38;` or `&#x26;`. */
+const AMPERSAND_RE = /&(?:amp|#0*38|#x0*26);/gi;
+
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
- * &amp; and strips trailing punctuation. Dedups.
+ * encoded ampersands and strips trailing punctuation. Dedups.
  * @param {string} body
  * @returns {string[]}
  */
@@ -19,7 +22,7 @@ export function extractUrls(body) {
   const regex = /https?:\/\/[^\s"'<>\(\)]+/gi;
   let match;
   while ((match = regex.exec(body)) !== null) {
-    const url = match[0].replace(/[.,;:!?]+$/, '').replace(/&amp;/g, '&');
+    const url = match[0].replace(/[.,;:!?]+$/, '').replace(AMPERSAND_RE, '&');
     urls.push(url);
   }
   return [...new Set(urls)];
@@ -27,8 +30,8 @@ export function extractUrls(body) {
 
 /**
  * Visible text of each `<a href>` in an HTML body, keyed by its URL (with
- * `&amp;` decoded, as extractUrls returns it). A digest alert (one email, many
- * jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
+ * ampersands decoded, as extractUrls returns it). A digest alert (one email,
+ * many jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
  * subject names none. First text wins for a URL linked twice.
  * @param {string} body
  * @returns {Map<string, string>}
@@ -59,7 +62,7 @@ export function extractLinkTexts(body) {
       parts = [];
       for (const [, name, double, single, bare] of tag.matchAll(attrs)) {
         if (name.toLowerCase() !== 'href') continue;
-        url = (double ?? single ?? bare).replace(/&amp;/g, '&');
+        url = (double ?? single ?? bare).replace(AMPERSAND_RE, '&');
         break;
       }
     } else if (url && /^<\/a\s*>$/i.test(tag)) {

@@ -34,7 +34,7 @@ try {
   else fail('a commented link supplied a job title');
   const url = 'https://x.test/job';
   const attrs = extractLinkTexts(
-    `<a data-href="https://x.test/other" title="see href='fake' >" HREF='${url}'>Engineer</a>`
+    `<a data-href="https://x.test/other" title="see href='fake' >" HREF='${url}' href="${url}/2">Engineer</a>`
   );
   if (attrs.size === 1 && attrs.get(url) === 'Engineer') pass('only the actual href supplies the destination');
   else fail('another attribute supplied the link destination');
@@ -100,6 +100,15 @@ try {
       part('text/plain', `Data Analyst 80%\n${job}?lang=fr-ch`),
       part('text/html', html),
     ]);
+    const indeed = 'https://www.indeed.com/apply/x?req=1';
+    for (const ampersand of ['&amp;', '&#38;', '&#038;', '&#x26;', '&#X26;']) {
+      const encoded = part('text/html', `<a href="${indeed}${ampersand}jk=9">Engineer</a><a href="${indeed}${ampersand}jk=10">Analyst</a>`);
+      const mixed = await ingest([part('text/plain', `${indeed}&jk=9\n${indeed}&jk=10`), encoded]);
+      const htmlOnly = await ingest([encoded]);
+      const expected = JSON.stringify([[`${indeed}&jk=9`, 'Engineer'], [`${indeed}&jk=10`, 'Analyst']]);
+      if ([mixed, htmlOnly].every(leads => JSON.stringify(leads.map(j => [j.url, j.title])) === expected)) pass(`${ampersand} in a link keeps the job ID and title, with or without a plain-text part`);
+      else fail(`${ampersand} leads = ${JSON.stringify({ mixed, htmlOnly })}`);
+    }
     const visible = `<a href="${job}">Engineer</a>`;
     filtered = await ingest([
       part('text/html', `<a href="${job.replace('https:', 'http:')}">Old title</a>` + visible),
