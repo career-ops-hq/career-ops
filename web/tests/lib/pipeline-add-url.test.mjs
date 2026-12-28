@@ -10,7 +10,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,6 +138,8 @@ before(async () => {
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
   process.env.CAREER_OPS_TRACKER = "";
+  // These point past the data root.
+  for (const name of ["CAREER_OPS_PIPELINE", "CAREER_OPS_SCAN_HISTORY", "CAREER_OPS_PORTALS"]) delete process.env[name];
   ({ POST } = await import("../../src/app/api/pipeline/add-url/route.ts"));
   ({ formatPipelineOffer } = await import("../../../scan.mjs"));
 });
@@ -218,6 +220,24 @@ test("an employer URL lands stripped of tracking, and its tracked twin is a dupl
   const again = await (await post({ url: "https://jobs.ashbyhq.com/acme/7777/?gclid=abc" })).json();
   assert.equal(again.added, false);
   assert.equal(pipeline(), before);
+});
+
+test("a posting that was saved is reported as added when only the scan history fails", async (t) => {
+  // A folder where scan-history.tsv belongs: the pipeline write goes through
+  // and the history write after it cannot.
+  const root = mkdtempSync(join(tmpdir(), "co-add-url-blocked-"));
+  mkdirSync(join(root, "data", "scan-history.tsv"), { recursive: true });
+  process.env.CAREER_OPS_ROOT = root;
+  t.after(() => {
+    process.env.CAREER_OPS_ROOT = dataRoot;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const res = await post({ url: "https://jobs.ashbyhq.com/acme/9999" });
+  const data = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(data));
+  assert.deepEqual({ ok: data.ok, added: data.added }, { ok: true, added: true });
+  assert.equal(data.message, "Added to your inbox. The scan history could not be updated.");
+  assert.match(readFileSync(join(root, "data", "pipeline.md"), "utf8"), /^- \[ \] .*\/acme\/9999/m);
 });
 
 test("a refused URL or a malformed body is a 400 and writes nothing", async () => {

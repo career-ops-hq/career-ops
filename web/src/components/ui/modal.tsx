@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, type RefObject, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useSyncExternalStore, type RefObject, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { createDialogStack, cycleFocusIndex, recoverFocusIndex, tabMovesInsideControl } from "@/lib/modal-focus.mjs";
 
@@ -8,6 +8,11 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 const openDialogs = createDialogStack();
+
+/** Whether a Modal is open, for a surface that opens by itself and should wait its turn. */
+export function useModalOpen() {
+  return useSyncExternalStore(openDialogs.subscribe, () => !openDialogs.isEmpty(), () => false);
+}
 
 export function Modal({
   isOpen,
