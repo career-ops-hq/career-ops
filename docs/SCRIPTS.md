@@ -1317,7 +1317,7 @@ All lanes share the queue and state files under `batch/`. The batch run also sco
 CAREER_OPS_PIPELINE=data/pipeline.bridge.md node reconcile-pipeline.mjs
 ```
 
-A lane that scores against its own profile needs `CAREER_OPS_PROFILE` set on the `batch-runner.sh` command too (the runner does not read `.env`), and its own checkout, so another profile's results are not reused for it.
+A lane that scores against its own profile needs `CAREER_OPS_PROFILE` set on the `batch-runner.sh` command too (the runner does not read `.env`), and its own checkout and data root, so another profile's results are not reused or replaced. Checkouts that share one `CAREER_OPS_ROOT` share the tracker and the reports.
 
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
