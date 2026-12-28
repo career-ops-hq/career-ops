@@ -73,13 +73,13 @@ function fakeBrowser(sites) {
     on: (_event, fn) => { onResponse = fn; },
     off: () => { onResponse = () => {}; },
     frames: () => (current.frames ?? []).map((address) => ({ url: () => address })),
-    context: fakeCdpContext(async (_fn, request) => { seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }),
+    context: fakeCdpContext(async (fn, request) => { if (request === undefined) return page.evaluate(fn); seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }),
     evaluate: async (fn) => {
       if (String(fn).length < 60) return 1000; // performance.timeOrigin
       if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
       if (current.duringRead) serve(200, current.duringRead);
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
-      return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', href: current.shownAt, document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
+      return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', href: current.shownAt, jobPostings: current.jobPostings, document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
     },
   };
   const session = createBrowserSession({
@@ -437,7 +437,7 @@ test('text is kept only from a page shown to be this posting', async () => {
     ['https://careers.gamma.example/jobs?error=true', true], [slug.replace('/jobs', '/en/jobs'), true],
     ['https://jobs.delta.example/jobs/100009', false], ['https://jobs.delta.example/jobs/analyst', false],
     ['https://careers.gamma.example/jobs/closed-loop-engineer', false], ['https://careers.gamma.example/closed/100009', false],
-    ['https://careers.gamma.example/closed/jobs/analyst', false], ['https://careers.gamma.example/jobs/analyst/closed', false],
+    ['https://careers.gamma.example/closed/jobs/analyst', false], ['https://careers.gamma.example/closed/jobs/qa', false], ['https://careers.gamma.example/jobs/analyst/closed', false],
     ['https://careers.gamma.example/jobs/analyst?error=true', false], [`${slug}/closed`, true],
     ['https://careers.gamma.example/en/careers/jobs/closed', true], ['https://careers.gamma.example/404', true],
   ]) assert.equal(closesPosting(slug, to), closes, to);
@@ -454,6 +454,37 @@ test('the text is judged by the address it was read at, not the one asked for be
   const at = async (shownAt) => (await inBrowser([app], { gamma: () => ({ shownAt, at: [[0, JD]] }) }, { retries: 0 })).results[app];
   assert.equal((await at(app)).ok, true);
   assert.equal((await at('https://careers.gamma.example/#/jobs/999999')).code, 'moved');
+});
+
+test('a page that routes itself to another id has moved; one that tidies its address has not', async () => {
+  const app = 'https://careers.gamma.example/jobs?jobId=100003';
+  const at = async (shownAt, text = JD) => (await inBrowser([app], { gamma: () => ({ shownAt, at: [[0, text]] }) }, { retries: 0 })).results[app];
+  for (const to of ['https://careers.gamma.example/jobs?jobId=999999', 'https://careers.gamma.example/jobs/999999']) {
+    assert.equal((await at(to)).code, 'moved', to);
+    assert.equal((await at(to, 'This job is no longer available')).code, 'moved', to);
+  }
+  for (const to of ['https://careers.gamma.example/jobs/quant-engineer', 'https://careers.gamma.example/jobs/100003', `${app}&tab=about`]) assert.equal((await at(to)).ok, true, to);
+});
+
+test('a rendered page whose JobPosting records name several jobs, or another one, is ambiguous', async () => {
+  const record = (id, description = JD) => ({ title: 'Engineer', description, url: `https://careers.gamma.example/jobs/${id}` });
+  const read = async (jobPostings, text = JD) => (await inBrowser([C], { gamma: () => ({ jobPostings, at: [[0, text]] }) }, { retries: 0 })).results[C];
+  assert.equal((await read([record(100003), record(999999, `${JD} more`)])).code, 'ambiguous');
+  assert.equal((await read([record(999999)])).code, 'ambiguous');
+  assert.equal((await read([record(999999)], 'This job is no longer available')).code, 'ambiguous');
+  assert.equal((await read([record(100003), record(100003)])).ok, true, 'one job, given twice');
+  const { postingsAreAmbiguous } = await import('../lib/jd-page-fetch.mjs');
+  const short = 'https://careers.gamma.example/jobs?id=42';
+  for (const [url, id, ambiguous] of [[C, '100003-engineer', false], [C, 'engineer-100003', false], [C, '1000031-engineer', true], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
+    [short, '42-engineer#jobposting-1', false], [short, '43-engineer#jobposting-42', true], ['https://careers.gamma.example/#/jobs/42', '#/jobs/42-engineer', false], ['https://careers.gamma.example/#/jobs/42', '#/jobs/43-engineer', true],
+    ['https://careers.gamma.example/jobs#?jobId=42', '42-engineer', false], ['https://careers.gamma.example/jobs/2024', '/2024-engineering/jobs/2044', true]]) {
+    assert.equal(postingsAreAmbiguous([record(id)], url), ambiguous, `${id} for ${url}`);
+  }
+});
+
+test("a rendered 429's Retry-After sets the wait on a host without a pacer", async () => {
+  const { slept } = await inBrowser([A], { alpha: (visit) => (visit === 1 ? { ...refusedPage(), headers: { 'retry-after': '240' } } : readable()) });
+  assert.deepEqual(slept, [240_000]);
 });
 
 test('a page that answers 429 or a challenge holds its paced host family', async () => {

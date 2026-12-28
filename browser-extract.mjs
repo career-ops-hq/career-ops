@@ -53,7 +53,8 @@ import { LIVENESS_CONTEXT_OPTIONS, rejectPrivateOrInvalid } from './liveness-bro
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
-import { fetchJdFromPage, sameDocument } from './lib/jd-page-fetch.mjs';
+import { evaluateIsolated } from './lib/isolated-evaluate.mjs';
+import { fetchJdFromPage, postingsAreAmbiguous, sameDocument } from './lib/jd-page-fetch.mjs';
 import { isCaptchaPage, markChallenge } from './lib/challenge-page.mjs';
 import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
@@ -84,7 +85,8 @@ const SETTLED_MS = 3_000;
 // Playwright's error when the page navigated while page.evaluate() ran: a
 // client-side redirect after DOMContentLoaded (careers.ibm.com sends a closed
 // posting to /closedjob about two seconds in) or a page that reloads itself.
-const NAVIGATED_DURING_READ_RE = /Execution context was destroyed|because of a navigation/i;
+// The other phrases are Chromium's own, from evaluateIsolated().
+const NAVIGATED_DURING_READ_RE = /Execution context was destroyed|because of a navigation|Cannot find context with specified id|Inspected target navigated/i;
 const JD_TEXT_CAP = 12_000;     // plenty for a JD; a fraction of a full snapshot
 const DEFAULT_LISTING_MAX = 200;
 const WORKDAY_TIMEOUT_MS = 10_000;
@@ -1633,7 +1635,7 @@ export function staysOnPosting(fromUrl, toUrl) {
 const CLOSURE_NOUN = '(?:job|position|posting|vacancy|requisition|opening|page)s?';
 const CLOSURE_SEGMENT_RE = new RegExp(`^(?:${CLOSURE_NOUN}[-_]?)?(?:closed|expired|filled|removed|unavailable|not[-_]?(?:found|available)|no[-_]?longer[-_]?available|404|410)(?:[-_]?${CLOSURE_NOUN})?(?:\\.[a-z]+)?$`);
 
-const GENERIC_SEGMENT_RE = new RegExp(`^(?:-|careers?|${CLOSURE_NOUN}|vacancies|job[-_]?(?:search|board|postings?|openings?)|recruiting|recruitment|search|external|errors?|status|index(?:\\.[a-z]+)?|[a-z]{2}(?:[-_][a-z]{2})?)$`);
+const GENERIC_SEGMENT_RE = new RegExp(`^(?:-|careers?|${CLOSURE_NOUN}|vacancies|job[-_]?(?:search|board|postings?|openings?)|recruiting|recruitment|search|external|errors?|status|index(?:\\.[a-z]+)?)$`);
 
 /**
  * Whether a closure notice read at `toUrl` is about the posting `fromUrl` names:
@@ -1646,12 +1648,27 @@ export function closesPosting(fromUrl, toUrl) {
   if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
   const { url: to } = withHashRoute(toUrl);
   if (namedByUrl(to).ids.length > 0) return false;
-  const segments = (/** @type {URL} */ url) => url.pathname.toLowerCase().split('/').filter(Boolean);
+  // A language counts in front only: /closed/jobs/qa names a job.
+  const segments = (/** @type {URL} */ url) => url.pathname.toLowerCase().replace(LOCALE_PREFIX_RE, '').split('/').filter(Boolean);
   // A segment of the posting's own URL, the employer's board say, names no other one.
   const own = new Set(segments(withHashRoute(fromUrl).url));
   const closure = segments(to).filter((segment) => CLOSURE_SEGMENT_RE.test(segment));
   return (closure.length > 0 || to.searchParams.get('error') === 'true')
     && segments(to).every((segment) => closure.includes(segment) || own.has(segment) || GENERIC_SEGMENT_RE.test(segment));
+}
+
+/**
+ * Whether a page loaded as `loadedUrl` has since routed itself to another posting,
+ * `shownUrl`. Only a different id says so: a page may also tidy its address, to a
+ * slug without the id say, and stay on the posting.
+ * @param {string} loadedUrl @param {string} shownUrl
+ */
+function routedToAnotherPosting(loadedUrl, shownUrl) {
+  if (!URL.canParse(loadedUrl) || !URL.canParse(shownUrl)) return false;
+  const [loaded, shown] = [new URL(loadedUrl), new URL(shownUrl)];
+  if (postingParamChanged(loaded, shown)) return true;
+  const [before, after] = [namedByUrl(loaded).ids, namedByUrl(shown).ids];
+  return before.some((id) => !after.includes(id)) && after.some((id) => !before.includes(id));
 }
 
 /** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
@@ -1791,6 +1808,16 @@ const USAGE = `Usage:
   --help, -h          Show this help`;
 
 /**
+ * Run `fn` in the page, in a JavaScript world of its own, so the page's scripts
+ * cannot change what it reads: which document this is decides whose text it is. A
+ * page object without a DevTools session has only its own evaluate().
+ * @param {any} page @param {Function} fn
+ */
+async function evaluateIn(page, fn) {
+  return typeof page.context === 'function' ? evaluateIsolated(page, fn) : page.evaluate(fn);
+}
+
+/**
  * Parse CLI args into { url, mode, max, maxChars, timeout }.
  *
  * Value reads go through lib/cli-flags.mjs so BOTH accepted forms reach the
@@ -1851,7 +1878,7 @@ export function parseArgs(argv) {
 // Read the raw DOM inside the page: title, main visible text, and visible
 // anchors. Runs in the browser context; returns plain data only.
 export async function readDom(page) {
-  return page.evaluate(() => {
+  return evaluateIn(page, () => {
     const title = (document.querySelector('h1')?.innerText || document.title || '').trim();
 
     // Main text: prefer <main>/[role=main]/<article>, else body; strip nav chrome.
@@ -1900,6 +1927,8 @@ export async function readDom(page) {
     // block-break implementation rather than a second one inside the page.
     let jsonLdDescription = '';
     let jsonLdTitle = '';
+    // What tells the records apart (postingsAreAmbiguous()).
+    const jobPostings = [];
     for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
       let parsed;
       try {
@@ -1922,6 +1951,7 @@ export async function readDom(page) {
         const isJobPosting = Array.isArray(type) ? type.some(isJobPostingType) : isJobPostingType(type);
         if (!isJobPosting) continue;
         const desc = typeof node.description === 'string' ? node.description : '';
+        jobPostings.push(Object.fromEntries(['title', 'description', 'url', '@id', 'identifier', 'hiringOrganization', 'jobLocation'].map((key) => [key, node[key]])));
         if (desc.length > jsonLdDescription.length) {
           jsonLdDescription = desc;
           // Always reset, never carry over: a stub JobPosting's title must not
@@ -1955,7 +1985,7 @@ export async function readDom(page) {
     // challengeFailure() reads it.
     // `href`: the address this text was shown at. page.url(), asked before or
     // after, can name another route of a single-page site.
-    return { title, text, anchors, jsonLdDescription, jsonLdTitle, bodyText, pageTitle: document.title || '', href: location.href, document: documentInfo };
+    return { title, text, anchors, jsonLdDescription, jsonLdTitle, jobPostings, bodyText, pageTitle: document.title || '', href: location.href, document: documentInfo };
   });
 }
 
@@ -2003,7 +2033,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   // The posting document's time origin, which every new document resets: so
   // a page that reloads itself onto the same URL still reads as another
   // document. Null when it cannot be read; the URL comparison still applies.
-  const postingTimeOrigin = await page.evaluate(() => performance.timeOrigin).catch(() => null);
+  const postingTimeOrigin = await evaluateIn(page, () => performance.timeOrigin).catch(() => null);
   await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
 
   // Belt-and-suspenders: never read or emit content from a private final URL.
@@ -2090,8 +2120,9 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   const own = readDocument?.url ? served.slice(0, servedBefore.get(readDocument.timeOrigin)).findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
   const headers = (own ?? (loadedAnotherDocument ? null : response))?.headers?.() ?? {};
   const mitigated = headers['cf-mitigated'] ?? '';
-  // With the fragment the page shows now: a single-page site changes route without loading a document.
-  const landedAt = !readDocument?.url || sameDocumentUrl(readDocument.url, finalUrl) ? finalUrl : readDocument.url;
+  // The address shown now when the fragment changed or it names another posting: a
+  // single-page site changes route without loading a document.
+  const landedAt = !readDocument?.url || sameDocumentUrl(readDocument.url, finalUrl) || routedToAnotherPosting(readDocument.url, finalUrl) ? finalUrl : readDocument.url;
   return { raw, finalUrl, postingUrl, documentStatus, mitigated, retryAfter: headers['retry-after'] ?? null, documentUrl: landedAt, loadedAnotherDocument };
 }
 
@@ -2153,7 +2184,8 @@ function embeddedGreenhouseJob(page) {
  *
  * `onAnswer` hears how the site answered, for a caller that paces its requests.
  *
- * @returns {Promise<{ result?: any, failure?: { error: string, code: string, status?: number }, documentUrl?: string }>}
+ * @returns {Promise<{ result?: any, failure?: { error: string, code: string, status?: number }, documentUrl?: string, documentStatus?: number, retryAfter?: string | null, ambiguous?: boolean }>}
+ *   `ambiguous`: the page's JobPosting records name several jobs, or another one.
  */
 export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url: string, status: number, challenged: boolean, retryAfter: string | null }} */ _answer) => {}, maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false, embeds = true } = {}) {
   const framedJob = () => (embeds ? embeddedGreenhouseJob(page) : null);
@@ -2184,7 +2216,7 @@ export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url:
   const heard = (/** @type {{ code: string } | null} */ refusal) => onAnswer({ url: documentUrl, status: documentStatus, challenged: refusal?.code === 'bot_challenge', retryAfter: read.retryAfter });
   if (wall) {
     heard(wall);
-    return { failure: wall };
+    return { failure: wall, documentStatus, retryAfter: read.retryAfter };
   }
   const result = normalizeJd(raw, finalUrl, maxChars);
 
@@ -2216,9 +2248,10 @@ export async function readPostingPage(page, url, { onAnswer = (/** @type {{ url:
 
   // The server's own error is the reason, not the rendering.
   if (failure?.code === 'empty_text' && documentStatus >= 400) {
-    return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl } };
+    return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl }, retryAfter: read.retryAfter };
   }
-  return failure ? { failure, documentUrl } : { result, documentUrl, documentStatus };
+  const ambiguous = postingsAreAmbiguous(raw.jobPostings ?? [], url);
+  return { ...(failure ? { failure } : { result }), documentUrl, documentStatus, retryAfter: read.retryAfter, ambiguous };
 }
 
 async function main() {
