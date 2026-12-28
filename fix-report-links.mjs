@@ -24,7 +24,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, splitTrackerCells, trackerRowSeparator,
+  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, detectColumns,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -51,14 +51,34 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   // had just named - so the tool that exists to fix what Check 3 reports never
   // reached the row.
   const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+  // A row that only reads in those layouts needs a header that reads in them
+  // too: resolving the map from the pipe-only header and then indexing an
+  // indented row with it points COLS.report at whatever the header's layout put
+  // there - on a tracker with Location before Score, the PDF cell. When there is
+  // no such header the row is listed for review instead of rewritten.
+  // A header the plain layout can read wins (it is the map every other reader
+  // uses); otherwise the header as it is actually written, indented or with tabs.
+  const headerColumns = detectColumns(lines) ?? detectColumns(lines, PARSE_OPTIONS);
 
   const out = lines.slice();
   const changed = [];
   const skipped = [];
   const inspectionErrors = [];
   for (let i = 0; i < lines.length; i++) {
-    const row = parseTrackerRow(lines[i], COLS, PARSE_OPTIONS);
+    const rowCols = headerColumns ?? COLS;
+    const plainRow = parseTrackerRow(lines[i], rowCols);
+    const row = plainRow ?? parseTrackerRow(lines[i], rowCols, PARSE_OPTIONS);
     if (!row) continue; // header, separator, non-row, or a row missing cells
+    if (!plainRow && !headerColumns) {
+      // The row only reads in the tab/indented layout and there is no header
+      // that reads in it either: nothing trustworthy to index it with.
+      skipped.push({
+        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
+        link: firstLinkTarget(row.report),
+        reason: "this row's layout has no header to read its columns from",
+      });
+      continue;
+    }
 
     const firstLink = firstLinkTarget(row.report);
     // Any Report cell that contains a link but is not exactly one bare link is
@@ -88,19 +108,16 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     const info = { num: row.num, company: row.company, role: row.role, link, cell: row.report, line: i + 1 };
 
-    // Replace just this cell in the raw (untrimmed) cells, keeping its padding,
-    // so no other byte of the line moves. parseTrackerRow trims the same cells.
-    // The row's own separator is used, so a tab-separated row stays one.
-    const cells = splitTrackerCells(lines[i]);
-    const separator = trackerRowSeparator(lines[i]);
-    const closed = lines[i].trimEnd().endsWith('|');
-    const raw = cells[COLS.report] ?? '';
-    const lead = raw.match(/^\s*/)[0];
-    const trail = raw.match(/\s*$/)[0];
-    cells[COLS.report] = `${lead}${NO_REPORT}${trail}`;
-    const body = closed ? cells.slice(1, -1) : cells.slice(1);
-    const tail = closed ? `|${cells[cells.length - 1]}` : '';
-    out[i] = `${cells[0]}|${body.join(separator)}${tail}`;
+    // One cell, in the reader's own index space: a pipe folded into Notes is
+    // replaced where the reader folded it, and the indentation, the other cells'
+    // padding, the row's separator and its closing-pipe style all come back as
+    // they were.
+    const next = replaceTrackerCell(lines[i], rowCols, rowCols.report, NO_REPORT, PARSE_OPTIONS);
+    if (next === null) {
+      skipped.push({ ...info, reason: 'this row could not be read back in its own layout' });
+      continue;
+    }
+    out[i] = next;
     changed.push(info);
   }
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };

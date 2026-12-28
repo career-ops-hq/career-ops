@@ -421,3 +421,31 @@ test('a row whose dead link sits in a tab cell with a pipe in Notes is repaired 
   const after = tracker(root).split('\n');
   assert.equal(after[4], '| 4\t2026-07-15\tDelta\tCoordinator\t3.2/5\tApplied\t❌\t—\tasked about C|C++');
 }));
+
+// An indented header with a custom column order: the plain resolve gives the
+// legacy map, where the Report index is the PDF cell. A row that only reads in
+// the indented layout must be indexed with the header that reads in that layout,
+// or the repair replaces the PDF flag and leaves the dead link in place.
+test('an indented header with a custom order maps the row it belongs to', withRoot((root) => {
+  const header = '  | # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |';
+  const sep = '  |---|------|---------|------|----------|-------|--------|-----|--------|-------|';
+  const row5 = '  | 5 | 2026-07-15 | Epsilon | Coordinator | Remote | 3.2/5 | Applied | ❌ | ' + DEAD + ' | note 5 |';
+  writeTracker(root, [header, sep, row5]);
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[2], row5.replace(DEAD, '—'), 'the Report cell is replaced and the PDF cell is not');
+}));
+
+// A layout with Notes before Report: the reader folds a pipe typed into Notes
+// back into that cell, so the raw split's Report index points at the note's tail.
+test('a pipe in Notes does not move the Report cell', withRoot((root) => {
+  const header = '| # | Date | Company | Role | Score | Status | Notes | PDF | Report |';
+  const sep = '|---|------|---------|------|-------|--------|-------|-----|--------|';
+  const row6 = '| 6 | 2026-07-15 | Zeta | Coordinator | 3.2/5 | Applied | asked about C|C++ | ❌ | ' + DEAD + ' |';
+  writeTracker(root, [header, sep, row6]);
+  const fixed = run(root);
+  assert.equal(fixed.status, 0, describeSpawn(fixed));
+  const after = tracker(root).split('\n');
+  assert.equal(after[2], row6.replace(DEAD, '—'), 'the dead link is replaced, not the note');
+}));
