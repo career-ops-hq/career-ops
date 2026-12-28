@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -764,6 +764,61 @@ test('state file: merged writes, broken file read as empty, watermark drives fir
   const now = Date.parse('2026-12-01T12:00:00Z');
   assert.equal(resolveFirstSeenSince(null, now), '2026-11-24T12:00:00Z');
   assert.equal(resolveFirstSeenSince('2027-01-01T00:00:00Z', now), '2026-11-24T12:00:00Z', 'a future watermark is ignored');
+});
+
+test('state file: a save never replaces a file it cannot read; a missing or empty one it does', async () => {
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  const save = () => writeIndexState(root, { searches: { k: { since: BUILT } } });
+  const refused = (why) => (err) => err.message.startsWith(`${file} ${why}, so it was left as it is. Fix or delete it (`);
+  try {
+    await writeIndexState(root, { consent: 'no' });
+    const cutShort = readFileSync(file, 'utf-8').trim().slice(0, -1);
+    for (const [text, why] of [[cutShort, 'is not valid JSON'], ['["no"]', 'is not a JSON object'], ['null', 'is not a JSON object']]) {
+      writeFileSync(file, text);
+      assert.equal(readIndexState(root).consent, null, 'an unreadable answer is no answer');
+      await assert.rejects(save(), refused(why));
+      await assert.rejects(writeIndexState(root, { consent: 'yes' }), refused(why));
+      assert.equal(readFileSync(file, 'utf-8'), text);
+      assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
+    }
+    // An answer typed at the question counts for this scan, and is not called saved.
+    const typed = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: async () => 'no' });
+    assert.equal(typed.use, false);
+    assert.ok(refused('is not a JSON object')({ message: typed.saveError }), typed.saveError);
+
+    for (const text of ['', '\n']) {
+      writeFileSync(file, text);
+      await save();
+      assert.deepEqual(readIndexState(root).searches, { k: { since: BUILT } });
+    }
+
+    // Some Windows editors start a file with a byte order mark.
+    writeFileSync(file, '\uFEFF{"consent":"no"}');
+    await save();
+    assert.equal(readIndexState(root).consent, 'no');
+
+    rmSync(file);
+    mkdirSync(file);
+    assert.equal(readIndexState(root).consent, null);
+    await assert.rejects(save(), /\.career-ops-index\.json could not be read \(E[A-Z]+\), so it was left as it is\. Check that you can open it, then try again$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('state file: a no it may not read is still there after a save', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const root = dataRoot();
+  const file = indexStatePath(root);
+  try {
+    await writeIndexState(root, { consent: 'no' });
+    chmodSync(file, 0o000);
+    await assert.rejects(writeIndexState(root, { lastBuiltAt: BUILT }), /could not be read \(EACCES\)/);
+    chmodSync(file, 0o600);
+    assert.equal(readIndexState(root).consent, 'no');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('state file: writes wait for its lock and keep what was saved meanwhile; null writes nothing', async () => {
