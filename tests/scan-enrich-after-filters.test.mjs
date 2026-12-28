@@ -238,16 +238,31 @@ test('a place the list named is kept when the workplace filter drops the posting
   assert.match(r.pipeline, /role\/1\b.*Paris/);
 });
 
-test('an ISO code in location_filter matches the country a detail page named', () => {
-  const r = scan(['location_filter:', '  allow: [DE]'], [job(1, { location: '', pageLocation: 'Berlin, BE, Germany; Austin, TX, United States' }), job(2, { location: '', pageLocation: 'Paris, France' })]);
+test('a country name in location_filter matches one of several places', () => {
+  const r = scan(['location_filter:', '  allow: [Germany]'], [job(1, { location: '', pageLocation: 'Berlin, BE, DE; Austin, TX, United States' }), job(2, { location: '', pageLocation: 'Paris, France' })]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.pipeline, /role\/1\b.*Berlin/);
   assert.doesNotMatch(r.pipeline, /role\/2\b/);
 });
 
-test('an ISO code in location_filter matches a remembered place', () => {
-  const allow = (code) => ['location_filter:', `  allow: [${code}]`];
-  const r = scan(allow('FR'), [job(1, { location: '', pageLocation: 'Berlin, BE, Germany' })], [allow('FR'), allow('DE')]);
+test('a country name in location_filter matches the code a detail page gave', () => {
+  const r = scan(['location_filter:', '  allow: [Turkey, Israel]'], [job(1, { location: '', pageLocation: 'Ankara, TR' }), job(2, { location: '', pageLocation: 'Haifa, IL' }), job(3, { location: '', pageLocation: 'Paris, France' })]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.pipeline, /role\/1\b/);
+  assert.match(r.pipeline, /role\/2\b/);
+  assert.doesNotMatch(r.pipeline, /role\/3\b/);
+});
+
+test('visa_filter.location_pass reads the country code of the page', () => {
+  const r = scan(['visa_filter:', '  enabled: true', '  require_mention: true', '  location_pass: [Germany]'], [job(1, { location: '', pageLocation: 'Berlin, BE, DE' }), job(2, { location: '', pageLocation: 'Paris, France' })]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.pipeline, /role\/1\b/);
+  assert.doesNotMatch(r.pipeline, /role\/2\b/);
+});
+
+test('a country name in location_filter matches a remembered place', () => {
+  const allow = (country) => ['location_filter:', `  allow: [${country}]`];
+  const r = scan(allow('France'), [job(1, { location: '', pageLocation: 'Berlin, BE, DE' })], [allow('France'), allow('Germany')]);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.reads, [1, 0, 1]);
   assert.match(r.pipeline, /role\/1\b.*Berlin/);
@@ -258,6 +273,15 @@ test("a two-letter entry does not read another provider's country field", async 
   const usStates = buildLocationFilter({ always_allow: ['Chicago', 'IL'], block: ['Israel'] });
   assert.equal(usStates('Tel Aviv, Israel', '', 'Engineer', { country: 'IL' }), false);
   assert.equal(buildLocationFilter({ block: ['CA'] })('Toronto, Ontario', '', 'Engineer', { country: 'CA' }), true);
+});
+
+test('a remembered place that may be a US state does not keep the page from being read', () => {
+  const block = (country) => ['location_filter:', `  block: [${country}]`];
+  // Scan 1 drops Delaware by its city. Scan 2 blocks Germany, which "DE" could also be.
+  const r = scan(block('Wilmington'), [job(1, { location: '', pageLocation: ['Wilmington, DE', 'Wilmington, DE, United States'] })], [block('Germany')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 1]);
+  assert.match(r.pipeline, /role\/1\b.*United States/);
 });
 
 test('a remembered place is dropped once the page names none', () => {
@@ -292,7 +316,7 @@ test('the experience filter keeps the remembered place current, even with a row 
   const url = 'https://boards.greenhouse.io/acme/jobs/1234567';
   const jd = JSON.stringify({ id: 1234567, title: 'Engineer', absolute_url: url, location: { name: '' }, content: `<p>${'We build tools for teams. '.repeat(20)}</p><p>Requirements: minimum of 9 years of experience.</p>` });
   // Scan 1: Toronto, dropped for the years. Scan 2: Berlin. Scan 3: no place. Scan 4 blocks Germany.
-  const r = scan(years, [job(1, { url, location: '', pageLocation: ['Toronto, ON, Canada', 'Berlin, BE, Germany', '', ''] })], [years, years, years, block('Germany')], { jd });
+  const r = scan(years, [job(1, { url, location: '', pageLocation: ['Toronto, ON, Canada', 'Berlin, BE, DE', '', ''] })], [years, years, years, block('Germany')], { jd });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(historyRows(r, 'skipped_experience'), 3, r.history);
   assert.deepEqual(r.reads, [1, 1, 1, 1, 1]);

@@ -667,10 +667,15 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
-      // `isoCode`: it also matches the codes of a place whose countries were spelled out (iCIMS).
+      // `isoCode`: see matchesCountryCodes.
       return Object.assign((lower, original) => typeof original === 'string' && re.test(original), { isoCode: trimmed });
     });
 }
+
+// Whether an entry names one of a posting's own country codes (`locationCountryCodes`, iCIMS):
+// `Germany` names DE, which in the text "Berlin, DE" could also be Delaware.
+const matchesCountryCodes = (matcher, codes) => Array.isArray(codes)
+  && codes.some(code => matcher.isoCode === code || matcher.countries?.has(code));
 
 // USPS_STATES is a state-name + abbreviation table. Not a world gazetteer: only
 // consulted when always_allow already names the United States as a country,
@@ -992,7 +997,7 @@ export function buildLocationFilter(locationFilter) {
     if (lower === '' && hint === '') return !strict;
     const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
       || countryCodes.some(code => m.countries?.has(code))
-      || (m.isoCode !== undefined && Array.isArray(offer?.locationCountryCodes) && offer.locationCountryCodes.includes(m.isoCode));
+      || matchesCountryCodes(m, offer?.locationCountryCodes);
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -1782,22 +1787,22 @@ export function buildVisaFilter(visaFilter) {
   const locationPass = compileLocationKeywordList(visaFilter.location_pass);
   // `location` is optional: callers that pass only the text keep the
   // text-only semantics.
-  const inPassLocation = (location) => {
+  const inPassLocation = (location, countryCodes) => {
     if (locationPass.length === 0 || typeof location !== 'string') return false;
     const original = foldLocationWhitespace(location).trim();
     if (original === '') return false;
     const lower = original.toLowerCase();
-    return locationPass.some(m => m(lower, original));
+    return locationPass.some(m => m(lower, original) || matchesCountryCodes(m, countryCodes));
   };
 
-  return (description, location) => {
+  return (description, location, countryCodes) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention || inPassLocation(location);
+    if (!hasText) return !requireMention || inPassLocation(location, countryCodes);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k)) || inPassLocation(location);
+    return positive.some(k => lower.includes(k)) || inPassLocation(location, countryCodes);
   };
 }
 
@@ -6582,9 +6587,11 @@ async function main() {
           && !employerLocationAccepted.has(locationUrl);
         // A place the history does not have yet: from the list here, from the page below.
         let placeLearned = remembersPlaces && listGivesPlace && normalizeScanScalar(job.location) !== storedPlace;
-        const placed = knownPlace && provider.locationCountryCodes
-          ? { ...job, locationCountryCodes: provider.locationCountryCodes(knownPlace) } : job;
-        let locationKept = !employerRejected && locationFilter(knownPlace || job.location, job.url, job.title, placed);
+        // "Wilmington, DE" may be Delaware or Germany, so a remembered place is judged with and
+        // without the country its text ends in. If either passes, the page decides.
+        const readings = [job];
+        if (knownPlace && provider.locationCountryCodes) readings.push({ ...job, locationCountryCodes: provider.locationCountryCodes(knownPlace) });
+        let locationKept = !employerRejected && readings.some(offer => locationFilter(knownPlace || job.location, job.url, job.title, offer));
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
@@ -6678,7 +6685,7 @@ async function main() {
           if (movedPlace) movedOffers.push(['skipped_country_eligibility', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
-        if (!visaFilter(visaFilterText(job), job.location)) {
+        if (!visaFilter(visaFilterText(job), job.location, job.locationCountryCodes)) {
           totalFilteredVisa++;
           st.other++;
           if (movedPlace) movedOffers.push(['skipped_visa', { ...job, source: sourceName, placeLearned: true }]);

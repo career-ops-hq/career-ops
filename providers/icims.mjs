@@ -286,26 +286,29 @@ export default {
     }
   },
 
-  // The page's ISO codes became names, so an `allow: [DE]` entry reads the codes here.
-  // scan.mjs also calls it for a place it remembers from an earlier read.
+  // For a place whose page is not at hand: scan.mjs remembers it, the refilter reads it from a row.
   locationCountryCodes,
 };
 
-// Not CA: Canada was already spelled out here, so a CA entry has only matched California.
-// Not GE: pickLocation keeps that code in the text, so "Georgia" is the US state.
+// ISO codes of the countries that end each place of a text: "Berlin, BE, DE; Austin, TX, United States".
+// Not CA: Canada is spelled out below, so a CA entry only matches California.
+// Not GE: "Georgia" is the US state.
 function locationCountryCodes(location) {
-  return countryCodesOfPlaces(location).filter(code => code !== 'CA' && code !== 'GE');
+  const countries = String(location ?? '').split(';').map(place => place.split(',').at(-1).trim());
+  return countryCodesOfPlaces(countries.map(c => (/^[A-Z]{2,3}$/.test(c) && countryNameFromIso(c)) || c).join(';'))
+    .filter(code => code !== 'CA' && code !== 'GE');
 }
+
+const COUNTRY_NAMES = { US: 'United States', CA: 'Canada' };
 
 // From flattened JSON-LD nodes, build "Locality, Region, Country" out of each
 // jobLocation entry (across all JobPosting nodes) that yields any usable parts,
 // joined with "; ": a posting open in Toronto and Austin has to pass a US filter
 // whichever comes first. Some tenants emit an all-UNAVAILABLE entry ahead of the
 // real address. Partial addresses are kept: the country alone is already enough
-// for location_filter to decide. iCIMS emits ISO country codes, but the filter
-// matches the words a human wrote in portals.yml ("Canada", "Germany"), so the
-// code becomes the country's name. Georgia keeps its code, because the name is also a
-// US state. `countries` holds what addressCountry gave, never a region or a city.
+// for location_filter to decide. iCIMS emits ISO country codes. They stay in the
+// text, except US and CA, and `countries` gives them to the filter on their own,
+// because "DE" in a text may be Delaware. It never holds a region or a city.
 function pickLocation(nodes) {
   const found = new Set();
   const countries = new Set();
@@ -322,12 +325,12 @@ function pickLocation(nodes) {
         return !s || /^unavailable$/i.test(s) ? '' : s;
       };
       const country = clean(addr.addressCountry);
-      const name = countryNameFromIso(country) || country;
-      if (name) countries.add(name);
+      const code = countryNameFromIso(country) ? country.toUpperCase() : country;
+      if (code) countries.add(code);
       const parts = [
         clean(addr.addressLocality),
         clean(addr.addressRegion),
-        name === 'Georgia' ? 'GE' : name,
+        COUNTRY_NAMES[code] || code,
       ].filter(Boolean);
       if (parts.length) found.add(parts.join(', '));
     }
