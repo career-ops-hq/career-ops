@@ -24,18 +24,16 @@ import {
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
-  MAX_ATTEMPTS,
   MAX_RUNS,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
   writeJobPortals,
-  SCAN_TIMEOUT_MS,
-  scanTimeoutMs,
   touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
