@@ -69,6 +69,14 @@ test('selectByUrl takes only the first of two rows with the same URL', () => {
   assert.deepEqual(selectByUrl(entries, 'https://example.test/1'), [entries[0]]);
 });
 
+test('selectByUrl finds a row stored with escapes by its own URL and by the stored cell', () => {
+  const stored = String.raw`https://example.test/\[eng\]/5`;
+  const entries = parsePendingEntries(`- [ ] ${stored} | Acme | Engineer`);
+  assert.equal(entries[0].url, 'https://example.test/[eng]/5');
+  assert.deepEqual(selectByUrl(entries, 'https://example.test/[eng]/5'), entries);
+  assert.deepEqual(selectByUrl(entries, stored), entries);
+});
+
 test('pendingSection is the first Pending section, or the whole file without one', () => {
   const lines = ['- [ ] a', '## Pending', '- [ ] b', '##\tProcessed', '- [ ] c'];
   assert.deepEqual(pendingSection(lines), { start: 2, end: 3 });
