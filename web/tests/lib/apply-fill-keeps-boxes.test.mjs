@@ -77,6 +77,14 @@ describe("a fill puts each answer in the box it was given for", () => {
         const newPage = context.newPage.bind(context);
         context.newPage = async () => {
           const page = await newPage();
+          // After a fill the page has to be quiet for three seconds before it is released.
+          // apply-fill-submit-block.test.mjs covers that wait. Here it would only add up,
+          // over a minute in all, so this page's clock jumps ahead each time it is read.
+          await page.addInitScript(() => {
+            const now = Date.now;
+            let reads = 0;
+            Date.now = () => now() + 4000 * reads++;
+          });
           await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: `<title>Fictional role</title><form>${html}</form>` }));
           return page;
         };
