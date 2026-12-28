@@ -127,6 +127,28 @@ export function isStorageError(err) {
   return STORAGE_ERROR_CODES.has(err?.code);
 }
 
+/**
+ * Archive each target in turn. A posting that fails is counted and the run goes
+ * on; a lost browser throws, so --failures-ok cannot report it as success.
+ */
+export async function archiveTargets(browser, targets, archive) {
+  const results = [];
+  let failed = 0;
+  let storageFailed = 0;
+  for (const { url, company, role } of targets) {
+    try {
+      results.push(await archive(browser, url, { company, role }));
+    } catch (err) {
+      console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
+      if (!browser.isConnected()) throw err;
+      results.push({ url, error: err.message });
+      failed++;
+      if (isStorageError(err)) storageFailed++;
+    }
+  }
+  return { results, failed, storageFailed };
+}
+
 // ── CLI parsing ──────────────────────────────────────────────────────────────
 
 const HELP_TEXT = `
@@ -627,17 +649,9 @@ async function main() {
     const { chromium } = await import('./lib/hardened-chromium.mjs');
     const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
     try {
-      for (const { url, company, role } of targets) {
-        try {
-          const result = await archiveUrl(browser, url, { company, role });
-          results.push(result);
-        } catch (err) {
-          console.error(`   ❌  Failed: ${err.message.split('\n')[0]}`);
-          results.push({ url, error: err.message });
-          failed++;
-          if (isStorageError(err)) storageFailed++;
-        }
-      }
+      const tally = await archiveTargets(browser, targets, archiveUrl);
+      results.push(...tally.results);
+      ({ failed, storageFailed } = tally);
     } finally {
       await browser.close();
     }

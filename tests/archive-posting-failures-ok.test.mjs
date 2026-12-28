@@ -2,7 +2,9 @@ import { pass, fail } from './helpers.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { archiveExitCode, isStorageError } from '../archive-posting.mjs';
+import * as archive from '../archive-posting.mjs';
+
+const { archiveExitCode, isStorageError } = archive;
 
 console.log('\narchive-posting — --failures-ok exit code');
 
@@ -35,3 +37,14 @@ for (const code of ['ELOOP', 'EBUSY']) {
   if (isStorageError(Object.assign(new Error(code), { code }))) pass(`${code} is a storage error`);
   else fail(`${code} not counted as a storage error`);
 }
+
+// A dead browser is a crash of the step, not a posting that cannot be archived.
+const gone = () => Promise.reject(new Error('Target page, context or browser has been closed'));
+const targets = [{ url: 'https://jobs.example.test/acme/1' }, { url: 'https://jobs.example.test/acme/2' }];
+const tally = async connected => archive.archiveTargets({ isConnected: () => connected }, targets, gone);
+const alive = await tally(true).catch(() => null);
+if (alive?.failed === 2) pass('a closed posting is counted and the next one still runs');
+else fail(`live browser: ${JSON.stringify(alive)}`);
+const lost = await tally(false).then(() => false, () => true);
+if (lost && archive.archiveTargets) pass('a disconnected browser is fatal');
+else fail('a disconnected browser was counted as a failed posting');
