@@ -94,6 +94,7 @@ import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, la
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -1878,11 +1879,14 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
-  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
-    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+  const currency = salaryFilter.currency || '';
+  const filterCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  // Jobs carry one code, so any other text ("USD, EUR", "US Dollar") would drop
+  // nearly every job that states a currency.
+  if (filterCurrency !== '' && !/^[A-Z]{3}$/.test(filterCurrency ?? '')) {
+    console.error('Warning: salary_filter.currency must be one three-letter currency code such as USD (use min_by_currency for several) — salary filter disabled');
     return () => true;
   }
-  const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
     console.error('Warning: salary_filter.min/max must be non-negative numbers — salary filter disabled');
@@ -3796,6 +3800,10 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
   for (const row of trackerRoleRows(applicationsText)) {
+    // A Telegram post permalink is the channel provider's opt-in fallback url,
+    // not an employer posting: it must not suppress the employer's own listing
+    // of the same role. URL dedup still tracks the permalink itself.
+    if (isTelegramPostPermalink(row.url)) continue;
     const attributes = attributesFor(row.url);
     add(row.company, row.role, row.location,
       requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
@@ -3818,6 +3826,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
+    if (isTelegramPostPermalink(row.url)) continue;
     if (status !== 'added') continue;
     if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
@@ -3848,6 +3857,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
   for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+    if (isTelegramPostPermalink(postingUrl)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -6622,7 +6632,11 @@ async function main() {
         // duplicate of the first. Seeding already skips such rows
         // (collectSeenCompanyRoles), so they dedup by URL only, as an
         // aggregator's do.
-        const key = company.aggregator === true || !canonicalizeCompany(job.company)
+        // A Telegram post permalink (opt-in post_link_fallback) is a message
+        // page, not the employer's posting: dedup it by URL only, so it never
+        // suppresses the employer's own listing or an updated post carrying an
+        // employer link for the same role.
+        const key = company.aggregator === true || isTelegramPostPermalink(job.url) || !canonicalizeCompany(job.company)
           ? null
           : (dedupIncludeLocation
             ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)

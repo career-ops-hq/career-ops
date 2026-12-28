@@ -80,6 +80,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        # Shard 2 runs the suite on the Node floor its lint step set up, so a
+        # dependency or API the floor lacks fails here (undici 8 needs 22.19
+        # while engines said 22.13). Shard 1 stays on Node 24: it also runs the
+        # Go tests, which start the repo's Node scripts. macOS and Windows run
+        # every shard on Node 24.
+        include:
+          - shard: 2
+            node_floor: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -120,6 +128,7 @@ jobs:
           node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -195,31 +204,6 @@ jobs:
             exit 1
           fi
 
-  suite-node-floor:
-    name: suite (ubuntu-latest, Node floor, 1/2)
-    # The other legs lint on the Node floor but run the suite on Node 24, so a
-    # dependency or API the floor lacks passed CI unnoticed (undici 8 needs
-    # 22.19 while engines still said 22.13). This runs shard 1 on the floor
-    # itself. Not a required check, so it skips the merge queue and docs-only
-    # changes for cv-visual's reasons below. No Go: the Go tests do not depend
-    # on the Node version.
-    needs: changes
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Exact for the reason given on the lint step above;
-      # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
-      - name: Set up the Node floor (22.19) for the test suite
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.19'
-      - run: npm install --ignore-scripts
-      - run: node test-all.mjs --quick --shard 1/2
-
   suite-macos:
     name: suite (macos-latest, ${{ matrix.shard }}/2)
     # macOS in the merge queue and on a push that skipped it (tests-on-main.yml), split 2 ways (test-all.mjs --shard,
@@ -272,6 +256,7 @@ jobs:
           node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -373,6 +358,7 @@ jobs:
           node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
