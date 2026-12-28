@@ -1,6 +1,6 @@
 // tests/prepare-application-fields.test.mjs — prepare-application.mjs prints the
-// values for each ATS form and sends nothing. Every run here ends with exit code 99
-// if the script opens a connection. Greenhouse hosts and refused URLs:
+// values for each ATS form and sends nothing. A run here fails if the script opens
+// a connection, even one whose error it ignores. Greenhouse hosts and refused URLs:
 // tests/prepare-greenhouse-hosts.test.mjs. Profile parsing:
 // tests/prepare-profile-yaml.test.mjs.
 
@@ -34,7 +34,7 @@ writeFileSync(join(root, 'cover.txt'), 'Four words right here\n');
 writeFileSync(join(root, 'no-network.mjs'), `
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
-const refuse = () => process.exit(99);
+const refuse = () => { process.exitCode = 99; throw new Error('prepare-application.mjs opened a connection'); };
 globalThis.fetch = refuse;
 net.Socket.prototype.connect = refuse;
 syncBuiltinESMExports();
