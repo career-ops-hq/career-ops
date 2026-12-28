@@ -30,14 +30,15 @@
  */
 
 import { readFileSync, existsSync, readdirSync, copyFileSync, lstatSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
-import { join, dirname, resolve, relative, isAbsolute } from 'path';
+import { join, dirname, resolve, relative, isAbsolute, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
-import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
-import { writeFileAtomic } from './tracker-utils.mjs';
+import { writeFileAtomic, containedReportFile, reportUrlToken, resolveWorkspaceRoot } from './tracker-utils.mjs';
+import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { normalizeUrl } from './url-key.mjs';
@@ -46,10 +47,14 @@ import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 const CAREER_OPS = getCareerOpsRoot();
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
 
-const KNOWN_FLAGS = ['--dry-run', '--refilter', '--pipeline', '--state', '--help', '-h'];
-const VALUE_FLAGS = ['--pipeline', '--state'];
-const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
+const KNOWN_FLAGS = ['--dry-run', '--refilter', '--from-tracker', '--tracker', '--pipeline', '--state', '--help', '-h'];
+const VALUE_FLAGS = ['--pipeline', '--state', '--tracker'];
+const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--from-tracker] [--tracker <path>] [--state <path>] [--pipeline <path>]
   Moves batch-processed offers out of pipeline.md "Pendientes" into "Procesadas".
+  --from-tracker also moves pending offers whose posting URL is already a row
+  of the applications tracker, using that row's report number, score and PDF
+  flag (#5124). --tracker names the tracker file when it is not the workspace
+  default.
   --refilter also drops pending offers that the current portals.yml filters
   (title_filter, location_filter, data/blacklist.md) now reject, and logs
   each one to data/discard.log.`;
@@ -62,6 +67,7 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 
 const DRY_RUN = args.includes('--dry-run');
 const REFILTER = args.includes('--refilter');
+const FROM_TRACKER = args.includes('--from-tracker');
 
 // Pipeline writes stay inside the data root. Batch state can also live in the
 // code checkout, where batch-runner.sh keeps it under batch/.
@@ -108,7 +114,7 @@ const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_R
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----
-if (!existsSync(STATE_FILE) && !REFILTER) {
+if (!existsSync(STATE_FILE) && !REFILTER && !FROM_TRACKER) {
   console.log('No batch-state.tsv found — nothing to reconcile.');
   process.exit(0);
 }
@@ -146,6 +152,63 @@ if (REFILTER) {
 const DISCARD_LOG = join(CAREER_OPS, 'data', 'discard.log');
 const discardLogLine = REFILTER && !DRY_RUN ? (await import('./prescore.mjs')).discardLogLine : null;
 
+// ---- tracker source (#5124) ----
+// An evaluation that runs outside batch mode (oferta, or a subagent's merged
+// report) writes the applications tracker and never touches pipeline.md, so the
+// offer stays in Pendientes and the next scan re-surfaces it. --from-tracker
+// reads the tracker and moves a pending row whose canonical posting URL matches
+// a tracker row, carrying that row's report, score and PDF flag. A row whose
+// role disagrees with the tracker's is listed, never moved: one URL re-posted
+// under another title is not the application the tracker row records.
+const TRACKER = new Map(); // url key -> { num, role, score, pdf, report }
+// The workspace the tracker's Report links are relative to: the tracker's own
+// folder for a root-level tracker, its parent for data/applications.md.
+let TRACKER_ROOT = null;
+if (FROM_TRACKER) {
+  const trackerFlag = flagValue(args, '--tracker');
+  const TRACKER_FILE = trackerFlag
+    ? resolveInsideRepo(trackerFlag, join(CAREER_OPS, 'data', 'applications.md'), '--tracker')
+    : resolveTrackerPath(CAREER_OPS);
+  if (!existsSync(TRACKER_FILE)) {
+    console.error(`\u274c --from-tracker needs the applications tracker, not found at ${TRACKER_FILE}. Nothing was changed.`);
+    process.exit(1);
+  }
+  TRACKER_ROOT = resolveWorkspaceRoot(TRACKER_FILE);
+  const lines = readFileSync(TRACKER_FILE, 'utf-8').split(/\r?\n/);
+  // The tracker's own column map, not a hand-rolled one: the default nine-column
+  // tracker has no URL cell at all, `Via` is the agency that referred the
+  // candidate and never the posting, and a reordered or localized header has to
+  // read the way it does for merge-tracker.mjs and dedup-tracker.mjs.
+  const columns = resolveColumns(lines);
+  let namedUrl = 0;
+  for (const line of lines) {
+    const row = parseTrackerRow(line, columns);
+    if (!row || !(row.num > 0)) continue;
+    // The posting URL is the URL cell when the tracker has one (merge-tracker
+    // --migrate-urls adds it), and otherwise the URL the row's own report header
+    // names. A `Via` agency name never passes this check.
+    let url = /^https?:\/\//i.test(String(row.url ?? '')) ? String(row.url) : '';
+    if (!url) url = reportUrlToken(containedReportFile(row.report, TRACKER_ROOT));
+    if (!/^https?:\/\//i.test(url)) continue;
+    namedUrl += 1;
+    const key = normalizeUrl(url) || url;
+    // The first row wins: a re-evaluation appends below it, and the oldest row
+    // is the application this pending offer became.
+    if (!TRACKER.has(key)) {
+      TRACKER.set(key, {
+        num: row.num,
+        role: row.role || '',
+        score: row.score || '',
+        pdf: row.pdf || '',
+        report: row.report || '',
+      });
+    }
+  }
+  if (namedUrl === 0) {
+    console.warn(`\u26a0\ufe0f  no row of ${TRACKER_FILE} names a posting URL, so no pending row can be matched to it (merge-tracker.mjs --migrate-urls adds a URL column; a row whose report is on disk is matched through the report's **URL:** header).`);
+  }
+}
+
 // ---- parse batch-state.tsv ----
 // columns: id  url  status  started_at  completed_at  report_num  score  error  retries
 const DONE = new Map(); // url key -> { reportNum, score }
@@ -168,7 +231,7 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
 }
 
-if (DONE.size === 0 && !REFILTER) {
+if (DONE.size === 0 && !REFILTER && !FROM_TRACKER) {
   console.log('No completed batch entries in batch-state.tsv — nothing to reconcile.');
   process.exit(0);
 }
@@ -284,6 +347,7 @@ function reconcile(lockedPath = null) {
   const moved = [];
   const skippedNoReport = [];
   const refiltered = [];
+  const trackerMismatch = [];
 
   for (const row of pendingRows(source, pending)) {
     const i = row.index;
@@ -302,6 +366,41 @@ function reconcile(lockedPath = null) {
       refiltered.push({ url: posting.url, company: posting.company, role: posting.role, reason });
       return true;
     };
+    const tracked = done ? null : (FROM_TRACKER ? TRACKER.get(key) ?? TRACKER.get(urlKey(url)) : null);
+    if (tracked) {
+      // Same URL, different role: the posting was re-used, or the tracker row is
+      // another application. Moving it would file this offer under that one.
+      // The comparison keeps Unicode letters and numbers: an ASCII-only key
+      // strips two different CJK titles to an empty string and passes them as
+      // the same role.
+      const norm = (v) => String(v).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      if (tracked.role && role && norm(tracked.role) !== norm(role)) {
+        trackerMismatch.push({ url, role, trackerRole: tracked.role });
+        continue;
+      }
+      if (procUrls.has(key)) {
+        removeIdx.add(i);
+        moved.push({ url, role: '(already in Procesadas)', dup: true });
+        continue;
+      }
+      // The tracker `#` is not the report number: a merge that finds the number
+      // taken renumbers the row. The link comes from the row's own Report cell.
+      const trackedReportPath = containedReportFile(tracked.report, TRACKER_ROOT);
+      // The tracker's score cell is written "4.2/5"; a bare number or a
+      // different denominator is not a 1-5 score and is left as N/A.
+      const trackedScoreNum = String(tracked.score).trim().match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*5)?$/);
+      const trackedScore = (trackedScoreNum && formatScore(trackedScoreNum[1])) || 'N/A';
+      const trackedPdf = /\u2705/.test(tracked.pdf) ? '\u2705' : '\u274c';
+      const trackedLink = trackedReportPath
+        ? normalizeReportLink(`[${tracked.num}](reports/${basename(trackedReportPath)})`, dirname(target), linkRoot)
+        : `#${tracked.num}`;
+      movedProcLines.push(formatPipelineRow([trackedLink, url, company, role, trackedScore, `PDF ${trackedPdf}`], { checked: true }));
+      moved.push({ url, company, role, num: tracked.num, score: trackedScore });
+      procUrls.add(key);
+      removeIdx.add(i);
+      continue;
+    }
+
     if (!done) {
       dropIfRefiltered();
       continue;
@@ -345,6 +444,9 @@ function reconcile(lockedPath = null) {
   console.log('=== Reconcile pipeline.md ===');
   for (const s of skippedNoReport) {
     console.warn(`⚠️  ${s.url} — batch reports report #${s.reportNum} but no reports/${s.reportNum}-*.md found; left in Pendientes.`);
+  }
+  for (const m of trackerMismatch) {
+    console.warn(`⚠️  ${m.url} — the tracker row is for "${m.trackerRole}", this pending row is "${m.role}"; left in Pendientes.`);
   }
 
   if (removeIdx.size === 0) {
