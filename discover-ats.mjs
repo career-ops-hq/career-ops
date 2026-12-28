@@ -39,7 +39,8 @@ import { randomUUID } from 'crypto';
 import { dirname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry, normalizeCompany } from './tracker-utils.mjs';
+import { renameSyncWithRetry, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
+import { normalizeTextKey } from './tracker-parse.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 
 import { makeHttpCtx, isRefusedRedirectError } from './providers/_http.mjs';
@@ -105,7 +106,12 @@ function readRegistryRows(boardsDir) {
 // Trailing legal forms, stripped so "Acme Labs, Inc." and "Acme Labs" are one
 // name. Same rule as confirm-at-employer.mjs; a substring is never a match.
 const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
-const companyKey = (c) => normalizeCompany(String(c || '').trim().replace(LEGAL, '')) || '';
+// The matching key keeps word boundaries and every word that is not a legal
+// suffix: "AB" is not "A B", and a leading "The" is part of the name ("The A B"
+// is not "A B"). normalizeCompany() would drop the separators and the leading
+// "The" and fold those distinct names together. Case, Latin-1 accents and
+// punctuation still fold, so "ACME LABS INC." and "Acme Labs, Inc." are one key.
+const companyKey = (c) => normalizeTextKey(stripNationalAssociation(foldLatin1Accents(String(c || '').trim().replace(LEGAL, ''))), ' ') || '';
 
 /**
  * Boards the employer registry (employers/boards) lists under exactly this
@@ -829,7 +835,7 @@ export async function probeRegistryBoard(company, board, ctx) {
   try {
     const provider = await registryProviderFor(board.ats);
     if (!provider) return { status: 'error', jobCount: 0, error: `no provider for ${board.ats}` };
-    const entry = { name: company.name, careers_url: board.careers_url, ...(board.provider ? { provider: board.provider } : {}) };
+    const entry = { name: company.name, careers_url: board.careers_url, max_pages: 1, ...(board.provider ? { provider: board.provider } : {}) };
     const jobs = await provider.fetch(entry, { ...(ctx || {}), maxPages: 1 });
     const jobCount = Array.isArray(jobs) ? jobs.length : 0;
     return { status: jobCount > 0 ? 'match' : 'empty', jobCount };
