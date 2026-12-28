@@ -52,6 +52,7 @@ test("C++ and C# do not turn into C", () => {
   assert.equal(fileWords("高级C#工程师"), "高级CSharp工程师");
   assert.equal(fileWords("c# / f# / c++ Engineer"), "CSharp-FSharp-Cpp-Engineer");
   assert.equal(fileWords("SO\u0301C#2"), "SOC-2");
+  assert.equal(fileWords("C++C# Developer"), "CppCSharp-Developer");
 });
 
 test("names in non-Latin scripts keep their letters", () => {
