@@ -96,13 +96,20 @@ const dataRoot = mkdtempSync(join(tmpdir(), 'co-scan-date-window-'));
 after(() => rmSync(dataRoot, { recursive: true, force: true }));
 
 // #2498: scan-ats-full.mjs read --since on its own and turned a bad value into 3.
+// The second case holds both spellings, so a scanner that hands the parser only
+// one of them reports a different error.
 for (const script of ['scan.mjs', 'scan-ats-full.mjs']) {
   test(`${script} stops on a --since it cannot read`, () => {
-    const run = spawnSync(process.execPath, [join(ROOT, script), '--since', '--dry-run'], {
-      cwd: dataRoot, env: ownRootEnv({ CAREER_OPS_ROOT: dataRoot }), encoding: 'utf8', timeout: 30_000,
-    });
-    assert.equal(run.status, 1, run.stderr);
-    assert.match(run.stderr, /--since expects a positive number of days, got \(no value\)/);
+    for (const [args, message] of [
+      [['--since', '--dry-run'], '--since expects a positive number of days, got (no value)'],
+      [['--dry-run', '--since=7', '--since'], '--since given 2 times; pass it once'],
+    ]) {
+      const run = spawnSync(process.execPath, [join(ROOT, script), ...args], {
+        cwd: dataRoot, env: ownRootEnv({ CAREER_OPS_ROOT: dataRoot }), encoding: 'utf8', timeout: 30_000,
+      });
+      assert.equal(run.status, 1, run.stderr);
+      assert.ok(run.stderr.includes(message), `${args.join(' ')}: ${run.stderr}`);
+    }
   });
 }
 

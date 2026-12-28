@@ -42,7 +42,14 @@ test('the scan summary counts the rows it let go', () => {
   const summary = (portals) => {
     writeFileSync(join(root, 'portals.yml'), portals);
     const run = spawnSync(process.execPath, [join(ROOT, 'scan.mjs'), '--dry-run'], {
-      cwd: root, env: ownRootEnv({ CAREER_OPS_ROOT: root }), encoding: 'utf8', timeout: 30_000,
+      cwd: root,
+      env: ownRootEnv({
+        CAREER_OPS_ROOT: root,
+        CAREER_OPS_PORTALS: join(root, 'portals.yml'),
+        CAREER_OPS_SCAN_HISTORY: join(root, 'data', 'scan-history.tsv'),
+      }),
+      encoding: 'utf8',
+      timeout: 30_000,
     });
     assert.equal(run.status, 0, run.stderr);
     return run.stdout;
