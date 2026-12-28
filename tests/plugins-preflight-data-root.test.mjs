@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -46,16 +46,22 @@ function dataRoot(yamlText) {
 // there, with no network and no dependence on how fast GitHub answers.
 function gitStub(t) {
   const bin = mkdtempSync(join(tmpdir(), 'co-git-stub-'));
-  const file = join(bin, 'git');
-  writeFileSync(file, '#!/bin/sh\necho "stub git: refusing to run $*" >&2\nexit 1\n');
-  chmodSync(file, 0o755);
+  if (process.platform === 'win32') {
+    // Windows resolves `git` through PATHEXT, which lists .CMD, so a batch file
+    // is what an extensionless spawn finds there; a #!/bin/sh script is not.
+    writeFileSync(join(bin, 'git.cmd'), '@echo stub git: refusing to run %* 1>&2\r\n@exit /b 1\r\n');
+  } else {
+    const file = join(bin, 'git');
+    writeFileSync(file, '#!/bin/sh\necho "stub git: refusing to run $*" >&2\nexit 1\n');
+    chmodSync(file, 0o755);
+  }
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   return bin;
 }
 
 function run(dir, bin, ...args) {
   const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' };
-  if (bin) env.PATH = `${bin}:${env.PATH ?? ''}`;
+  if (bin) env.PATH = [bin, env.PATH].filter(Boolean).join(delimiter);
   const r = spawnSync(process.execPath, [join(ROOT, 'plugins.mjs'), ...args], {
     cwd: ROOT,
     encoding: 'utf-8',
