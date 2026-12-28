@@ -3,8 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import { localDay } from "@/lib/home/awaiting.mjs";
 import { setInboxSkip } from "@/lib/inbox-skip.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { cleanSkipReason, loadSkipPicks, saveSkipReason } from "@/lib/skip-reasons.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +15,10 @@ export const dynamic = "force-dynamic";
 // Inbox Skip/undo: flip `- [ ]` ↔ `- [x]` on the matching data/pipeline.md row.
 // This is NOT /api/status — Home DecisionCard Skip writes a tracker Discarded
 // status; the inbox is the pipeline checklist.
+//
+// A skip can carry the user's `reason`. It goes to data/learning/skip-reasons.jsonl
+// after the row is ticked, and an undo removes it. A failure there never fails the
+// skip: the row did change, so the answer says `reasonFailed` instead.
 
 const ERROR_HTTP: Record<string, number> = {
   "invalid-url": 400,
@@ -28,7 +35,7 @@ const ERROR_MSG: Record<string, string> = {
 };
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ url?: unknown; done?: unknown }>(req);
+  const body = await readJsonObject<{ url?: unknown; done?: unknown; reason?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
 
   const url = typeof body.url === "string" ? body.url : "";
@@ -39,7 +46,8 @@ export async function POST(req: Request) {
 
   const root = careerOpsRoot();
   const file = path.join(root, "data", "pipeline.md");
-  const lockModule = path.join(resolveCodeRoot(process.cwd(), process.env), "pipeline-lock.mjs");
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+  const lockModule = path.join(codeRoot, "pipeline-lock.mjs");
   if (!fs.existsSync(lockModule)) {
     return NextResponse.json(
       { error: "inbox skip needs the career-ops scripts; this root has data only", code: "core-script-missing" },
@@ -59,7 +67,22 @@ export async function POST(req: Request) {
         },
       );
     }
-    return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed });
+    const asked = done && body.reason != null;
+    const reason = asked ? cleanSkipReason(body.reason, loadSkipPicks(codeRoot)) : null;
+    let reasonFailed = asked && !reason;
+    // A repeated skip without a reason changes no row, so it leaves the stored reason alone.
+    if (reason || !done || result.changed > 0) {
+      try {
+        await saveSkipReason(root, url.trim(), reason, {
+          today: localDay(),
+          write: (target, text) => atomicWrite(resolveUserFileWriteTarget(target), text),
+        });
+      } catch (error) {
+        console.error("[inbox/skip] skip reason not updated:", error);
+        reasonFailed = true;
+      }
+    }
+    return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed, ...(reasonFailed ? { reasonFailed } : {}) });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });
   }

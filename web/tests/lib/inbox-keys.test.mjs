@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "../../src/lib/inbox-keys.mjs";
+import { inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "../../src/lib/inbox-keys.mjs";
 
 test("j and k move, s saves, and x skips the focused posting", () => {
   assert.equal(inboxCommand({ key: "j" }), "next");
@@ -61,10 +61,4 @@ test("a direct skip drops that posting from the checks and leaves the others", (
   assert.deepEqual([...next], ["https://example.com/b"]);
   assert.equal(selectionWithout(selected, "https://example.com/missing"), selected);
   assert.equal(selectionWithout(next, "https://example.com/a"), next);
-});
-
-test("skipping the focused row leaves the cursor on the row that slides up", () => {
-  assert.equal(cursorAfterRemoval(2, 2), 2);
-  assert.equal(cursorAfterRemoval(3, 1), 2);
-  assert.equal(cursorAfterRemoval(1, 3), 1);
 });

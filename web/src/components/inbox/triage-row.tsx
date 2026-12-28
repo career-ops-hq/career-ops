@@ -16,6 +16,7 @@ import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 import { useT } from "@/components/i18n-provider";
 import type { T } from "@/lib/i18n";
 import { inboxName } from "@/lib/inbox-name.mjs";
+import { SkipReasonPanel, type SkipAnswer, type SkipPick } from "./skip-reason-panel";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
@@ -49,6 +50,10 @@ export function TriageRow({
   shortlisted,
   onToggleSelect,
   onSave,
+  askingSkip,
+  skipPicks,
+  onAskSkip,
+  onCancelSkip,
   onSkip,
 }: {
   index: number;
@@ -67,7 +72,12 @@ export function TriageRow({
   shortlisted: boolean;
   onToggleSelect: () => void;
   onSave: () => void;
-  onSkip: () => void;
+  /** The "Why skip?" panel is open under this row. */
+  askingSkip: boolean;
+  skipPicks: SkipPick[];
+  onAskSkip: () => void;
+  onCancelSkip: () => void;
+  onSkip: (answer: SkipAnswer | null) => void;
 }) {
   const t = useT();
   const ago = agoLabel(t, age);
@@ -96,6 +106,7 @@ export function TriageRow({
         selected ? "bg-brand-soft/50" : "hover:bg-surface-hover",
         cursor && "ring-2 ring-inset ring-brand",
         evaluated && "opacity-95",
+        askingSkip && "flex-wrap",
       )}
     >
       {/* multi-select — power-user batch to shortlist */}
@@ -166,7 +177,8 @@ export function TriageRow({
           </Link>
           <button
             type="button"
-            onClick={onSkip}
+            aria-expanded={askingSkip}
+            onClick={onAskSkip}
             title={t("Skip — hide from the inbox")}
             aria-label={t("Skip {company} {role}", { company: name.company, role: name.role })}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
@@ -204,7 +216,8 @@ export function TriageRow({
           </button>
           <button
             type="button"
-            onClick={onSkip}
+            aria-expanded={askingSkip}
+            onClick={onAskSkip}
             title={t("Skip — hide from the inbox")}
             aria-label={t("Skip {company} {role}", { company: name.company, role: name.role })}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
@@ -213,6 +226,7 @@ export function TriageRow({
           </button>
         </div>
       )}
+      {askingSkip && <SkipReasonPanel company={name.company} picks={skipPicks} onSkip={onSkip} onCancel={onCancelSkip} />}
     </li>
   );
 }

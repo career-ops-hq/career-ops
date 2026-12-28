@@ -42,9 +42,3 @@ export function selectionWithout(selected, url) {
   next.delete(url);
   return next;
 }
-
-/** The removed row left the list. An earlier removal shifts the cursor up. The focused removal stays put, on the row that slid into that slot. */
-export function cursorAfterRemoval(index, removedIndex) {
-  if (removedIndex < index) return index - 1;
-  return index;
-}

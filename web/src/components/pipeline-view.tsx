@@ -118,6 +118,7 @@ export function PipelineView({
   commute = null,
   commuteError = null,
   triage,
+  skipPicks,
   archivedKeys = [],
   archiveError = null,
 }: {
@@ -139,6 +140,8 @@ export function PipelineView({
   commuteError?: string | null;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** Quick picks for the inbox's "Why skip?" panel. */
+  skipPicks?: { id: string; label: string }[];
   /** applicationKey() of rows archived in data/pipeline-archive.json. */
   archivedKeys?: string[];
   /** Why data/pipeline-archive.json could not be read; archive actions are refused until it is fixed. */
@@ -1415,7 +1418,7 @@ export function PipelineView({
               {inboxFitError && (
                 <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-red-500">{inboxFitError}</p>
               )}
-              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} />
+              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} skipPicks={skipPicks} />
               {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} />}
             </>
           )}

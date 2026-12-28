@@ -58,14 +58,16 @@ export function restoreSkippedUrls(urls, persist, onRestored) {
  * @param {string} url
  * @param {boolean} done
  * @param {typeof fetch} [request]
- * @returns {Promise<void>}
+ * @param {{ text: string, picks: string[], company: string, role: string } | null} [reason]
+ * @returns {Promise<{ reasonFailed: boolean }>} `reasonFailed`: the row changed, but
+ *   the skip reason could not be stored or removed.
  */
-export function queueInboxSkip(chains, url, done, request = fetch) {
+export function queueInboxSkip(chains, url, done, request = fetch, reason = null) {
   const next = (chains.get(url) ?? Promise.resolve()).then(async () => {
     const response = await request("/api/inbox/skip", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, done }),
+      body: JSON.stringify(reason ? { url, done, reason } : { url, done }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
@@ -74,9 +76,10 @@ export function queueInboxSkip(chains, url, done, request = fetch) {
     if (result?.ok !== true || result.done !== done) {
       throw new Error("Could not confirm the inbox change. Please try again.");
     }
+    return { reasonFailed: result.reasonFailed === true };
   });
   // Only the queue tail absorbs rejection; callers receive the original result.
-  const settled = next.catch(() => {});
+  const settled = next.then(() => {}, () => {});
   chains.set(url, settled);
   void settled.then(() => { if (chains.get(url) === settled) chains.delete(url); });
   return next;
