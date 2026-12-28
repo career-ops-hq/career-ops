@@ -502,7 +502,7 @@ The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-
 > OPENAI_API_KEY=your_droprouter_key \
 > node openai-eval.mjs --file ./jds/job.txt
 > ```
-> As with other hosted providers, this sends your CV and job description to the configured endpoint. DropRouter passes each request to a third-party supplier that runs the model; request-content handling is described at `https://droprouter.com/#privacy`.
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. DropRouter passes each request to a third-party supplier that runs the model; request-content handling is described at `https://droprouter.com/#privacy`, and the terms are at `https://droprouter.com/terms`.
 >
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
