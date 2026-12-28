@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { once } from 'node:events';
@@ -82,6 +82,16 @@ test('limit on the primary retries once on the fallback and remembers it', { ski
     const r2 = f.run({ CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'fallback-token' });
     assert.equal(r2.stdout.trim(), 'ok:fallback-token');
     assert.deepEqual(f.callList(), ['primary-token', 'fallback-token', 'fallback-token']);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a state file that cannot be replaced leaves no temp file behind', { skip }, () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.state);
+    const r = f.run({ CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: 'fallback-token' });
+    assert.equal(r.status, 0);
+    assert.deepEqual(readdirSync(f.dir).filter((n) => n.startsWith('state.json.')), []);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
