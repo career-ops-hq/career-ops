@@ -829,9 +829,10 @@ const USAGE = `Usage:
   node scan-ats-full.mjs --resume-if-compatible # resume when it matches; otherwise start fresh
   node scan-ats-full.mjs --help               # print this usage block and exit
 
-Exit status: 0 when the sweep ran, 1 on a configuration or fatal error, 2 when
-it reached nothing (no company list could be downloaded, or not one board it
-tried answered).`;
+Exit status: 0 when the sweep ran, or stopped early after DNS failures or
+throttling (it says so, and --resume continues it); 1 on a configuration or
+fatal error; 2 when it ran to its end and reached nothing (no company list could
+be downloaded, or not one board it tried answered).`;
 
 export function parseArgs(argv) {
   const args = argv.slice(2);
@@ -1717,25 +1718,22 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
  * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
- * @param {{ replies: number, failedSeeds: string[] }} [listFetches]  Gets the replies to the portfolio download, and this seed when that download failed.
+ * @param {string[]} [failedSeeds]  Gets this seed when its portfolio could not be downloaded.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
 // still sees them) and is returned as `offers`.
-export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress, listFetches) {
+export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress, failedSeeds) {
   const source = SEED_SOURCES[seedId];
   if (!source) throw new Error(`runSeedScan: unknown seed "${seedId}"`);
 
   let companies;
-  const repliesBefore = httpReplyCount();
   try {
     companies = await source.fetch();
   } catch (err) {
     console.error(`⚠️  ${seedId}: could not fetch portfolio — ${err.message}`);
-    listFetches?.failedSeeds.push(seedId);
+    failedSeeds?.push(seedId);
     return [];
-  } finally {
-    if (listFetches) listFetches.replies += httpReplyCount() - repliesBefore;
   }
 
   // Apply the --limit cap here too (by slug, consistent with sampleCompanies).
@@ -2302,15 +2300,22 @@ async function main() {
   // The exit code needs to know whether any board replied, so replies to a
   // company-list download are counted apart. Lists load one at a time, never
   // while boards are being read.
-  const listFetches = { replies: 0, failedSeeds: [] };
+  let listReplies = 0;
+  const failedSeeds = [];
   const loadingList = async (load) => {
     const before = httpReplyCount();
     try {
       return await load();
     } finally {
-      listFetches.replies += httpReplyCount() - before;
+      listReplies += httpReplyCount() - before;
     }
   };
+  // The Workable feed is a list and its postings in one, so its companies are
+  // never asked themselves. A saved copy of it, read because Workable did not
+  // reply, is not an answer either.
+  let feedCompanies = 0;
+  let feedAnswered = false;
+  const savedFeeds = [];
 
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
@@ -2711,6 +2716,7 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
+    const repliesBefore = httpReplyCount();
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
       : await loadingList(() => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter }));
@@ -2765,6 +2771,11 @@ async function main() {
     }
     const entries = entriesAll.slice(startAt);
     totalCompaniesScanned += entries.length;
+    if (source.loadDataset && status !== 'empty') {
+      feedCompanies += entries.length;
+      if (status === 'stale' && httpReplyCount() === repliesBefore) savedFeeds.push(name);
+      else feedAnswered = true;
+    }
     log(`\n⚙  ${name} — ${entriesAll.length} companies${status !== 'ok' ? ` (dataset: ${status})` : ''}${startAt ? ` — resuming at ${startAt}` : ''}`);
 
     // This source's slice of the provider id cache (provider-id-cache.mjs).
@@ -3255,7 +3266,7 @@ async function main() {
       const seedSource = SEED_SOURCES[seedId];
       log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
       const before = newOffers.length;
-      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters, listFetches);
+      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters, failedSeeds);
       if (result && result.offers) {
         totalCompaniesScanned += result.total || 0;
         totalErrors += result.errors || 0;
@@ -3395,15 +3406,17 @@ async function main() {
   // could not read, means the network works. A stopped sweep says so itself and
   // keeps its checkpoint, and boards tried before a --resume count as answered.
   // The line goes to stderr last, where a scheduler reads the cause.
-  const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty'), ...listFetches.failedSeeds];
-  const nothingReached = !stoppedByOutage && (totalCompaniesScanned > 0
-    ? !cc.totalCompaniesScanned && totalErrors >= totalCompaniesScanned && httpReplyCount() === listFetches.replies
+  const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
+  const boardsTried = totalCompaniesScanned - feedCompanies;
+  const nothingReached = !stoppedByOutage && !feedAnswered && (boardsTried > 0
+    ? !cc.totalCompaniesScanned && totalErrors >= boardsTried && httpReplyCount() === listReplies
     : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
   const exitCode = nothingReached ? 2 : 0;
   if (nothingReached) {
-    console.error(totalCompaniesScanned > 0
-      ? `Error: no board answered (${totalCompaniesScanned} tried), so nothing was read. --verbose lists the errors.`
-      : `Error: no company list could be downloaded (${failedLists.join(', ')}), so nothing was read. See the errors above.`);
+    const read = savedFeeds.length ? `only the saved ${savedFeeds.join(', ')} feed was read` : 'nothing was read';
+    console.error(boardsTried > 0
+      ? `Error: no board answered (${boardsTried} tried), so ${read}. --verbose lists the errors.`
+      : `Error: no company list could be downloaded (${failedLists.join(', ')}), so ${read}. See the errors above.`);
   }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)

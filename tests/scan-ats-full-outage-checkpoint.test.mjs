@@ -118,10 +118,11 @@ function sweep(dir, dnsCode, extraArgs = []) {
     timeout: 120_000,
   });
   if (out !== null) return out;
-  // Exit 2 is a sweep that ran to its end and got no answer from any board,
-  // which is every ENOTFOUND sweep here. Its result is on stdout all the same.
+  // Exit 2 is a sweep that ran to its end and got no answer from any board. Its
+  // result is on stdout all the same. An EAI_AGAIN sweep is stopped by the
+  // breaker instead, and that must exit 0.
   const failure = lastRunFailure();
-  return failure?.status === 2 ? failure.stdout.trim() : null;
+  return dnsCode === 'ENOTFOUND' && failure?.status === 2 ? failure.stdout.trim() : null;
 }
 
 // --- a resolver outage leaves a resumable checkpoint, and --resume uses it ---

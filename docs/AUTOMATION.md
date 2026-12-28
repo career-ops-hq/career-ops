@@ -50,7 +50,9 @@ reports an outage without flagging every run that hit one dead board.
 The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
 failed, 0 when at least one was read. `scan-ats-full.mjs` exits 2
-when it could not download any company list, or when not one board answered.
+when it could not download any company list, or when not one board answered. If it
+stops early after a run of DNS failures or throttling, it exits 0, says so, and
+keeps its checkpoint for `--resume`.
 
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
@@ -455,8 +457,9 @@ if [ -f "$CHECKPOINT" ]; then
   if [ "$rc" -eq 1 ]; then
     echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
   fi
-  # Any other code, including a signal from a sleep or a kill (above 128),
-  # keeps the checkpoint for the next attempt.
+  # A sweep that ran to its end (exit 0, or 2 when nothing answered) has removed
+  # the checkpoint. One that was stopped, or got a signal from a sleep or a kill
+  # (above 128), keeps it for the next attempt.
   exit "$rc"
 fi
 exec $AWAKE $SWEEP
