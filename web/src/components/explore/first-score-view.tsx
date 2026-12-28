@@ -7,6 +7,7 @@ import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 import { parseReport, scoreTone, legitimacyTone } from "@/lib/format";
 import { useJobs, type Job } from "@/components/jobs/job-store";
+import { useModalOpen } from "@/components/ui/modal";
 import { useT } from "@/components/i18n-provider";
 import type { T } from "@/lib/i18n";
 
@@ -60,7 +61,10 @@ export function FirstScoreView() {
   // A11y for the emotional-peak modal: focus into it on open, trap Tab, Escape to
   // close, restore focus on close (mirrors the MobileNav pattern).
   const panelRef = useRef<HTMLDivElement>(null);
-  const open = !seen && !dismissed && !!firstDone;
+  // It opens by itself, so it waits while the user has a dialog open: with both
+  // open, one Escape closed both, and this one never comes back once closed.
+  const modalOpen = useModalOpen();
+  const open = !seen && !dismissed && !!firstDone && !modalOpen;
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
@@ -93,7 +97,8 @@ export function FirstScoreView() {
     return () => {
       document.removeEventListener("keydown", onKey);
       window.clearTimeout(timer);
-      prev?.focus?.();
+      // A dialog that opened over this one has already taken focus: leave it there.
+      if (document.activeElement === document.body) prev?.focus?.();
     };
   }, [open]);
 
