@@ -143,11 +143,11 @@ export function parseSessionFile(content) {
   // the rule extractGapsByCompany() already applies to its 🔴 lines.
   const competencyTags = [];
   const seenTags = new Set();
-  const inFence = fenceTracker();
   // Fenced lines are blanked rather than dropped, so an annotation whose tag
   // list starts on the next line still reads as one annotation: the regex
   // crosses newlines, and only the fenced regions are out of its reach.
-  const visible = body.split('\n').map((rawLine) => (inFence(rawLine) ? '' : rawLine)).join('\n');
+  const visibleOf = lineVisibility();
+  const visible = body.split('\n').map(visibleOf).join('\n');
   for (const m of visible.matchAll(COMPETENCY_ANNOTATION_RE)) {
     for (const tag of m[1].split(',')) {
       const t = tag.trim().toLowerCase();
@@ -227,76 +227,100 @@ function ruleColumn(line) {
 }
 
 /**
- * Returns a function that takes the lines of a Markdown text in order and tells
- * whether each one belongs to a fenced code block. A fence marker may be
- * indented at most 3 columns inside its container: the page, or the list item
- * the line is in.
+ * Returns a function that takes the lines of a Markdown text in order and gives
+ * back what that line contributes as content: '' for a line inside a fenced code
+ * block, '' for a line inside an ordinary HTML comment, and the readable part
+ * otherwise.
  *
- * Two more containers are tracked, because both decide whether a marker is a
- * fence at all:
+ * An annotation is itself an HTML comment, so it needs the opposite treatment
+ * from a quoted example: a `<!-- competency: ... -->` keeps its own lines
+ * readable (the tag list may be on the next one), while any other comment is
+ * blanked, because what it quotes is an example rather than a gap or a
+ * competency. Text after a comment's `-->` on the same line is content again.
  *
- * - A blockquote. `> ``` ` opens a fence inside the quote, and it ends when the
- *   quote does: an unquoted line after it is ordinary text again, not the
- *   content of a fence nobody closed.
- * - An HTML comment. Backticks inside `<!-- … -->` are comment text, not a
- *   fence, so they neither open one nor swallow the annotation that follows.
- *   Comment lines themselves are reported as not fenced, so an annotation may
- *   still span lines.
+ * Fences follow their containers. A fence opened inside a blockquote or a list
+ * item ends when that container does: an unquoted line after an unclosed quoted
+ * fence is ordinary text rather than the fence's content, a dedent out of the
+ * list item ends the fence inside it, and a literal `> ``` ` inside a top-level
+ * fence stays code instead of closing it. A marker may sit at most 3 columns
+ * inside its container, and a closing marker must be the same character and at
+ * least as long as the opener.
  */
-function fenceTracker() {
-  // Content columns of the list items the current line is in, outermost first.
+function lineVisibility() {
+  // Content columns of the list items still open, outermost first. They carry
+  // across lines; a line left of one ends it, and with it any fence inside it.
   const items = [];
   let fence = null;
-  // 'annotation' while inside a `<!-- competency: ... -->` that spans lines: its
-  // own lines stay readable so the tag list can be found. Any other comment is
-  // blanked, because what it quotes is an example, not a gap or a competency.
-  let inComment = null;
+  let comment = null;
   return (rawLine) => {
     const expanded = expandTabs(rawLine).trimEnd();
-    // `>` markers are containers, not content columns: strip them before the
-    // indent is measured, and remember how deep the line sits.
-    const quote = /^(?: {0,3}> ?)*/.exec(expanded)[0];
-    const quoteDepth = (quote.match(/>/g) ?? []).length;
-    const line = expanded.slice(quote.length);
-    if (!line.trim()) return fence !== null;
-    let column = line.search(/\S/);
-    if (inComment) {
-      const kind = inComment;
-      if (line.includes('-->')) inComment = null;
-      return kind !== 'annotation';
-    }
+    if (!expanded.trim()) return '';
+    const firstNonSpace = expanded.length - expanded.trimStart().length;
+    while (items.length && items[items.length - 1] > firstNonSpace) items.pop();
+
     if (fence) {
-      // The quote ended, so the fence inside it did too; this line is read as
-      // ordinary text rather than as the fence's content.
-      if (quoteDepth < fence.quote) {
-        fence = null;
-      } else {
-        const text = line.slice(column);
-        if (/^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3) fence = null;
-        return true;
+      // The line has to still carry the containers the fence was opened in.
+      const quotesHold = fence.quotes.every((column) => expanded[column] === '>');
+      const itemsHold = fence.items.every((column) => firstNonSpace >= column);
+      if (quotesHold && itemsHold) {
+        let i = 0;
+        for (const column of fence.quotes) {
+          i = column + 1;
+          if (expanded[i] === ' ') i += 1;
+        }
+        const text = expanded.slice(i).replace(/^[ \t]{0,3}/, '');
+        const close = /^(`+|~+)$/.exec(text);
+        if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+        return '';
       }
+      // The container that held the fence ended, so the fence did too; this
+      // line is read as content rather than as the fence's last line.
+      fence = null;
     }
-    while (items.length && items[items.length - 1] > column) items.pop();
-    const base = () => items[items.length - 1] ?? 0;
-    // "* * *" is a horizontal rule, not three list items.
-    const rule = ruleColumn(line);
-    for (let item; column < rule && column - base() <= 3 && (item = line.slice(column).match(/^([-*+]|\d{1,9}[.)])( +|$)/)); ) {
-      // The text starts one column after the marker if the item has none on
-      // this line, or if it is indented code (five or more spaces).
-      const spaces = item[2].length;
-      items.push(column + item[1].length + (spaces >= 1 && spaces <= 4 ? spaces : 1));
-      column += item[0].length;
-    }
-    const marker = line.slice(column).match(/^(`{3,}(?!.*`)|~{3,})/);
-    if (!marker || column - base() > 3) {
-      // Backticks inside an HTML comment are text, not a fence opener.
-      if (line.includes('<!--') && !line.includes('-->')) {
-        inComment = /<!--\s*competency:/.test(line) ? 'annotation' : 'other';
+
+    if (comment) {
+      const end = expanded.indexOf('-->');
+      if (comment === 'annotation') {
+        if (end !== -1) comment = null;
+        return expanded;
       }
-      return false;
+      if (end === -1) return '';
+      comment = null;
+      return expanded.slice(end + 3).trim();
     }
-    fence = { marker: marker[1], base: base(), quote: quoteDepth };
-    return true;
+
+    // Containers this line opens, in the order they are written: a list marker
+    // may hold a quote (`- > ``` `), and a quote may hold a list.
+    const quotes = [];
+    let i = firstNonSpace;
+    for (;;) {
+      if (expanded[i] === '>') {
+        quotes.push(i);
+        i = expanded[i + 1] === ' ' ? i + 2 : i + 1;
+        continue;
+      }
+      // "* * *" is a horizontal rule, not three list items.
+      const item = i - firstNonSpace <= 3 && ruleColumn(expanded) !== i
+        ? /^([-*+]|\d{1,9}[.)])( +|$)/.exec(expanded.slice(i))
+        : null;
+      if (item) {
+        items.push(i + item[0].length);
+        i += item[0].length;
+        continue;
+      }
+      break;
+    }
+    const content = expanded.slice(i).replace(/^[ \t]{0,3}/, '');
+    const marker = /^(`{3,}(?!.*`)|~{3,})/.exec(content);
+    if (marker) {
+      fence = { char: marker[1][0], length: marker[1].length, quotes, items: [...items] };
+      return '';
+    }
+    // Backticks inside an HTML comment are text, not a fence opener.
+    if (content.includes('<!--') && !content.includes('-->')) {
+      comment = /<!--\s*competency:/.test(content) ? 'annotation' : 'other';
+    }
+    return expanded;
   };
 }
 
@@ -325,13 +349,13 @@ export function extractGapsByCompany(content, companyNames) {
   // The headings the current line sits under, outermost first.
   const open = [];
   let currentCompany = null;
-  const inFence = fenceTracker();
+  const visibleOf = lineVisibility();
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
     // "## install" inside a code block is a comment, not a heading, and a 🔴
-    // there is part of an example, not a gap.
-    if (inFence(rawLine)) continue;
+    // there is part of an example, not a gap; an ordinary HTML comment reads the
+    // same way, and only what follows its terminator counts.
+    const line = visibleOf(rawLine).trim();
+    if (!line) continue;
     const heading = line.match(/^(#{1,6})(?:\s+(.*))?$/);
     if (heading) {
       const level = heading[1].length;

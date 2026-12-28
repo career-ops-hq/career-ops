@@ -127,7 +127,7 @@ test('backticks inside an HTML comment do not open a fence', () => {
     body: [
       '<!-- The debrief tool writes ``` fences around examples:',
       '     ```',
-      '     <!-- competency: kubernetes -->',
+      '     competency: kubernetes',
       '     ```',
       '-->',
       '',
@@ -183,4 +183,60 @@ test('buildDigest counts a session tag once even when the caller did not normali
   ]);
   assert.deepEqual(digest.competencyTagCounts, [{ tag: 'sql', count: 1 }]);
   assert.deepEqual(digest.recurringCompetencies, []);
+});
+
+test('a fence opened inside a list item or a quote follows its container', () => {
+  // `- > ``` ` opens a fence inside a list item and inside a quote. A line that
+  // is still indented into the item and still quoted is the fence's content.
+  const indented = parseSessionFile(session({
+    body: [
+      '- > ```',
+      '  > <!-- competency: kubernetes -->',
+      '  > ```',
+      '',
+      '<!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(indented.competencyTags, ['sql'], 'the example inside the list and the quote is skipped');
+
+  // A line indented out of the list item has left the fence with it, so what it
+  // holds is content again — the same rule that ends an unclosed fence on a
+  // dedent below.
+  const dedented = parseSessionFile(session({
+    body: [
+      '- ```',
+      '  <!-- competency: kubernetes -->',
+      '<!-- competency: pricing -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(dedented.competencyTags, ['pricing'], 'a dedent out of the list item ends the fence');
+});
+
+test('a quoted fence marker inside a top-level fence is code, not a closer', () => {
+  const parsed = parseSessionFile(session({
+    body: [
+      '```',
+      '> ```',
+      '> <!-- competency: kubernetes -->',
+      '```',
+      '',
+      '<!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(parsed.competencyTags, ['sql'],
+    'the quoted marker stays inside the fence, so the example is hidden and the real annotation counts');
+});
+
+test('text after a comment terminator is content again', () => {
+  const parsed = parseSessionFile(session({
+    body: [
+      '<!-- note',
+      'note --> <!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(parsed.competencyTags, ['sql']);
 });
