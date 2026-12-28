@@ -815,3 +815,15 @@ test('"the required experience" to be gained is the offered shift', () => {
   assert.equal(parseShiftFields('You will gain the required night shift experience.').shift_class, 'night');
   assert.equal(parseShiftFields('To get this job, night shift experience is required.').shift_class, parseShiftFields('').shift_class);
 });
+
+test('experience the applicant must gain first is not the offered shift', () => {
+  for (const text of [
+    'Candidates must obtain the required night shift experience before applying.',
+    'You must acquire the required night shift experience before applying.',
+    'You must gain night shift experience to apply.',
+    'Applicants need to first obtain night shift experience.',
+  ]) {
+    assert.equal(parseShiftFields(`Schedule: Day shift.\n${text}`).shift_class, 'day', text);
+  }
+  assert.equal(parseShiftFields('You will gain the required night shift experience.').shift_class, 'night');
+});
