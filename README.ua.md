@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Цей переклад може відставати від англійського README. Якщо вони розходяться, актуальною є <a href="README.md">англійська версія</a>.</sub></p>
+
 <details>
 <summary><strong>Нове у 2.0 · career-ops Map.</strong> Тепер ваше сканування може шукати серед мільйонів вакансій десятків тисяч компаній. <em>Дивитися (33&nbsp;с)</em></summary>
 <br>
@@ -42,7 +45,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Створено <a href="https://github.com/santifer"><strong>@santifer</strong></a> за участі&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ua.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ua.md#builders">900+ контриб'юторів</a></p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Створено <a href="https://github.com/santifer"><strong>@santifer</strong></a> за участі&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ua.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ua.md#builders">1000+ контриб'юторів</a></p>
 
 <p align="center">
 <strong>Місяці надсилання резюме в&nbsp;тишу.</strong><br>
@@ -328,7 +331,7 @@ npm i -g @santifer/career-ops
 
 `/career-ops` без аргументів показує меню команд у CLI, які його використовують. Звичайна мова працює в будь-якому підтримуваному CLI. Якщо career-ops встановлено як плагін Claude Code, команда має вигляд `/career-ops:career-ops`.
 
-Усі вони мають один спільний роутер, `.agents/skills/career-ops/SKILL.md`, і ті самі файли `modes/*.md`, тому будь-який CLI спрямовує запит однаково (режимам, що активно використовують браузер, також потрібні інструменти Playwright). Slash-команди в Codex не гарантовані: просіть звичайною мовою або запустіть один промпт у headless-режимі через `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Як запускати career-ops у кожному підтримуваному CLI, headless-команди там, де вони є, і нотатки щодо налаштування окремих CLI — у [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Усі вони мають один спільний роутер, `.agents/skills/career-ops/SKILL.md`, і ті самі файли `modes/*.md`, тому будь-який CLI спрямовує запит однаково (режимам, що активно використовують браузер, також потрібні інструменти Playwright). Slash-команди в Codex не гарантовані: просіть звичайною мовою або запустіть один промпт у headless-режимі через `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). Як запускати career-ops у кожному підтримуваному CLI, headless-команди там, де вони є, і нотатки щодо налаштування окремих CLI — у [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Щоденні команди
 
@@ -353,6 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | Сканує портали та знаходить нові вакансії |
 | [`discover`](modes/discover.md) | Перетворює список назв компаній на сторінки вакансій в ATS, які можна сканувати. За замовчуванням лише показує попередній перегляд і додає їх до `portals.yml` тільки з `--write` (без токенів) |
 | [`pipeline`](modes/pipeline.md) | Обробляє відкладені URL із вхідних (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Зберігає вакансію у вхідні (разом із текстом опису, якщо він є) без оцінки. Для «збережи на потім» |
 | [`triage`](modes/triage.md) | Швидка первинна оцінка «варто / не варто» за `modes/_brief.md` перед повною оцінкою (файлів не пише) |
 | [`batch`](modes/batch.md) | Оцінює багато вакансій headless-воркерами (паралельно з Claude, по одній з іншими CLI) |
 | [`titles`](modes/titles.md) | Пропонує суміжні назви посад за вашим резюме, щоб розширити пошук |
@@ -378,7 +382,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | Адаптує ваш власний `resume.tex` на місці (за бажанням; `cv.md` лишається типовим) |
 | [`cover`](modes/cover.md) | Супровідний лист за вставленим описом вакансії або за оціненим звітом (`cover {slug}`) |
 | [`email`](modes/email.md) | Чернетка офіційного листа-заявки. Лише чернетка: нічого не надсилає і не натискає |
+| [`proposal`](modes/proposal.md) | Пропозиція для вакансії або замовлення на Upwork у markdown. Лише чернетка: нічого не надсилає |
 | [`contacto`](modes/contacto.md) | Знаходить менеджера з найму, рекрутера або колегу та готує чернетку повідомлення в LinkedIn |
+| [`gambit`](modes/gambit.md) | Пропонує компанії роль, якої вона не публікувала: досліджує підтверджену потребу, а потім готує чернетки опису ролі, резюме, супровідного листа та пітчу. Лише чернетка: нічого не надсилає |
 | [`apply`](modes/apply.md) | Допомагає заповнити заявку в реальному часі (Playwright з цього репозиторію). Не надсилає |
 
 **Співбесіда**
@@ -421,6 +427,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | Аналіз прогалин у навичках за вашими оціненими звітами |
 | [`training`](modes/training.md) | Оцінює курс або сертифікацію відносно вашої North Star |
 | [`project`](modes/project.md) | Оцінює ідею проєкту для портфоліо |
+| [`ideas`](modes/ideas.md) | Ідеї проєктів і сертифікацій (безкоштовних і платних), щоб закрити прогалини в навичках за описом вакансії |
 
 **Система**
 
@@ -444,7 +451,7 @@ career-ops постачається з реєстром із **50 000+ комп�
 **Автоматизація:** n8n, Zapier, Make.com
 **Європа:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Дошки вакансій, що скануються:** 55+ модулів провайдерів покривають API ATS, стрічки цілих дошок, XML/RSS-стрічки, markdown-стрічки та локальні парсери. Повна таблиця: [Підтримувані дошки вакансій](docs/SUPPORTED_JOB_BOARDS.md).
+**Дошки вакансій, що скануються:** 190+ модулів провайдерів покривають API ATS, стрічки цілих дошок, XML/RSS-стрічки, markdown-стрічки та локальні парсери. Повна таблиця: [Підтримувані дошки вакансій](docs/SUPPORTED_JOB_BOARDS.md).
 
 За замовчуванням `node scan.mjs` (він же `npm run scan`) довіряє тому, що повертає кожна стрічка ATS. Деякі компанії залишають застарілі оголошення у своєму публічному API навіть після закриття вакансії, тож ці прострочені записи можуть потрапити в `pipeline.md`. Передайте `--verify`, щоб після проходу API запустити Playwright і відкинути прострочені оголошення до того, як вони потраплять у конвеєр:
 
@@ -571,6 +578,17 @@ career-ops/
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## Компанії, які допомагають створювати career-ops
+
+career-ops безкоштовний. Ці компанії допомагають, даючи нам те, що роблять самі. Права голосу в дорожній карті це їм не дає.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## Також у відкритому коді

@@ -24,6 +24,11 @@ test("the inbox filters sit above the list, and LinkedIn stays under it", () => 
   assert.doesNotMatch(pipeline, /LinkedInPaste/);
 });
 
+test("the keyboard hint is hidden on phones", () => {
+  const triage = readFileSync(join(root, "src/components/inbox/inbox-triage.tsx"), "utf8");
+  assert.match(triage, /<p className="[^"]*\bmax-sm:hidden\b[^"]*">\{t\("j and k move\./);
+});
+
 test("a filter keeps the batch cap and a way to see more", () => {
   const triage = readFileSync(join(root, "src/components/inbox/inbox-triage.tsx"), "utf8");
   assert.match(triage, /const BATCH = 20;/);

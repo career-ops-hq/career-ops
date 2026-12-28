@@ -6,6 +6,7 @@ import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
+import { postedMidnightMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Lumesse TalentLink (Cornerstone) career sites — one employer per entry, so
@@ -48,7 +49,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // `language` is the locale of the posting's own apply link (`langCode=de_DE` →
 // `de-DE`); one posting has one language, so one Job per posting.
 // `requisitionId` is `jobNumber`, the job reference the posting page shows.
-// `postedAt` is `DPOSTINGSTART`, present only when the tenant lists that column.
+// `postedAt` is `DPOSTINGSTART`, present only when the tenant lists that column:
+// the midnight of the posting's day in `POSTINGTIMEZONE`.
 // The description sections (`customFields`) come in the list response.
 //
 // Posting URLs are `{jobDescriptionURL}?jobId={id}`. The config names that page
@@ -333,8 +335,8 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
       location: buildLocation(f, locations),
       externalId: String(id),
     };
-    const postedAt = toEpochMs(f.DPOSTINGSTART);
-    if (postedAt !== undefined) job.postedAt = postedAt;
+    const start = toEpochMs(f.DPOSTINGSTART);
+    if (start !== undefined) job.postedAt = postedMidnightMs(start, f.POSTINGTIMEZONE);
     const req = coerceId(f.jobNumber);
     if (req) job.requisitionId = req;
     const language = languageOf(f.applicationUrl);

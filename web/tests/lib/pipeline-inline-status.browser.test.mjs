@@ -161,6 +161,10 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     assert.match(await row(12).innerText(), /Applied/);
     await search.fill("");
     await until(() => row(13).innerText().then((text) => text.includes("Interview")));
+    // The rows follow the box at once, the address only after a pause and an
+    // answer from the server. The next test reloads: with "Fixture Beta" still
+    // in the address, #13 would stay hidden.
+    await page.waitForURL((value) => !value.searchParams.has("q"));
   });
 
   await t.test("independent row saves may finish out of order without crossing identities", async (subtest) => {
