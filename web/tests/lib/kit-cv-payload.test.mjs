@@ -371,3 +371,89 @@ jane@example.com
   assert.equal(p.candidate.location, "Example City, EX");
   assert.equal(p.candidate.title, undefined);
 });
+
+// A line that only contains a year is not an employment period (#8918
+// review): `**Highlights**` then "Won the 2023 team award" stays in its role.
+test("a subheading over a line with a year in it does not start a role", () => {
+  const p = payloadOf(`# Jane Doe
+
+**Location:** Example City, EX
+
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+Jan 2020 – Present
+
+**Highlights**
+Won the 2023 team award
+
+- Built the first dashboard
+
+**Results**
+2023 recognition from the board
+
+- Cut report time
+`);
+  assert.equal(p.experience.length, 1);
+  assert.equal(p.experience[0].role, "Analyst");
+  assert.equal(p.experience[0].dates, "Jan 2020 – Present");
+  assert.deepEqual(p.experience[0].bullets, ["Built the first dashboard", "Cut report time"]);
+});
+
+test("a second role starts on a bold line over a month-year period", () => {
+  const p = payloadOf(`# Jane Doe
+
+**Location:** Example City, EX
+
+## Experience
+
+### Globex -- Remote
+
+**Senior Analyst**
+Mar 2022 - Present
+
+- Led the team
+
+**Analyst**
+09/2019 - 02/2022
+
+- Built the dashboard
+`);
+  assert.deepEqual(p.experience.map((e) => [e.role, e.dates, e.bullets]), [
+    ["Senior Analyst", "Mar 2022 - Present", ["Led the team"]],
+    ["Analyst", "09/2019 - 02/2022", ["Built the dashboard"]],
+  ]);
+});
+
+const CONTACT_TAIL = `
+## Experience
+
+### Globex -- Remote
+
+**Data Engineer**
+2020 - 2024
+
+- Built the pipelines
+`;
+
+// A city with no comma on its own line (#8918 review) is not taken for a
+// headline: with no location written elsewhere the read says so instead.
+test("a lone line with no location elsewhere fails the read instead of guessing", () => {
+  const reason = reasonOf(`# Jane Doe\n\nLondon\njane@example.com\n${CONTACT_TAIL}`);
+  assert.match(reason, /"London" under the name could be a headline or the location/);
+  assert.match(reason, /\*\*Location:\*\*/);
+});
+
+test("a headline over a city alone on the next line keeps both", () => {
+  const p = payloadOf(`# Jane Doe\n\nSenior Data Engineer\nLondon\njane@example.com\n${CONTACT_TAIL}`);
+  assert.equal(p.candidate.title, "Senior Data Engineer");
+  assert.equal(p.candidate.location, "London");
+});
+
+test("a headline with a labelled location keeps both", () => {
+  const p = payloadOf(`# Jane Doe\n\nSenior Data Engineer\n\n**Location:** London | jane@example.com\n${CONTACT_TAIL}`);
+  assert.equal(p.candidate.title, "Senior Data Engineer");
+  assert.equal(p.candidate.location, "London");
+});

@@ -141,12 +141,24 @@ const isDateLine = (line, cvMarkdown) => {
   return DATES.test(plain) && plain.length <= 40;
 };
 
+// A whole line that is an employment period, and nothing else: "2020 - 2024",
+// "Jan 2020 - Present", "09/2021 - Present". The same date syntax as
+// CV_DATE_ONLY in scripts/export-ats-text.mjs. A line that only contains a
+// year ("Won the 2023 team award") is not one, so it cannot start a role.
+const DATE_POINT = String.raw`(?:\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}|\d{1,2}\/\d{4}\b)`;
+const EMPLOYMENT_PERIOD = new RegExp(`^${DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${DATE_POINT}|present|current|now))?$`, "i");
+// Bold lines that head a part of a role, never a role of their own.
+const ROLE_SUBHEADING = /^(?:highlights|key achievements|achievements|responsibilities|key responsibilities|selected work):?$/i;
+const isEmploymentPeriod = (line, cvMarkdown) => EMPLOYMENT_PERIOD.test(cvMarkdown.toPlainText(line).trim());
+
 /**
  * A `### Company` entry can hold more than one role, each a bold line with its
  * own dates and bullets (a promotion, or two stints). Split it into one block
  * per role, so each role keeps its own dates and bullets, as parseCvMarkdown()
  * in scripts/export-ats-text.mjs does. A later bold line starts a role only
- * when a date line follows it: `**Highlights**` stays inside the role above.
+ * when the next line holds an employment period and nothing else ("2020 -
+ * 2022"). Any other bold line stays inside the role above, and so does a
+ * subheading such as `**Highlights**` whatever follows it.
  * The one-line `### Role | Company | ...` shape names its role in the heading
  * and is left whole.
  */
@@ -168,7 +180,9 @@ function splitRoles(block, cvMarkdown) {
     }
     const line = block.text[item.index];
     const next = block.items[i + 1];
-    const startsRole = boldLineText(line) && next?.kind === "text" && isDateLine(block.text[next.index], cvMarkdown);
+    const bold = boldLineText(line);
+    const startsRole = bold && !ROLE_SUBHEADING.test(bold.trim())
+      && next?.kind === "text" && isEmploymentPeriod(block.text[next.index], cvMarkdown);
     if (startsRole && seenRole) open();
     if (startsRole) seenRole = true;
     current.text.push(line);
@@ -319,6 +333,7 @@ function candidateFrom(name, preamble, cvMarkdown) {
     return { url: /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`, display: link ? display ?? link.label : toPlainText(value) };
   };
   let contactSeen = false;
+  let lone = null;
   for (const { label, value, alone } of tokens) {
     if (!value) continue;
     const before = Object.keys(candidate).length;
@@ -330,17 +345,28 @@ function candidateFrom(name, preamble, cvMarkdown) {
     else if (/phone|tel/i.test(label) || (!label && PHONE.test(plain) && plain.replace(PHONE, "").trim() === "")) candidate.phone ??= plain;
     else if (/location|address|city/i.test(label)) candidate.location ??= plain;
     else if (/portfolio|website|web|site|scholar/i.test(label) || linksIn(value).length) candidate.portfolio ??= asLink(value);
-    else if (!label && alone && !contactSeen && candidate.title === undefined && !looksLikePlace(plain)) {
-      // A line of its own above the contact details, such as "Senior Data
-      // Engineer", is the headline under the name, not the location (#8918
-      // review): the builder shows it as candidate.title.
-      candidate.title = plain;
+    else if (!label && alone && !contactSeen && lone === null && !looksLikePlace(plain)) {
+      // A line of its own above the contact details: "Senior Data Engineer"
+      // (a headline) or "London" (a city). Decided after the loop.
+      lone = plain;
       continue;
     }
     else if (!label && !candidate.location && !/\d{3}/.test(plain)) candidate.location = plain;
     if (Object.keys(candidate).length > before) contactSeen = true;
   }
-  return candidate;
+  if (lone !== null) {
+    // With the location written elsewhere, the line is the headline under the
+    // name, which the builder shows as candidate.title (#8918 review). With no
+    // location anywhere, the text alone cannot tell "Senior Data Engineer"
+    // from "London", so the read fails rather than guess.
+    if (candidate.location === undefined) {
+      return {
+        reason: `The line "${lone}" under the name could be a headline or the location. Write the location as \`**Location:** ...\` or on the contact line, and the line is read as the headline.`,
+      };
+    }
+    candidate.title = lone;
+  }
+  return { candidate };
 }
 
 const fail = (reason) => ({ ok: false, reason });
@@ -378,9 +404,11 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   if (experience.length === 0) return fail("Its Experience section has no `###` entries.");
   if (experience.some((e) => !e.company || !e.role)) return fail("An Experience entry has no company or no role.");
 
+  const header = candidateFrom(doc.name, doc.preamble, cvMarkdown);
+  if (header.reason) return fail(header.reason);
   const payload = {
     lang: "en",
-    candidate: candidateFrom(doc.name, doc.preamble, cvMarkdown),
+    candidate: header.candidate,
     sections: { experience: experienceSections[0].title },
     experience,
   };
