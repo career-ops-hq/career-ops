@@ -294,3 +294,12 @@ for (const label of ['(k)', 'in thousands (k)', '(USD k)']) {
   const got = parsePayBands(`Springfield, IL: $150 - $170; New York, NY: $180 - $205 ${label}, plus 401(k)`);
   check(got.length === 0, `"${label}" still marks the figures as thousands (got ${got.length} bands)`);
 }
+
+// Only the "(k)" of "401(k)" and the "(b)" of "403(b)" name a retirement plan.
+check(parsePayBands('New York, NY: $350 - $450; Springfield, IL: $300 - $401 (thousands)').length === 0,
+  'a figure of 401 before "(thousands)" is still scaled pay');
+check(pickPayBand(parsePayBands('Springfield, IL: $150,000 - $170 000(b); New York, NY: $180,000 - $205,000 USD'), SPRINGFIELD) === null,
+  'a footnote mark after a space-grouped figure does not cut it short');
+check(show(homePlace('Washington (DC)')) === show(homePlace('Washington, DC')), 'Washington (DC) is Washington, DC');
+check(pickPayBand(parsePayBands('Washington (DC): $150,000 - $170,000; All other locations: $130,000 - $140,000 USD'), homePlace('Seattle, WA'))?.min === 130000,
+  'a Washington (DC) band is not a Washington state band');
