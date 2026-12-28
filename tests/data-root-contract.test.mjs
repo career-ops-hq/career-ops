@@ -61,11 +61,14 @@ function sandbox(t, prefix, files = {}) {
   return dir;
 }
 
-/** Every entry under `dir` (files, directories and links, so an empty directory shows), relative, sorted. */
+/** Every entry under `dir`, of any type, relative, sorted. `skip` sees them all; it vetoes none. */
 function listing(dir) {
   const found = [];
-  const add = (abs) => found.push(abs.slice(dir.length + 1).split('\\').join('/'));
-  walkTree(dir, { allowNestedCheckouts: true, onFile: add, onDir: add, onSkip: add });
+  const record = (entry, parent) => {
+    found.push(join(parent, entry.name).slice(dir.length + 1).split('\\').join('/'));
+    return false;
+  };
+  walkTree(dir, { allowNestedCheckouts: true, skip: record });
   return found.sort();
 }
 
