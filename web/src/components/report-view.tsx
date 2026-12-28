@@ -27,7 +27,8 @@ import { CoverDraftButton } from "@/components/cover-draft-button";
 import { ApplyButton } from "@/components/apply-button";
 import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { DeleteFromTracker } from "@/components/delete-from-tracker";
-import { ReportMarkdown } from "@/components/report-markdown";
+import { ReportMarkdown, type MatchNotes } from "@/components/report-markdown";
+import { MatchNote } from "@/components/match-note";
 import { KeywordCoverage } from "@/components/keyword-coverage";
 import { CompanyEvidence } from "@/components/company-evidence";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
@@ -73,6 +74,7 @@ export async function ReportView({
   backHref = "/pipeline",
   applyHref,
   reportNum = null,
+  matchNotes,
 }: {
   id: string;
   app: Application | null;
@@ -93,6 +95,8 @@ export async function ReportView({
   backHref?: string;
   applyHref?: string;
   reportNum?: number | null;
+  /** Saved "What I did" notes for this report's CV Match requirements. */
+  matchNotes?: MatchNotes;
 }) {
   const t = await getT();
   const meta = report ? parseReport(report) : null;
@@ -169,6 +173,7 @@ export async function ReportView({
             const rest = sections.filter((s) => s !== verdictSection);
             const machine = rest.filter((s) => isMachine(s.heading));
             const mainSections = rest.filter((s) => !isMachine(s.heading));
+            const cvMatch = mainSections.find(isLeadSection);
             const reason = verdictReason({
               report,
               intro: sections.length ? intro : "",
@@ -263,7 +268,12 @@ export async function ReportView({
                     return (
                       <article key={i} className="report-prose mt-6">
                         <h2>{cleanHeading(s.heading)}</h2>
-                        <ReportMarkdown>{s.content}</ReportMarkdown>
+                        <ReportMarkdown notes={s === cvMatch ? matchNotes : undefined}>{s.content}</ReportMarkdown>
+                        {s === cvMatch && matchNotes && (
+                          <div className="mt-3 print:hidden">
+                            <MatchNote id={id} requirement="" saved={matchNotes.texts[""] ?? ""} unreadable={matchNotes.unreadable.includes("")} />
+                          </div>
+                        )}
                       </article>
                     );
                   }
