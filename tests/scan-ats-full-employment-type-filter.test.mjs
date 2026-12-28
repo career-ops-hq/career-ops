@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
+import { captureExit } from './helpers/capture-exit.mjs';
 
 const full = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
-const { buildEmploymentTypeGate, passesFilters, sourcesWithoutEmploymentType, filterFingerprints, changedFilterKeys } = full;
+const { buildEmploymentTypeGate, passesFilters, sourcesWithoutEmploymentType, filterFingerprints, changedFilterKeys, resumeRejected } = full;
 
 function check(label, ok, detail = '') {
   if (ok) pass(label); else fail(`${label}${detail ? `: ${detail}` : ''}`);
@@ -41,6 +42,19 @@ function check(label, ok, detail = '') {
   check('passesFilters applies the gate', passesFilters({ title: 't', employmentType: 'full_time' }, { ...base, employmentTypeGate: g }) === false
     && passesFilters({ title: 't', employmentType: 'contract' }, { ...base, employmentTypeGate: g }) === true
     && passesFilters({ title: 't', employmentType: 'full_time' }, base) === true);
+
+  // The three postings the real sweep below returns.
+  const sweepRows = [{ id: 'a', employmentType: 'contract' }, { id: 'b', employmentType: 'full_time' }, { id: 'c' }];
+  for (const [label, block, ids, dropped, droppedUnknown] of [
+    ['no employment_type_filter keeps every posting', undefined, 'abc', 0, 0],
+    ['allow [contract] keeps the contract and the unstated posting', { allow: ['contract'] }, 'ac', 1, 0],
+    ['include_unknown: false also drops the unstated posting and counts it', { allow: ['contract'], include_unknown: false }, 'a', 2, 1],
+  ]) {
+    const employmentTypeGate = buildEmploymentTypeGate(block);
+    const keptIds = sweepRows.filter((row) => passesFilters({ title: 't', ...row }, { ...base, employmentTypeGate })).map((row) => row.id).join('');
+    check(label, keptIds === ids && employmentTypeGate.dropped === dropped && employmentTypeGate.droppedUnknown === droppedUnknown,
+      `kept ${keptIds}, ${JSON.stringify(employmentTypeGate)}`);
+  }
 
   const resumed = buildEmploymentTypeGate({ allow: ['contract'] }, { dropped: 7, droppedUnknown: 3 });
   check('counters carry over from a checkpoint', resumed.dropped === 7 && resumed.droppedUnknown === 3);
@@ -77,6 +91,11 @@ function check(label, ok, detail = '') {
     filterFingerprints({ ...none, employment_type_filter: { allow: ['part_time'] } })).join() === 'employment_type_filter');
   check('an identical block is not a change',
     changedFilterKeys({ filters: fpWith }, filterFingerprints(structuredClone(withFilter))).length === 0);
+
+  const run = { ats: ['ashby'], limit: 1, includeUndated: true, shuffle: false };
+  const refused = captureExit(() => resumeRejected({ ...run, filters: fpNone }, run, fpWith));
+  check('--resume refuses a checkpoint written without the filter now in portals.yml',
+    refused.value === true && /employment_type_filter changed/.test(refused.stderr), refused.stderr);
 }
 
 // ── the real sweep ──────────────────────────────────────────────────
@@ -116,29 +135,21 @@ function run(dir, preload, args = []) {
 
 const TITLE = 'title_filter:\n  positive:\n    - director\n';
 
-function sweep(label, portals, expect, args = []) {
+{
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-'));
   try {
-    const preload = prepare(dir, portals);
-    const r = run(dir, preload, args);
+    const preload = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n  include_unknown: false\n`);
+    const r = run(dir, preload);
     let out = {};
     try { out = JSON.parse(r.stdout); } catch { /* reported below */ }
     const urls = (out.offers || []).map((o) => o.url.split('/').pop()).sort().join('');
-    const ok = r.status === 0 && urls === expect.urls
-      && (out.postingsDroppedEmploymentType ?? 0) === expect.dropped
-      && (out.postingsDroppedEmploymentTypeUnknown ?? 0) === expect.unknown;
-    check(label, ok, `status=${r.status} urls=${urls} out=${JSON.stringify({ d: out.postingsDroppedEmploymentType, u: out.postingsDroppedEmploymentTypeUnknown })}\n${(r.stderr || '').slice(-500)}`);
-    return r;
+    check('the sweep applies the block from portals.yml and reports its drops',
+      r.status === 0 && urls === 'a' && out.postingsDroppedEmploymentType === 2 && out.postingsDroppedEmploymentTypeUnknown === 1,
+      `status=${r.status} urls=${urls} out=${JSON.stringify({ d: out.postingsDroppedEmploymentType, u: out.postingsDroppedEmploymentTypeUnknown })}\n${(r.stderr || '').slice(-500)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-sweep('no employment_type_filter: sweep is unchanged', TITLE, { urls: 'abc', dropped: 0, unknown: 0 });
-sweep('allow [contract] keeps the contract and the unstated posting', `${TITLE}employment_type_filter:\n  allow: [contract]\n`, { urls: 'ac', dropped: 1, unknown: 0 });
-const strict = sweep('include_unknown: false also drops the unstated posting and counts it',
-  `${TITLE}employment_type_filter:\n  allow: [contract]\n  include_unknown: false\n`, { urls: 'a', dropped: 2, unknown: 1 });
-void strict;
 
 {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-bad-'));
@@ -162,23 +173,6 @@ void strict;
       '--ats', 'greenhouse', '--limit', '1', '--since', '7', '--include-undated', '--dry-run', '--json',
     ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env: childEnv(dir) });
     check('start warning names a source that states no employment type', /include_unknown is false, and greenhouse states no employment type/.test(r.stderr || ''), (r.stderr || '').slice(-500));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-{
-  const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-resume-'));
-  try {
-    const preload = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n`);
-    const old = { ...filterFingerprints({ title_filter: { positive: ['director'] } }) };
-    writeFileSync(join(dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify({
-      version: 1, limit: 1, includeUndated: true, ats: ['ashby'], filters: old,
-      current: { name: 'ashby', resumeAt: 0, datasetLen: 1 },
-    }), 'utf-8');
-    const r = run(dir, preload, ['--resume']);
-    check('--resume refuses a checkpoint written without the filter now in portals.yml',
-      r.status === 1 && /employment_type_filter changed/.test(r.stderr || ''), `status=${r.status}\n${(r.stderr || '').slice(-400)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
