@@ -2765,9 +2765,10 @@ if (/if \[\[ "\$status" == "completed" \|\| "\$status" == "skipped" \]\]/.test(b
   fail('Batch resume can reprocess min-score skipped offers');
 }
 
-if (/local total=0 completed=0 skipped=0 failed=0 pending=0/.test(batchRunnerSource) &&
-    /skipped\) skipped=\$\(\(skipped \+ 1\)\)/.test(batchRunnerSource) &&
-    /Completed: \$completed \| Skipped: \$skipped \| Failed: \$failed \| Pending: \$pending/.test(batchRunnerSource)) {
+// The counters live in count_state_file() and the summary prints them, so the
+// check follows the names rather than one spelling of the declaration.
+if (/skipped\) STATE_SKIPPED=\$\(\(STATE_SKIPPED \+ 1\)\)/.test(batchRunnerSource) &&
+    /Total: \$STATE_TOTAL \| Completed: \$STATE_COMPLETED \| Skipped: \$STATE_SKIPPED \| Failed: \$STATE_FAILED \|[^\n]*Pending: \$STATE_PENDING/.test(batchRunnerSource)) {
   pass('Batch summary reports skipped offers separately from pending');
 } else {
   fail('Batch summary can misreport skipped offers as pending');
