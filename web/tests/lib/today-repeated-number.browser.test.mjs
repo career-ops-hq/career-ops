@@ -117,6 +117,19 @@ test("Today tells two scored jobs with one number apart", {
     assert.equal(await today.page.getByText("Fixture refusal").count(), 0);
   });
 
+  await t.test("a failed save does not move to the other role's card that takes its place in the list", async (t) => {
+    // Six cards are shown, so the other role is not on the page at first.
+    const others = [4.4, 4.3, 4.2, 4.1, 4.1].map((score, i) => job(20 + i, `Fixture Other ${i}`, "Analyst", score));
+    const twin = job(12, "Fixture Alpha", "Designer", 4);
+    const today = await openToday(t, [FIRST, ...others, twin]);
+    assert.deepEqual(await today.listed(), shows([FIRST, ...others]));
+    await today.skip(FIRST);
+    await today.card(FIRST).getByText("Fixture refusal").waitFor();
+    await today.reload([...others, twin]);
+    await today.card(twin).waitFor();
+    assert.equal(await today.page.getByText("Fixture refusal").count(), 0);
+  });
+
   await t.test("a failed save still shows after its row was edited in the tracker", async (t) => {
     const today = await openToday(t, [FIRST, LAST]);
     await today.skip(FIRST);

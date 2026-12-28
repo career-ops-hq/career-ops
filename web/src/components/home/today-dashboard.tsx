@@ -360,7 +360,7 @@ export function TodayDashboard({
                   // edited row. A repeated one needs the role too, or its Retry could
                   // end up on the card of the other role.
                   <DecisionCard
-                    key={group.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
+                    key={applications.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
