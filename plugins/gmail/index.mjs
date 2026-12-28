@@ -22,7 +22,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { postingKey } from '../../url-key.mjs';
 import { resolvePipelinePath } from '../../path-resolver.mjs';
-import { entryUrl, pipelineEntries } from '../../lib/pipeline-md.mjs';
+import { entryUrl, isLabeledCell, pipelineEntries } from '../../lib/pipeline-md.mjs';
 import {
   extractUrls, extractLinkTexts, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
   getMessageBody, companyFromUrl,
@@ -169,17 +169,21 @@ export default {
       const body = getMessageBody(msg.payload, seed?.role ? undefined : htmlParts);
       // Keyed by posting, not exact URL: the plain-text part links the same job
       // without the HTML part's tracking params and carries no link text.
-      const linkTexts = new Map();
+      const digestTitles = new Map();
       for (const html of htmlParts) {
         for (const [url, text] of extractLinkTexts(html)) {
           if (!isCleanUrl(url)) continue;
           const key = postingKey(url);
-          if (!linkTexts.has(key)) linkTexts.set(key, text);
+          if (digestTitles.has(key)) continue;
+          // Keep the " | location | company" suffix out of the title filter.
+          const role = text.split(' | ', 1)[0];
+          const title = isLabeledCell(role) ? role.replace(/:\s*/, ' - ').slice(0, 200) : role;
+          digestTitles.set(key, title);
         }
       }
       const cleanUrls = extractUrls(body).filter(isCleanUrl);
       const candidates = cleanUrls.map(url => ({
-        title: seed?.role || linkTexts.get(postingKey(url)) || 'Job lead (email)',
+        title: seed?.role || digestTitles.get(postingKey(url)) || 'Job lead (email)',
         url,
         company: companyFromUrl(url) || seed?.company || '',
         location: '',

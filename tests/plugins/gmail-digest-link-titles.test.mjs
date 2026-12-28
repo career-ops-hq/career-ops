@@ -2,6 +2,10 @@ import { pass, fail } from '../helpers.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { admitPluginJobs } from '../../plugins.mjs';
+import { formatPipelineOffer } from '../../scan.mjs';
+import { parsePendingEntries } from '../../rank-pipeline.mjs';
+import { parsePending } from '../../sync-batch-input.mjs';
 import { extractLinkTexts } from '../../plugins/gmail/_helpers.mjs';
 import gmail from '../../plugins/gmail/index.mjs';
 
@@ -81,11 +85,11 @@ try {
   });
   const sandbox = mkdtempSync(join(tmpdir(), 'gmail-digest-'));
   const cwd = process.cwd();
-  let jobs, filtered, multipart;
+  let jobs, filtered, multipart, admitted, labeled;
   try {
     process.chdir(sandbox);
-    const ingest = (parts) => gmail.ingest({
-      dryRun: true, dataRoot: sandbox, settings: {}, log: () => {},
+    const ingest = (parts, admitJobs) => gmail.ingest({
+      dryRun: true, dataRoot: sandbox, settings: {}, log: () => {}, admitJobs,
       env: { GMAIL_CLIENT_ID: 'x', GMAIL_CLIENT_SECRET: 'y', GMAIL_REFRESH_TOKEN: 'z' },
       fetch: async (url) => ({ ok: true, json: async () => (
         url.includes('oauth2') ? { access_token: 'fake' }
@@ -107,12 +111,25 @@ try {
         part('text/html', visible),
       ] },
     ]);
+    admitted = await ingest([part('text/html',
+      `<a href="${job}">Data Analyst | Berlin | Acme AG</a>`
+      + `<a href="${job}/2">Engineer | Zürich | Berlin Labs</a>`
+      + `<a href="${job}/3">Berlin Manager | Zürich | Acme AG</a>`
+    )], candidates => admitPluginJobs(candidates, {
+      id: 'gmail', jobPostings: true, config: { title_filter: { negative: ['berlin'] } },
+      gateOptions: { seen: new Set(), blacklist: new Map() },
+    }).jobs);
+    labeled = await ingest([part('text/html',
+      `<a href="${job}">Rank: Senior Engineer</a>`
+      + `<a href="${job}/2">trust: Analyst</a>`
+      + `<a href="${job}/3">Remote: Developer</a>`
+    )]);
   } finally {
     process.chdir(cwd);
     rmSync(sandbox, { recursive: true, force: true });
   }
   const plain = jobs.find(j => j.url === `${job}?lang=fr-ch`);
-  if (plain && plain.title === 'Data Analyst 80% | Zürich | Acme AG') pass('the plain-text link takes the HTML link text of the same posting');
+  if (plain && plain.title === 'Data Analyst 80%') pass('the plain-text link takes the role from the HTML link for the same posting');
   else fail(`plain-text lead = ${JSON.stringify(plain)}`);
   if (jobs.length && jobs.every(j => j.title !== 'Job lead (email)')) pass('no lead of the digest keeps the placeholder title');
   else fail(`titles = ${JSON.stringify(jobs.map(j => j.title))}`);
@@ -120,6 +137,15 @@ try {
   else fail(`filtered leads = ${JSON.stringify(filtered)}`);
   if (multipart.length === 1 && multipart[0].title === 'Engineer') pass('each HTML part supplies titles independently of plain text and other parts');
   else fail(`multipart leads = ${JSON.stringify(multipart)}`);
+  if (admitted.length === 2 && admitted[0].title === 'Data Analyst' && admitted[1].title === 'Engineer') pass('the title filter checks the role, not the location or company suffix');
+  else fail(`admitted titles = ${JSON.stringify(admitted.map(j => j.title))}`);
+  const pipeline = '## Pending\n' + labeled.map(formatPipelineOffer).join('\n');
+  if (parsePendingEntries(pipeline).length === 3) pass('a rank-like link title leaves the posting eligible for ranking');
+  else fail(`an unranked posting was skipped: ${pipeline}`);
+  const batch = parsePending(pipeline);
+  if (batch.length === 3 && batch.every(j => !j.notes) && batch[0].title === 'Rank - Senior Engineer'
+    && batch[1].title === 'trust - Analyst' && batch[2].title === 'Remote: Developer') pass('batch sync keeps roles out of metadata and preserves ordinary colons');
+  else fail(`batch entries = ${JSON.stringify(batch)}`);
 } catch (err) {
   fail(`digest ingest test crashed: ${err && err.message}`);
 }
