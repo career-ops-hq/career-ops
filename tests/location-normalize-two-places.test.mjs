@@ -13,6 +13,10 @@ test('places that each name their state or country are split', () => {
     'London, UK & Dublin, Ireland': 'London, United Kingdom; Dublin, Ireland',
     'San Francisco, CA / London, UK': 'San Francisco, CA; London, United Kingdom',
     'Toronto, Canada / Austin, TX, USA': 'Toronto, Canada; Austin, TX',
+    'Austin, TX OR New York, NY': 'Austin, TX; New York, NY',
+    'Salem, OR / Austin, TX': 'Salem, OR; Austin, TX',
+    'Austin, TX, 78701 / New York, NY 10001': 'Austin, TX; New York, NY',
+    "St. John's, Newfoundland and Labrador, Canada / Paris, France": "St. John's, Canada; Paris, France",
   };
   for (const [raw, want] of Object.entries(cases)) assert.equal(normalizeLocation(raw).location, want, raw);
 });
@@ -24,6 +28,17 @@ test('the work mode and every metro are kept', () => {
   assert.deepEqual(normalizeLocation('Austin, TX or New York, NY'), {
     location: 'Austin, TX; New York, NY', workMode: '', metro: 'Austin, TX; New York, NY',
   });
+});
+
+test('places are left as written when the country of one is not known', () => {
+  const text = 'Port of Spain, Trinidad and Tobago / Paris, France';
+  assert.equal(normalizeLocation(text).location, text);
+});
+
+test('a work mode on one of the places is read and removed', () => {
+  const want = { location: 'Paris, France; Round Rock, TX', workMode: 'hybrid', metro: 'Austin, TX' };
+  assert.deepEqual(normalizeLocation('Paris, France / Hybrid - Round Rock, TX'), want);
+  assert.deepEqual(normalizeLocation('Paris, France (Hybrid) / Round Rock, TX'), want);
 });
 
 test('one place with a joining word in its name stays one place', () => {
