@@ -827,3 +827,12 @@ test('experience the applicant must gain first is not the offered shift', () => 
   }
   assert.equal(parseShiftFields('You will gain the required night shift experience.').shift_class, 'night');
 });
+
+test('a block header indentation digit decides which # lines are content', () => {
+  for (const header of ['|2', '>2-']) {
+    const md = `## Machine Summary\n\n\`\`\`yaml\nshift_raw: ${header}\n    Night shift\n  # part of the value\n# ask the recruiter\nscore: 4\n\`\`\`\n`;
+    const out = writeShiftFields(md, parseShiftFields('Night shift.'));
+    assert.doesNotMatch(out, /part of the value/, header);
+    assert.match(out, /^# ask the recruiter$/m, header);
+  }
+});
