@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 
-/** The revision of a report with no saved answers. Block H drafts are not saved. */
+/** The revision of a report with no saved section. Block H drafts are not saved. */
 export const NO_ANSWERS = "";
 
 /**
@@ -24,7 +24,7 @@ export const NO_ANSWERS = "";
  * @returns {string}
  */
 export function savedRevision(core, questions) {
-  if (!Array.isArray(questions) || questions.length === 0) return NO_ANSWERS;
+  if (!Array.isArray(questions)) return NO_ANSWERS;
   try {
     const { freeText } = core.parseApplicationAnswersSection(core.upsertApplicationAnswersSection("", { freeText: questions }));
     return createHash("sha256").update(JSON.stringify(freeText.map((q) => [q.question, q.answer]))).digest("hex");
@@ -56,7 +56,9 @@ export function answersRevision(core, report) {
  * Whether a save based on `base` would replace answers the page never showed.
  *
  * No `base` means the caller does not say what it read, and is not checked. A
- * report with no saved answers has nothing to replace. One that already holds
+ * report with no saved section has nothing to replace. A saved empty list has
+ * its own revision, so an old page cannot restore questions deliberately removed.
+ * One that already holds
  * exactly these questions is not a conflict either: that is a retry whose first
  * reply was lost.
  *

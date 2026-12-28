@@ -155,9 +155,10 @@ test("a CLI change past the panel's limits is a change", async () => {
 });
 
 test("other answer groups the CLI saves do not count as changed answers", async () => {
+  cliSaves([WHY]);
   const { revision } = await load();
-  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { files: [{ label: "Resume", file: "cv.pdf" }] }));
-  assert.equal((await save([WHY], revision)).status, 200);
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { state: "submitted", freeText: [WHY], files: [{ label: "Resume", file: "cv.pdf" }] }));
+  assert.equal((await save([WHY, WHEN], revision)).status, 200);
   assert.match(readFileSync(report, "utf8"), /cv\.pdf/);
 });
 
@@ -262,6 +263,137 @@ test("of two saves sent together, one is refused", async () => {
   const codes = (await Promise.all([save([WHY], revision), save([WHEN], revision)])).map((r) => r.status);
   assert.deepEqual(codes.sort(), [200, 409]);
   assert.equal((await saved()).length, 1);
+});
+
+test("removing the final loaded question persists and preserves every other answer group", async () => {
+  const snapshot = {
+    state: "submitted",
+    freeText: [WHY],
+    selections: [{ question: "Work authorization", selection: "Yes" }],
+    fieldValues: [{ question: "Notice period", answer: "30 days" }],
+    files: [{ field: "Resume", path: "output/synthetic-cv.pdf", version: "v3" }],
+  };
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), snapshot));
+  const page = await load();
+  const before = core.parseApplicationAnswersSection(readFileSync(report, "utf8"));
+  const result = await save(page.freeText.filter((_, i) => i !== 0), page.revision, { clear: true });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.questions, []);
+  assert.deepEqual(await saved(), []);
+  assert.equal(result.revision, (await load()).revision);
+  const after = core.parseApplicationAnswersSection(readFileSync(report, "utf8"));
+  for (const group of ["selections", "fieldValues", "files", "state"]) {
+    assert.deepEqual(after[group], before[group], group);
+  }
+});
+
+test("a stale nonempty save cannot restore deliberately cleared answers", async () => {
+  cliSaves([WHY]);
+  const page = await load();
+  const cleared = await save([], page.revision, { clear: true });
+  assert.equal(cleared.status, 200);
+  assert.notEqual(cleared.revision, "", "a saved empty section is not an absent section");
+  const before = readFileSync(report, "utf8");
+  const stale = await save([WHY, WHEN], page.revision);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.code, "answers-changed");
+  assert.equal(readFileSync(report, "utf8"), before);
+  assert.deepEqual(await saved(), []);
+  assert.equal((await save([WHEN], cleared.revision)).status, 200, "a page that loaded the clear may add questions");
+});
+
+test("an in-flight draft cannot restore questions cleared while it ran", async () => {
+  cliSaves([BLANK]);
+  const page = await load();
+  let clearedText;
+  const result = await draft(page.freeText, page.revision, async () => {
+    assert.equal((await save([], page.revision, { clear: true })).status, 200);
+    clearedText = readFileSync(report, "utf8");
+  });
+  assert.equal(result.status, 409);
+  assert.equal(result.code, "answers-changed");
+  assert.equal(result.questions[0].answer, "Drafted.");
+  assert.equal(readFileSync(report, "utf8"), clearedText);
+  assert.deepEqual(await saved(), []);
+});
+
+test("empty or malformed requests cannot implicitly clear saved questions", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  const before = readFileSync(report, "utf8");
+  for (const [questions, extra] of [
+    [[], {}],
+    [undefined, { clear: true }],
+    [null, { clear: true }],
+    [{}, { clear: true }],
+    [[null], { clear: true }],
+    [[{ question: "   " }], { clear: true }],
+    [[], { clear: "true" }],
+    [[], { clear: false }],
+    [[WHY], { clear: true }],
+  ]) {
+    assert.equal((await save(questions, revision, extra)).status, 400, JSON.stringify({ questions, extra }));
+    assert.equal(readFileSync(report, "utf8"), before);
+  }
+});
+
+test("clearing requires a loaded revision and never starts an empty draft", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  const before = readFileSync(report, "utf8");
+  for (const base of [undefined, "", null, 7]) {
+    assert.equal((await save([], base, { clear: true })).status, 400);
+  }
+  globalThis.__planner = () => assert.fail("an empty draft must not run the planner");
+  for (const extra of [{ draft: true }, { draft: true, clear: true }, { draft: "true", clear: true }]) {
+    assert.equal((await save([], revision, { cliId: "claude", ...extra })).status, 400);
+  }
+  assert.equal(readFileSync(report, "utf8"), before);
+});
+
+test("a stale clear cannot replace another tab's answers or a removed section", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  for (const text of [
+    core.upsertApplicationAnswersSection("# Acme\n", { freeText: [WHEN] }),
+    "# Acme\n\nEvaluated again.\n",
+  ]) {
+    writeFileSync(report, text);
+    const result = await save([], revision, { clear: true });
+    assert.equal(result.status, 409);
+    assert.equal(result.code, "answers-changed");
+    assert.equal(readFileSync(report, "utf8"), text);
+  }
+});
+
+test("a clear keeps an unreadable section intact", async () => {
+  writeFileSync(report, core.upsertApplicationAnswersSection("# Acme\n", {
+    freeText: [WHY], fieldValues: [{ question: "Notice period", answer: "30 days" }],
+  }));
+  const { revision } = await load();
+  const valid = readFileSync(report, "utf8");
+  const malformed = valid.replace("1. **Notice period:** 30 days", "1. Notice period: 30 days");
+  assert.notEqual(malformed, valid);
+  writeFileSync(report, malformed);
+  assert.equal((await save([], revision, { clear: true })).status, 409);
+  assert.equal(readFileSync(report, "utf8"), malformed);
+});
+
+test("a CLI change between checking and clearing is kept", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  let kept;
+  globalThis.__starting = () => {
+    globalThis.__starting = undefined;
+    writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), {
+      state: "submitted", freeText: [WHY], files: [{ field: "Resume", path: "output/new-synthetic-cv.pdf" }],
+    }));
+    kept = readFileSync(report, "utf8");
+  };
+  const result = await save([], revision, { clear: true });
+  assert.equal(result.status, 409);
+  assert.equal(result.code, "answers-changed");
+  assert.equal(readFileSync(report, "utf8"), kept);
 });
 
 test("a caller that sends no base is not checked, and an unusable one is refused", async () => {
