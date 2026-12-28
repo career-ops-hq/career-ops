@@ -489,8 +489,23 @@ export function setPluginEnabled(root, id, on, settings) {
     if (err?.code !== 'ENOENT') throw err;
   }
   const cfg = parsePluginConfig(raw, file);
-  if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
-  const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
+  // `plugins: []` is not an empty configuration. An array is an object, so it
+  // passed the old check, took the new plugin as a named key, and yaml.dump
+  // wrote the array back without it: the command reported success and the file
+  // still said `plugins: []`. Only a mapping can hold plugins, so anything else
+  // is refused the same way an unparseable file is, before the write.
+  if (cfg.plugins != null && (typeof cfg.plugins !== 'object' || Array.isArray(cfg.plugins))) {
+    throw new Error(
+      `${file}: plugins is not a YAML mapping — refusing to overwrite it. Nothing was changed. `
+      + 'Make it a mapping of plugin ids, or delete the key, and re-run.',
+    );
+  }
+  if (!cfg.plugins) cfg.plugins = {};
+  // The same for one plugin's own entry: a list there would be spread into
+  // numeric keys instead of being replaced.
+  const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object' && !Array.isArray(cfg.plugins[id]))
+    ? cfg.plugins[id]
+    : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
   const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
