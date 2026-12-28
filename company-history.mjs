@@ -590,7 +590,7 @@ export function buildCompanyCards(sources, opts = {}) {
     if (isAggregator && sourcesLoaded.scanHistory) explanations.push(AGGREGATOR_LINE);
 
     for (const f of responsiveness.facts) {
-      if ('silentDays' in f) {
+      if ('silentDays' in f && normalizeStatus(String(f.status || '')) === 'applied') {
         hygieneAgedApplied.push({ num: f.num, company: companyName, silentDays: f.silentDays });
       }
     }

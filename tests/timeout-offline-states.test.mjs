@@ -25,7 +25,7 @@ const { computeFunnel, computeFunnelWithHistory, computeTrackerStats } = await i
 const { classifyOutcome, withOutcomeRates } = await import(
   pathToFileURL(join(ROOT, 'analyze-patterns.mjs')).href
 );
-const { computeResponsiveness } = await import(
+const { computeResponsiveness, buildCompanyCards } = await import(
   pathToFileURL(join(ROOT, 'company-history.mjs')).href
 );
 const hasWeb = existsSync(join(ROOT, 'web', 'src'));
@@ -151,23 +151,44 @@ test('pipeline-sankey classifies Timeout and Offline under submitted outcomes an
   );
 });
 
-test('company-history keeps Timeout rows as silence', () => {
+test('company-history keeps Timeout rows as silence but excludes them from agedApplied hygiene', () => {
   const rows = [
     { num: 1, date: '2026-01-01', company: 'SilentCo', role: 'Backend', status: 'Timeout', notes: '' },
+    { num: 2, date: '2026-01-01', company: 'WaitingCo', role: 'Frontend', status: 'Applied', notes: '' },
   ];
-  const resp = computeResponsiveness(rows, new Map(), { now: '2026-04-01' });
+  const resp = computeResponsiveness(rows.slice(0, 1), new Map(), { now: '2026-04-01' });
   assert.equal(resp.label, 'silent-on-you');
   assert.equal(resp.facts.length, 1);
   assert.equal(resp.facts[0].num, 1);
   assert.equal(resp.facts[0].status, 'Timeout');
   assert.ok(resp.facts[0].silentDays >= 60);
+
+  const cards = buildCompanyCards(
+    {
+      trackerRows: rows,
+      followupRows: [],
+      repostClusters: [],
+      sourcesLoaded: { tracker: true, followups: false, scanHistory: false, statusLog: false },
+      statusLogAppliedByNum: null,
+      aggregators: new Map(),
+      medianResponseDays: null,
+    },
+    { now: '2026-04-01' },
+  );
+  const silentCard = cards.companies.find((c) => c.company === 'SilentCo');
+  assert.equal(silentCard?.responsiveness.label, 'silent-on-you');
+  assert.equal(silentCard?.responsiveness.facts[0]?.num, 1);
+  const agedNums = cards.hygiene.agedApplied.map((e) => e.num);
+  assert.deepEqual(agedNums, [2], 'only Applied row belongs in hygiene.agedApplied, never resolved Timeout');
 });
 
-test('dedup-tracker preserves Timeout and Offline against Applied in both row orders', () => {
+test('dedup-tracker preserves Timeout and Offline against Applied and Speculative in both row orders', () => {
   const runDedup = (rows) => {
     const dir = mkdtempSync(join(tmpdir(), 'co-dedup-to-'));
     try {
       const tracker = join(dir, 'applications.md');
+      const followups = join(dir, 'follow-ups.md');
+      const statusLog = join(dir, 'status-log.tsv');
       const md = [
         '# Applications Tracker',
         '',
@@ -176,29 +197,40 @@ test('dedup-tracker preserves Timeout and Offline against Applied in both row or
         ...rows,
       ].join('\n');
       writeFileSync(tracker, md, 'utf-8');
-      execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
-        env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ROOT: dir },
-        encoding: 'utf-8',
-      });
+      writeFileSync(followups, '', 'utf-8');
+      const env = {
+        ...process.env,
+        CAREER_OPS_ROOT: dir,
+        CAREER_OPS_TRACKER: tracker,
+        CAREER_OPS_FOLLOWUPS: followups,
+        CAREER_OPS_STATUS_LOG: statusLog,
+      };
+      execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], { env, encoding: 'utf-8' });
       return readFileSync(tracker, 'utf-8');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
 
-  for (const terminal of ['Timeout', 'Offline']) {
-    // Kept row is higher-scored terminal, duplicate is Applied
-    const keptTerminal = runDedup([
-      `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
-      `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | Applied | ❌ | [1](reports/001-acme.md) | a |`,
-    ]);
-    assert.match(keptTerminal, new RegExp(`\\| ${terminal} \\|`), `${terminal} kept over Applied duplicate`);
+  const survivingRows = (md) => md.split(/\r?\n/).filter((line) => line.includes('reports/001-acme.md'));
 
-    // Kept row is higher-scored Applied, duplicate is terminal
-    const keptApplied = runDedup([
-      `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | Applied | ❌ | [1](reports/001-acme.md) | a |`,
-      `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
-    ]);
-    assert.match(keptApplied, new RegExp(`\\| ${terminal} \\|`), `${terminal} beats Applied keeper`);
+  for (const terminal of ['Timeout', 'Offline']) {
+    for (const preResponse of ['Applied', 'Speculative', 'Evaluated']) {
+      // Kept row is higher-scored terminal, duplicate is pre-response
+      const keptTerminal = survivingRows(runDedup([
+        `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
+        `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | ${preResponse} | ❌ | [1](reports/001-acme.md) | p |`,
+      ]));
+      assert.equal(keptTerminal.length, 1, `expected single merged survivor for ${terminal} vs ${preResponse}`);
+      assert.match(keptTerminal[0], new RegExp(`\\| ${terminal} \\|`), `${terminal} kept over ${preResponse} duplicate`);
+
+      // Kept row is higher-scored pre-response, duplicate is terminal
+      const keptPre = survivingRows(runDedup([
+        `| 1 | 2026-01-01 | Acme | Engineer | 4.5/5 | ${preResponse} | ❌ | [1](reports/001-acme.md) | p |`,
+        `| 2 | 2026-01-02 | Acme | Engineer | 3.0/5 | ${terminal} | ❌ | [1](reports/001-acme.md) | t |`,
+      ]));
+      assert.equal(keptPre.length, 1, `expected single merged survivor for ${preResponse} vs ${terminal}`);
+      assert.match(keptPre[0], new RegExp(`\\| ${terminal} \\|`), `${terminal} beats ${preResponse} keeper`);
+    }
   }
 });
