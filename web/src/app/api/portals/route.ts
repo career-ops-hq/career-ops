@@ -23,7 +23,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const body = await readJsonObject<{ roles?: string[]; location?: string[] }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const roles = (Array.isArray(body.roles) ? body.roles : []).map((r) => String(r).trim()).filter(Boolean).slice(0, 24);
+  const roles = (Array.isArray(body.roles) ? body.roles : []).map((r) => String(r).trim()).filter(Boolean);
   if (roles.length === 0) return Response.json({ error: "no roles" }, { status: 400 });
 
   const root = careerOpsRoot();

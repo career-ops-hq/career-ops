@@ -417,11 +417,36 @@ const usTownPlace = (segment, found) => {
   if (!recognizedStateCodes(segment).has(state)) return false;
   return !found.has(isoCountryCode(state));
 };
+// A listed town's own short words are not countries: "de" in "palma de mallorca"
+// is not Germany. #6871 fixed the same misreading for US state codes. So a short
+// word before the next word of a listed name becomes "x": no code, but still a
+// town word, so "LA Office, CA" stays in California.
+// An allowed country's code is kept, or "Stuttgart, DE-BW" would be left with
+// BW, Botswana. The longest name goes first, so a shorter one inside it does
+// not break it up.
+// Limits: onsite roles and names as listed only. A code that ends the entry, or
+// stands before a comma or postcode, still counts. A foreign code before another
+// word of the entry does not ("DE Berlin" for Spain). Once "la" is no country,
+// "La Crosse, AK 12345" passes for Germany, as "Springfield, AK 12345" does.
+const withoutTownCodes = (place, towns, allowed) => towns.filter(town => place.includes(town)).sort((a, b) => b.length - a.length).reduce((text, town) => (
+  text.replace(new RegExp(word(town), 'gu'), name => name.replace(/(?<![\p{L}\p{N}])[a-z]{2,3}(?=[ -]\p{L})/gu, part => {
+    const code = isoCountryCode(part);
+    return code && !allowed.has(code) ? 'x' : part;
+  }))
+), place);
 const segmentOnsiteAllowed = (segment, onsite, allowed) => {
   if (!has(segment, onsite)) return false;
   let found = countries(segment, true);
+  const onlyElsewhere = () => found.size > 0 && ![...found].some(code => allowed.has(code));
+  // Asked about the place as written: "La Crosse, Wisconsin" is in the US.
   if (usTownPlace(segment, found)) found = new Set(['US']);
-  if (found.size && ![...found].some(code => allowed.has(code))) return false;
+  else if (onlyElsewhere()) {
+    // Read the countries again only when a short word was replaced.
+    const place = withoutTownCodes(segment, onsite, allowed);
+    if (place === segment) return false;
+    found = countries(place, true);
+  }
+  if (onlyElsewhere()) return false;
   return !stateOutsideAllowedCountries(segment, allowed, found);
 };
 // Config country lists and structured applicant-country fields have an exact

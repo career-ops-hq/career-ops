@@ -32,6 +32,9 @@ export function recoverFocusIndex({ stayedOnControl, stillInside, count, backwar
 export function createDialogStack() {
   /** @type {object[]} */
   const open = [];
+  /** @type {Set<() => void>} */
+  const listeners = new Set();
+  const changed = () => listeners.forEach((listener) => listener());
   return {
     /**
      * @param {object} dialog
@@ -39,14 +42,30 @@ export function createDialogStack() {
      */
     add(dialog) {
       open.push(dialog);
+      changed();
       return () => {
         const index = open.indexOf(dialog);
-        if (index >= 0) open.splice(index, 1);
+        if (index < 0) return;
+        open.splice(index, 1);
+        changed();
       };
     },
     /** @param {object} dialog */
     isTop(dialog) {
       return open.length > 0 && open[open.length - 1] === dialog;
+    },
+    isEmpty() {
+      return open.length === 0;
+    },
+    /**
+     * @param {() => void} listener Called after a dialog opens or closes.
+     * @returns {() => void} Stops the calls.
+     */
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
