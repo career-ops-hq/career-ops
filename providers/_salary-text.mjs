@@ -269,7 +269,7 @@ export function parseAmount(raw) {
     // Swiss grouping: 120'000 or 120’000 (apostrophe, same three-digit rule)
     .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
     .replace(/\s*(?:[Kk][Rr]|zł|Kč|Ft|lei)\.?(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi, '')
-    .replace(/[.,][-–—](?!\s*\p{Sc}?\s?\d)(?=\s|$|[–—~〜-])/gu, '')
+    .replace(/[.,][-–—](?!\s*(?:[A-Z]{0,3}\s?\p{Sc})?\s?\d)(?=\s|$|[–—~〜-])/gu, '')
     // Dollar-family prefixes (R$, S$, A$, C$, US$, CA$, AU$, NZ$, HK$, NT$, MX$)
     .replace(DOLLAR_FAMILY_PREFIX_RE, '')
     .trim();
