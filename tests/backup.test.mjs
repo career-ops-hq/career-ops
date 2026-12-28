@@ -6,6 +6,8 @@ import { pathToFileURL } from 'url';
 import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync, realpathSync, utimesSync, symlinkSync, chmodSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 
 console.log('\nbackup.mjs — back up the User Layer to a drive or folder');
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'co-backup-')));
@@ -440,6 +442,63 @@ try {
       assert.equal(unchangedRun.copied, 0);
       assert.equal(unchangedRun.unchanged, 2);
       assert.equal(unchangedRun.bytes, 0);
+    }
+
+    // A failed parent listing must not hide a separately declared readable child.
+    const fallbackRoot = join(tmp, 'fallback-root');
+    put(fallbackRoot, 'config/local-paths.txt', 'fork-notes/\nfork-notes/profile.yml\n');
+    put(fallbackRoot, 'fork-notes/profile.yml', activeText);
+    process.env.CAREER_OPS_PROFILE = join(fallbackRoot, 'fork-notes/profile.yml');
+    const originalReaddir = fs.readdirSync;
+    fs.readdirSync = (path, ...args) => {
+      if (resolve(path) === resolve(fallbackRoot, 'fork-notes')) {
+        throw Object.assign(new Error('synthetic directory listing denied'), { code: 'EACCES' });
+      }
+      return originalReaddir(path, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      for (const dryRun of [true, false]) {
+        const fallbackDest = join(tmp, 'backup', `fallback-${dryRun}`);
+        const fallback = b.runBackup({ dataRoot: fallbackRoot, dest: fallbackDest, dryRun });
+        assert.equal(fallback.found, 2);
+        assert.equal(fallback.copied, 2);
+        assert.ok(fallback.failed.some((f) => f.path === 'fork-notes' && /listing denied/.test(f.error)));
+        if (!dryRun) assert.equal(readFileSync(join(fallbackDest, 'fork-notes/profile.yml'), 'utf8'), activeText);
+      }
+    } finally {
+      fs.readdirSync = originalReaddir;
+      syncBuiltinESMExports();
+    }
+
+    // A profile at the marker path remains restorable, including on repeat runs.
+    const markerRoot = join(tmp, 'marker-profile-root');
+    const markerDest = join(tmp, 'backup', 'marker-profile');
+    put(markerRoot, b.MANIFEST_NAME, activeText);
+    process.env.CAREER_OPS_PROFILE = join(markerRoot, b.MANIFEST_NAME);
+    for (const dryRun of [true, false, false]) {
+      const markerRun = b.runBackup({ dataRoot: markerRoot, dest: markerDest, dryRun });
+      assert.equal(markerRun.found, 1);
+      assert.deepEqual(markerRun.failed, []);
+      assert.ok(markerRun.warnings.some((w) => /completion marker was not written/.test(w)));
+      if (!dryRun) assert.equal(readFileSync(join(markerDest, b.MANIFEST_NAME), 'utf8'), activeText);
+    }
+
+    // A candidate that contributes no payload cannot reserve the memory namespace.
+    const profileMemory = join(tmp, 'profile-memory');
+    put(profileMemory, 'MEMORY.md', 'fresh memory');
+    for (const profileRel of ['claude-memory/missing.yml', 'claude-memory/.env']) {
+      const emptyRoot = join(tmp, `empty-memory-${profileRel.endsWith('.env')}`);
+      put(emptyRoot, 'cv.md', 'cv');
+      if (profileRel.endsWith('.env')) put(emptyRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(emptyRoot, profileRel);
+      for (const dryRun of [true, false]) {
+        const emptyDest = join(tmp, 'backup', `empty-memory-${profileRel.endsWith('.env')}-${dryRun}`);
+        const memoryRun = b.runBackup({ dataRoot: emptyRoot, dest: emptyDest, dryRun, includeClaudeMemory: true, memoryDir: profileMemory });
+        assert.equal(memoryRun.claudeMemory, 1);
+        assert.deepEqual(memoryRun.failed, []);
+        if (!dryRun) assert.equal(readFileSync(join(emptyDest, 'claude-memory/MEMORY.md'), 'utf8'), 'fresh memory');
+      }
     }
 
     // Selecting a normally excluded file must not bypass the exclusions.
