@@ -53,7 +53,13 @@ export function JobCard({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Run failed");
 
-      setRunMessage(` Completed! Found ${data.rolesFound || 0} matching roles.`);
+      if (data.summary?.status === "stopped") {
+        setRunMessage(data.summary.message || (data.summary.resumable
+          ? "Scan incomplete. The next run continues this sweep."
+          : "Scan stopped before it finished."));
+      } else {
+        setRunMessage(` Completed! Found ${data.rolesFound || 0} matching roles.`);
+      }
       onRunFinished();
     } catch (err) {
       setRunMessage(` Error: ${err instanceof Error ? err.message : "Run failed"}`);
@@ -181,7 +187,9 @@ export function JobCard({
           ) : (
             <p className="text-faint">No runs recorded yet</p>
           )}
-          {runMessage && <p className="mt-1 font-medium text-brand-text">{runMessage}</p>}
+          <div role="status" aria-live="polite">
+            {runMessage && <p className="mt-1 font-medium text-brand-text">{runMessage}</p>}
+          </div>
         </div>
       </div>
 

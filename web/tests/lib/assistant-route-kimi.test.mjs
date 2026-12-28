@@ -25,13 +25,18 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
   child.stderr = new PassThrough();
   child.stdin = null;
   child.pid = 0;
-  child.kill = () => true;
+  child.kill = (signal) => {
+    plan.kills.push(signal);
+    queueMicrotask(() => child.emit("close", null, signal));
+    return true;
+  };
   setTimeout(() => {
     for (const chunk of plan.stdout) child.stdout.write(chunk);
     for (const chunk of plan.stderr) child.stderr.write(chunk);
     child.stdout.end();
     child.stderr.end();
-    setTimeout(() => child.emit("close", plan.code, null), 20);
+    if (plan.timeout) plan.timeoutCallback();
+    else setTimeout(() => child.emit("close", plan.code, plan.signal ?? null), 20);
   }, 5);
   return child;
 }`;
@@ -58,13 +63,66 @@ async function ask(t, plan) {
     delete globalThis.__fakeAssistantRun;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  globalThis.__fakeAssistantRun = { stdout: [], stderr: [], code: 0, ...plan };
+  globalThis.__fakeAssistantRun = { stdout: [], stderr: [], code: 0, kills: [], ...plan };
+  if (plan.timeout) {
+    const originalSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+      if (delay === 90_000) {
+        globalThis.__fakeAssistantRun.timeoutCallback = callback;
+        return originalSetTimeout(() => {}, 0);
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    });
+  }
   const response = await POST(new Request("http://fixture.invalid/api/assistant", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: "What should I apply to?", cliId: "kimi", history: [] }),
+    body: JSON.stringify({ message: "What should I apply to?", cliId: plan.cliId ?? "kimi", history: [] }),
   }));
   assert.equal(response.status, 200);
-  return { text: await response.text(), spawned: globalThis.__fakeAssistantRun.spawned };
+  return { text: await response.text(), spawned: globalThis.__fakeAssistantRun.spawned, kills: globalThis.__fakeAssistantRun.kills };
+}
+
+for (const { name, plan, reason } of [
+  { name: "nonzero exit", plan: { code: 1 }, reason: /exited with code 1/ },
+  { name: "signal", plan: { code: null, signal: "SIGTERM" }, reason: /terminated by SIGTERM/ },
+  { name: "timeout", plan: { timeout: true }, reason: /timed out after 90 seconds/ },
+]) {
+  test(`the assistant marks partial output incomplete after ${name}`, async (t) => {
+    const { text, kills } = await ask(t, { stdout: ["Partial advice"], ...plan });
+    assert.match(text, /Partial advice[\s\S]*response incomplete/);
+    assert.match(text, reason);
+    if (plan.timeout) assert.deepEqual(kills, ["SIGTERM"]);
+  });
+}
+
+const delta = JSON.stringify({ type: "stream_event", event: {
+  type: "content_block_delta", delta: { text: "Partial advice" },
+} }) + "\n";
+for (const newline of ["\n", ""]) {
+  test(`Claude result error survives partial output (final newline: ${Boolean(newline)})`, async (t) => {
+    const { text } = await ask(t, { cliId: "claude", stdout: [delta,
+      JSON.stringify({ type: "result", is_error: true, result: "Synthetic quota exhausted" }) + newline,
+    ] });
+    assert.match(text, /Partial advice[\s\S]*response incomplete — Synthetic quota exhausted/);
+  });
+}
+
+test("Claude error subtype and errors remain authoritative with exit zero", async (t) => {
+  const { text } = await ask(t, { cliId: "claude", stdout: [delta,
+    JSON.stringify({ type: "result", subtype: "error_max_turns", errors: ["Synthetic turn limit"] }) + "\n",
+  ] });
+  assert.match(text, /response incomplete — Synthetic turn limit/);
+});
+
+for (const cliId of ["kimi", "claude"]) {
+  test(`${cliId} successful output has no incomplete warning`, async (t) => {
+    const stdout = cliId === "claude"
+      ? [delta, JSON.stringify({ type: "result", subtype: "success", is_error: false }) + "\n"]
+      : ["Partial advice"];
+    const { text } = await ask(t, { cliId, stdout });
+    assert.match(text, /Partial advice/);
+    assert.doesNotMatch(text, /response incomplete|no output/);
+  });
 }
 
 test("the assistant runs Kimi read-only with plain -p", async (t) => {
