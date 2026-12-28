@@ -111,7 +111,7 @@ if (!bash || !apiBlock) {
     ].join('\n'));
 
     let n = 0;
-    const run = ({ mode, url, seed = '', withStub = true }) => {
+    const run = ({ mode, url, seed = '', withStub = true, failCountRm = false }) => {
       n += 1;
       const jd = join(work, `jd-${n}.txt`);
       const trace = join(work, `trace-${n}.txt`);
@@ -121,6 +121,7 @@ if (!bash || !apiBlock) {
       writeFileSync(script, [
         '#!/usr/bin/env bash',
         'track_offer_file() { :; }',
+        ...(failCountRm ? ['set -euo pipefail', 'rm() { case "$*" in *batch-jd-count*) return 1 ;; *) command rm "$@" ;; esac; }'] : []),
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'no-such-project'))}`,
         'prefetch_min_words=80',
@@ -181,6 +182,10 @@ if (!bash || !apiBlock) {
     const padded = run({ mode: 'header', url: 'https://jobs.ashbyhq.com/acme/123' });
     if (padded.jd === '') pass('ATS header lines do not lift a short description over the threshold');
     else fail('a 76-word description with an ATS header was written as the JD');
+
+    const stuck = run({ mode: 'hit', url: 'https://jobs.ashbyhq.com/acme/123', failCountRm: true });
+    if (stuck.jd === long && /Could not remove the word count file/.test(stuck.out)) pass('a count file that cannot be removed is reported and the offer goes on');
+    else fail(`unremovable count file: JD len=${stuck.jd.length}`);
 
     const kept = run({ mode: 'hit', url: 'https://boards.greenhouse.io/acme/jobs/1', seed: 'the curl prefetch already wrote a real JD' });
     if (kept.jd === 'the curl prefetch already wrote a real JD' && kept.trace === '') pass('non-empty JD file: fetch-jd.mjs is not called');

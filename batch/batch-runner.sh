@@ -2162,7 +2162,9 @@ process_offer() {
         echo "    ℹ️  JD prefetch: ${jd_api_words} words from the ATS API (fetch-jd.mjs)"
       fi
     fi
-    rm -f "$jd_api_tmp" "$jd_api_count_file"
+    rm -f "$jd_api_tmp"
+    # The count file is optional: failing to remove it must not end the offer.
+    rm -f "$jd_api_count_file" || echo "    ⚠️  Could not remove the word count file $jd_api_count_file"
   fi
 
   # Thin is judged on the guarded text: an invisible-only page counts as empty.
@@ -2253,7 +2255,8 @@ process_offer() {
             ;;
         esac
       fi
-      rm -f "$be_out" "$be_err" "$be_count_file"
+      rm -f "$be_out" "$be_err"
+      rm -f "$be_count_file" || echo "    ⚠️  Could not remove the word count file $be_count_file"
     fi
     if [[ ! -s "$jd_file" ]]; then
       jd_thin_skip=1
