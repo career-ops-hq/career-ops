@@ -25,7 +25,7 @@ const archive = (args, { node = [], env = {} } = {}) => new Promise((resolve) =>
   execFile(process.execPath, [...node, join(ROOT, 'archive-posting.mjs'), ...args], {
     cwd: ROOT,
     encoding: 'utf8',
-    env: { ...process.env, CAREER_OPS_ROOT: root, ...env },
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: '', ...env },
     timeout: 60_000,
   }, (err, stdout, stderr) => resolve({ status: err ? err.code : 0, stdout, stderr }));
 });
@@ -42,27 +42,31 @@ test('a dry run names the company from each ATS address', async () => {
   assert.equal(status, 0);
   for (const [url, company] of boards) {
     const block = stdout.split('🔗').find((part) => part.includes(url)) ?? '';
-    assert.match(block, new RegExp(`Output: +jds/\\d{4}-\\d{2}-\\d{2}_${company}_`), `${url}\n${stdout}`);
+    const file = /Output: +jds\/(\S+)/.exec(block)?.[1] ?? '';
+    assert.equal(file.split('_')[1], company, `${url}\n${stdout}`);
   }
 });
 
 test('--company and --role win over the address', async () => {
-  const { stdout } = await archive(['--dry-run', 'https://jobs.lever.co/retool/xyz', '--company=Acme', '--role=Staff Engineer']);
+  const { status, stdout } = await archive(['--dry-run', 'https://jobs.lever.co/retool/xyz', '--company=Acme', '--role=Staff Engineer']);
+  assert.equal(status, 0);
   assert.match(stdout, /jds\/\d{4}-\d{2}-\d{2}_acme_staff-engineer_/);
 });
 
 test("the file name starts with today's local date, and the reference repeats it", async () => {
   // Two days when the run crosses midnight (#3816).
   const days = [localToday()];
-  const { stdout } = await archive(['--dry-run', URL_1]);
+  const { status, stdout } = await archive(['--dry-run', URL_1]);
   days.push(localToday());
+  assert.equal(status, 0);
   assert.ok(days.some((day) => stdout.includes(`local:jds/${day}_openai_`)), stdout);
 });
 
 test('--report puts the padded report number first, in both spellings', async () => {
   for (const [args, prefix] of [[['--report', '4'], '004'], [['--report=42'], '042']]) {
-    const { stdout } = await archive(['--dry-run', ...args, URL_1]);
-    assert.match(stdout, new RegExp(`local:jds/${prefix}-\\d{4}-\\d{2}-\\d{2}_openai_`), args.join(' '));
+    const { status, stdout } = await archive(['--dry-run', ...args, URL_1]);
+    assert.equal(status, 0);
+    assert.equal(/local:jds\/(\d+)-\d{4}-\d{2}-\d{2}_openai_/.exec(stdout)?.[1], prefix, args.join(' '));
   }
 });
 

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, test } from 'node:test';
 import { listTree } from '../lib/walk-tree.mjs';
-import { nodeTestBudgetMs, ROOT } from './helpers.mjs';
+import { nodeTestBudgetMs, ROOT, startOrder } from './helpers.mjs';
 import { pickShard } from './shard.mjs';
-import { runWebSuites, webBudgetMs, webSuites } from './web-suites.mjs';
+import { noWeb, runWebSuites, webBudgetMs, webSuites } from './web-suites.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'web-suites-gate-'));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
@@ -39,7 +39,9 @@ test('a run that hits its time limit says so (#8375)', () => {
 test('the time limit grows with the number of suites, from 180 s (#8375)', () => {
   assert.equal(webBudgetMs(10), 180_000);
   assert.equal(webBudgetMs(500), 500_000);
-  // The runner's own limit on each part must be longer, or it cuts this one short.
+});
+
+test("the runner's own limit on each part is longer than the part's", { skip: noWeb }, () => {
   for (const i of [1, 2]) assert.ok(nodeTestBudgetMs(`tests/web-suites-${i}.test.mjs`) > webBudgetMs(webSuites().length));
 });
 
@@ -48,6 +50,10 @@ test('every suite under web/tests is found, in any folder', () => {
   suite('web/tests/routes/deep/b.test.mjs', '');
   suite('web/tests/lib/helper.mjs', '');
   assert.deepEqual(webSuites(dir), ['lib/a', 'routes/deep/b'].map((f) => join('web', 'tests', `${f}.test.mjs`)));
+});
+
+test('the runner starts the slow suites first and keeps the rest in order', () => {
+  assert.deepEqual(startOrder(['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/web-suites-1.test.mjs', 'tests/z.test.mjs']), [2, 0, 1, 3]);
 });
 
 test('the two parts land on different shards', () => {

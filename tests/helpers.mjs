@@ -313,6 +313,19 @@ export function nodeTestBudgetMs(rel) {
   return DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR * (SLOW_NODE_TEST_MULTIPLIER.get(rel.replace(/\\/g, '/')) ?? 1);
 }
 
+/**
+ * The order a parallel run starts its suites in: the slow ones above first,
+ * the rest as they came. A slow suite that starts last runs on alone while the
+ * other slots sit idle.
+ *
+ * @param {string[]} rels - Repo-relative paths, in discovery order.
+ * @returns {number[]} Positions in `rels`.
+ */
+export function startOrder(rels) {
+  const slow = rels.map((rel) => SLOW_NODE_TEST_MULTIPLIER.has(rel.replace(/\\/g, '/')));
+  return [...rels.keys()].sort((a, b) => slow[b] - slow[a]);
+}
+
 let passed = 0;
 let failed = 0;
 let warnings = 0;

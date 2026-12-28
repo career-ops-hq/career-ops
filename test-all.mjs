@@ -83,7 +83,7 @@ import { join, dirname, basename, relative, delimiter } from 'path';
 import { tmpdir, availableParallelism } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
-import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
+import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, startOrder, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { REQUIRED_TOOL_ENV, declaresTool } from './tests/required-tools.mjs';
 import { collectMjsFiles } from './lib/mjs-files.mjs';
@@ -611,6 +611,7 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
   const scratch = mkdtempSync(join(tmpdir(), 'career-ops-test-jobs-'));
   const startedAt = Date.now();
   const finished = new Array(files.length).fill(null);
+  const order = startOrder(files.map((f) => f.slice(ROOT.length + 1)));
   let next = 0;
   let reported = 0;
   // While the sections are still printing, nothing else may: a suite that has
@@ -625,7 +626,7 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
   };
   const worker = async () => {
     while (next < files.length) {
-      const index = next++;
+      const index = order[next++];
       finished[index] = await runSuiteInChild(files[index], scratch, index);
       flush();
     }
