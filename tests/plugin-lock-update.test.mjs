@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readLock, writeLockEntry, removeLockEntry } from '../plugins/_lock.mjs';
-import { lockGate } from '../plugins/_engine.mjs';
+import { readLock, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from '../plugins/_lock.mjs';
+import { lockGate, resolveSuccessorIds } from '../plugins/_engine.mjs';
 
 function freshRoot() {
   return mkdtempSync(join(tmpdir(), 'co-lock-'));
@@ -98,6 +98,54 @@ test('an absent plugins.lock is still pinned on first load', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const installedSha of ['a'.repeat(40), 'b'.repeat(40), undefined]) {
+  test(`automatic re-pin preserves successor provenance: ${installedSha ?? 'no sha'}`, () => {
+    const root = freshRoot();
+    try {
+      const dir = join(root, 'plugins.local', 'demo');
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(join(root, 'plugins-registry'));
+      const repo = 'https://github.com/example/career-ops-plugin-demo';
+      const registrySha = 'a'.repeat(40);
+      writeFileSync(join(root, 'plugins-registry', 'demo.json'), JSON.stringify({
+        id: 'demo', repo, sha: registrySha, supersedesBundled: true,
+      }));
+      const manifest = { id: 'demo', version: '1.0.0', dir, hooks: [], requiredEnv: [], allowedHosts: [] };
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'demo', version: '1.0.0' }));
+      const original = {
+        source: 'bundled', repo,
+        ...(installedSha === undefined ? {} : { sha: installedSha }),
+        version: manifest.version, ...hashPluginTree(dir), consent: consentSurface(manifest),
+      };
+      writeLockEntry(root, 'demo', original);
+      const expectedSuccessors = installedSha === registrySha ? ['demo'] : [];
+      assert.deepEqual([...resolveSuccessorIds(root)], expectedSuccessors);
+      manifest.version = '2.0.0';
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'demo', version: '2.0.0' }));
+      assert.equal(lockGate(manifest, root).load, true);
+      const saved = readLock(root).plugins.demo;
+      assert.equal(saved.repo, repo);
+      assert.equal(saved.sha, installedSha);
+      assert.equal(Object.hasOwn(saved, 'sha'), installedSha !== undefined);
+      assert.equal(saved.source, 'local');
+      assert.equal(saved.version, '2.0.0');
+      assert.deepEqual(saved.consent, consentSurface(manifest));
+      assert.equal(saved.integrity, hashPluginTree(dir).integrity);
+      assert.notEqual(saved.integrity, original.integrity);
+      assert.deepEqual([...resolveSuccessorIds(root)], expectedSuccessors);
+      assert.equal(lockGate(manifest, root).load, true);
+      assert.deepEqual(readLock(root).plugins.demo, saved);
+      // Keeping provenance must not allow a later widening to bypass consent.
+      const before = readFileSync(join(root, 'plugins.lock'), 'utf8');
+      manifest.allowedHosts = ['new.example.com'];
+      assert.equal(lockGate(manifest, root).load, false);
+      assert.equal(readFileSync(join(root, 'plugins.lock'), 'utf8'), before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test('a lock with no plugins map is left unchanged', () => {
   const root = freshRoot();
