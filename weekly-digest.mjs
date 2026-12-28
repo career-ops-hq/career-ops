@@ -57,6 +57,9 @@ const DEFAULT_QUESTION_BANK_PATH = join(DATA_ROOT, 'interview-prep', 'question-b
 
 const ROUND_ENUM = ['screen', 'hiring-manager', 'technical', 'system-design', 'behavioral', 'onsite', 'final'];
 
+// A session's competency annotation: `<!-- competency: tag[, tag...] -->`.
+const COMPETENCY_ANNOTATION_RE = /<!--\s*competency:\s*(.*?)\s*-->/g;
+
 // ── Date helpers ────────────────────────────────────────────────────
 
 function isValidDateStr(s) {
@@ -129,11 +132,27 @@ export function parseSessionFile(content) {
   const interviewerRole = String(front.interviewer_role ?? '').trim();
 
   const body = match[2] || '';
+  // One entry per competency per session. The digest counts interviews, so a
+  // tag a session names twice — in one annotation (`sql, SQL`) or in two — is
+  // still one competency of that interview; counting mentions put a single
+  // screen call under "Recurring competencies this week (2x)".
+  //
+  // An annotation inside a fenced code block is an example the notes quote, not
+  // an annotation: the debrief tool's README shows the syntax, and a session
+  // that pastes it would otherwise report the example as a competency. This is
+  // the rule extractGapsByCompany() already applies to its 🔴 lines.
   const competencyTags = [];
-  for (const m of body.matchAll(/<!--\s*competency:\s*(.*?)\s*-->/g)) {
-    for (const tag of m[1].split(',')) {
-      const t = tag.trim().toLowerCase();
-      if (t) competencyTags.push(t);
+  const seenTags = new Set();
+  const inFence = fenceTracker();
+  for (const rawLine of body.split('\n')) {
+    if (inFence(rawLine)) continue;
+    for (const m of rawLine.matchAll(COMPETENCY_ANNOTATION_RE)) {
+      for (const tag of m[1].split(',')) {
+        const t = tag.trim().toLowerCase();
+        if (!t || seenTags.has(t)) continue;
+        seenTags.add(t);
+        competencyTags.push(t);
+      }
     }
   }
 
@@ -317,7 +336,12 @@ export function buildDigest(sessionsInRange, gapsByCompany = new Map()) {
       byCompany.set(key, { company: s.company, role: s.role, rounds: [] });
     }
     byCompany.get(key).rounds.push({ round: s.round, date: s.date, source: s.source, competencyTags: s.competencyTags });
-    for (const tag of s.competencyTags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    // Counted per session, not per mention: the tally is how many interviews
+    // raised a competency, and "recurring" below means it came up in more than
+    // one. A caller that hands in a session's tags with a repeat in it (a
+    // hand-built session in a test, a file another writer produced) must not
+    // change that, so the set is taken here as well as in parseSessionFile.
+    for (const tag of new Set(s.competencyTags ?? [])) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
   }
 
   const companies = [...byCompany.values()]
@@ -561,8 +585,8 @@ async function runSelfTest() {
     check(parsed.round === 'behavioral' && ROUND_ENUM.includes(parsed.round), 'round extracted and in enum');
     check(parsed.date === '2026-07-21', 'date extracted');
     check(parsed.company === 'Acme Corp', 'optional format/tone front-matter keys do not break parsing');
-    check(parsed.competencyTags.length === 3, 'all competency tags collected across Q&A pairs');
-    check(parsed.competencyTags.filter((t) => t === 'stakeholder-management').length === 2, 'repeated tag counted once per occurrence');
+    check(parsed.competencyTags.length === 2, 'each competency of the interview is collected once, across Q&A pairs');
+    check(parsed.competencyTags.filter((t) => t === 'stakeholder-management').length === 1, 'a tag named in two answers is one competency of the interview');
   }
 
   // Malformed / missing front matter must not crash.
