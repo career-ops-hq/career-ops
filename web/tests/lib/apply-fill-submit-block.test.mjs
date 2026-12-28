@@ -981,8 +981,8 @@ test("a form that submits itself during a fill is not sent, and the human can st
   });
 
   /** A second fill that starts while the first waits for the page to be quiet. The page
-   *  runs `then` while the second waits for the first. */
-  const fillsWhileSettling = async (form, then) => {
+   *  runs `then`, and the test `meanwhile`, while the second waits for the first. */
+  const fillsWhileSettling = async (form, then, meanwhile = () => {}) => {
     const settling = new Promise((resolve) => {
       const evaluate = form.frame.evaluate.bind(form.frame);
       form.frame.evaluate = async (fn, arg) => {
@@ -996,6 +996,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const second = form.post();
     await form.page.waitForTimeout(500);
     await form.page.evaluate(then);
+    meanwhile();
     return Promise.all([first, second]);
   };
 
@@ -1020,6 +1021,13 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const [, second] = await fillsWhileSettling(form, () => { location.href = "https://fictional.wd1.myworkdayjobs.com/form"; });
     assert.equal(second.unsupported, true, JSON.stringify(codes({ issues: [], ...second })));
     assert.ok(form.page.isClosed(), "its window is closed");
+    await form.close();
+  });
+
+  add("a fill whose session was closed while it waited says so", async () => {
+    const form = await open(NAME + CITY);
+    const [, second] = await fillsWhileSettling(form, () => {}, () => globalThis.__coApplySessions.delete(form.id));
+    assert.match(second.error ?? "", /session not found/);
     await form.close();
   });
 

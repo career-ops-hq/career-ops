@@ -837,6 +837,8 @@ export async function fillSession(
   const wall: ApplyIssue[] = [];
   try {
     if (!ready && (!prepare || await prepare())) {
+      // Closed meanwhile, by the refusal of an earlier fill or because it expired.
+      if (SESSIONS.get(id) !== s) throw new Error("apply session not found (it may have expired)");
       ready = !formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) && !(await pageHasPassword(s.page));
       if (!ready) wall.push({ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE });
     }
