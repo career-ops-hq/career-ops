@@ -23,7 +23,8 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // ("odd-*"), or answers its list but not the request with the descriptions
 // ("half-*"). A Workday board answers its first
 // page of two. The Y Combinator portfolio, when it is up, holds one company,
-// which Ashby does not know. FAKE_LISTS serves a company list. FAKE_WORKABLE is
+// which Ashby does not know. careers.example.com is a site of no known vendor.
+// FAKE_LISTS serves a company list. FAKE_WORKABLE is
 // the status Workable answers its feed request with. Every other address refuses
 // the connection. Short retry waits run at once; longer timers keep their real
 // delay.
@@ -39,6 +40,7 @@ globalThis.fetch = async (url, init) => {
   if (String(url).includes('/half-') && !String(url).includes('content=true')) return json({ jobs: [{ title: 'Data Engineer', absolute_url: 'https://job-boards.greenhouse.io/half-1/jobs/1', updated_at: new Date().toISOString(), location: { name: 'Remote' } }] });
   if (process.env.FAKE_YC && String(url).startsWith('https://api.ycombinator.com/')) return json({ companies: [{ name: 'Example Seed', slug: 'example-seed' }], totalPages: 1 });
   if (process.env.FAKE_YC === 'ashby-404' && String(url).includes('ashbyhq.com')) return new Response('', { status: 404 });
+  if (String(url).startsWith('https://careers.example.com/')) return new Response('<html>Jobs</html>', { status: 200, headers: { 'content-type': 'text/html' } });
   if (process.env.FAKE_LISTS && String(url).endsWith('_companies.json')) return json(['down-1']);
   if (process.env.FAKE_WORKABLE && String(url).startsWith('https://www.workable.com/')) return new Response(null, { status: Number(process.env.FAKE_WORKABLE) });
   if (String(url).includes('/wday/cxs/') && JSON.parse(init.body).offset === 0) {
@@ -60,7 +62,7 @@ async function sweep({ lists = {}, args = ['--json'], ats = 'greenhouse,ashby', 
       writeFileSync(join(cache, 'workable.xml.gz'), gzipSync(`<?xml version="1.0"?><source><publisher>Workable</publisher><job><title>Data Engineer</title><date>${new Date().toUTCString()}</date><url>https://apply.workable.com/j/A1</url><company>Example GmbH</company><city>Berlin</city><country>DE</country></job></source>`));
       writeFileSync(join(cache, 'workable.meta.json'), JSON.stringify({ lastModified: new Date().toUTCString() }));
     }
-    if (history) writeFileSync(join(dir, 'data', 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${history}\t2026-11-20\tgreenhouse-api\tData Engineer\tExampleCo\tadded\n`);
+    if (history) writeFileSync(join(dir, 'data', 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${[history].flat().map((url) => `${url}\t2026-11-20\tgreenhouse-api\tData Engineer\tExampleCo\tadded\n`).join('')}`);
     const preload = join(dir, 'preload.mjs');
     writeFileSync(preload, PRELOAD);
     const env = { ...process.env };
@@ -128,6 +130,19 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     assert.match(alone.stderr, /workable: could not download the feed \(.+\); reading the saved copy/);
   });
 
+  test('a Workable that refuses its feed answered, without a saved copy too', async () => {
+    for (const lists of [{}, { greenhouse: ['down-1'] }]) {
+      const r = await sweep({ ats: lists.greenhouse ? 'greenhouse,workable' : 'workable', lists, workable: '429' });
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.equal(JSON.parse(r.stdout).datasetStatus.workable, 'empty');
+      assert.match(r.stderr, /workable: could not read .+429/);
+    }
+    // Out of reach and without a copy, it is a list that could not be downloaded.
+    const down = await sweep({ ats: 'workable' });
+    assert.equal(down.status, 2, describeSpawn(down));
+    assert.match(lastLine(down.stderr), /^Error: no company list could be downloaded \(workable\), so nothing was read\./);
+  });
+
   test('a Workable that answers is an answer, also when it refuses its feed or says it is unchanged', async () => {
     for (const [workable, status] of [['429', 'stale'], ['304', 'ok']]) {
       const r = await sweep({ ats: 'greenhouse,workable', lists: { greenhouse: ['down-1'] }, savedFeed: true, workable });
@@ -142,6 +157,12 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
       assert.equal(r.status, status, describeSpawn(r));
       assert.equal(JSON.parse(r.stdout).companiesScanned, 2);
     }
+  });
+
+  test('a reply to a host probe is not a reply from a board', async () => {
+    const r = await sweep({ ats: 'greenhouse', lists: { greenhouse: ['down-1'] }, history: ['https://job-boards.greenhouse.io/down-9/jobs/1', 'https://careers.example.com/jobs/1'], args: ['--history-seeds', '--probe-unknown-hosts', '--json'] });
+    assert.equal(r.status, 2, describeSpawn(r));
+    assert.match(lastLine(r.stderr), /^Error: no board answered \(2 tried\)/);
   });
 
   test('one board that answers is enough for exit 0, with a 404, a 429 or a refused redirect too', async () => {

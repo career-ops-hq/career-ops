@@ -2230,6 +2230,20 @@ async function main() {
   // content_filter.by_title_keyword the same way scan.mjs does.
   opts.titleFilterConfig = fullTitleFilterConfig;
 
+  // The exit code needs to know whether any board replied. Every reply counts as
+  // a board's, except one to a request made to find boards: a company-list
+  // download or a host probe. Neither runs while boards are being read. The
+  // Workable feed is no such request: it holds the postings.
+  let findingReplies = 0;
+  const findingBoards = async (find) => {
+    const before = httpReplyCount();
+    try {
+      return await find();
+    } finally {
+      findingReplies += httpReplyCount() - before;
+    }
+  };
+
   // User-layer history is an opt-in additive board directory. It fills vendors
   // that have no public community dataset without changing the tracker schema,
   // but an ordinary reverse scan never reads the user's application history.
@@ -2239,9 +2253,9 @@ async function main() {
   // Opt-in (#5739): one plain GET per distinct unknown host, verdict cached;
   // a failed probe leaves the hostname label as it was.
   if (opts.probeUnknownHosts && historySeeds.length) {
-    historySeeds = await classifyUnknownHostSeeds(historySeeds, {
+    historySeeds = await findingBoards(() => classifyUnknownHostSeeds(historySeeds, {
       probe: makeHeadProbe(fetchTextHead),
-    });
+    }));
   }
 
   const atsSummary = opts.ats.length ? `ats: ${opts.ats.join(', ')}` : '';
@@ -2298,25 +2312,10 @@ async function main() {
   // the two sides of that comparison on different clocks.
   const date = localToday();
 
-  // The exit code needs to know whether any board replied, so replies to a
-  // company-list download are counted apart. Lists load one at a time, never
-  // while boards are being read.
-  let listReplies = 0;
   const failedSeeds = [];
-  const loadingList = async (load) => {
-    const before = httpReplyCount();
-    try {
-      return await load();
-    } finally {
-      listReplies += httpReplyCount() - before;
-    }
-  };
   // The Workable feed is a list and its postings in one, so its companies are
-  // never asked themselves. A saved copy of it, read because Workable did not
-  // reply, is not an answer either.
+  // never asked themselves.
   let feedCompanies = 0;
-  let feedAnswered = false;
-  const savedFeeds = [];
 
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
@@ -2341,7 +2340,7 @@ async function main() {
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
-    const loaded = await loadingList(() => loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl }));
+    const loaded = await findingBoards(() => loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl }));
     comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
@@ -2717,10 +2716,10 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
-    const repliesBefore = httpReplyCount();
+    const loadList = () => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
-      : await loadingList(() => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter }));
+      : await (source.loadDataset ? loadList() : findingBoards(loadList));
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
@@ -2772,11 +2771,7 @@ async function main() {
     }
     const entries = entriesAll.slice(startAt);
     totalCompaniesScanned += entries.length;
-    if (source.loadDataset && status !== 'empty') {
-      feedCompanies += entries.length;
-      if (status === 'stale' && httpReplyCount() === repliesBefore) savedFeeds.push(name);
-      else feedAnswered = true;
-    }
+    if (source.loadDataset) feedCompanies += entries.length;
     log(`\n⚙  ${name} — ${entriesAll.length} companies${status !== 'ok' ? ` (dataset: ${status})` : ''}${startAt ? ` — resuming at ${startAt}` : ''}`);
 
     // This source's slice of the provider id cache (provider-id-cache.mjs).
@@ -3408,10 +3403,12 @@ async function main() {
   // keeps its checkpoint. Companies scanned before a --resume count as answered,
   // those of a saved Workable feed too: the checkpoint doesn't tell them apart.
   // The line goes to stderr last, where a scheduler reads the cause.
+  const savedFeeds = Object.keys(datasetStatus).filter((name) => SOURCES[name].loadDataset && datasetStatus[name] === 'stale');
+  // A feed read from its saved copy was not downloaded.
   const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
   const boardsTried = totalCompaniesScanned - feedCompanies;
-  const nothingReached = !stoppedByOutage && !feedAnswered && (boardsTried > 0
-    ? !cc.totalCompaniesScanned && totalErrors >= boardsTried && httpReplyCount() === listReplies
+  const nothingReached = !stoppedByOutage && httpReplyCount() === findingReplies && (boardsTried > 0
+    ? !cc.totalCompaniesScanned && totalErrors >= boardsTried
     : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
   const exitCode = nothingReached ? 2 : 0;
   if (nothingReached) {
