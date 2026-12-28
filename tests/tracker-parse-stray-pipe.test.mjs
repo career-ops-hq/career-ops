@@ -91,6 +91,13 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     });
   }
 
+  test('a cell that was certainly typed after the last column stays out of the note', () => {
+    const header = '| # | Date | Company | Role | Notes | Score | Status | PDF | Report |';
+    const row = '| 1 | 2026-12-01 | Acme | Backend Engineer | early | 4.2/5 | Applied | ✅ | — | ask Sam |';
+    const r = parse([header, row], row);
+    assert.deepEqual([r.notes, r.score, r.status, r.pdf, r.report], ['early', '4.2/5', 'Applied', '✅', '—']);
+  });
+
   test('a cell that may be another one is not handed to a script that writes it', () => {
     const cells = (end, columns, header = HEADER) => splitTrackerRow(START + end, resolveColumns([header]), columns);
     // A second link: a piece of the note, or typed after the job link.

@@ -395,7 +395,8 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  *
  * So `see | https://acme.test/1 | ask Sam` and `see | https://acme.test/1 |  |` are
  * not certain: a link in a split note, or the job link with a cell typed after it.
- * Both are read as a split note.
+ * Both are read as a split note. A link right behind the note stays in it whatever
+ * else is in the row: scripts discard rows and delete files by what a link names.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
@@ -420,7 +421,9 @@ function readExtraCells(parts, line, colmap) {
   }).length);
   const fits = odd.includes(0);
   const possible = counts.filter((n) => odd[n] < 2 || !fits);
-  const joined = possible.length === 1 && possible[0] === extra - 1 ? extra - 1 : extra;
+  const nextToNote = String(parts[notesAt + extra] ?? '').trim();
+  const linked = FITS.url(nextToNote) || FITS.report(nextToNote);
+  const joined = possible.length === 1 && possible[0] === extra - 1 && !linked ? extra - 1 : extra;
   return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: odd[joined] };
 }
 

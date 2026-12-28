@@ -406,6 +406,21 @@ describe('a link that may be a piece of the note is not the link of the row', ()
     }
   });
 
+  test('nor when two other cells of the row look wrong', () => {
+    const start = '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated |';
+    for (const [columns, end] of [
+      ['Notes | URL | PDF | Report', 'see | https://acme.test/faq |  | [cv](output/7.pdf) | draft'],
+      ['Notes | URL | PDF', 'see | https://acme.test/faq | ❌ | pending'],
+      ['Notes | URL | Location | PDF', 'see | https://acme.test/faq | not available |  | yes'],
+      ['Notes | Report | URL', 'see | [9](reports/009-bolt.md) | https://acme.test/faq | not available'],
+    ]) {
+      const header = `| # | Date | Company | Role | Score | Status | ${columns} |`;
+      const tracker = [header, header.replace(/[^|]+/g, '---'), `${start} ${end} |`].join('\n');
+      assert.deepEqual(trackerLivenessTargets(tracker).targets, [], columns);
+      assert.deepEqual(planExpiredDiscards(tracker, new Set(['https://acme.test/faq']), {}), [], columns);
+    }
+  });
+
   test('nor when the cell of the link holds something else', () => {
     // The report of #9 is linked in the note of #7, whose own Report cell is no link.
     for (const odd of ['❌', 'TBD', 'reports/acme.md']) {
