@@ -13,15 +13,26 @@ ${sourceDates}
   return structuredAssociationClaims(job, [source]);
 }
 
-test('compact month ranges match the same dates in spaced and ISO notation', () => {
-  for (const dates of ['01/2021-10/2023', '01/2021 - 10/2023', '2021-01 - 2023-10', '01.2021-10.2023']) {
-    assert.deepEqual(check('01/2021-10/2023', dates), { blocked: [], advisory: [], warnings: [] }, dates);
+test('compact ranges match across month padding, separators and ISO notation', () => {
+  for (const [source, dates] of [
+    ['01/2021-10/2023', '01/2021-10/2023'],
+    ['5/2026-7/2026', '5/2026-07/2026'],
+    ['9/2019-10/2020', '09/2019 - 10/2020'],
+    ['01/2021-10/2023', '2021-01 - 2023-10'],
+    ['01/2021-10/2023', '01.2021-10.2023'],
+  ]) {
+    assert.deepEqual(check(source, dates), { blocked: [], advisory: [], warnings: [] }, dates);
   }
 });
 
 test('changing either month in a compact range still blocks', () => {
-  for (const dates of ['02/2021-10/2023', '01/2021-09/2023', '01/2021-11/2023']) {
-    const result = check('01/2021-10/2023', dates);
+  for (const [source, dates] of [
+    ['01/2021-10/2023', '02/2021-10/2023'],
+    ['5/2026-07/2026', '5/2026-8/2026'],
+    ['01/2021-10/2023', '01/2021-09/2023'],
+    ['01/2021-10/2023', '01/2021-11/2023'],
+  ]) {
+    const result = check(source, dates);
     assert.deepEqual(result.blocked.map(claim => claim.kind), ['employment-dates'], dates);
   }
 });
