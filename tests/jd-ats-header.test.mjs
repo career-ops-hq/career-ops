@@ -46,12 +46,17 @@ check('the API text is compared with the page in full', Boolean((await chain(ash
 // The two CLIs write the figure for the batch runner, with the API stubbed.
 const dir = mkdtempSync(join(tmpdir(), 'co-ats-header-'));
 try {
+  // The posting goes in a data file, so no value is ever built into the stub's code.
+  const board = join(dir, 'board.json');
+  writeFileSync(board, JSON.stringify({ jobs: [{ id: '1', title: 'Engineer', location: 'New\u202fYork', descriptionPlain: words(100) }] }));
   const stub = join(dir, 'stub.mjs');
-  writeFileSync(stub, `globalThis.fetch = async () => new Response(JSON.stringify({ jobs: [{ id: '1', title: 'Engineer', location: 'New\\u202fYork', descriptionPlain: ${JSON.stringify(words(100))} }] }), { headers: { 'content-type': 'application/json' } });`);
+  writeFileSync(stub, `import { readFileSync } from 'node:fs';
+globalThis.fetch = async () => new Response(readFileSync(process.env.STUB_BOARD, 'utf-8'), { headers: { 'content-type': 'application/json' } });
+`);
   // fetch-jd prints the title above the text; the browser reader's text has none.
   for (const [script, extra, want] of [['fetch-jd.mjs', [], '101'], ['browser-extract.mjs', ['--mode', 'jd'], '100']]) {
     const file = join(dir, `${script}.count`);
-    const run = (env) => execFileSync(process.execPath, ['--import', pathToFileURL(stub).href, join(ROOT, script), URL_, ...extra], { encoding: 'utf-8', env: { ...process.env, ...env } });
+    const run = (env) => execFileSync(process.execPath, ['--import', pathToFileURL(stub).href, join(ROOT, script), URL_, ...extra], { encoding: 'utf-8', env: { ...process.env, STUB_BOARD: board, ...env } });
     const out = run({ CAREER_OPS_JD_WORDS_FILE: file });
     check(`${script} writes the description word count, one splitter for both`, existsSync(file) && readFileSync(file, 'utf-8'), want);
     check(`${script} output is the same without the variable`, run({ CAREER_OPS_JD_WORDS_FILE: '' }), out);

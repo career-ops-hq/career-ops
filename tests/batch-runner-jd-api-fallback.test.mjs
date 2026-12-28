@@ -120,6 +120,7 @@ if (!bash || !apiBlock) {
       const script = join(work, `case-${n}.sh`);
       writeFileSync(script, [
         '#!/usr/bin/env bash',
+        'track_offer_file() { :; }',
         `jd_file=${JSON.stringify(jd)}`,
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'no-such-project'))}`,
         'prefetch_min_words=80',

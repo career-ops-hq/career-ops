@@ -2125,7 +2125,15 @@ process_offer() {
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
     # The reader writes its count of description words here, without the ATS header.
     local jd_api_count_file
-    jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")"
+    # Without a count file the reader writes nothing and the text is counted below.
+    jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || jd_api_count_file=""
+    if [[ -n "$jd_api_count_file" ]]; then
+      # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+      case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_api_count_file="$(cygpath -m "$jd_api_count_file")" ;;
+      esac
+      track_offer_file "$jd_api_count_file"
+    fi
     CAREER_OPS_JD_WORDS_FILE="$jd_api_count_file" \
       node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
@@ -2180,7 +2188,14 @@ process_offer() {
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
       local be_count_file
-      be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")"
+      be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || be_count_file=""
+      if [[ -n "$be_count_file" ]]; then
+        # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && be_count_file="$(cygpath -m "$be_count_file")" ;;
+        esac
+        track_offer_file "$be_count_file"
+      fi
       if CAREER_OPS_JD_WORDS_FILE="$be_count_file" \
           node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
         node -e '
