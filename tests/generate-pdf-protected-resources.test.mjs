@@ -445,6 +445,25 @@ test('protected CSS rewriting output is unchanged for balanced image-set and str
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('protected CSS indexing skips /* inside an unquoted url() token', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-css-url-comment-'));
+  const inputDir = join(root, 'input');
+  mkdirSync(inputDir);
+  const href = (name) => pathToFileURL(join(inputDir, name)).href;
+  try {
+    // CSS Syntax 3: inside an unquoted url(), `/*` is URL content, not a
+    // comment start, so the group boundary scan must not stop there and
+    // must still index the later image-set() group.
+    const html = await rewriteCssInProtectedRender(
+      'a { background: url(foo/*bar) }\nb { background: image-set("photo.png" 1x) }',
+      root, inputDir);
+    assert.ok(html.includes(`a { background: url("${href('foo/*bar')}") }`), '/* is URL content inside an unquoted url() token');
+    assert.ok(html.includes(`b { background: image-set("${href('photo.png')}" 1x) }`), 'a later image-set() group is indexed after a url() holding /*');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('protected CSS rewriting handles many unmatched image-set( groups in linear time', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async () => {

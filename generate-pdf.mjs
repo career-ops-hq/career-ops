@@ -3238,7 +3238,16 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
                 k = end + 2; continue;
               }
               if (ch === '"' || ch === "'") { k = stringEnd(text, k); continue; }
-              if (ch === '\\') { k += 2; continue; }
+              if (isNameChar(ch) || ch === '\\') {
+                const end = identEnd(text, k);
+                // An unquoted url() token may hold `/*` as URL content (CSS
+                // Syntax 3), not a comment: skip the complete token.
+                if (text[end] === '(' && identName(text.slice(k, end)) === 'url') {
+                  const token = urlToken(text, end);
+                  if (token) { k = token.end; continue; }
+                }
+                k = end; continue;
+              }
               if (ch === '(') stack.push(k);
               else if (ch === ')') {
                 const open = stack.pop();
