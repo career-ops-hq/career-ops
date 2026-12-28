@@ -1582,3 +1582,47 @@ test('a backup says when a pack was only partly installed', () => {
   assert.match(result.warnings[0], /template pack "demo" was not completely installed/);
   assert.deepEqual(result.failed, []);
 });
+
+test('an empty or shortened template saved while a failing replacement runs is kept too', () => {
+  const rel = 'templates/demo/cv-template.plain.html';
+  for (const mine of ['', CV.slice(0, 20)]) {
+    for (const at of [1, 2]) {
+      const r = root();
+      installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+      // Before copy 1 the file is in the way of the copy; before copy 2 it replaces the copy.
+      replaceWhile(r, (n) => {
+        if (n === at) writeFileSync(join(r, rel), mine);
+        if (n === 2) throw new Error('disk full');
+      });
+      assert.equal(readFileSync(join(r, `${rel}.bak`), 'utf-8'), mine, `${mine.length} characters, before copy ${at}`);
+      assert.equal(readFileSync(join(r, rel), 'utf-8'), CV);
+    }
+  }
+});
+
+test('a copied file the undo cannot read stays recorded, so add --force can finish', (t) => {
+  if (noChmod()) return t.skip('modes are not enforced here');
+  const r = root();
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  const real = fs.copyFileSync;
+  let copies = 0;
+  fs.copyFileSync = (...a) => { if (++copies === 2) { chmodSync(file, 0o000); throw new Error('disk full'); } return real(...a); };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /disk full\nrollback incomplete:[\s\S]*cv-template\.plain\.html/);
+  } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  chmodSync(file, 0o644);
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true });
+  assert.deepEqual(installedPacks(r)[0].modified, []);
+});
+
+test('a backup says which set-aside pack files it does not copy', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const aside = ['cv-template.plain.html.bak', 'cv-template.plain.html.bak.1'];
+  for (const name of [...aside, 'notes.bak']) writeFileSync(join(r, 'templates/demo', name), 'mine');
+  const { warnings, failed } = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(warnings.map((w) => w.split(' ')[0]).sort(), aside.map((name) => `templates/demo/${name}`));
+  assert.match(warnings[0], /is not copied/);
+});
