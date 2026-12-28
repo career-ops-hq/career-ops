@@ -808,7 +808,7 @@ function upsertAsLf(reportText, snapshot) {
 
   // A prior section whose entries cannot be read back would be archived as a
   // lossy parse and the original lines lost. Refuse instead of dropping them.
-  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted') && !sameContent) {
+  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted' || hasBlankQuestion) && !sameContent) {
     parseBodySnapshot(span.body, strictRead);
   }
 

@@ -93,6 +93,21 @@ test('a note next to a blanked `Answer 2` is refused, not dropped, by a save of 
   }
 });
 
+test('a blank question next to an unreadable line is refused in a filled section without a version line too', () => {
+  const blanked = REPORTS['a section without a version line'].replace('**One?**', '** **');
+  for (const [edited, line] of [
+    [blanked.replace('> two', '> two\nmy own note'), 'my own note'],
+    [blanked.replace('3. **Three?**', '**Three?**'), '**Three?**'],
+  ]) {
+    for (const answers of [NEXT, ANSWERS, { ...NEXT, state: 'filled' }, { ...NEXT, state: 'submitted' }]) {
+      assert.throws(() => upsertApplicationAnswersSection(edited, answers), (error) => {
+        assert.ok(error.message.endsWith(`has 1 unreadable entry: ${line}`), error.message);
+        return true;
+      });
+    }
+  }
+});
+
 test('a blank question with no answer is nothing to refuse or keep', () => {
   for (const rest of ['', '\n\n>', '\n\n> Not recorded.']) {
     const edited = REPORTS['a versioned section'].replace('1. **One?**\n\n> one\n> \n> more', `1. ** **${rest}`);
