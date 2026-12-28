@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 // NoFluffJobs provider — hits the public search posting API.
 // It intentionally returns only the core scanner job fields; richer skill and
@@ -172,7 +173,7 @@ export default {
   async fetch(entry, ctx) {
     if (!detectUrl(entry)) throw new Error('nofluffjobs: careers_url or api must be a trusted nofluffjobs.com URL');
 
-    const maxPages = Number(entry.max_pages || MAX_PAGES);
+    const maxPages = resolvePageBound(entry, ctx, { defaultMax: MAX_PAGES });
     /** @type {Map<string, { slug: string, job: any }>} */
     const byKey = new Map();
     // The loop ends without a `break` only when it ran out of pages, which is a

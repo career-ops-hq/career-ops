@@ -28,7 +28,7 @@ import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
@@ -52,7 +52,8 @@ Simplify, a spreadsheet) to data/applications.md. Dry run by default.
                 dates such as 05.11.2026 are day/month/year)
   -h, --help    Show this help and exit
 
-The file needs a company column and a role column. Recognized headers:
+The file is UTF-8, with commas or semicolons between the cells. It needs a
+company column and a role column. Recognized headers:
 ${Object.entries(COLUMN_ALIASES).map(([f, a]) => `  ${f.padEnd(9)} ${a.join(', ')}`).join('\n')}`;
 
 // Header names other trackers use, per tracker field. Earlier names win when a
@@ -123,6 +124,39 @@ export function mapColumns(header) {
   }
   const used = new Set(Object.values(columns));
   return { columns, ignored: header.filter((h, i) => !used.has(i) && headerKey(h)) };
+}
+
+const headerRow = (rows) => rows.find((cells) => cells.some((c) => c.trim())) ?? [];
+
+/**
+ * Read the rows of a CSV export. Excel separates the cells with the list
+ * separator of the computer's region, a semicolon wherever the decimal sign is
+ * a comma (German, French, Spanish ...). A file is read with semicolons only
+ * when commas do not give it a company and a role column.
+ * @param {Buffer} bytes
+ * @returns {string[][]}
+ */
+export function readCsvRows(bytes) {
+  let text;
+  try {
+    // UTF-16 with no byte order mark can be valid UTF-8, with a NUL beside every letter.
+    if (bytes.subarray(0, 1024).includes(0)) throw new TypeError('UTF-16');
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // Excel's plain "CSV" is in the computer's legacy code page, which the file
+    // does not name. Read as UTF-8, "Müller" went into the tracker as "M\uFFFDller".
+    throw new Error('The file is not UTF-8, so accented letters and some punctuation cannot be read. In Excel, save it as "CSV UTF-8" and run again.');
+  }
+  const importable = (rows) => {
+    const { columns } = mapColumns(headerRow(rows));
+    return columns.company != null && columns.role != null;
+  };
+  const byComma = parseCsv(text);
+  if (importable(byComma)) return byComma;
+  const bySemicolon = parseCsv(text, ';');
+  if (importable(bySemicolon)) return bySemicolon;
+  // Neither can be imported. The wider header is the one to name in the refusal.
+  return headerRow(bySemicolon).length > headerRow(byComma).length ? bySemicolon : byComma;
 }
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
@@ -226,16 +260,25 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
   const readDayFirst = dayFirst ?? inferDayFirst(dates);
 
   // One posting is one key: the URL when both sides have one, otherwise the
-  // company and role. Two different URLs under one title are two postings.
+  // company and role. Two different URLs under one title are two postings,
+  // unless postingUrlRelation() reads them as two spellings of one posting, as
+  // merge-tracker does: a Lever link with `?source=LinkedIn` is the tracked
+  // posting without it. A careers site of its own keeps its query.
   const index = () => ({ byUrl: new Map(), byRole: new Map() });
-  const remember = (idx, urlKey, rk, value) => {
+  const remember = (idx, url, urlKey, rk, value) => {
     if (urlKey) idx.byUrl.set(urlKey, value);
-    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { urlKey, value }]);
+    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { url, urlKey, value }]);
   };
-  const lookup = (idx, urlKey, rk) => (urlKey ? idx.byUrl.get(urlKey) : undefined)
-    ?? (idx.byRole.get(rk) ?? []).find((c) => !(c.urlKey && urlKey && c.urlKey !== urlKey))?.value;
+  const differentPosting = (c, url, urlKey) => Boolean(c.urlKey && urlKey && c.urlKey !== urlKey)
+    && postingUrlRelation(c.url, url) !== 'same';
+  // A row whose link is this posting comes before a row with no link.
+  const lookup = (idx, url, urlKey, rk) => {
+    if (urlKey && idx.byUrl.has(urlKey)) return idx.byUrl.get(urlKey);
+    const matches = (idx.byRole.get(rk) ?? []).filter((c) => !differentPosting(c, url, urlKey));
+    return (matches.find((c) => c.urlKey && urlKey) ?? matches[0])?.value;
+  };
   const tracked = index();
-  for (const t of trackerRows) remember(tracked, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
+  for (const t of trackerRows) remember(tracked, t.url, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
   const seen = index();
 
   const entries = body.map((r) => {
@@ -251,11 +294,11 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
     if (!status) return { ...base, outcome: 'unknown-status' };
     const urlKey = normalizeUrl(url);
     const rk = roleKey(company, role);
-    const trackedNum = lookup(tracked, urlKey, rk);
+    const trackedNum = lookup(tracked, url, urlKey, rk);
     if (trackedNum != null) return { ...base, status, outcome: 'tracked', trackedNum };
-    const firstRow = lookup(seen, urlKey, rk);
+    const firstRow = lookup(seen, url, urlKey, rk);
     if (firstRow != null) return { ...base, status, outcome: 'repeat', firstRow };
-    remember(seen, urlKey, rk, r.row);
+    remember(seen, url, urlKey, rk, r.row);
     const date = readSourceDate(at(r, 'date'), readDayFirst);
     return { ...base, status, date: date ?? today, undated: !date, outcome: 'import' };
   });
@@ -455,7 +498,7 @@ if (isMainModule(import.meta.url)) {
 
   let plan;
   try {
-    plan = planImport(parseCsv(readFileSync(file, 'utf-8')), {
+    plan = planImport(readCsvRows(readFileSync(file)), {
       states: loadCanonicalStates(STATES_FILE),
       trackerRows: tracker.rows,
       today: localToday(),

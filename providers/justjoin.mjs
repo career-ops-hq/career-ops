@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 // JustJoin.it provider — hits the current candidate offers API.
 // Browser URLs under https://justjoin.it/job-offers/... are accepted for
@@ -116,7 +117,7 @@ export default {
 
     const jobs = [];
     let from = 0;
-    const maxPages = Number(entry.max_pages || MAX_PAGES);
+    const maxPages = resolvePageBound(entry, ctx, { defaultMax: MAX_PAGES });
     // A cursor still pointing at more offers when the page cap runs out means
     // the board was only partly read. The response says so; it used to be
     // dropped along with the rest of the page metadata.

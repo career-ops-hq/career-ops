@@ -6,32 +6,45 @@ import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
+
+// The exit code set-status.mjs uses when a row changed since it was read.
+const EXIT_SECTION_CHANGED = 3;
 
 const VALID_STATES = new Set(['filled', 'submitted']);
 // A level-1/2 Markdown heading closes this section, including tabs, up to
 // three leading spaces, and empty headings. Level-3 groups stay inside it.
 const ANSWERS_SECTION_END_RE = /^ {0,3}#{1,2}(?:[ \t]+|$)/;
 
+/** The marker of the code block that is open after `line`, or null outside one. */
+function fenceAfter(line, fence) {
+  if (fence) {
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return close && close[1][0] === fence[0] && close[1].length >= fence.length ? null : fence;
+  }
+  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  return open && !(open[1][0] === '`' && open[2].includes('`')) ? open[1] : null;
+}
+
 function findUnfencedHeading(text, pattern) {
   let fence = null;
   for (const line of text.matchAll(/^.*$/gm)) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line[0]);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = open[1];
-      continue;
-    }
-    if (pattern.test(line[0])) return line;
+    const before = fence;
+    fence = fenceAfter(line[0], before);
+    if (!before && !fence && pattern.test(line[0])) return line;
   }
   return null;
+}
+
+/** The marker of a code block that `text` opens and never closes, or null. */
+function unclosedFence(text) {
+  let fence = null;
+  for (const [line] of text.matchAll(/^.*$/gm)) fence = fenceAfter(line, fence);
+  return fence;
 }
 
 function inline(value) {
@@ -241,6 +254,23 @@ function extractSectionSpan(report) {
     end,
     body: report.slice(afterHeading, end),
   };
+}
+
+/**
+ * SHA-256 of the whole `## Application Answers` section as it stands in the
+ * report, or of nothing when there is none. A caller that builds a snapshot from
+ * a read passes it as `--expect-section`, and the write is refused when another
+ * save changed the section after that read. The other sections of the report and
+ * its line endings do not count.
+ *
+ * @param {string} reportText
+ * @returns {string} 64 lowercase hex characters
+ */
+export function applicationAnswersSectionIdentity(reportText) {
+  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
+  const span = extractSectionSpan(report);
+  const section = span ? report.slice(span.start, span.end).trimEnd() : '';
+  return createHash('sha256').update(section, 'utf8').digest('hex');
 }
 
 /** Split a rendered section body into its four `###` groups (stopping before `### Version history`). */
@@ -730,7 +760,11 @@ function upsertAsLf(reportText, snapshot) {
       supersedes: null,
       historyBlocks: [],
     });
-    return `${report.trimEnd()}\n\n${section}\n`;
+    // A code block left open runs to the end of the file. Close it first, or the
+    // section would be part of it and no reader would find the saved answers.
+    const body = report.trimEnd();
+    const fence = unclosedFence(body);
+    return `${body}\n${fence ? `${fence}\n` : ''}\n${section}\n`;
   }
 
   const before = report.slice(0, span.start).trimEnd();
@@ -856,7 +890,7 @@ function upsertAsLf(reportText, snapshot) {
   return updated.endsWith('\n') ? updated : `${updated}\n`;
 }
 
-const VALUE_FLAGS = ['--report', '--input', '--state', '--date'];
+const VALUE_FLAGS = ['--report', '--input', '--state', '--date', '--expect-section'];
 const KNOWN_FLAGS = ['--help', '-h', '--read', '--read-draft', '--strict', ...VALUE_FLAGS];
 
 // The shared validator rejects an unknown flag before --help, refuses a value
@@ -878,11 +912,13 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD]',
+    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD] [--expect-section HASH]',
     '       node application-answers.mjs --report <report.md> --read [--strict]',
     '       node application-answers.mjs --report <report.md> --read-draft',
     '',
     'The input JSON may contain: freeText, selections, fieldValues, files, date, state.',
+    '--expect-section requires the section to match this hash (applicationAnswersSectionIdentity in this file),',
+    'checked under the report lock. If another save changed it, nothing is written and the exit code is 3.',
     '--read prints the parsed ## Application Answers snapshot as JSON (null when the section is absent).',
     '--strict makes --read refuse a partially unreadable section, naming every line it could not parse,',
     'instead of skipping it. Recovery callers (modes/apply.md) want the refusal; the default stays total.',
@@ -902,6 +938,12 @@ async function main() {
   }
   if (args.read && args.readDraft) {
     console.error(`--read and --read-draft print different sections; pass one.\n\n${usage()}`);
+    process.exitCode = 1;
+    return;
+  }
+  const expected = args['expect-section'];
+  if (expected !== undefined && (args.read || args.readDraft || !/^[a-f0-9]{64}$/.test(expected))) {
+    console.error(`--expect-section only applies to a write and takes a lowercase SHA-256 hash (64 hex characters).\n\n${usage()}`);
     process.exitCode = 1;
     return;
   }
@@ -956,10 +998,15 @@ async function main() {
     state: args.state || input.state,
   };
   const reportPath = resolve(args.report);
-  const lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000 });
-  if (!lock) throw new Error(`report is busy: ${reportPath}; retry saving the answers`);
+  const lock = await acquireReportLock(reportPath);
   try {
-    const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
+    const report = readFileSync(reportPath, 'utf-8');
+    if (expected !== undefined && applicationAnswersSectionIdentity(report) !== expected) {
+      console.error(`the Application Answers section changed since it was read, so nothing was saved: ${reportPath}; read it again before retrying`);
+      process.exitCode = EXIT_SECTION_CHANGED;
+      return;
+    }
+    const updated = upsertApplicationAnswersSection(report, snapshot);
     writeFileSync(reportPath, updated, 'utf-8');
   } finally {
     releaseOrWarn(lock);
