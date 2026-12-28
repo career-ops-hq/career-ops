@@ -293,3 +293,81 @@ test("strips nested HTML comment markers until none are left", () => {
   assert.deepEqual(p.skills, [{ category: "Tools", items: "dbt" }]);
   assert.ok(!JSON.stringify(p).includes("<!--"));
 });
+
+// Two roles under one company (#8918 review): each bold role with its own
+// dates starts its own entry, so the second role's bullets stay with it.
+test("gives each role under one `### Company` its own entry", () => {
+  const p = payloadOf(`# Jane Doe
+
+## Experience
+
+### Globex -- Remote
+
+**Senior Analyst**
+2022 - 2024
+
+- Led the reporting team
+
+**Highlights**
+
+- Won the internal data award
+
+**Analyst**
+2020 - 2022
+
+- Built the first dashboard
+`);
+  assert.deepEqual(p.experience, [
+    {
+      company: "Globex",
+      role: "Senior Analyst",
+      location: "Remote",
+      dates: "2022 - 2024",
+      bullets: ["Led the reporting team", "Won the internal data award"],
+      context: "Highlights",
+    },
+    { company: "Globex", role: "Analyst", location: "Remote", dates: "2020 - 2022", bullets: ["Built the first dashboard"] },
+  ]);
+});
+
+// A headline under the name (#8918 review) is the CV's title, not the
+// location, and the real city on the contact line is kept.
+test("reads a headline under the name as the title, keeping the city", () => {
+  const p = payloadOf(`# Jane Doe
+
+Senior Data Engineer
+
+Example City, EX | jane@example.com
+
+## Experience
+
+### Globex -- Remote
+
+**Data Engineer**
+2020 - 2024
+
+- Built the pipelines
+`);
+  assert.equal(p.candidate.title, "Senior Data Engineer");
+  assert.equal(p.candidate.location, "Example City, EX");
+  assert.equal(p.candidate.email, "jane@example.com");
+});
+
+test("a city on its own line above the contacts stays the location", () => {
+  const p = payloadOf(`# Jane Doe
+
+Example City, EX
+jane@example.com
+
+## Experience
+
+### Globex -- Remote
+
+**Data Engineer**
+2020 - 2024
+
+- Built the pipelines
+`);
+  assert.equal(p.candidate.location, "Example City, EX");
+  assert.equal(p.candidate.title, undefined);
+});

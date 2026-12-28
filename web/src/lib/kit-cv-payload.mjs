@@ -105,12 +105,14 @@ function readSections(markdown, cvMarkdown, aliasSectionKey) {
  */
 function readBlocks(lines, cvMarkdown) {
   const { headingText } = cvMarkdown;
-  const blocks = [{ heading: null, headingLine: null, bullets: [], text: [] }];
+  // `items` keeps the order bullets and text lines came in, which
+  // splitRoles() needs to tell where a second role under one company starts.
+  const blocks = [{ heading: null, headingLine: null, bullets: [], text: [], items: [] }];
   let open = null;
   for (const line of lines) {
     const h3 = headingText(line, 3);
     if (h3 !== null) {
-      blocks.push({ heading: h3, headingLine: line, bullets: [], text: [] });
+      blocks.push({ heading: h3, headingLine: line, bullets: [], text: [], items: [] });
       open = null;
       continue;
     }
@@ -119,6 +121,7 @@ function readBlocks(lines, cvMarkdown) {
     const bullet = BULLET.exec(line);
     if (bullet) {
       block.bullets.push(bullet[1].trim());
+      block.items.push({ kind: "bullet", index: block.bullets.length - 1 });
       open = "bullet";
     } else if (open === "bullet" && /^\s+/.test(line)) {
       block.bullets[block.bullets.length - 1] += ` ${line.trim()}`;
@@ -126,10 +129,51 @@ function readBlocks(lines, cvMarkdown) {
       block.text[block.text.length - 1] += ` ${line.trim()}`;
     } else {
       block.text.push(line.trim());
+      block.items.push({ kind: "text", index: block.text.length - 1 });
       open = block.heading === null ? "text" : null;
     }
   }
   return blocks;
+}
+
+const isDateLine = (line, cvMarkdown) => {
+  const plain = cvMarkdown.toPlainText(line).trim();
+  return DATES.test(plain) && plain.length <= 40;
+};
+
+/**
+ * A `### Company` entry can hold more than one role, each a bold line with its
+ * own dates and bullets (a promotion, or two stints). Split it into one block
+ * per role, so each role keeps its own dates and bullets, as parseCvMarkdown()
+ * in scripts/export-ats-text.mjs does. A later bold line starts a role only
+ * when a date line follows it: `**Highlights**` stays inside the role above.
+ * The one-line `### Role | Company | ...` shape names its role in the heading
+ * and is left whole.
+ */
+function splitRoles(block, cvMarkdown) {
+  const { toPlainText, boldLineText } = cvMarkdown;
+  if (toPlainText(block.heading).split("|").map((p) => p.trim()).filter(Boolean).length >= 3) return [block];
+  const roles = [];
+  let current = null;
+  const open = () => {
+    current = { ...block, bullets: [], text: [] };
+    roles.push(current);
+  };
+  open();
+  let seenRole = false;
+  block.items.forEach((item, i) => {
+    if (item.kind === "bullet") {
+      current.bullets.push(block.bullets[item.index]);
+      return;
+    }
+    const line = block.text[item.index];
+    const next = block.items[i + 1];
+    const startsRole = boldLineText(line) && next?.kind === "text" && isDateLine(block.text[next.index], cvMarkdown);
+    if (startsRole && seenRole) open();
+    if (startsRole) seenRole = true;
+    current.text.push(line);
+  });
+  return roles;
 }
 
 function experienceEntry(block, cvMarkdown) {
@@ -150,7 +194,7 @@ function experienceEntry(block, cvMarkdown) {
   for (const line of block.text) {
     const bold = boldLineText(line);
     if (!entry.role && bold) entry.role = bold;
-    else if (!entry.dates && DATES.test(line) && line.length <= 40) entry.dates = toPlainText(line);
+    else if (!entry.dates && isDateLine(line, cvMarkdown)) entry.dates = toPlainText(line);
     else extra.push(toPlainText(line));
   }
   if (extra.length) entry.context = extra.join(" ");
@@ -254,14 +298,19 @@ function skillLine(text, cvMarkdown) {
   return items ? { items } : null;
 }
 
+// A city, a region or a work mode: "Example City, EX", "Remote", "Hybrid".
+const looksLikePlace = (text) => /,|\b(?:remote|hybrid|on-?site)\b/i.test(text);
+
 function candidateFrom(name, preamble, cvMarkdown) {
   const { toPlainText } = cvMarkdown;
   const candidate = { name };
   const tokens = [];
-  for (const line of preamble) {
-    for (const part of line.split(/\s+\|\s+|\s+·\s+/)) {
+  for (const raw of preamble) {
+    const parts = raw.split(/\s+\|\s+|\s+·\s+/);
+    for (const part of parts) {
       const labelled = /^\*\*([^*:]+):\*\*\s*(.+)$/.exec(part.trim());
-      tokens.push(labelled ? { label: labelled[1].trim(), value: labelled[2].trim() } : { label: "", value: part.trim() });
+      const token = labelled ? { label: labelled[1].trim(), value: labelled[2].trim() } : { label: "", value: part.trim() };
+      tokens.push({ ...token, alone: parts.length === 1 });
     }
   }
   const asLink = (value, display) => {
@@ -269,8 +318,10 @@ function candidateFrom(name, preamble, cvMarkdown) {
     const url = link ? link.url : toPlainText(value);
     return { url: /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`, display: link ? display ?? link.label : toPlainText(value) };
   };
-  for (const { label, value } of tokens) {
+  let contactSeen = false;
+  for (const { label, value, alone } of tokens) {
     if (!value) continue;
+    const before = Object.keys(candidate).length;
     const plain = toPlainText(value);
     const hay = `${label} ${value}`;
     if (/linkedin/i.test(hay)) candidate.linkedin ??= asLink(value);
@@ -279,7 +330,15 @@ function candidateFrom(name, preamble, cvMarkdown) {
     else if (/phone|tel/i.test(label) || (!label && PHONE.test(plain) && plain.replace(PHONE, "").trim() === "")) candidate.phone ??= plain;
     else if (/location|address|city/i.test(label)) candidate.location ??= plain;
     else if (/portfolio|website|web|site|scholar/i.test(label) || linksIn(value).length) candidate.portfolio ??= asLink(value);
+    else if (!label && alone && !contactSeen && candidate.title === undefined && !looksLikePlace(plain)) {
+      // A line of its own above the contact details, such as "Senior Data
+      // Engineer", is the headline under the name, not the location (#8918
+      // review): the builder shows it as candidate.title.
+      candidate.title = plain;
+      continue;
+    }
     else if (!label && !candidate.location && !/\d{3}/.test(plain)) candidate.location = plain;
+    if (Object.keys(candidate).length > before) contactSeen = true;
   }
   return candidate;
 }
@@ -314,7 +373,7 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   for (const section of experienceSections) {
     const [lead, ...entries] = readBlocks(section.lines, cvMarkdown);
     if (hasContent(lead)) return fail(`"${section.title}" has text before its first \`###\` entry.`);
-    experience.push(...entries.map((b) => experienceEntry(b, cvMarkdown)));
+    experience.push(...entries.flatMap((b) => splitRoles(b, cvMarkdown)).map((b) => experienceEntry(b, cvMarkdown)));
   }
   if (experience.length === 0) return fail("Its Experience section has no `###` entries.");
   if (experience.some((e) => !e.company || !e.role)) return fail("An Experience entry has no company or no role.");
