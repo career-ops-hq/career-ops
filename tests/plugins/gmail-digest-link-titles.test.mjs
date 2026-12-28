@@ -88,8 +88,8 @@ try {
   let jobs, filtered, multipart, admitted, labeled;
   try {
     process.chdir(sandbox);
-    const ingest = (parts, admitJobs) => gmail.ingest({
-      dryRun: true, dataRoot: sandbox, settings: {}, log: () => {}, admitJobs,
+    const ingest = (parts, { admitJobs, dryRun = true } = {}) => gmail.ingest({
+      dryRun, dataRoot: sandbox, settings: {}, log: () => {}, admitJobs,
       env: { GMAIL_CLIENT_ID: 'x', GMAIL_CLIENT_SECRET: 'y', GMAIL_REFRESH_TOKEN: 'z' },
       fetch: async (url) => ({ ok: true, json: async () => (
         url.includes('oauth2') ? { access_token: 'fake' }
@@ -111,19 +111,34 @@ try {
         part('text/html', visible),
       ] },
     ]);
+    const admitJobs = candidates => admitPluginJobs(candidates, {
+      id: 'gmail', jobPostings: true, config: { title_filter: { negative: ['berlin'] } },
+      gateOptions: { seen: new Set(), blacklist: new Map() },
+    }).jobs;
     admitted = await ingest([part('text/html',
       `<a href="${job}">Data Analyst | Berlin | Acme AG</a>`
       + `<a href="${job}/2">Engineer | Zürich | Berlin Labs</a>`
       + `<a href="${job}/3">Berlin Manager | Zürich | Acme AG</a>`
-    )], candidates => admitPluginJobs(candidates, {
-      id: 'gmail', jobPostings: true, config: { title_filter: { negative: ['berlin'] } },
-      gateOptions: { seen: new Set(), blacklist: new Map() },
-    }).jobs);
+    )], { admitJobs });
     labeled = await ingest([part('text/html',
       `<a href="${job}">Rank: Senior Engineer</a>`
       + `<a href="${job}/2">trust: Analyst</a>`
       + `<a href="${job}/3">Remote: Developer</a>`
     )]);
+    const titles = await ingest([part('text/html',
+      `<a href="${job}">C|C++ Developer</a>`
+      + `<a href="${job}/2">Analyst| Berlin</a>`
+      + `<a href="${job}/3">|Berlin|Acme</a>`
+    )]);
+    if (titles[0]?.title === 'C|C++ Developer' && titles[1]?.title === 'Analyst') pass('a single pipe separates fields only next to whitespace');
+    else fail(`unexpected digest titles: ${JSON.stringify(titles)}`);
+    if (titles[2]?.title === 'Job lead (email)') pass('a missing role leaves the fallback title intact');
+    else fail(`unexpected fallback title: ${titles[2]?.title}`);
+    const compact = [part('text/html', `<a href="${job}">Data Analyst|Berlin|Acme AG</a>`)];
+    const first = await ingest(compact, { admitJobs, dryRun: false });
+    const retry = await ingest(compact, { admitJobs, dryRun: false });
+    if (first[0]?.title === 'Data Analyst' && retry[0]?.url === job) pass('a compact digest remains retryable until its admitted role is saved');
+    else fail(`compact digest leads = ${JSON.stringify({ first, retry })}`);
   } finally {
     process.chdir(cwd);
     rmSync(sandbox, { recursive: true, force: true });

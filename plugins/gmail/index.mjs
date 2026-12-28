@@ -175,8 +175,11 @@ export default {
           if (!isCleanUrl(url)) continue;
           const key = postingKey(url);
           if (digestTitles.has(key)) continue;
-          // Keep the " | location | company" suffix out of the title filter.
-          const role = text.split(' | ', 1)[0];
+          // A digest can use "role|location|company", but a lone unspaced pipe can be part of a role.
+          const fields = text.split('|');
+          const hasSuffix = fields.length >= 3 || text.includes(' |') || text.includes('| ');
+          const role = hasSuffix ? fields[0].trim() : text;
+          if (!role) continue;
           const title = isLabeledCell(role) ? role.replace(/:\s*/, ' - ').slice(0, 200) : role;
           digestTitles.set(key, title);
         }
