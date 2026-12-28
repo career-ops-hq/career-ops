@@ -38,6 +38,12 @@ try {
   );
   if (attrs.size === 1 && attrs.get(url) === 'Engineer') pass('only the actual href supplies the destination');
   else fail('another attribute supplied the link destination');
+  const concealed = extractLinkTexts(
+    `<a hidden href="${url}">Old role</a><a href="${url}/2" HIDDEN="">Old role</a>`
+    + `<a href="${url}" title="not hidden" data-hidden>Engineer</a><a class=hidden href="${url}/2">Analyst</a>`
+  );
+  if (concealed.get(url) === 'Engineer' && concealed.get(url + '/2') === 'Analyst') pass('a link with the hidden attribute cannot title the visible link to the same job');
+  else fail(`a hidden link supplied a title: ${JSON.stringify([...concealed])}`);
   const nested = extractLinkTexts(`<a href="${url}"><span title="Experience > 5 years">Engineer</span></a>`);
   if (nested.get(url) === 'Engineer') pass('quoted angle brackets in nested tags stay out of the title');
   else fail(`nested attribute leaked into the title: ${nested.get(url)}`);

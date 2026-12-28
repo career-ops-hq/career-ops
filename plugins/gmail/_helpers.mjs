@@ -32,7 +32,8 @@ export function extractUrls(body) {
  * Visible text of each `<a href>` in an HTML body, keyed by its URL (with
  * ampersands decoded, as extractUrls returns it). A digest alert (one email,
  * many jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
- * subject names none. First text wins for a URL linked twice.
+ * subject names none. First text wins for a URL linked twice. A link with the
+ * `hidden` attribute is skipped; CSS visibility is not evaluated.
  * @param {string} body
  * @returns {Map<string, string>}
  */
@@ -41,7 +42,7 @@ export function extractLinkTexts(body) {
   if (!body) return texts;
   // Match whole tags so a quoted ">" or "<!--" stays inside its attribute.
   const tags = new RegExp(`<!--|${HTML_TAG_RE.source}`, 'gi');
-  const attrs = /\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  const attrs = /\s([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
   let url = '';
   let parts = [];
   let start = 0;
@@ -58,13 +59,13 @@ export function extractLinkTexts(body) {
       if (!close.test(body)) break;
       tags.lastIndex = close.lastIndex;
     } else if (/^<a[\s>]/i.test(tag)) {
-      url = '';
       parts = [];
-      for (const [, name, double, single, bare] of tag.matchAll(attrs)) {
-        if (name.toLowerCase() !== 'href') continue;
-        url = (double ?? single ?? bare).replace(AMPERSAND_RE, '&');
-        break;
+      const values = new Map();
+      for (const [, rawName, double, single, bare] of tag.matchAll(attrs)) {
+        const name = rawName.toLowerCase();
+        if (!values.has(name)) values.set(name, double ?? single ?? bare ?? '');
       }
+      url = values.has('hidden') ? '' : (values.get('href') ?? '').replace(AMPERSAND_RE, '&');
     } else if (url && /^<\/a\s*>$/i.test(tag)) {
       const text = decodeEntities(parts.join(' ')).replace(/\s+/g, ' ').trim().slice(0, 200);
       if (text && !texts.has(url)) texts.set(url, text);
