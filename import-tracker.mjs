@@ -141,7 +141,7 @@ const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
 // A date column can carry a time ("July 3, 2026 9:15 AM"). The day is all the tracker keeps.
-const TIME_AFTER_YEAR = /(\d{4}),?\s+(?:at\s+)?\d{1,2}:\d{2}.*$/i;
+const TIME_AFTER_YEAR = /(\d{4}),?\s+(?:at\s+)?\d{1,2}(?::\d{2}|\s*[ap]\.?m\b).*$/i;
 
 /**
  * Read a date the way trackers and spreadsheets export it.
