@@ -172,5 +172,6 @@ test("x on the last row keeps the cursor row in view", { skip: liveServerSkip("I
   await cursorRow.waitFor();
   await page.waitForTimeout(500);
   const box = await cursorRow.boundingBox();
-  assert.ok(box.y >= 0 && box.y + box.height <= 400, `cursor row is off screen at y=${box.y}`);
+  // One pixel of slack: scrolling lands on whole pixels, and a row can sit on a fraction of one.
+  assert.ok(box.y >= 0 && box.y + box.height <= 401, `cursor row is off screen at y=${box.y} height=${box.height}`);
 });
