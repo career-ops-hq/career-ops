@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { normalizeAshbyJob, normalizeLeverJob } from '../browser-extract.mjs';
 import { fromKnownApi, runRescueChain } from '../batch/jd-rescue.mjs';
+import { reportBodyWords } from '../lib/jd-parse.mjs';
 
 const check = (name, got, want) => (got === want ? pass(name) : fail(`${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`));
 const words = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
@@ -56,4 +57,10 @@ try {
     check(`${script} output is the same without the variable`, run({ CAREER_OPS_JD_WORDS_FILE: '' }), out);
     check(`${script} output has no header field`, out.includes('"header"'), false);
   }
+  // The cap can cut inside a header, which is then longer than the printed text.
+  const file = join(dir, 'cut.count');
+  process.env.CAREER_OPS_JD_WORDS_FILE = file;
+  reportBodyWords({ header: words(50), text: words(10) });
+  delete process.env.CAREER_OPS_JD_WORDS_FILE;
+  check('a cut header counts as no description, never a negative number', readFileSync(file, 'utf-8'), '0');
 } finally { rmSync(dir, { recursive: true, force: true }); }

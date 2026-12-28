@@ -37,9 +37,10 @@
  * interactive extractor cannot drift on which ATS is API-fetchable.
  */
 
-import { fetchJdViaKnownApi, reportBodyWords } from './browser-extract.mjs';
+import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;

@@ -45,7 +45,7 @@
  * instantly bot-walled.
  */
 
-import { readFileSync, existsSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -54,6 +54,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 import { fetchJson } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
@@ -1426,21 +1427,6 @@ export function jdFailure(result, maxChars, status = 0) {
     url: result.url,
     body_text: String(result.bodyText || '').slice(0, 4000),
   };
-}
-
-/**
- * For the batch runner's word floors: write how many words of the printed text
- * are description, leaving out the header its reader added, to the file named in
- * the environment. The runner counts the text itself when nothing is written.
- * @param {{ header?: string, text?: string }} result
- * @param {string} [printed] the text as written to stdout
- */
-export function reportBodyWords(result, printed = result?.text) {
-  const file = process.env.CAREER_OPS_JD_WORDS_FILE;
-  if (!file || !result?.header) return;
-  // One splitter for both figures: `wc -w` reads some Unicode spaces differently.
-  const count = (text) => String(text).split(/\s+/).filter(Boolean).length;
-  try { writeFileSync(file, String(count(printed) - count(result.header))); } catch { /* the runner counts the text */ }
 }
 
 function emitJd(result, maxChars, status = 0) {
