@@ -101,6 +101,13 @@ try {
   threw = true;
 }
 check(threw, 'operationId refuses an empty target key');
+let threwGeneration = false;
+try {
+  operationId({ ...SPEC, generation: Number.MAX_SAFE_INTEGER + 1 });
+} catch {
+  threwGeneration = true;
+}
+check(threwGeneration, 'operationId refuses a generation past the safe-integer ceiling');
 
 // 2. A new operation starts queued with no owner and no attempt.
 const fresh = createOperation({ ...SPEC, now: NOW });
@@ -158,6 +165,9 @@ const retaken = claim(retry, { owner: 'pid:5150@2026-12-28T10:05:00Z', now: LATE
 check(retaken.ok, 'a retry_wait operation can be claimed again');
 equal(retaken.operation.epoch, 2, 'a re-claim bumps the epoch');
 equal(retaken.operation.attempt, 2, 'a re-claim bumps the attempt');
+equal(retaken.operation.intent, null, 'a re-claim clears the previous attempt intent');
+const withIntent = { ...fresh, intent: { resultDigest: 'sha256:old', at: NOW } };
+equal(claim(withIntent, { owner: 'pid:7', now: NOW }).operation.intent, null, 'a claim drops an intent left by an earlier attempt');
 
 // 6. Fencing: a result from the previous attempt cannot commit.
 const stale = resultFor(running);
@@ -235,6 +245,8 @@ equal(parseOperation(JSON.stringify({ ...current2, attempt: '0' })).error, 'inva
 equal(parseOperation(JSON.stringify({ ...current2, epoch: 1.5 })).error, 'invalid-fields:epoch', 'a fractional epoch is refused on read');
 equal(parseOperation(JSON.stringify({ ...current2, epoch: Number.MAX_SAFE_INTEGER + 1 })).error, 'invalid-fields:epoch', 'an epoch past the safe-integer ceiling is refused on read');
 equal(parseOperation(JSON.stringify({ ...current2, id: 'f'.repeat(64) })).error, 'identity-mismatch', 'a record whose id does not match its fields is refused');
+equal(parseOperation(JSON.stringify({ ...current2, intent: { resultDigest: '' } })).error, 'invalid-fields:intent', 'an empty result digest is not an intent');
+equal(recoveryAction({ state: 'prepared', intent: { resultDigest: '' } }).action, 'verify', 'an empty digest is verified, never replayed');
 equal(loadOperation({ readFile: memoryFs().readFile, path }).error, 'not-found', 'a missing manifest is not-found');
 
 // 11. Recovery picks the action from the state, and never re-evaluates.
