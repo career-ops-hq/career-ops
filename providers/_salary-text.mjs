@@ -469,7 +469,8 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // hour" and "$4,000 a month" read the same way, and the first one written
   // wins.
   const weak = [
-    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])|\d\s*(?:(?:[km]|lakhs?|[a-z]{3})\s*)?pa\b/i, 'annual'],
+    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
+    [/\d\s*(?:(?:[KkMm]|[Ll]akhs?)\s*)?(?:(?:\p{Sc}|[A-Z]{3}\b)\s*)?(?:pa|PA)\b/u, 'annual'],
     [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
     [/\ba\s+day\b/i, 'daily'],
     [/\ba\s+week\b/i, 'weekly'],

@@ -37,6 +37,10 @@ for (const [raw, want] of [
   ["£30,000pa", "annual"],
   ["₹12-15 Lakhs PA", "annual"],
   ["$9,000/annum", "annual"],
+  ["60k CAD pa", "annual"],
+  ["9,000 € pa", "annual"],
+  ["100 Tampa", null],
+  ["$5,000 for PA residents", null],
   ["Pittsburgh, PA", null],
   ["$50/hour, Pittsburgh, PA", "hourly"],
 ]) {
