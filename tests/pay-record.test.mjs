@@ -176,6 +176,8 @@ test('a range from zero does not stand as the salary beside a small range', asyn
   const parsed = parseCompText('USD 30-35; $0-2K');
   assert.deepEqual([parsed?.min, parsed?.max, parsed?.periodUnstated], [30, 35, true]);
   // A positive salary range still keeps the small equipment range out of the pay.
-  assert.notEqual(parseCompText('Equipment $30-35; Base salary $0.5K-2K')?.min, 30);
+  // The 1,000 annual floor drops the 500 bound, so the salary reads as 2,000.
+  const salary = parseCompText('Equipment $30-35; Base salary $0.5K-2K');
+  assert.deepEqual([salary?.min, salary?.max, salary?.period], [2000, 2000, 'year']);
 });
 
