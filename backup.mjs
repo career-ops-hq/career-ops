@@ -161,7 +161,11 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
   // stays in the list, so the run still says it skipped one. So does a path that
   // cannot be looked at: runBackup() reports it as a failed file and carries on
   // with the rest.
-  const moreFiles = MORE_USER_FILES.filter((rel) => {
+  const activeProfile = hasProfileOverride() ? resolve(getProfilePath()) : null;
+  const profileFiles = activeProfile && within(activeProfile, resolve(dataRoot))
+    ? [relative(dataRoot, activeProfile).split(sep).join('/')]
+    : [];
+  const moreFiles = [...MORE_USER_FILES, ...profileFiles].filter((rel) => {
     try {
       const stat = lstatSync(join(dataRoot, rel), { throwIfNoEntry: false });
       return !stat || stat.isFile() || stat.isSymbolicLink();
@@ -169,7 +173,10 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
       return true;
     }
   });
-  return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  const entries = [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  // A covered directory already walks its descendants. Keep component boundaries
+  // so data/ covers data/profile.yml, but not database/profile.yml.
+  return entries.filter((entry) => !entries.some((parent) => entry.startsWith(`${parent}/`)));
 }
 
 /**

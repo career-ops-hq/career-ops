@@ -61,6 +61,22 @@ test('run exits 1 on the same broken file before it starts a plugin', () => {
   }
 });
 
+for (const body of ['plugins: []\n', 'plugins:\n  notion: []\n']) {
+  test(`list and run reject invalid nested mappings: ${JSON.stringify(body)}`, () => {
+    const root = dataRoot(body);
+    try {
+      for (const args of [['list'], ['run', 'notion']]) {
+        const result = run(root, args);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /must be a YAML mapping/);
+        assert.doesNotMatch(result.stdout, /disabled/);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test('list still prints plugins when the file is valid', () => {
   const root = dataRoot('plugins:\n  notion:\n    enabled: false\n');
   try {

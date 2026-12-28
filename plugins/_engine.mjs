@@ -784,6 +784,9 @@ export function lockGate(manifest, root, dataRoot = root, io = {}) {
     try {
       const tree = hashPluginTree(manifest.dir);
       writeLockEntry(dataRoot, manifest.id, {
+        // Retain installation provenance (repo/sha); a re-pin is not a new
+        // registry approval. Source still comes from the filesystem below.
+        ...entry,
         source, version: manifest.version || '0.0.0',
         integrity: tree.integrity, files: tree.files, consent: consentSurface(manifest),
       }, root);

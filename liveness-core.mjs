@@ -1315,12 +1315,15 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
 
   // Weak expiry signals — see SOFT_EXPIRED_PATTERNS above for why these
   // live below the apply-control check rather than in HARD_EXPIRED_PATTERNS.
-  const softExpired = firstMatch(SOFT_EXPIRED_PATTERNS, bodyText);
+  // Like hard notices, these signals must describe this posting, not a card
+  // under a related-jobs rail. Keep the same joined-line matching as bodyText.
+  const postingText = structuralText.replace(/\n+/g, ' ');
+  const softExpired = firstMatch(SOFT_EXPIRED_PATTERNS, postingText);
   if (softExpired) {
     return { result: 'expired', code: 'expired_body_soft', reason: `pattern matched: ${softExpired.source}` };
   }
 
-  const listingPage = firstMatch(LISTING_PAGE_PATTERNS, bodyText);
+  const listingPage = firstMatch(LISTING_PAGE_PATTERNS, postingText);
   if (listingPage) {
     return { result: 'expired', code: 'listing_page', reason: `pattern matched: ${listingPage.source}` };
   }

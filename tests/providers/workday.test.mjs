@@ -13,6 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
+  const { boardGateDecision } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
   const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms, isLocationCountPlaceholder } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
@@ -643,6 +644,14 @@ try {
     short.length === 5 && !short.truncated && !shortWarnings.some((w) => /truncated at/.test(w))
       ? pass('workday.fetch() treats a short last page as complete even at max_pages (no flag, no warning)')
       : fail(`workday short page at cap: ${short.length} jobs, truncated=${JSON.stringify(short.truncated)} warnings=${JSON.stringify(shortWarnings)}`);
+    const { result: cappedBoard } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_pages: 1 }, mkWorkdayCtx(async () => page())));
+    boardGateDecision(cappedBoard, (title) => /blockchain/i.test(title)) === 'process'
+      ? pass('reverse-scan domain gate admits a Workday inventory cut at the page cap')
+      : fail('reverse-scan domain gate incorrectly excludes a Workday page-capped inventory');
+    boardGateDecision(short, (title) => /blockchain/i.test(title)) === 'gate'
+      ? pass('reverse-scan domain gate excludes a complete off-domain Workday inventory')
+      : fail('reverse-scan domain gate admits a complete off-domain Workday inventory');
     const { result: exact } = await captureConsoleErrors(() =>
       workday.fetch({ ...entry, max_pages: 2 }, mkWorkdayCtx(async () => ({ ...page(), total: 40 }))));
     // total === max_pages x 20 is what Workday's server clamp reports, so a

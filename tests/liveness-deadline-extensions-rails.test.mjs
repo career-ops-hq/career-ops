@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyLiveness } from '../liveness-core.mjs';
+import { classifyLiveness, isClosureEvidence } from '../liveness-core.mjs';
 
 const URL = 'https://example.com/jobs/1';
 const NOW = new Date('2026-12-03T12:00:00Z');
@@ -74,6 +74,35 @@ test('a closure notice or deadline under broader related-jobs headings does not 
   for (const rail of rails) {
     const verdict = classify(PAD + rail);
     assert.notEqual(verdict.result, 'expired', rail);
+  }
+});
+
+test('soft expiry and listing signals under a related-jobs rail are not closure evidence', () => {
+  const baseline = classify(PAD);
+  assert.equal(baseline.result, 'uncertain');
+  assert.equal(baseline.code, 'no_apply_control');
+  assert.equal(isClosureEvidence(baseline), false);
+  for (const signal of ['Job Expired', '12 jobs found', 'Search for jobs page is loaded']) {
+    const verdict = classify(PAD + '\n\nSimilar jobs\n\n' + signal);
+    assert.equal(verdict.result, baseline.result, signal);
+    assert.equal(verdict.code, baseline.code, signal);
+    assert.equal(isClosureEvidence(verdict), false, signal);
+  }
+});
+
+test('standalone soft expiry and listing signals still provide closure evidence', () => {
+  for (const [signal, code] of [
+    ['Job Expired', 'expired_body_soft'],
+    ['Job\n\nExpired', 'expired_body_soft'],
+    ['12 jobs found', 'listing_page'],
+    ['Search for jobs page is loaded', 'listing_page'],
+  ]) {
+    for (const body of [signal, PAD + '\n\n' + signal + '\n\nSimilar jobs\n\nStaff Engineer']) {
+      const verdict = classify(body);
+      assert.equal(verdict.result, 'expired', body);
+      assert.equal(verdict.code, code, body);
+      assert.equal(isClosureEvidence(verdict), true, body);
+    }
   }
 });
 
