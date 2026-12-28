@@ -143,7 +143,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryPosting, entryPostingRef, entryUrl, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -4607,13 +4607,14 @@ function releasedHistoryKeys(historyRows, policy) {
 function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
   const keys = new Set();
   for (const entry of pipelineEntries(text)) {
-    let url = entryUrl(entry);
-    if (!url && typeof resolveLocalRef === 'function') {
-      // A cached-JD row has no http url of its own. Its JD file names the posting,
-      // so the same posting cached under another filename still matches.
-      const ref = entryLocalRef(entry);
-      url = ref ? resolveLocalRef(ref) : null;
-    }
+    // The posting the row names: its first URL or local ref cell, never a URL
+    // quoted in a note. A cached-JD row has no http url of its own; its JD file
+    // names the posting, so the same posting cached under another filename
+    // still matches.
+    const ref = entryPostingRef(entry);
+    const url = ref && LOCAL_JD_REF.test(ref)
+      ? (typeof resolveLocalRef === 'function' ? resolveLocalRef(ref) : null)
+      : ref;
     if (!url) continue;
     const key = sameJobWriteKey(url);
     if (!key) continue;

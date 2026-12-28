@@ -307,14 +307,16 @@ test('a URL quoted in a local row note neither closes that row nor counts the po
   const closedRead = call(root, { closed: [offer('7').url] });
   assert.equal(closedRead.status, 0, describeSpawn(closedRead, 'the closed read ignores a URL quoted in a note'));
   assert.deepEqual(JSON.parse(closedRead.stdout), { closed: [] }, 'a note URL does not count the posting closed');
-  // ...and Skip does not close the local row for it either.
-  const result = call(root, { offers: [offer('7')] });
-  assert.equal(result.status, 0, describeSpawn(result, 'Skip does not close a local row for a note URL'));
-  const out = JSON.parse(result.stdout);
-  assert.equal(out.skipped, 0);
-  assert.deepEqual(out.rows, []);
-  assert.match(out.error, /no Pending pipeline row to close/);
-  assert.equal(fs.readFileSync(platform, 'utf8'), before, 'the local row is left open');
+  // ...and Skip does not close the local row for it either: it adds and closes
+  // its own row for the posting the note quotes, leaving the local /70 row as
+  // it was.
+  const skipResult = call(root, { offers: [offer('7')] });
+  assert.equal(skipResult.status, 0, describeSpawn(skipResult, 'Skip writes its own closed row for a note URL'));
+  const out = assertSkipped(skipResult, 1, [offer('7').url]);
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/7 | Acme | Data Analyst 7');
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[ \] local:jds\/acme-70\.md \| Acme \| Data Analyst 70 \| note: related to https:\/\/boards\.greenhouse\.io\/acme\/jobs\/7$/m, 'the local row is left open and unchanged');
+  assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/7 \| Acme \| Data Analyst 7$/m, 'Skip added and closed its own row');
 }));
 
 test('a cached-JD row is matched by its own frontmatter URL, not a link quoted in its note', () => withRoot((root) => {

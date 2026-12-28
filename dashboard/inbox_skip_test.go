@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/santifer/career-ops/dashboard/internal/ui/screens"
@@ -290,6 +291,10 @@ func TestInboxXShowsADurabilityWarningAndStillOffersUndo(t *testing.T) {
 	// stand-in flips the checkbox and exits 0 like a real durability warning.
 	t.Setenv("CAREER_OPS_TEST_SKIP_STDERR", "data/pipeline.md changed but could not be synced to disk: fsync dir: permission denied")
 	m := newInboxApp(t, root)
+	// The durability warning is longer than the default 140-column model: give
+	// the footer room for the whole message so fitPlain doesn't truncate it.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	m = next.(appModel)
 	m, _ = sendKey(t, m, "left") // ALL → Inbox
 
 	m = pressSkip(t, m, "x")
