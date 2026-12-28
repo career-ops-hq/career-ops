@@ -241,6 +241,7 @@ for (const [label, setup] of [
   ['the tracker has another title and no URL', { tracker: tracked('Researcher, Quantitative') }],
   ['the tracker is not there', { tracker: null }],
   ['the tracker has another job at the company', { tracker: tracked('Analyst', { url: OPEN }) }],
+  ['the tracker has another job at the company, under a Telegram post', { tracker: tracked('Analyst', { url: 'https://t.me/devjobs/123' }) }],
   ['the tracker names the company by an alias', { tracker: tracked('Quant', { url: OPEN, company: 'Acme Trading' }), canonicalize: (name) => (/^acme/i.test(name) ? 'acme' : String(name)) }],
   ['its report names the URL inline, in angle brackets', { report: `# Evaluation\n\n**Score:** 2.1/5 | **URL:** <${DONE}> | **Legitimacy:** High\n` }],
   ['a batch run skipped it', { rows: [`- [x] SKIP | ${DONE} | Acme | Quant | N/A | PDF ❌`] }],

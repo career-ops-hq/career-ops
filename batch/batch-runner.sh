@@ -132,6 +132,22 @@ RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
 MAX_RETRIES=2
+# After this many offers in a row fail in the worker CLI, the run stops
+# starting offers. An outage, an expired login or a broken install fails every
+# offer the same way, and each failure spends one of that offer's retries.
+WORKER_FAILURE_STREAK=3
+WORKER_FAILURES_IN_A_ROW=0
+LAST_WORKER_FAILURE_ID=""
+FAILURE_STREAK_STOPPED=false
+# The offer that keeps such a run from merging its results, if one does.
+MERGE_HELD_BY=""
+# Set in a parallel run, where offers collected in one pass have no known order.
+STREAK_ORDER_NOTE=""
+# Set by process_offer when the worker CLI failed on its offer. A parallel
+# worker is a subshell, so it hands this to the scheduler as its exit status,
+# one that no command in process_offer uses.
+WORKER_CLI_FAILED=false
+WORKER_CLI_FAILED_RC=119
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -593,6 +609,8 @@ repair_state_header_unlocked() {
 # on Git Bash/Windows (MSYS PIDs from $!/$BASHPID don't reliably map to real
 # Windows process IDs), so a genuinely-dead lock holder can otherwise never
 # be recovered there and every other worker times out waiting for it.
+# acquire_state_lock also waits about this long before it clears a lock
+# directory that has no owner file.
 STATE_LOCK_STALE_AGE_SECONDS=15
 
 acquire_state_lock() {
@@ -602,14 +620,24 @@ acquire_state_lock() {
 
   local waited=0
   local owner_file=""
-  local create_misses=0
+  local create_misses=0 init_failures=0 ownerless_waits=0
+  # Bash 3.2 (macOS) has no BASHPID, and $$ is the runner's PID in every worker.
+  # The recorded PID must be this worker's: the runner outlives a killed worker.
+  local own_pid
+  own_pid="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
   local max_waits=$((STATE_LOCK_TIMEOUT_SECONDS * 10))
 
   while true; do
     if mkdir "$STATE_LOCK_DIR" 2>/dev/null; then
       # A unique metadata path binds cleanup to this acquisition, not its successor.
-      if owner_file=$(mktemp "$STATE_LOCK_DIR/owner.XXXXXXXXXXXX") &&
-          printf '%s\t%s\n' "${BASHPID:-$$}" "$(date +%s)" > "$owner_file"; then
+      # Only the last try may print: an earlier one can fail harmlessly (below).
+      local registered_owner=false
+      if (( init_failures >= 2 )); then
+        register_state_lock_owner && registered_owner=true
+      else
+        register_state_lock_owner 2>/dev/null && registered_owner=true
+      fi
+      if [[ "$registered_owner" == "true" ]]; then
         # mkdir may have belonged to a generation reclaimed before mktemp.
         # Register first, then decline if another owner is still registered.
         local competing_owner=false registered
@@ -629,9 +657,17 @@ acquire_state_lock() {
         return 0
       fi
       if [[ -n "$owner_file" ]]; then rm -f "$owner_file" 2>/dev/null || true; fi
-      rmdir "$STATE_LOCK_DIR" 2>/dev/null || true
-      echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
-      return 1
+      # A waiter may have cleared this directory as abandoned (below), or taken
+      # it since: try again. Only a directory that stays unusable is an error.
+      if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+        init_failures=$((init_failures + 1))
+        if (( init_failures >= 3 )); then
+          echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
+          return 1
+        fi
+      fi
+      sleep 0.1
+      continue
     fi
 
     if [[ ! -d "$STATE_LOCK_DIR" ]]; then
@@ -658,10 +694,28 @@ acquire_state_lock() {
     for candidate in "$STATE_LOCK_PID_FILE" "$STATE_LOCK_DIR"/owner.*; do
       if [[ -f "$candidate" ]]; then lock_file="$candidate"; break; fi
     done
-    if [[ -n "$lock_file" ]]; then
+    if [[ -z "$lock_file" ]]; then
+      # A kill between mkdir and the owner file leaves nobody to check. A live
+      # worker is here only for a moment, so clear the directory once it has
+      # stayed empty. rmdir takes only an empty one, and a slow worker that
+      # comes back registers and then checks for a competing owner (above).
+      ownerless_waits=$((ownerless_waits + 1))
+      if (( ownerless_waits >= STATE_LOCK_STALE_AGE_SECONDS * 10 )); then
+        ownerless_waits=0
+        if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+          echo "WARN: Recovered stale state lock (no owner registered for ${STATE_LOCK_STALE_AGE_SECONDS}s)." >&2
+          continue
+        fi
+      fi
+    else
+      ownerless_waits=0
       local lock_pid lock_epoch
       lock_pid=$(cut -f1 "$lock_file" 2>/dev/null || true)
       lock_epoch=$(cut -f2 "$lock_file" 2>/dev/null || true)
+      # Empty: killed before its line was written. Gone: released meanwhile.
+      if [[ -z "$lock_pid" && -f "$lock_file" && "${lock_file##*/}" =~ ^owner\.([0-9]+)\. ]]; then
+        lock_pid="${BASH_REMATCH[1]}"
+      fi
       local stale=false
       local stale_reason=""
 
@@ -718,6 +772,13 @@ acquire_state_lock() {
     sleep 0.1
     ((waited += 1))
   done
+}
+
+# Sets acquire_state_lock's owner_file. The PID is in the name too, for a kill
+# before the line is written.
+register_state_lock_owner() {
+  owner_file=$(mktemp "$STATE_LOCK_DIR/owner.$own_pid.XXXXXXXXXXXX") &&
+    printf '%s\t%s\n' "$own_pid" "$(date +%s)" > "$owner_file"
 }
 
 release_state_lock() {
@@ -1378,9 +1439,21 @@ update_state_retrying() {
 
 # A 429 counts only when it stands alone. Inside a longer number or an id,
 # such as "#14291" or "req_8a429b", it is not a rate limit.
+# An overloaded API (HTTP 529) is also retried after a wait. Claude Code starts
+# that line with "API Error: 529" and the server's message, or with "API Error:
+# Repeated 529 Overloaded errors". An overload reported inside the stream,
+# before any output, has no status: "API Error: Overloaded", or the raw body
+# with the type "overloaded_error". It can also stop with "Opus is experiencing
+# high load. Switch to Sonnet." (Fable has the same line). These match only at
+# the start of a line, so a posting quoted mid-sentence is not read as one.
 is_rate_limit_log() {
   local log_file="$1"
-  grep -Eiq '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' "$log_file"
+  grep -Eiq \
+    -e '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' \
+    -e '^API Error: ((Repeated )?529([^[:alnum:]]|$)|Overloaded)' \
+    -e '^API Error: .*"type": ?"overloaded_error"' \
+    -e '^(fable|haiku|mythos|opus|sonnet) is experiencing high load' \
+    "$log_file"
 }
 
 # True when the log shows a Claude Code session or usage limit, such as
@@ -1391,9 +1464,29 @@ is_rate_limit_log() {
 # "credit limit reached". Those fail again on every --resume-paused, and a
 # pause keeps the retry count, so the offer paused the batch each time and
 # never failed.
+# Current Claude Code starts the line with "You've hit your" or "You've
+# reached your", then the limit's name: "You've hit your weekly limit ·
+# resets Dec 29, 9am" or "You've reached your Fable limit". The name changes
+# with the plan and the model, so the check matches the start of the line,
+# not a list of names, and stops at a "." or "!" so it cannot run into the
+# next sentence. A model's version may hold a "." of its own ("Opus 5.5
+# requires usage credits"). The apostrophe may be straight or curly. The other lines
+# are Claude Code's messages for running out of usage credits, including the
+# one a headless run gets when switching models needs a confirmation nobody
+# can give. A spend cap, a team budget or used-up credits clears only when
+# credits are added or an admin raises it, not on a timer, but it stops every
+# offer the same way, so the batch pauses for those too. A posting quoted
+# mid-sentence matches none of these lines.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq \
+    -e '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' \
+    -e '^You.{0,3}ve (hit|reached) your [^.!]{0,40}(limit|budget)' \
+    -e '^You.{0,3}re out of (usage credits|extra usage)' \
+    -e '^Your org is out of usage' \
+    -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
+    -e 'uses usage credits, and the prompt to confirm' \
+    "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
@@ -1697,7 +1790,49 @@ reserve_report_num_retrying() {
   return 1
 }
 
-# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# The candidate's do-not-apply list, resolved the way the CLI resolves it
+# (lib/blocklist-path.mjs, #8638): an explicit CAREER_OPS_BLOCKLIST or
+# CAREER_OPS_BLACKLIST, then data/blocklist.md when the user has renamed the
+# file, then data/blacklist.md. Prints the path; it may not exist, which means
+# no gate.
+#
+# The override can live in DATA_ROOT/.env rather than the shell environment:
+# scan.mjs loads that file before it resolves the list, so the runner has to ask
+# the same module after the same load, or a batch run falls back to the legacy
+# filename and misses a company that is only in the override (#8638 review).
+# Resolved once, since neither the file nor the environment changes mid-run.
+BLACKLIST_PATH=""
+blacklist_path() {
+  if [[ -z "$BLACKLIST_PATH" ]]; then
+    local resolved=""
+    # A resolution that fails is not an absent list, and it is not a licence to
+    # read some other filename: the gate cannot run, so the caller leaves the
+    # offer pending for the next run (#8638 review).
+    # A runner copied out of the project (a fixture, or batch/ shipped on its
+    # own) has no shared resolver to ask, and that is the same state as an
+    # install with no list file: no gate. It is not a failed resolution.
+    if [[ ! -f "$PROJECT_DIR/lib/blocklist-path.mjs" ]]; then
+      return 0
+    fi
+    if ! resolved="$(node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const [, project, dataRoot] = process.argv;
+      // Importing scan.mjs is the .env load: it runs dotenv on DATA_ROOT/.env
+      // before anything resolves a path, exactly as a CLI run does.
+      await import(pathToFileURL(`${project}/scan.mjs`).href);
+      const { resolveBlocklistPath } = await import(pathToFileURL(`${project}/lib/blocklist-path.mjs`).href);
+      process.stdout.write(resolveBlocklistPath(dataRoot));
+    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)"; then
+      return 1
+    fi
+    [[ -n "$resolved" ]] || return 1
+    BLACKLIST_PATH="$resolved"
+  fi
+  printf '%s' "$BLACKLIST_PATH"
+}
+
+# Print the hold line for a posting on the candidate's do-not-apply list
+# (data/blocklist.md or data/blacklist.md), or nothing (#8735).
 # scan.mjs owns the match (#1742): a domain rule against the URL's host, a
 # company rule against the company in the notes, read the way --company reads
 # them (batch/company-scope.mjs). The URL and notes reach node as argv, never
@@ -1715,13 +1850,14 @@ blacklist_hold_line() {
       const reason = entry.reason ? `: ${one(entry.reason)}` : "";
       process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
     }
-  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+  ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
 # Process a single offer
 process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
+  WORKER_CLI_FAILED=false
 
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -1736,7 +1872,12 @@ process_offer() {
   # 1.4). No file means no gate; a check that cannot run leaves the offer
   # pending.
   local blacklist_hold=""
-  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+  local blacklist_file
+  if ! blacklist_file=$(blacklist_path); then
+    echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -1822,6 +1963,7 @@ process_offer() {
   local jd_rescue_closed_note=""
   local jd_raw_file=""
   local curl_status=0
+  local jd_http_status=""   # set when the site answered with an HTTP error
   if command -v curl >/dev/null 2>&1; then
     # Reject loopback, link-local, private-network and cloud-metadata
     # destinations before curl connects, on every redirect hop.
@@ -1855,6 +1997,7 @@ process_offer() {
         # page instead of the JD. Empty for every other host.
         _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
+        jd_http_status=""
         curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
           --fail --compressed \
@@ -1869,6 +2012,10 @@ process_offer() {
         redirect_location=""
         if [[ "$curl_status" -eq 47 ]]; then
           redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+        elif [[ "$curl_status" -eq 22 ]]; then
+          # The last status line: a proxy's CONNECT reply or a 103 can come before it.
+          # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
+          jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
         if [[ "$curl_status" -eq 47 && -n "$redirect_location" ]]; then
@@ -2085,6 +2232,17 @@ process_offer() {
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
           ;;
       esac
+      # 429 and 5xx: the site is rate limiting or failing, which says nothing
+      # about the posting. Any other HTTP error stays terminal. A failure that
+      # browser-extract named after it (be_code) keeps its own outcome.
+      case "$jd_http_status" in
+        429|5[0-9][0-9])
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch got HTTP $jd_http_status — retryable"
+          fi
+          ;;
+      esac
       [[ -n "$jd_thin_note" ]] || jd_thin_note="no usable JD text (--thin-action $THIN_ACTION) — needs-playwright"
     fi
   fi
@@ -2144,6 +2302,13 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # The worker gate has to read the same list the runner just checked (#8638
+  # review): an override or a renamed file would otherwise leave the worker
+  # looking at a file this run never opened. The path is already resolved, so
+  # it travels in the per-job prompt instead of a sed replacement.
+  if [[ -f "$blacklist_file" ]]; then
+    prompt="$prompt Do-not-apply list: $blacklist_file"
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 
@@ -2724,7 +2889,32 @@ process_offer() {
     error_msg=$(tail -5 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200 || echo "Unknown error (exit code $exit_code)")
     update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "$error_msg" "$retries" || true
     release_report_num "$report_num"
+    # The worker CLI itself failed. The scheduler counts these in a row.
+    WORKER_CLI_FAILED=true
     echo "    ❌ Failed (attempt $retries, exit code $exit_code)"
+  fi
+}
+
+# Called by the scheduler for each finished offer it collects while it is still
+# starting offers. $2 is true when the worker CLI failed with no usable result:
+# a closed posting, an offer the worker declined or any other outcome ends the
+# run of failures. Succeeds when the run should stop starting offers.
+note_offer_outcome() {
+  if [[ "$2" == "true" ]]; then
+    WORKER_FAILURES_IN_A_ROW=$((WORKER_FAILURES_IN_A_ROW + 1))
+    LAST_WORKER_FAILURE_ID="$1"
+  else
+    WORKER_FAILURES_IN_A_ROW=0
+  fi
+  (( WORKER_FAILURES_IN_A_ROW >= WORKER_FAILURE_STREAK ))
+}
+
+print_failure_streak_stop() {
+  FAILURE_STREAK_STOPPED=true
+  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR).$STREAK_ORDER_NOTE The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
+  # A worker can pause its offer just before the stop. A plain rerun leaves it out.
+  if [[ -f "$PAUSE_FILE" ]]; then
+    echo "=== A session or rate limit also paused at least one offer. Resume paused offers later with --resume-paused. ==="
   fi
 }
 
@@ -2780,6 +2970,47 @@ merge_leftover_results() {
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
+}
+
+# A run that stopped early did not start the offers in "$@". Print the first one
+# that keeps its results from merging. The merge takes every waiting row, and
+# only starting an offer again moves aside what its last attempt left. So the
+# merge waits for an offer that is unfinished, for the reason given above
+# merge_leftover_results, and for one that failed with a row waiting: a skip row
+# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# Nothing is moved: a status can be out of date, and the next run sorts it out.
+unstarted_offer_holding_merge() {
+  local id report_num tsv
+  for id in "$@"; do
+    case "$(get_status "$id")" in
+      # The input can list an id twice, so this run may have finished it.
+      none|completed|skipped) continue ;;
+      processing|rate_limited) echo "$id"; return 0 ;;
+    esac
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "$id"
+      return 0
+    done
+  done
+}
+
+# "$@" are the offers the run did not start.
+print_merge_held() {
+  # Name options that select them: one that failed is skipped at a limit it has
+  # used up, and only --resume-paused takes a paused one.
+  local id retries limit=$MAX_RETRIES options
+  for id in "$@"; do
+    [[ "$(get_status "$id")" == "failed" ]] || continue
+    retries=$(get_retries "$id")
+    if (( retries >= limit )); then limit=$((retries + 1)); fi
+  done
+  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
+    options="with --resume-paused and without --limit, --company or --start-from"
+  fi
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, instead of the same command, run batch-runner.sh $options, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md
@@ -2862,8 +3093,14 @@ print_summary() {
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
+  local skip_rows="merged" next_merge="then run node merge-tracker.mjs"
+  if [[ -n "${MERGE_HELD_BY:-}" ]]; then
+    skip_rows="not merged yet"
+    next_merge="the next merge takes it"
+  fi
+
   if (( ${#dealbreaker_lines[@]} > 0 )); then
-    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
+    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows $skip_rows; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
@@ -2871,7 +3108,7 @@ print_summary() {
   fi
 
   if (( ${#rowless_lines[@]} > 0 )); then
-    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, $next_merge)"
     local rowless_line
     for rowless_line in "${rowless_lines[@]}"; do
       echo "  $rowless_line"
@@ -3217,11 +3454,18 @@ main() {
         echo "=== Batch paused: session/rate limit reached. Resume later with --resume-paused. ==="
         break
       fi
+      if note_offer_outcome "${pending_ids[$i]}" "$WORKER_CLI_FAILED" && (( done_jobs < pending_count )); then
+        print_failure_streak_stop
+        break
+      fi
     done
   else
     # Parallel processing with job control
     local running=0
-    local parallel_rc=0 worker_rc=0
+    local parallel_rc=0 worker_rc=0 failed_id
+    local failure_streak_stop=false
+    STREAK_ORDER_NOTE=" Offers ran in parallel, so this order is approximate."
+    local -a cli_failed_ids=()
     local -a pids=()
     local -a pid_ids=()
     trap stop_parallel_workers INT TERM HUP
@@ -3232,25 +3476,22 @@ main() {
         break
       fi
 
-      # Wait if we're at parallel limit. The throttle check opens every pass,
-      # so it also runs after the sleep below: a rate limit recorded while this
-      # loop slept drops the run to one worker before the next offer starts,
-      # not after it.
+      # Wait if we're at parallel limit. Each pass first collects every worker
+      # that has finished, even with a slot free, so a run of worker failures
+      # stops the run before the next offer starts.
       while :; do
-        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
-          PARALLEL=1
-          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
-        fi
-        if (( running < PARALLEL )); then
-          break
-        fi
-        # Wait for any child to finish
+        cli_failed_ids=()
         for j in "${!pids[@]}"; do
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
-              parallel_rc=$worker_rc
+            if (( worker_rc == WORKER_CLI_FAILED_RC )); then
+              cli_failed_ids+=("${pid_ids[$j]}")
+            else
+              if (( worker_rc != 0 )); then
+                parallel_rc=$worker_rc
+              fi
+              note_offer_outcome "${pid_ids[$j]}" false || true
             fi
             unset 'pids[j]'
             unset 'pid_ids[j]'
@@ -3262,23 +3503,47 @@ main() {
         # Compact arrays
         pids=(${pids[@]+"${pids[@]}"})
         pid_ids=(${pid_ids[@]+"${pid_ids[@]}"})
-        if (( parallel_rc != 0 )); then
+        # Workers collected in one pass finished in an unknown order. The
+        # failures count after every other outcome, on the assumption that the
+        # CLI broke after the others finished. If it was the other way round,
+        # the stop comes early, or up to two failures late.
+        for failed_id in ${cli_failed_ids[@]+"${cli_failed_ids[@]}"}; do
+          if note_offer_outcome "$failed_id" true; then
+            failure_streak_stop=true
+            print_failure_streak_stop
+            break
+          fi
+        done
+        if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" ]]; then
           break
         fi
         if [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
           echo "=== Batch paused: session/rate limit reached. Waiting for running workers, not scheduling new offers. ==="
           break
         fi
+        # The throttle check runs on every pass, after the workers are
+        # collected and after the sleep below: a rate limit a worker recorded
+        # drops the run to one worker before the next offer starts, not after.
+        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
+          PARALLEL=1
+          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
+        fi
+        if (( running < PARALLEL )); then
+          break
+        fi
         sleep 1
       done
 
-      if (( parallel_rc != 0 )) || [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
+      if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" || "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
         break
       fi
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3288,7 +3553,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
@@ -3303,10 +3568,25 @@ main() {
   trap - INT TERM HUP
 
   # Merge tracker additions
-  merge_tracker
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
+  fi
+  if [[ -n "$MERGE_HELD_BY" ]]; then
+    print_merge_held "${pending_ids[@]:$done_jobs}"
+  else
+    merge_tracker
+  fi
 
   # Print summary
   print_summary
+  # Repeated last: in a parallel run the first notice scrolls past the
+  # workers' output, the merge and the summary.
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    print_failure_streak_stop
+    if [[ -n "$MERGE_HELD_BY" ]]; then
+      print_merge_held "${pending_ids[@]:$done_jobs}"
+    fi
+  fi
 
   exit 0
 }

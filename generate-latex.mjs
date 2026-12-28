@@ -38,6 +38,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -66,6 +67,20 @@ const REQUIRED_COMMANDS = [
   '\\\\resumeItem',
   '\\\\resumeProjectHeading',
 ];
+
+// Awards render through their own heading — reusing \resumeProjectHeading
+// drags the next section title into the last award line, and a plain
+// \resumeSubHeadingListStart opens a paragraph gap between two one-line
+// awards. But the command arrived with this release's templates: a .tex
+// exported from the previous one has no awards section that calls it and no
+// definition either, and requiring the name outright rejected those files
+// before they could compile (--compile-only, the documented way round a
+// rejected export, also skips the other template checks).
+//
+// So the award heading is required only when the document calls it. A
+// document that never calls it cannot be missing it, and one that does call
+// it has to define it — a bare call is an undefined control sequence.
+const AWARD_HEADING_COMMAND = 'resumeAwardHeading';
 
 // Proper Unicode script test (not a hand-picked codepoint range) so
 // supplementary-plane ideographs (CJK Unified Ideographs Extension B and
@@ -171,6 +186,15 @@ export function validateLatexContent(content, compileOnly, engine = null) {
     }
   }
 
+  // Comments and \verb are not code: `% \resumeAwardHeading is unavailable`
+  // neither calls the command nor defines it. A name that only sits inside a
+  // \iffalse branch or an unused macro body is not a call either — and a call
+  // an invoked macro makes still counts.
+  if (callsTexCommand(content, AWARD_HEADING_COMMAND)
+      && !definesTexCommand(content, AWARD_HEADING_COMMAND)) {
+    issues.push(`Missing command definition: \\${AWARD_HEADING_COMMAND}`);
+  }
+
   const unresolvedMatch = content.match(/\{\{[A-Z_]+\}\}/g);
   if (unresolvedMatch) {
     issues.push(`Unresolved placeholders: ${[...new Set(unresolvedMatch)].join(', ')}`);
@@ -250,14 +274,18 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
   report.engine = engine;
 
-  let compilePath = absPath;
-  if (engine === 'tectonic') {
-    const patched = content
+  // Compile a private snapshot of the checked content on every engine. The
+  // fact check read `content`; reopening absPath lets a concurrent rebuild
+  // replace it between the check and the engine's passes (pdfLaTeX reads its
+  // input twice), so a passed verdict would not pin what gets compiled.
+  const patched = engine === 'tectonic'
+    ? content
       .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.${process.pid}.${randomUUID()}.tex`);
-    await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
-  }
+      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
+    : content;
+  const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
+  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
 
   const compileBase = basename(compilePath, '.tex');
   try {
@@ -273,7 +301,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         '-interaction=nonstopmode',
         '-halt-on-error',
         `-output-directory=${texDir}`,
-        absPath,
+        compilePath,
       ];
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
@@ -299,12 +327,10 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   } finally {
     // The patched copy and its intermediate logs belong only to this compile;
     // leave neither behind on failure.
-    if (engine === 'tectonic') {
-      await rm(compilePath, { force: true }).catch(() => {});
-      if (!report.compiled) {
-        for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
-          await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
-        }
+    await rm(compilePath, { force: true }).catch(() => {});
+    if (!report.compiled) {
+      for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
+        await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
       }
     }
   }
@@ -348,7 +374,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       if (stagedPdf) {
         await rm(stagedPdf, { force: true }).catch(() => {});
       }
-      if (!finalized && engine === 'tectonic' && resolve(compiledPdf) !== resolve(targetPdf)) {
+      // Both engines compile a uniquely named snapshot: a pdfLaTeX finalize
+      // failure leaves a temporary PDF that no retry would reclaim either.
+      if (!finalized && resolve(compiledPdf) !== resolve(targetPdf)) {
         await rm(compiledPdf, { force: true }).catch(() => {});
       }
     }
