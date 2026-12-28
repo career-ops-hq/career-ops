@@ -4809,6 +4809,24 @@ export async function appendToScanHistory(offers, date, status = 'added', {
 }
 
 /**
+ * For a file written after the postings are in the pipeline: when it cannot be
+ * written, warn and go on, so the run still reports the postings it saved.
+ *
+ * @param {string} file - Named in the warning.
+ * @param {() => unknown} save
+ * @returns {Promise<boolean>} False when it could not be saved.
+ */
+export async function saveOrWarn(file, save) {
+  try {
+    await save();
+    return true;
+  } catch (err) {
+    console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+    return false;
+  }
+}
+
+/**
  * appendToScanHistory for a skip bucket a scanner refills on every run: only
  * the offers not yet recorded under `status` are written (unrecordedOffers),
  * so the file grows with new postings rather than with scans (#2695). This is
@@ -7069,17 +7087,6 @@ async function main() {
   // the pipeline: it then leaves the held file, so it is not listed twice.
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
-  // The postings are saved by now. A side file that cannot be written must not
-  // turn the scan into a failed one with no receipt. False when it failed.
-  const saveOrWarn = async (file, save) => {
-    try {
-      await save();
-      return true;
-    } catch (err) {
-      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
-      return false;
-    }
-  };
   // Read, merge and write under the lock, so two scans (or a scan and
   // --index-held-add) running at once never drop each other's rows.
   const indexHeldSaved = dryRun || await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
