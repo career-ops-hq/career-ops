@@ -23,9 +23,9 @@ export function PipelineHealthLine({ facts, className }: { facts: HealthFact[]; 
   const t = useT();
   if (facts.length === 0) return null;
   return (
-    <ul aria-label={t("Pipeline health")} className={cn("flex flex-col gap-x-5 gap-y-1 text-[13px] leading-snug sm:flex-row sm:flex-wrap", className)}>
+    <ul aria-label={t("Pipeline health")} className={cn("flex flex-col gap-x-5 gap-y-1 text-[13px] leading-5 sm:flex-row sm:flex-wrap", className)}>
       {facts.map((fact) => (
-        <li key={fact.key} className="min-w-0">
+        <li key={fact.key} className="flex min-w-0">
           <Link
             href={fact.href}
             className="group inline-flex min-w-0 items-baseline gap-2 py-1 text-muted transition-colors hover:text-foreground max-sm:min-h-[44px] max-sm:items-center"

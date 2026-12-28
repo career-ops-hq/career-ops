@@ -256,5 +256,6 @@ function ScoreStateChip({ state, detail, canRetry }: { state: string; detail: st
       </span>
     );
   }
-  return <span className="rounded border border-dashed border-border px-1.5 py-px text-muted">{t("Not scored yet")}</span>;
+  // An outline takes no layout height, so an unscored row stays as tall as a plain one.
+  return <span className="rounded px-1.5 text-muted outline-1 -outline-offset-1 outline-dashed outline-border">{t("Not scored yet")}</span>;
 }
