@@ -912,6 +912,10 @@ get_retries() {
   # Every caller compares this with (( ... )): a cell that is not a count (empty,
   # "-", a note) has to read as no retries rather than as an arithmetic error.
   [[ "$retries" =~ ^[0-9]+$ ]] || retries=0
+  # A hand-edited count can be zero-padded ("08"), which bash reads as octal and
+  # errors on inside (( ... )): the limit check would fall through and the offer
+  # would run again. Compare and print it as decimal.
+  retries=$((10#$retries))
   echo "$retries"
 }
 
@@ -1959,7 +1963,7 @@ process_offer() {
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
     local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    report_num=$(state_field "$id" 6) || report_num=""
     [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
     quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
@@ -1982,7 +1986,11 @@ process_offer() {
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
   local report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  # Through state_field, like the status: a file with two rows for one offer
+  # would otherwise answer with both numbers ("001\n002"), and the artifact
+  # patterns built from that match nothing, so the superseded attempt's report
+  # and tracker row stayed where the new attempt would merge them.
+  last_num=$(state_field "$id" 6) || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
     report_num="$last_num"
     if report_num_shared "$last_num"; then

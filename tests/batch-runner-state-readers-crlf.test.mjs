@@ -119,3 +119,45 @@ test('two rows for one offer are read from the row written last', (t) => {
   assert.doesNotMatch(result.stdout, /Processing offer #1\b/,
     `the newest row says completed, so the offer is not run again: ${result.stdout}`);
 });
+
+test('a zero-padded retry count is compared as decimal, not octal', (t) => {
+  // "08" passes the digits check and bash reads it as octal inside (( ... )),
+  // where it is a syntax error: the limit check fell through and the offer ran
+  // again. A hand-edited state file is exactly where a padded count comes from.
+  const f = fixture();
+  t.after(f.cleanup);
+  writeFileSync(join(f.root, 'batch', 'batch-state.tsv'), [
+    HEADER,
+    '1\thttp://localhost/jobs/1\tcompleted\t2026-12-28T09:00:00Z\t2026-12-28T09:05:00Z\t001\t4.0\t-\t0',
+    '2\thttp://localhost/jobs/2\tfailed\t2026-12-28T10:00:00Z\t2026-12-28T10:05:00Z\t002\t-\tworker crashed\t08',
+    '',
+  ].join('\n'));
+  const result = f.run();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, describeSpawn(result, '\n'));
+
+  assert.doesNotMatch(result.stdout, /Processing offer #2\b/,
+    `a count of 08 is past the limit of 2: ${result.stdout}`);
+  assert.match(result.stdout, /SKIP #2: failed and max retries reached \(8 used, limit 2/,
+    `and the run says so, in decimal: ${result.stdout}`);
+});
+
+test('two rows for one offer quarantine the superseded attempt, not both numbers at once', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  writeFileSync(join(f.root, 'batch', 'batch-state.tsv'), [
+    HEADER,
+    '1\thttp://localhost/jobs/1\tfailed\t2026-12-28T09:00:00Z\t2026-12-28T09:05:00Z\t001\t-\tworker crashed\t0',
+    '1\thttp://localhost/jobs/1\tfailed\t2026-12-28T09:30:00Z\t2026-12-28T09:35:00Z\t002\t-\tworker crashed\t0',
+    '',
+  ].join('\n'));
+  writeFileSync(join(f.root, 'reports', '002-globex-2026-12-28.md'), '# Globex\n');
+  const result = f.run(['--retry-failed']);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, describeSpawn(result, '\n'));
+
+  // The newest row's report is the superseded attempt's, so the rerun moves it
+  // aside; a report number read as "001\n002" matches no file and moves nothing.
+  const quarantine = spawnSync('ls', [join(f.root, 'batch', 'logs', 'quarantine')], { encoding: 'utf8' }).stdout;
+  assert.match(quarantine, /002-globex-2026-12-28\.md/, `the superseded report is quarantined: ${quarantine}\n${result.stdout}`);
+});
