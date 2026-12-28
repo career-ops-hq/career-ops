@@ -110,3 +110,77 @@ test('a tag that recurs across two interviews is still reported as recurring', (
   assert.deepEqual(digest.competencyTagCounts, [{ tag: 'pricing', count: 2 }]);
   assert.deepEqual(digest.recurringCompetencies, [{ tag: 'pricing', count: 2 }]);
 });
+
+test('an annotation whose tag list starts on the next line still counts', () => {
+  const parsed = parseSessionFile(session({
+    body: [
+      '<!-- competency:',
+      'sql, pricing -->',
+      'Talked about both.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(parsed.competencyTags, ['sql', 'pricing']);
+});
+
+test('backticks inside an HTML comment do not open a fence', () => {
+  const parsed = parseSessionFile(session({
+    body: [
+      '<!-- The debrief tool writes ``` fences around examples:',
+      '     ```',
+      '     <!-- competency: kubernetes -->',
+      '     ```',
+      '-->',
+      '',
+      '<!-- competency: sql -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(parsed.competencyTags, ['sql'],
+    'the example inside the comment is not a fence, so the real annotation still counts');
+});
+
+test('a fence inside a blockquote is skipped, and it ends with the quote', () => {
+  const quoted = parseSessionFile(session({
+    body: [
+      '> ```',
+      '> <!-- competency: kubernetes -->',
+      '> ```',
+      '',
+      '<!-- competency: pricing -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(quoted.competencyTags, ['pricing'], 'a quoted example is not a competency');
+
+  const nested = parseSessionFile(session({
+    body: [
+      '> > ```',
+      '> > <!-- competency: terraform -->',
+      '> > ```',
+      '',
+      '<!-- competency: discovery -->',
+      'Real annotation.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(nested.competencyTags, ['discovery'], 'a nested quote is skipped too');
+
+  const unclosedQuote = parseSessionFile(session({
+    body: [
+      '> ```',
+      '> an example that never closes its fence',
+      '',
+      '<!-- competency: sql -->',
+      'A real annotation after the quote ended.',
+    ].join('\n'),
+  }));
+  assert.deepEqual(unclosedQuote.competencyTags, ['sql'],
+    'an unclosed fence inside a quote does not swallow the text after the quote');
+});
+
+test('buildDigest counts a session tag once even when the caller did not normalize it', () => {
+  const digest = buildDigest([
+    { company: 'Acme', role: 'PM', date: '2026-12-21', round: 'screen', source: 'debrief', competencyTags: ['SQL', ' sql '] },
+  ]);
+  assert.deepEqual(digest.competencyTagCounts, [{ tag: 'sql', count: 1 }]);
+  assert.deepEqual(digest.recurringCompetencies, []);
+});

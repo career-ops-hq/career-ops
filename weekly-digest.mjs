@@ -144,15 +144,16 @@ export function parseSessionFile(content) {
   const competencyTags = [];
   const seenTags = new Set();
   const inFence = fenceTracker();
-  for (const rawLine of body.split('\n')) {
-    if (inFence(rawLine)) continue;
-    for (const m of rawLine.matchAll(COMPETENCY_ANNOTATION_RE)) {
-      for (const tag of m[1].split(',')) {
-        const t = tag.trim().toLowerCase();
-        if (!t || seenTags.has(t)) continue;
-        seenTags.add(t);
-        competencyTags.push(t);
-      }
+  // Fenced lines are blanked rather than dropped, so an annotation whose tag
+  // list starts on the next line still reads as one annotation: the regex
+  // crosses newlines, and only the fenced regions are out of its reach.
+  const visible = body.split('\n').map((rawLine) => (inFence(rawLine) ? '' : rawLine)).join('\n');
+  for (const m of visible.matchAll(COMPETENCY_ANNOTATION_RE)) {
+    for (const tag of m[1].split(',')) {
+      const t = tag.trim().toLowerCase();
+      if (!t || seenTags.has(t)) continue;
+      seenTags.add(t);
+      competencyTags.push(t);
     }
   }
 
@@ -230,21 +231,50 @@ function ruleColumn(line) {
  * whether each one belongs to a fenced code block. A fence marker may be
  * indented at most 3 columns inside its container: the page, or the list item
  * the line is in.
+ *
+ * Two more containers are tracked, because both decide whether a marker is a
+ * fence at all:
+ *
+ * - A blockquote. `> ``` ` opens a fence inside the quote, and it ends when the
+ *   quote does: an unquoted line after it is ordinary text again, not the
+ *   content of a fence nobody closed.
+ * - An HTML comment. Backticks inside `<!-- … -->` are comment text, not a
+ *   fence, so they neither open one nor swallow the annotation that follows.
+ *   Comment lines themselves are reported as not fenced, so an annotation may
+ *   still span lines.
  */
 function fenceTracker() {
   // Content columns of the list items the current line is in, outermost first.
   const items = [];
   let fence = null;
+  // 'annotation' while inside a `<!-- competency: ... -->` that spans lines: its
+  // own lines stay readable so the tag list can be found. Any other comment is
+  // blanked, because what it quotes is an example, not a gap or a competency.
+  let inComment = null;
   return (rawLine) => {
-    const line = expandTabs(rawLine).trimEnd();
-    if (!line) return fence !== null;
+    const expanded = expandTabs(rawLine).trimEnd();
+    // `>` markers are containers, not content columns: strip them before the
+    // indent is measured, and remember how deep the line sits.
+    const quote = /^(?: {0,3}> ?)*/.exec(expanded)[0];
+    const quoteDepth = (quote.match(/>/g) ?? []).length;
+    const line = expanded.slice(quote.length);
+    if (!line.trim()) return fence !== null;
     let column = line.search(/\S/);
-    // A line left of the list item that holds the fence ends both.
-    if (fence && column < fence.base) fence = null;
+    if (inComment) {
+      const kind = inComment;
+      if (line.includes('-->')) inComment = null;
+      return kind !== 'annotation';
+    }
     if (fence) {
-      const text = line.slice(column);
-      if (/^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3) fence = null;
-      return true;
+      // The quote ended, so the fence inside it did too; this line is read as
+      // ordinary text rather than as the fence's content.
+      if (quoteDepth < fence.quote) {
+        fence = null;
+      } else {
+        const text = line.slice(column);
+        if (/^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3) fence = null;
+        return true;
+      }
     }
     while (items.length && items[items.length - 1] > column) items.pop();
     const base = () => items[items.length - 1] ?? 0;
@@ -258,8 +288,14 @@ function fenceTracker() {
       column += item[0].length;
     }
     const marker = line.slice(column).match(/^(`{3,}(?!.*`)|~{3,})/);
-    if (!marker || column - base() > 3) return false;
-    fence = { marker: marker[1], base: base() };
+    if (!marker || column - base() > 3) {
+      // Backticks inside an HTML comment are text, not a fence opener.
+      if (line.includes('<!--') && !line.includes('-->')) {
+        inComment = /<!--\s*competency:/.test(line) ? 'annotation' : 'other';
+      }
+      return false;
+    }
+    fence = { marker: marker[1], base: base(), quote: quoteDepth };
     return true;
   };
 }
@@ -341,7 +377,8 @@ export function buildDigest(sessionsInRange, gapsByCompany = new Map()) {
     // one. A caller that hands in a session's tags with a repeat in it (a
     // hand-built session in a test, a file another writer produced) must not
     // change that, so the set is taken here as well as in parseSessionFile.
-    for (const tag of new Set(s.competencyTags ?? [])) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    const tags = new Set((s.competencyTags ?? []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean));
+    for (const tag of tags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
   }
 
   const companies = [...byCompany.values()]
