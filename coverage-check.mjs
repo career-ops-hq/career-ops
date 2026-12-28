@@ -171,8 +171,10 @@ function knownPostings(ctx) {
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
   const colmap = resolveColumns(trackerLines);
+  // A tab-separated or indented row is a live application; the other readers
+  // see it, and a posting already on it is not a gap in coverage.
   for (const line of trackerLines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, { allowTabs: true, allowIndentation: true });
     if (row?.url) rows.push({ url: row.url, company: row.company, source: 'tracker' });
   }
   return rows;

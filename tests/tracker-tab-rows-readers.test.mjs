@@ -1,0 +1,77 @@
+// tests/tracker-tab-rows-readers.test.mjs
+//
+// A tracker row whose cells are tab-separated, or that is indented, is a live
+// application: set-status.mjs, followup-cadence.mjs, close-stale.mjs,
+// reserve-report-num.mjs and the dashboard all read one. Three readers built
+// their own figures from the pipe-only split and left such a row out, so a
+// tracker holding one under-reported what the user has.
+//
+// One case per script, each on a small fixture, so a script that starts reading
+// the tracker some other way again fails here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { computeTrackerStats } from '../stats.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+const HEADER = [
+  '# Applications Tracker', '',
+  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+  '|---|------|---------|------|-------|--------|-----|--------|-------|',
+];
+const PIPE_ROW = '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ✅ | [1](reports/1-acme.md) | ok |';
+const TAB_ROW = '| 2\t2026-12-02\tBeta\tAnalyst\t4.1/5\tApplied\t✅\t[2](reports/2-beta.md)\tsecond |';
+
+function cli(root, script, args = []) {
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: join(root, 'data', 'applications.md') };
+  const result = spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000 });
+  assert.equal(result.error, undefined);
+  return { ...result, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+}
+
+test('stats counts a tab row and an indented row', () => {
+  const content = [...HEADER, PIPE_ROW, TAB_ROW, '  ' + PIPE_ROW.replace('| 1 |', '| 3 |').replace('Acme', 'Gamma')].join('\n');
+  const stats = computeTrackerStats(content);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.byStatus.Applied, 1);
+});
+
+test('analyze-patterns counts a tab row as an application sent', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-tab-readers-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  writeFileSync(join(root, 'data', 'applications.md'), [...HEADER, PIPE_ROW, TAB_ROW,
+    '| 3\t2026-12-03\tGamma\tAnalyst\t4.2/5\tApplied\t✅\t[3](reports/3-gamma.md)\tthird |', ''].join('\n'));
+  for (const name of ['1-acme.md', '2-beta.md', '3-gamma.md']) writeFileSync(join(root, 'reports', name), '# Eval\n');
+  const r = cli(root, 'analyze-patterns.mjs');
+  const payload = JSON.parse(r.stdout);
+  assert.equal(payload.current, 2, describeSpawn(r));
+});
+
+test('coverage-check sees a posting the tracker holds in a tab row', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-tab-cov-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  // The tracker carries a URL column, so a row names the posting it holds.
+  writeFileSync(join(root, 'data', 'applications.md'), [
+    '# Applications Tracker', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+    '| 3\t2026-12-03\tGamma\tAnalyst\t4.1/5\tEvaluated\t✅\t[3](reports/3-gamma.md)\tthird\thttps://jobs.example.test/3 |',
+    '',
+  ].join('\n'));
+  writeFileSync(join(root, 'reports', '3-gamma.md'), '# Eval\n');
+  writeFileSync(join(root, 'portals.yml'), 'tracked_companies: []\njob_boards: []\ntitle_filter:\n  positive: []\n  negative: []\n');
+  const r = cli(root, 'coverage-check.mjs', ['https://jobs.example.test/2', '--company', 'Beta', '--title', 'Analyst', '--json']);
+  const payload = JSON.parse(r.stdout);
+  const evidence = (payload.evidence || []).join(' | ');
+  assert.match(evidence, /tracker/i, `the tab row's posting must count as known on this host: ${evidence}`);
+});

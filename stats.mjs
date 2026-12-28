@@ -30,6 +30,12 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
+
+// A row whose cells are tab-separated, or that is indented, is a live
+// application the other readers (set-status, followup-cadence, close-stale, the
+// dashboard) all count. Counting without these options left such a row out of
+// every figure this file reports.
+const TRACKER_ROW_OPTIONS = { allowTabs: true, allowIndentation: true };
 import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib/scan-history-columns.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -84,7 +90,7 @@ export function computeTrackerStats(content) {
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);
     if (!row) continue;
     total++;
     const status = canonicalStatus(row.status);
@@ -120,7 +126,7 @@ export function trackerStatusByNum(content) {
   const colmap = resolveColumns(lines, { allowLegacyHeader: true });
   const byNum = new Map();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_ROW_OPTIONS);
     if (row) byNum.set(row.num, canonicalStatus(row.status));
   }
   return byNum;

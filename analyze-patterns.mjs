@@ -1056,9 +1056,11 @@ function parseTracker() {
   const content = readFileSync(APPS_FILE, 'utf-8');
   const lines = content.split('\n');
   const colmap = resolveColumns(lines);
+  // A tab-separated or indented row is a live application: the other readers
+  // count it, so a figure built without it under-reports what the user has sent.
   const entries = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, { allowTabs: true, allowIndentation: true });
     if (row) entries.push(row);
   }
   return entries;
