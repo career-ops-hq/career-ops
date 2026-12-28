@@ -154,6 +154,20 @@ test("a CLI change past the panel's limits is a change", async () => {
   }
 });
 
+test("files-only initialization permits the first question save without reloading", async () => {
+  const { revision } = await load();
+  assert.equal(revision, "");
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), {
+    state: "submitted", files: [{ field: "Resume", path: "output/synthetic-cv.pdf" }],
+  }));
+  const result = await save([WHY], revision);
+  assert.equal(result.status, 200);
+  const snapshot = core.parseApplicationAnswersSection(readFileSync(report, "utf8"));
+  assert.deepEqual(snapshot.freeText, [WHY]);
+  assert.equal(snapshot.files[0].path, "output/synthetic-cv.pdf");
+  assert.equal(snapshot.state, "submitted");
+});
+
 test("other answer groups the CLI saves do not count as changed answers", async () => {
   cliSaves([WHY]);
   const { revision } = await load();
@@ -284,6 +298,83 @@ test("removing the final loaded question persists and preserves every other answ
   const after = core.parseApplicationAnswersSection(readFileSync(report, "utf8"));
   for (const group of ["selections", "fieldValues", "files", "state"]) {
     assert.deepEqual(after[group], before[group], group);
+  }
+});
+
+test("retrying a completed clear succeeds without invoking the writer", async () => {
+  cliSaves([WHY]);
+  const page = await load();
+  const cleared = await save([], page.revision, { clear: true });
+  assert.equal(cleared.status, 200);
+  const before = readFileSync(report, "utf8");
+  globalThis.__starting = () => assert.fail("a completed clear must not write again");
+  const retried = await save([], page.revision, { clear: true, state: "filled" });
+  assert.equal(retried.status, 200);
+  assert.equal(retried.revision, cleared.revision);
+  assert.deepEqual(retried.questions, []);
+  assert.equal(readFileSync(report, "utf8"), before);
+});
+
+test("concurrent identical clears both succeed but only one writes", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  let writes = 0;
+  globalThis.__starting = () => { writes++; };
+  const results = await Promise.all([
+    save([], revision, { clear: true }),
+    save([], revision, { clear: true }),
+  ]);
+  assert.deepEqual(results.map((result) => result.status), [200, 200]);
+  assert.equal(results[0].revision, results[1].revision);
+  assert.equal(writes, 1);
+  assert.deepEqual(await saved(), []);
+});
+
+test("other-group updates after a clear do not let a never-loaded page restore questions", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  assert.equal((await save([], revision, { clear: true })).status, 200);
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), {
+    state: "submitted", freeText: [], files: [{ field: "Resume", path: "output/synthetic-cv.pdf" }],
+  }));
+  const before = readFileSync(report, "utf8");
+  assert.equal((await save([WHEN], "")).status, 409);
+  assert.equal(readFileSync(report, "utf8"), before);
+});
+
+test("damaged or missing clear history cannot make removed questions look uninitialized", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  assert.equal((await save([], revision, { clear: true })).status, 200);
+  const cleared = readFileSync(report, "utf8");
+  for (const damaged of [
+    cleared.replace("1. **Why us?**", "**Why us?**"),
+    cleared.replace(/### Version history[\s\S]*$/, ""),
+  ]) {
+    assert.notEqual(damaged, cleared);
+    writeFileSync(report, damaged);
+    assert.notEqual((await load()).revision, "");
+    assert.equal((await save([WHY], "")).status, 409);
+    assert.equal(readFileSync(report, "utf8"), damaged);
+  }
+});
+
+test("a core without the commit-time section guard cannot clear questions", async () => {
+  cliSaves([WHY]);
+  const { revision } = await load();
+  const before = readFileSync(report, "utf8");
+  const olderRoot = mkdtempSync(join(dataRoot, "older-core-"));
+  writeFileSync(join(olderRoot, "application-answers.mjs"),
+    `export { parseApplicationAnswersSection, parseApplicationAnswersHistory, upsertApplicationAnswersSection } from ${JSON.stringify(pathToFileURL(join(codeRoot, "application-answers.mjs")).href)};`);
+  globalThis.__starting = () => assert.fail("an unguarded clear must not invoke the writer");
+  process.env.CAREER_OPS_CODE_ROOT = olderRoot;
+  try {
+    const result = await save([], revision, { clear: true });
+    assert.equal(result.status, 409);
+    assert.match(result.error, /Update application-answers\.mjs/);
+    assert.equal(readFileSync(report, "utf8"), before);
+  } finally {
+    process.env.CAREER_OPS_CODE_ROOT = codeRoot;
   }
 });
 

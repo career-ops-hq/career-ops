@@ -219,13 +219,24 @@ export async function POST(req: Request) {
     return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
   }
   const core = await loadCore();
-  if (clear ? stored.revision !== base : answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
+  const sentRevision = savedRevision(core, questions);
+  if (clear && !stored.identity) {
+    return Response.json({ error: "Update application-answers.mjs in your career-ops checkout before removing questions; this core cannot guard the section at write time." }, { status: 409 });
+  }
+  if (clear ? stored.revision !== base && stored.revision !== sentRevision : answersMovedOn({ current: stored.revision, base, sent: sentRevision })) return Response.json(ANSWERS_CHANGED, { status: 409 });
   // A draft changes the list while the planner runs, so the save is compared
   // with what this check accepted, not with a base the report already left.
   const accepted = base === undefined ? undefined : stored.revision;
   const save = (qs: Question[]) => oneSaveAtATime(file, async () => {
     const sent = savedRevision(core, qs);
     const current = await readStored(file);
+    if (!mayReplaceSection(current)) return { ok: false as const, conflict: true as const };
+    if (clear && !current.identity) return { ok: false as const, conflict: true as const };
+    // A lost reply or another identical clear can leave the requested result
+    // already stored. Do not rewrite its other groups, state, or history.
+    if (clear && current.present && current.revision === sent) {
+      return { ok: true as const, conflict: false as const, revision: current.revision };
+    }
     if (clear ? current.revision !== accepted : answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
     const planned = await buildSaveFromCurrent({
       readCurrent: () => current,

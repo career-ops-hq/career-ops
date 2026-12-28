@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 
-/** The revision of a report with no saved section. Block H drafts are not saved. */
+/** No saved free text yet (including files-only initialization). Block H is not saved. */
 export const NO_ANSWERS = "";
 
 /**
@@ -46,7 +46,17 @@ export function savedRevision(core, questions) {
  */
 export function answersRevision(core, report) {
   try {
-    return savedRevision(core, core?.parseApplicationAnswersSection?.(report)?.freeText);
+    const snapshot = core?.parseApplicationAnswersSection?.(report);
+    const questions = snapshot?.freeText;
+    // Only a pristine first snapshot proves that no questions were removed.
+    // Compare through the core's section identity rather than trusting its
+    // lenient history parser: damaged or deleted history must fail closed.
+    if (questions?.length === 0 && typeof core?.applicationAnswersSectionIdentity === "function" &&
+        core.applicationAnswersSectionIdentity(report) ===
+          core.applicationAnswersSectionIdentity(core.upsertApplicationAnswersSection("", snapshot))) {
+      return NO_ANSWERS;
+    }
+    return savedRevision(core, questions);
   } catch {
     return NO_ANSWERS; // readAnswersSection marks this section unreadable, so no save replaces it
   }
