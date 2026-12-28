@@ -60,6 +60,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { BOARD_URL_BUILDERS, OWN_DOMAIN_ATS, SLUG_RE } from './lib/ats-board-url.mjs';
+import { companyBoardSlug } from './lib/output-names.mjs';
 import { loadProviders } from './providers/_registry.mjs';
 import { EXCLUDED_ATS, loadRegistryRows } from './employers-pick.mjs';
 import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
@@ -236,17 +237,14 @@ Input YAML shape:
 // ── Pure functions (exported for tests) ──────────────────────────────
 
 /**
- * Derive a URL-safe slug from a company name. Mirrors seeds/vc-portfolios.mjs.
+ * Derive a URL-safe slug from a company name, accents folded ("Zürich" → "zurich").
  * Lowercases — so camelCase Ashby boards (AlephAlpha, DeepL) need an explicit
  * `slug` in the input; a derived slug will miss them.
  * @param {string} name
  * @returns {string}
  */
 export function deriveSlug(name) {
-  return String(name || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
+  return companyBoardSlug(name);
 }
 
 /**

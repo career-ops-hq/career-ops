@@ -37,6 +37,7 @@
 {"ats":"join","board":"carat","careers_url":"https://join.com/companies/carat","name":"Maison Carat SA","source":"ats-directory","contribution":"2026-11-24-santifer.99","added":"2026-11-24"}
 {"ats":"join","board":"caravanhamburg","careers_url":"https://join.com/companies/caravanhamburg","name":"Lisa Automobile GmbH","source":"ats-directory","contribution":"2026-11-23-santifer.40","added":"2026-11-23"}
 {"ats":"join","board":"cardiacresearch","careers_url":"https://join.com/companies/cardiacresearch","name":"Cardiac Research GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
+{"ats":"join","board":"cardokcom","careers_url":"https://join.com/companies/cardokcom","name":"Cardok SA","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"care-marketing","careers_url":"https://join.com/companies/care-marketing","name":"Care Marketing","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"care-me","careers_url":"https://join.com/companies/care-me","name":"Care Preventive AG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"carecompact","careers_url":"https://join.com/companies/carecompact","name":"CareCompact GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
@@ -59,11 +60,13 @@
 {"ats":"join","board":"cartonplast","careers_url":"https://join.com/companies/cartonplast","name":"Cartonplast Group GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"carvolution","careers_url":"https://join.com/companies/carvolution","name":"Carvolution AG","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
 {"ats":"join","board":"casa-leipzig","careers_url":"https://join.com/companies/casa-leipzig","name":"CASA Verwaltungsgesellschaft mbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"casaflowde","careers_url":"https://join.com/companies/casaflowde","name":"Casa Flow Studios","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"casatres","careers_url":"https://join.com/companies/casatres","name":"CASA TRES CONTACT CENTER","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"cascadamarbella","careers_url":"https://join.com/companies/cascadamarbella","name":"Cascada Marbella","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"cashare","careers_url":"https://join.com/companies/cashare","name":"Cashare AG","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"cashlink","careers_url":"https://join.com/companies/cashlink","name":"Cashlink Technologies GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"cashyou","careers_url":"https://join.com/companies/cashyou","name":"GENEXT AG","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
+{"ats":"join","board":"casinodavos","careers_url":"https://join.com/companies/casinodavos","name":"Casino Davos AG","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"casiquiare","careers_url":"https://join.com/companies/casiquiare","name":"Casiquiare Real Estate GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"caterina","careers_url":"https://join.com/companies/caterina","name":"Caterina Property Management","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"caterpillar-kinderladende","careers_url":"https://join.com/companies/caterpillar-kinderladende","name":"Caterpillar Kinderladen e.V.","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
@@ -75,6 +78,7 @@
 {"ats":"join","board":"cbeeremarkable","careers_url":"https://join.com/companies/cbeeremarkable","name":"CBEE Remarkable","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"cbrecom","careers_url":"https://join.com/companies/cbrecom","name":"CBRE Global Workplace Solutions","source":"ats-directory","contribution":"2026-11-23-santifer.16","added":"2026-11-23"}
 {"ats":"join","board":"cc","careers_url":"https://join.com/companies/cc","name":"cc.systems GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"cci-foerdertechnikde","careers_url":"https://join.com/companies/cci-foerdertechnikde","name":"CCI Fördertechnik GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"ccs-digital","careers_url":"https://join.com/companies/ccs-digital","name":"CCS fabric frame","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"cd-automation","careers_url":"https://join.com/companies/cd-automation","name":"CD-Automation GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"cddsai","careers_url":"https://join.com/companies/cddsai","name":"CDDS AG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -99,6 +103,7 @@
 {"ats":"join","board":"cg-elementum","careers_url":"https://join.com/companies/cg-elementum","name":"CG Group GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"ch-antibes","careers_url":"https://join.com/companies/ch-antibes","name":"Centre Hospitalier Antibes Juans-Les-Pins","source":"ats-directory","contribution":"2026-11-23-santifer.16","added":"2026-11-23"}
 {"ats":"join","board":"challenge4change","careers_url":"https://join.com/companies/challenge4change","name":"Challenge 4 Change GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
+{"ats":"join","board":"chaptersgroupcom","careers_url":"https://join.com/companies/chaptersgroupcom","name":"CHAPTERS Group AG","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"chargex","careers_url":"https://join.com/companies/chargex","name":"ChargeX","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"chasr","careers_url":"https://join.com/companies/chasr","name":"CHASR","source":"ats-directory","contribution":"2026-11-24-santifer.80","added":"2026-11-24"}
 {"ats":"join","board":"chatarmin","careers_url":"https://join.com/companies/chatarmin","name":"chatarmin.com GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -147,6 +152,7 @@
 {"ats":"join","board":"cleanova","careers_url":"https://join.com/companies/cleanova","name":"Cleanova GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
 {"ats":"join","board":"cleardent","careers_url":"https://join.com/companies/cleardent","name":"Clínicas Cleardent","source":"ats-directory","contribution":"2026-11-23-santifer.40","added":"2026-11-23"}
 {"ats":"join","board":"clearsolutions-labs","careers_url":"https://join.com/companies/clearsolutions-labs","name":"Clear Solutions Laboratories","source":"ats-directory","contribution":"2026-11-23-santifer.40","added":"2026-11-23"}
+{"ats":"join","board":"clearspaceto","careers_url":"https://join.com/companies/clearspaceto","name":"Clearspace Offices Inc.","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"cleopr","careers_url":"https://join.com/companies/cleopr","name":"Cléo Public Relations","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
 {"ats":"join","board":"clever-bride","careers_url":"https://join.com/companies/clever-bride","name":"Clever Bride","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"cleverep1","careers_url":"https://join.com/companies/cleverep1","name":"Cleverep Sales Support S.L.","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
@@ -156,6 +162,8 @@
 {"ats":"join","board":"clicklift","careers_url":"https://join.com/companies/clicklift","name":"CLICKLIFT Online Marketing","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"clin-sol","careers_url":"https://join.com/companies/clin-sol","name":"ClinSol GmbH & Co. KG","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"clini","careers_url":"https://join.com/companies/clini","name":"clini.com GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
+{"ats":"join","board":"clinicadelcorte","careers_url":"https://join.com/companies/clinicadelcorte","name":"DEL CORTE CENTRO ODONTOLOGICO","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
+{"ats":"join","board":"clinicadentalmiguelmurua","careers_url":"https://join.com/companies/clinicadentalmiguelmurua","name":"Clínica Dental Miguel Murua","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"clinicakemana","careers_url":"https://join.com/companies/clinicakemana","name":"Clínica Kemana","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"clinicastulaser","careers_url":"https://join.com/companies/clinicastulaser","name":"TULASER CLINIC","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-11-22-santifer.11","added":"2026-11-22"}
 {"ats":"join","board":"clinicawellcaremedica","careers_url":"https://join.com/companies/clinicawellcaremedica","name":"CLINICA WELLCARE MEDICA","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
@@ -239,7 +247,9 @@
 {"ats":"join","board":"convien","careers_url":"https://join.com/companies/convien","name":"CONVIEN GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"convit","careers_url":"https://join.com/companies/convit","name":"Convit Central GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
 {"ats":"join","board":"cooee-alpin","careers_url":"https://join.com/companies/cooee-alpin","name":"COOEE alpin Hotels","source":"ats-directory","contribution":"2026-11-23-santifer.30","added":"2026-11-23"}
+{"ats":"join","board":"cook-chill-gmbhde","careers_url":"https://join.com/companies/cook-chill-gmbhde","name":"Cook & Chill GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"coolback","careers_url":"https://join.com/companies/coolback","name":"coolback GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
+{"ats":"join","board":"cooperandturnercouk","careers_url":"https://join.com/companies/cooperandturnercouk","name":"Cooper Turner Beck","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"coor","careers_url":"https://join.com/companies/coor","name":"COOR GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"coppelmans","careers_url":"https://join.com/companies/coppelmans","name":"C.O.R. Coppelmans Ontstoppingen en Reinigingen B.V.","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"coraymanagement","careers_url":"https://join.com/companies/coraymanagement","name":"Coray Management AG","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
@@ -295,6 +305,7 @@
 {"ats":"join","board":"croas1016","careers_url":"https://join.com/companies/croas1016","name":"CROAS Education GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
 {"ats":"join","board":"cross-cult","careers_url":"https://join.com/companies/cross-cult","name":"Cross Cult Entertainment GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"crossalm","careers_url":"https://join.com/companies/crossalm","name":"Cross ALM","source":"ats-directory","contribution":"2026-11-23-santifer.30","added":"2026-11-23"}
+{"ats":"join","board":"crossboxdigitalcom","careers_url":"https://join.com/companies/crossboxdigitalcom","name":"Telescope Coffee & More","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"crossbuilders","careers_url":"https://join.com/companies/crossbuilders","name":"crossbuilders GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.58","added":"2026-11-24"}
 {"ats":"join","board":"crossconsulting","careers_url":"https://join.com/companies/crossconsulting","name":"crossconsulting GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
 {"ats":"join","board":"crossmedia","careers_url":"https://join.com/companies/crossmedia","name":"UNBOUND MEDIA GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.66","added":"2026-11-24"}
@@ -322,6 +333,7 @@
 {"ats":"join","board":"curlish","careers_url":"https://join.com/companies/curlish","name":"Curlish GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"cursum","careers_url":"https://join.com/companies/cursum","name":"cursum ag","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
 {"ats":"join","board":"cutmetallholding","careers_url":"https://join.com/companies/cutmetallholding","name":"CUTMETALL Holding GmbH","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
+{"ats":"join","board":"cutstationch","careers_url":"https://join.com/companies/cutstationch","name":"Cutstation GmbH","source":"prior-mit:kalil0321/ats-scrapers@c41ae285","contribution":"2026-12-27-santifer.3","added":"2026-12-27"}
 {"ats":"join","board":"cw-agrarberatung","careers_url":"https://join.com/companies/cw-agrarberatung","name":"Claudius Wurth Agrarberatung","source":"ats-directory","contribution":"2026-11-23-santifer.16","added":"2026-11-23"}
 {"ats":"join","board":"cwa","careers_url":"https://join.com/companies/cwa","name":"CWA GmbH","source":"web-index:wayback@2026-11-14","contribution":"2026-11-18-santifer.6","added":"2026-11-18"}
 {"ats":"join","board":"cyber-curriculum","careers_url":"https://join.com/companies/cyber-curriculum","name":"Cyber Curriculum","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
