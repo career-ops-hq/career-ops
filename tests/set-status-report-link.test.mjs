@@ -201,10 +201,10 @@ test('a tab row is marked in place, keeping its own separator', t => {
   const lines = after.split('\n');
   const marked = lines.find(line => line.startsWith('| 42')) || '';
   const untouched = lines.find(line => line.startsWith('| 99')) || '';
-  assert.ok(marked.includes('\t'), `the row keeps its tabs: ${JSON.stringify(marked)}`);
+  // Byte for byte: the row is the one that was there, with its PDF cell flipped
+  // and nothing else touched - same tabs, same padding, same closing pipe.
+  assert.equal(marked, tabRow.replace('\t❌\t', '\t✅\t').replace(/\n$/, ''));
   assert.equal(untouched, otherRow.replace('\n', ''));
-  const cells = marked.replace(/^\|/, '').replace(/\|$/, '').split('\t').map(cell => cell.trim());
-  assert.deepEqual(cells, ['42', '2026-02-01', 'Example Co', 'Engineer', '4.2/5', 'Evaluated', '✅', '[7](reports/007-example.md)', 'original']);
   assert.equal(existsSync(join(f.data, 'status-log.tsv')), false);
   assert.equal(existsSync(join(f.data, 'follow-ups.md')), false);
 });
