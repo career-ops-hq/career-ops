@@ -71,7 +71,7 @@ export async function PUT(req: Request) {
     return damaged();
   }
   const tooLarge = (limit: number) => Response.json(
-    { error: `Your prep progress is over ${mib(limit)} MiB. Remove some tasks, then try again.` },
+    { error: `Your prep progress is over ${mib(limit)} MiB. Reload in case another tab saved a smaller version; otherwise remove some tasks, then try again.` },
     { status: 413 },
   );
   let bytes: Uint8Array | null;
