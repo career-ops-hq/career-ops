@@ -42,11 +42,19 @@
  *
  * `--confirm` rewrites each candidate row inside ONE tracker transaction (the
  * same lock and atomic replace dedup-tracker.mjs uses): the Status cell becomes
- * the target state, the fixed tag `no response (auto-closed YYYY-MM-DD, Nd)` is
- * appended to Notes, and one `source=close-stale` line per row is appended to
- * data/status-log.tsv. The tag is how these rows are told apart from real
- * rejections and found again if a reply arrives later. Re-running changes
- * nothing: closed rows are no longer Applied.
+ * the target state (a dated cell such as `Applied 2026-08-03` moves to Notes
+ * whole, so the apply date survives), the fixed tag
+ * `no response (auto-closed YYYY-MM-DD, Nd)` is appended to Notes, and one
+ * `source=close-stale` line per row is appended to data/status-log.tsv. The
+ * tag is how these rows are told apart from real rejections and found again
+ * if a reply arrives later. Re-running changes nothing: closed rows are no
+ * longer Applied. When the status-log lines cannot
+ * be written, the command fails and tries to put the tracker back, so nothing
+ * is closed when the log is unchanged and the restore works. If the restore
+ * fails, the rows stay closed with no ledger line. If the failed write may have
+ * left lines in the log (its size changed or could not be checked), the rows
+ * stay closed to match them. In both cases the error names the log, and its
+ * last lines need checking before the next run.
  *
  * Run: node close-stale.mjs                        (dry run, JSON to stdout)
  *      node close-stale.mjs --summary              (dry run, human-readable)
@@ -58,7 +66,7 @@
  * Paths follow CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / CAREER_OPS_TRACKER.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -67,13 +75,13 @@ import {
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
-  companiesMatchIgnoringCorporateForm,
+  companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
-  parseAppliedDate, isRealCalendarDate,
+  parseRedirects, resolveRedirect, carryFollowupDirectives, parseAppliedDate, isRealCalendarDate,
 } from './followup-cadence.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { statusLogPath } from './lib/status-hooks.mjs';
@@ -86,6 +94,7 @@ const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 export const DEFAULT_DAYS = 60;
+export const MAX_DAYS = 36500;
 export const DEFAULT_TARGET_STATUS = 'Discarded';
 /** The status-log `source` for these transitions; a member of VALID_SOURCES in funnel-velocity.mjs. */
 export const LEDGER_SOURCE = 'close-stale';
@@ -121,7 +130,15 @@ export function daysBetween(fromIso, toIso) {
 /** The ISO day `days` before `iso`. */
 export function isoMinusDays(iso, days) {
   const d = parseDate(iso);
-  return new Date(d.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  if (!d) throw new RangeError(`Invalid ISO date: "${iso}".`);
+  if (!Number.isSafeInteger(days) || days < 0) {
+    throw new RangeError(`Days offset must be a non-negative safe integer, received "${days}".`);
+  }
+  const shifted = new Date(d.getTime() - days * 86_400_000);
+  if (!Number.isFinite(shifted.getTime()) || shifted.getUTCFullYear() < 0 || shifted.getUTCFullYear() > 9999) {
+    throw new RangeError(`Resulting cutoff date is outside ISO YYYY-MM-DD bounds (${iso} - ${days} days).`);
+  }
+  return shifted.toISOString().slice(0, 10);
 }
 
 /** First valid YYYY-MM-DD in a cell, or null. */
@@ -188,14 +205,14 @@ function loadTimelines(logContent, states) {
  * @param {number} ctx.days
  * @param {object[]} ctx.states - loadCanonicalStates() output
  * @param {string[]} [ctx.interviewCompanies]
- * @param {{entries: object[], pins: Map, cleared: Map}} [ctx.followups]
+ * @param {{entries: object[], pins: Map, cleared: Map, redirects?: Map}} [ctx.followups]
  * @param {Map<number, object[]>} [ctx.timelines] - folded status-log
  * @returns {{appliedRows: number, candidates: object[], skipped: object[], recent: number, undated: number}}
  */
 export function classifyRows(trackerMd, ctx) {
   const { today, days, states } = ctx;
   const interviewNames = ctx.interviewCompanies ?? [];
-  const followups = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
+  const raw = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
   const timelines = ctx.timelines ?? new Map();
   const cutoff = isoMinusDays(today, days);
 
@@ -211,17 +228,31 @@ export function classifyRows(trackerMd, ctx) {
   const numCounts = new Map();
   for (const r of rows) numCounts.set(r.num, (numCounts.get(r.num) ?? 0) + 1);
 
+  // A reused number still owns its history, even when its row is no longer Applied.
+  const homeOf = (n) => resolveRedirect(n, raw.redirects, numCounts);
+  const followups = raw.redirects?.size ? {
+    entries: raw.entries.map(e => ({ ...e, appNum: homeOf(e.appNum) })),
+    pins: carryFollowupDirectives(raw.pins, homeOf),
+    cleared: carryFollowupDirectives(raw.cleared, homeOf),
+  } : raw;
+
   const out = { appliedRows: 0, candidates: [], skipped: [], recent: 0, undated: 0, colmap, lines };
   for (const row of rows) {
-    if (resolveCanonicalState(row.status, states) !== 'Applied') continue;
+    // A legacy cell carries bold or a date (`Applied 2026-08-03`,
+    // `**Applied**`): strip it the way the other tracker readers do, or the
+    // row never reads as Applied and is never closed.
+    if (resolveCanonicalState(stripStatusDecoration(row.status), states) !== 'Applied') continue;
     out.appliedRows++;
 
     const timeline = timelines.get(row.num) ?? [];
     const lastAppliedIdx = timeline.map((o) => o.to).lastIndexOf('Applied');
-    const loggedApplied = lastAppliedIdx === -1 ? null
-      : (timeline[lastAppliedIdx].dayMath && isRealCalendarDate(timeline[lastAppliedIdx].date) ? timeline[lastAppliedIdx].date : null);
+    // A dedup promotion anchors later transitions but cannot date the application.
+    const loggedApplied = timeline.findLast(o => o.to === 'Applied' && o.dayMath && isRealCalendarDate(o.date))?.date;
     const notesApplied = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
-    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied].filter(Boolean).sort().pop() ?? null;
+    // The date in a dated Status cell is when the row became Applied, so it
+    // counts toward the latest date like the Notes one does.
+    const statusApplied = cellDate(statusDateInCell(row.status));
+    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied, statusApplied].filter(Boolean).sort().pop() ?? null;
     if (!referenceDate) { out.undated++; continue; }
 
     const ageDays = daysBetween(referenceDate, today);
@@ -275,7 +306,19 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
     const separator = trackerRowSeparator(rawLine);
     const parts = splitTrackerCells(rawLine);
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
+    // A dated Status cell (`Applied 2026-08-03`, `Applied 2026-08-03 via
+    // referral`) is often the only record of when the row was applied to, so
+    // the whole cell moves to Notes before it is replaced, as
+    // normalize-statuses.mjs does. It goes first, unless Notes already hold an
+    // apply date: parseAppliedDate() takes the first one, and the date the
+    // user wrote in Notes outranks one copied from the Status cell.
+    const rawStatus = (parts[colmap.status] ?? '').trim();
+    const moved = statusDateInCell(rawStatus) ? rawStatus : '';
     replaceCellValue(parts, colmap.status, targetStatus);
+    const notes = (parts[colmap.notes] ?? '').trim();
+    if (moved && !hasNoteEntry(notes, moved)) {
+      replaceCellValue(parts, colmap.notes, parseAppliedDate(notes) ? `${notes}; ${moved}` : prependNote(notes, moved));
+    }
     const existing = (parts[colmap.notes] ?? '').trim();
     if (!existing.includes(tag)) {
       replaceCellValue(parts, colmap.notes, existing && existing !== '—' && existing !== '-' ? `${existing}; ${tag}` : tag);
@@ -296,6 +339,18 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
 function fail(message, code = 2) {
   console.error(`❌ ${message}`);
   process.exit(code);
+}
+
+/**
+ * The status log's size in bytes: 0 while it does not exist, null when it
+ * cannot be measured.
+ */
+function ledgerSize(path) {
+  try {
+    return statSync(path).size;
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 0 : null;
+  }
 }
 
 /**
@@ -324,9 +379,9 @@ function readIfExists(path) {
     return readFileSync(path, 'utf-8');
   } catch (err) {
     if (err.code === 'ENOENT') return '';
-    fail(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
+    // Thrown, not fail(): the caller holds the tracker lock and must release it.
+    throw new Error(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
       + 'so closing rows without it would disable that check rather than apply it.');
-    return '';  // unreachable: fail() exits
   }
 }
 
@@ -345,6 +400,7 @@ function loadContext({ dataRoot, trackerPath, today, days, states }) {
       entries: parseFollowups(followupsMd),
       pins: parseNextOverrides(followupsMd),
       cleared: parseClearedDirectives(followupsMd),
+      redirects: parseRedirects(followupsMd),
     },
     timelines: loadTimelines(readIfExists(statusLogPath(trackerPath)), states),
   };
@@ -388,15 +444,20 @@ if (isMainModule(import.meta.url)) {
 
   const todayArg = valueOf('--today');
   if (todayArg !== null && !parseDate(todayArg)) fail(`--today expects YYYY-MM-DD, received "${todayArg}".`);
-  const today = todayArg ?? localToday();
+  const today = todayArg?.trim() ?? localToday();
 
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');
   if (daysArg !== null) {
-    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1) {
-      fail(`--days expects a positive whole number of days, received "${daysArg}".`);
+    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1 || Number(daysArg) > MAX_DAYS) {
+      fail(`--days expects a whole number of days between 1 and ${MAX_DAYS}, received "${daysArg}".`);
     }
     days = Number(daysArg);
+  }
+  try {
+    isoMinusDays(today, days);
+  } catch (err) {
+    fail(err.message);
   }
 
   let states;
@@ -447,15 +508,41 @@ if (isMainModule(import.meta.url)) {
         const newLines = applyClosures([...classified.lines], classified.colmap, classified.candidates, { targetStatus, tag });
         tx.replace(newLines.join('\n'));
         closed = classified.candidates.length;
-        // Observation trail only: the tracker stays the source of truth, so a
-        // failed append is a warning (same policy as set-status.mjs).
+        // The ledger line is what makes a closure an auto-close: calibrate.mjs
+        // counts the row as no_response from it, and a set-status undo reads it.
+        // A closure the ledger did not record is a plain Discarded row, so a
+        // failed append puts the tracker back and the command fails, as
+        // set-status.mjs does since #7143.
+        //
+        // appendLedgerRows() puts the ledger back to its old size when the
+        // append fails, and throws a "could not be put back" error when that
+        // truncate fails too. That error does not say whether any line landed:
+        // a read-only ledger fails both calls with nothing written. The size
+        // does. Every ledger writer appends inside the tracker lock, which this
+        // run holds, so nothing else changes it between the two reads.
+        const logPath = statusLogPath(trackerPath);
+        const sizeBefore = ledgerSize(logPath);
         try {
           const text = classified.candidates
             .map((c) => `${c.num}\t${today}\tApplied\t${targetStatus}\t${LEDGER_SOURCE}\t${cell(`${days}d`)}\n`)
             .join('');
-          appendLedgerRows(statusLogPath(trackerPath), text);
+          appendLedgerRows(logPath, text);
         } catch (err) {
-          warnings.push(`status-log append failed (tracker was updated): ${err.message}`);
+          // Lines did land. Putting the tracker back would leave close-stale
+          // lines naming Applied rows, and the next run would skip those rows
+          // for good as previously auto-closed. The rows stay closed to match.
+          const sizeAfter = ledgerSize(logPath);
+          if (sizeAfter === null || sizeAfter !== sizeBefore) {
+            throw new Error(`Could not write the status log (${err.message}). ${closed} row(s) stay closed, because ${logPath} may now hold part or all of their ${LEDGER_SOURCE} lines. Check its last lines before running close-stale again.`);
+          }
+          let restored = false;
+          try {
+            tx.replace(content);
+            restored = true;
+          } catch { /* reported below */ }
+          throw new Error(restored
+            ? `Could not write the status log (${err.message}). The log is unchanged, so no row was closed.`
+            : `Could not write the status log (${err.message}), and could not put the tracker back: ${closed} row(s) now read ${targetStatus} with no line in ${logPath}.`);
         }
       }
       report = buildReport({ classified, today, days, targetStatus, confirm, closed, warnings, trackerPath });

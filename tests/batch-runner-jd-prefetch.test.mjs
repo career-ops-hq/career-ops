@@ -22,7 +22,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, mkdtempSync as _mdt } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/\r\n/g, '\n');
@@ -36,6 +36,18 @@ const curlPrefetchBlock = (() => {
 })();
 
 console.log('\nbatch-runner.sh — JD pre-fetch (issue #2492)');
+
+// A board that sets a fixed cookie with JavaScript before serving any page
+// (lib/site-cookies.mjs) needs it on every curl hop, or the prefetch reads the
+// cookie-setting page. Net-Empregos postings all failed that way on 2026-12-09.
+if (
+  /_site_cookie="\$\(node "\$PROJECT_DIR\/lib\/site-cookies\.mjs" "\$current_url"/.test(curlPrefetchBlock) &&
+  /\$\{_site_cookie:\+--cookie "\$_site_cookie"\}/.test(curlPrefetchBlock)
+) {
+  pass('curl prefetch sends the site cookie from lib/site-cookies.mjs on every hop');
+} else {
+  fail('curl prefetch must ask lib/site-cookies.mjs for each hop and pass --cookie when it answers');
+}
 
 // ── presence checks ─────────────────────────────────────────────────────────
 
@@ -174,14 +186,15 @@ if (
   fail('curl is missing --proto or --proto-redir — a request could follow a non-http protocol to an internal target');
 }
 
-// The destination guard must be present — blocks loopback, link-local, and private-network IPs
-// before curl connects (--proto/--proto-redir restrict schemes, not destination addresses).
+// The destination guard must be present — blocks loopback, link-local, and private-network
+// addresses before curl connects (--proto/--proto-redir restrict schemes, not destination
+// addresses). lib/egress-pin.mjs checks every hop, DNS answers included, and curl is pinned
+// with --resolve to the addresses it checked, so a rebinding name cannot swap them.
 if (
-  /169.254/.test(curlPrefetchBlock) &&
-  /127./.test(curlPrefetchBlock) &&
-  /_url_safe/.test(curlPrefetchBlock)
+  /node "\$PROJECT_DIR\/lib\/egress-pin\.mjs" "\$current_url"/.test(curlPrefetchBlock) &&
+  /\$\{_egress_pin:\+--resolve "\$_egress_pin"\}/.test(curlPrefetchBlock)
 ) {
-  pass('SSRF destination guard is present (loopback and cloud-metadata IPs blocked before curl)');
+  pass('SSRF destination guard is present (every hop checked by lib/egress-pin.mjs, curl pinned with --resolve)');
 } else {
   fail('SSRF destination guard is missing — a malicious offer URL could reach 169.254.169.254 or 127.x through curl');
 }
@@ -442,6 +455,31 @@ if (!wordCountMatch) {
 // that substitutes curl with a function so no network is needed.
 {
   const work = mkdtempSync(join(tmpdir(), 'cops-jdprefetch-e2e-'));
+  // The guard (lib/egress-pin.mjs) resolves names. Answer from a fixed table
+  // instead of the network: a preload swaps dns.promises.lookup in every node
+  // the block starts, so the suite stays offline and deterministic. Names not
+  // in the table fail as ENOTFOUND, which the guard refuses.
+  const dnsStub = join(work, 'dns-stub.mjs');
+  writeFileSync(dnsStub, [
+    "import dns from 'node:dns';",
+    'const table = {',
+    "  'example.com': ['93.184.215.14'],",
+    "  'jobs.example.com': ['93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c'],",
+    "  'mybox.local': ['192.168.1.20'],",
+    "  'rebind.example': ['10.0.0.7'],",
+    "  'mixed.example': ['93.184.215.14', '169.254.169.254'],",
+    '};',
+    'dns.promises.lookup = async (host, opts = {}) => {',
+    '  const hit = table[String(host).toLowerCase()];',
+    "  if (!hit) { const err = new Error(`stub: no answer for ${host}`); err.code = 'ENOTFOUND'; throw err; }",
+    "  const answers = hit.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));",
+    '  return opts.all ? answers : answers[0];',
+    '};',
+    '',
+  ].join('\n'));
+  const savedEnv = { PROJECT_DIR: process.env.PROJECT_DIR, NODE_OPTIONS: process.env.NODE_OPTIONS };
+  process.env.PROJECT_DIR = ROOT;
+  process.env.NODE_OPTIONS = `--import=${pathToFileURL(dnsStub).href}`;
   try {
     // Extract the curl block and word-count block from SRC.
     // We look for the block between mktemp and the echo "--- Processing offer" line.
@@ -683,6 +721,52 @@ if (!wordCountMatch) {
         fail(`public two-hop redirect: expected 3 calls and rich content, got calls=${publicCalls} words=${publicWords} size=${publicSize}`);
       }
 
+      // The status of an HTTP error decides whether the offer is tried again. It
+      // is the last hop's, after a redirect and an interim 103. A header byte that
+      // is not UTF-8 must not stop the run (macOS awk fails on it).
+      const httpStatusFile = join(work, 'http-status.html');
+      const httpStatusScript = join(work, 'case-http-status.sh');
+      writeFileSync(httpStatusScript, [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'BATCH_DIR=/nonexistent',
+        `jd_file=${JSON.stringify(httpStatusFile)}`,
+        `> "$jd_file"`,
+        'curl() {',
+        '  local header_arg="" request_url=""',
+        '  while [[ $# -gt 0 ]]; do',
+        '    case "$1" in',
+        '      --dump-header) header_arg="$2"; shift 2 ;;',
+        '      --) request_url="$2"; shift 2 ;;',
+        '      *) shift ;;',
+        '    esac',
+        '  done',
+        '  case "$request_url" in',
+        '    https://example.com/job) printf "HTTP/1.1 302 Found\\r\\nLocation: https://example.com/busy\\r\\n\\r\\n" > "$header_arg"; return 47 ;;',
+        '    https://example.com/busy) printf "HTTP/2 103 \\r\\n\\r\\nHTTP/2 503 \\r\\nretry-after: 429\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
+        '    https://example.com/gone) printf "HTTP/1.1 404\\r\\nX-Msg: caf\\351\\r\\n\\r\\n" > "$header_arg"; return 22 ;;',
+        '    *) return 28 ;;',
+        '  esac',
+        '}',
+        'prefetch_min_words=80',
+        'runPrefetch() {',
+        '  local url="$1" jd_prefetch_words=0',
+        curlPrefetchBlock,
+        `  printf 'STATUS:%s|%s\n' "$curl_status" "\${jd_http_status-unset}"`,
+        '}',
+        'for path in job gone slow; do runPrefetch "https://example.com/$path"; done',
+      ].join('\n'));
+      const httpStatusRun = spawnSync(bash, [httpStatusScript], {
+        encoding: 'utf-8', timeout: 30000, env: { ...process.env, LC_ALL: 'en_US.UTF-8' },
+      });
+      const httpStatuses = httpStatusRun.stdout
+        .split('\n').filter((l) => l.startsWith('STATUS:')).map((l) => l.slice(7)).join(' ');
+      if (httpStatuses === '22|503 22|404 28|') {
+        pass('an HTTP error keeps the status of the last response; a timeout has none');
+      } else {
+        fail(`HTTP error status: expected "22|503 22|404 28|", got ${JSON.stringify(httpStatuses)} ${httpStatusRun.stderr}`);
+      }
+
       // A redirect to a private destination must be blocked before the second
       // curl request is made.
       const privateRedirectTrace = join(work, 'private-redirect-trace.txt');
@@ -737,6 +821,12 @@ if (!wordCountMatch) {
         { label: 'RFC-1918-192',   url: 'http://192.168.1.1/job'                 },
         { label: 'localhost',      url: 'http://localhost/job'                    },
         { label: 'dot-local',      url: 'http://mybox.local/job'                 },
+        // Names and spellings the old literal-only check let through (GHSA-wwfx).
+        { label: 'ipv6-loopback',  url: 'http://[::1]/job'                       },
+        { label: 'cgnat-metadata', url: 'http://100.100.100.200/latest/meta-data' },
+        { label: 'dns-private',    url: 'https://rebind.example/job'             },
+        { label: 'dns-mixed',      url: 'https://mixed.example/job'              },
+        { label: 'dns-unresolved', url: 'https://nowhere.example/job'            },
       ];
       for (const { label, url: badUrl } of ssrfCases) {
         const jdSsrfPath = join(work, `jd-ssrf-${label}.html`);
@@ -793,8 +883,79 @@ if (!wordCountMatch) {
       } else {
         fail(`SSRF guard (safe public URL): curl_was_called=${safeGuardCurlCalled} — guard is over-blocking public URLs`);
       }
+
+      // The addresses the guard checked are the ones curl dials: --resolve pins
+      // the name, IPv4 first, so a second lookup by curl cannot swap in a
+      // private answer (DNS rebinding).
+      const pinArgsPath = join(work, 'pin-args.txt');
+      const pinScript = join(work, 'case-pin.sh');
+      writeFileSync(pinScript, [
+        '#!/usr/bin/env bash',
+        `jd_file=${JSON.stringify(join(work, 'jd-pin.html'))}`,
+        '> "$jd_file"',
+        `args_file=${JSON.stringify(pinArgsPath)}`,
+        'curl() { printf "%s\\n" "$@" > "$args_file"; return 1; }',
+        'prefetch_min_words=80',
+        'jd_prefetch_words=0',
+        'url="https://jobs.example.com/eng-42"',
+        'runPrefetch() {',
+        curlPrefetchBlock,
+        '}',
+        'runPrefetch',
+      ].join('\n'));
+      execFileSync(bash, [pinScript], { encoding: 'utf-8', timeout: 30000 });
+      const pinArgs = existsSync(pinArgsPath) ? readFileSync(pinArgsPath, 'utf-8').split('\n') : [];
+      const resolveAt = pinArgs.indexOf('--resolve');
+      const pinValue = resolveAt === -1 ? null : pinArgs[resolveAt + 1];
+      if (pinValue === 'jobs.example.com:443:93.184.215.14,[2606:2800:21f:cb07:6820:80da:af6b:8b2c]') {
+        pass('SSRF guard pins curl to the checked addresses with --resolve (IPv4 first)');
+      } else {
+        fail(`SSRF guard must pin curl with --resolve to the checked addresses, got ${JSON.stringify(pinValue)}`);
+      }
+
+      // A redirect hop to a NAME that resolves privately is refused before the
+      // second request, not only a literal private address.
+      const nameHopTrace = join(work, 'name-hop-trace.txt');
+      const nameHopScript = join(work, 'case-redirect-name.sh');
+      writeFileSync(nameHopScript, [
+        '#!/usr/bin/env bash',
+        `jd_file=${JSON.stringify(join(work, 'name-hop.html'))}`,
+        '> "$jd_file"',
+        `trace_file=${JSON.stringify(nameHopTrace)}`,
+        ': > "$trace_file"',
+        'curl() {',
+        '  local header_arg="" request_url=""',
+        '  while [[ $# -gt 0 ]]; do',
+        '    case "$1" in',
+        '      --dump-header) header_arg="$2"; shift 2 ;;',
+        '      --) request_url="$2"; shift 2 ;;',
+        '      *) shift ;;',
+        '    esac',
+        '  done',
+        '  printf "%s\\n" "$request_url" >> "$trace_file"',
+        '  printf "HTTP/1.1 302 Found\\nLocation: https://rebind.example/internal\\n\\n" > "$header_arg"; return 47',
+        '}',
+        'prefetch_min_words=80',
+        'jd_prefetch_words=0',
+        'url="https://example.com/job"',
+        'runPrefetch() {',
+        curlPrefetchBlock,
+        '}',
+        'runPrefetch',
+      ].join('\n'));
+      execFileSync(bash, [nameHopScript], { encoding: 'utf-8', timeout: 30000 });
+      const nameHopCalls = readFileSync(nameHopTrace, 'utf-8').split('\n').filter(Boolean);
+      if (nameHopCalls.length === 1 && nameHopCalls[0] === 'https://example.com/job') {
+        pass('redirect to a name that resolves privately: second hop refused before curl');
+      } else {
+        fail(`redirect to a name that resolves privately: expected one request, got ${JSON.stringify(nameHopCalls)}`);
+      }
     }
   } finally {
+    for (const [name, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     rmSync(work, { recursive: true, force: true });
   }
 }

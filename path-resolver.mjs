@@ -120,7 +120,20 @@ function explicitRoot(root, source) {
 }
 
 /**
- * Returns the resolved career-ops data directory root.
+ * The code root: the career-ops checkout that holds this file, the scripts,
+ * `modes/`, `templates/` and the rest of the System Layer. Look up a system
+ * file here, never under getDataRoot(): the two differ whenever the data root
+ * is overridden (CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR, the .career-ops-data
+ * marker, or a plugin install).
+ *
+ * @returns {string} Absolute path to the code checkout
+ */
+export function getCodeRoot() {
+  return __dirname;
+}
+
+/**
+ * Returns the resolved career-ops data directory root: the User Layer.
  * Priority: process.env.CAREER_OPS_ROOT or process.env.CAREER_OPS_DATA_DIR >
  * .career-ops-data marker file > ~/career-ops-data when the code root is a
  * Claude Code plugin install copy > codebase root (__dirname).
@@ -129,7 +142,7 @@ function explicitRoot(root, source) {
  * @throws {UnsafeDataRootError} When the environment or the marker names a
  *   folder inside a plugin install copy
  */
-export function getCareerOpsRoot() {
+export function getDataRoot() {
   const envName = process.env.CAREER_OPS_ROOT?.trim() ? 'CAREER_OPS_ROOT' : 'CAREER_OPS_DATA_DIR';
   const env = process.env.CAREER_OPS_ROOT?.trim() || process.env.CAREER_OPS_DATA_DIR?.trim();
   if (env) {
@@ -154,6 +167,12 @@ export function getCareerOpsRoot() {
   }
   return __dirname;
 }
+
+/**
+ * The data root under its original name, kept so existing callers and copies
+ * of this module keep working. New code calls getDataRoot().
+ */
+export const getCareerOpsRoot = getDataRoot;
 
 /**
  * True when CAREER_OPS_PROFILE names a profile. Callers that must tell "an
@@ -199,10 +218,21 @@ export function getProfilePath(rootDir) {
  */
 export function canonicalizeTrackerPath(path) {
   const absolutePath = resolve(path);
-  try {
-    return realpathSync(absolutePath);
-  } catch {
-    return absolutePath;
+  // A tracker that does not exist yet (first merge) still gets the identity it
+  // will have once created: resolve the nearest existing ancestor and keep the
+  // rest as written. Returning the lexical path here made the lock key differ
+  // before and after creation whenever an ancestor (e.g. data/) is a symlink.
+  let existing = absolutePath;
+  const missing = [];
+  for (;;) {
+    try {
+      return join(realpathSync(existing), ...missing);
+    } catch {
+      const parent = dirname(existing);
+      if (parent === existing) return absolutePath;
+      missing.unshift(basename(existing));
+      existing = parent;
+    }
   }
 }
 
@@ -289,6 +319,41 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
+ * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
+ * or a legacy root/pipeline.md when only that one exists.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function defaultPipelinePath(rootDir) {
+  const current = join(rootDir, 'data', 'pipeline.md');
+  const legacy = join(rootDir, 'pipeline.md');
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+}
+
+/**
+ * CAREER_OPS_PIPELINE, trimmed, or null when unset or blank. It names a lane's
+ * own inbox, which may sit outside the data root.
+ *
+ * @returns {string|null}
+ */
+export function pipelineOverride() {
+  return process.env.CAREER_OPS_PIPELINE?.trim() || null;
+}
+
+/**
+ * The pipeline inbox as an absolute path: CAREER_OPS_PIPELINE when set (a
+ * relative value is relative to the working directory), else the default
+ * inbox. lib/pipeline-md.mjs parses what this names.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function resolvePipelinePath(rootDir) {
+  return resolve(pipelineOverride() ?? defaultPipelinePath(rootDir));
+}
+
+/**
  * Returns the resolved path to the tracker applications.md file for writing.
  * Priority: process.env.CAREER_OPS_TRACKER > root/data/applications.md.
  * Does not check for file existence, providing a deterministic write target.
@@ -325,4 +390,28 @@ export function resolveBatchStatePaths(rootDir) {
   const checkout = join(__dirname, 'batch', 'batch-state.tsv');
   const dataRoot = resolve(rootDir, 'batch', 'batch-state.tsv');
   return dataRoot === checkout ? [checkout] : [checkout, dataRoot];
+}
+
+/**
+ * A relative report, CV or JD-text path, resolved the way the modes write it.
+ * The modes pass `reports/{###}-….md` and `jds/{slug}.md` relative to the data
+ * root, which is not the process's working directory when the user layer lives
+ * elsewhere (a `.career-ops-data` marker or CAREER_OPS_ROOT).
+ *
+ * A bare relative path therefore always means the data root, whether or not
+ * the file is there. Falling back to the working directory when the data root
+ * lacks the file would score a stale copy left in the checkout (say, from
+ * before the user layer moved out) instead of saying the report is missing.
+ * A path that starts with `./` or `../` names the working directory on
+ * purpose, so it resolves there. With no data root, the working directory is
+ * used, as before.
+ *
+ * @param {string} arg
+ * @param {string} root
+ * @returns {string}
+ */
+export function resolveUserPath(arg, root) {
+  if (isAbsolute(arg)) return arg;
+  if (!root || /^\.\.?(?:[\\/]|$)/.test(arg)) return join(process.cwd(), arg);
+  return join(root, arg);
 }

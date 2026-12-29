@@ -43,7 +43,7 @@ The HTML template rendered by Playwright into PDF. Uses placeholder tokens (`{{N
 
 **Optional sections:** Professional Summary, Core Competencies, Work Experience, Projects, Education, Certifications, Awards & Honors, and Skills are dropped in full — section header included — when the payload carries no entries for them (see `cv-sections-core.mjs`). The summary is text, so it is dropped when that text is empty or whitespace-only. Their markers (`<!-- PROFESSIONAL SUMMARY -->`, `<!-- WORK EXPERIENCE -->`, `<!-- PROJECTS -->`, …) are what the strip matches on, so renaming or removing a marker disables the strip for that section. Note that Work Experience being *strippable* does not make `{{EXPERIENCE}}` optional in a custom template — `cv-templates.mjs` still requires the placeholder; it is the payload's `experience` array that may be empty.
 
-**The `<!-- END -->` sentinel (custom templates, read this):** Skills is the last section in the shipped templates, so it has no following section marker for the strip to stop at. A template that renders a Skills section must therefore place a literal `<!-- END -->` comment immediately after it (`%%%%  END  %%%%` in the LaTeX template) — that sentinel is what bounds the strip.
+**The `<!-- END -->` sentinel (custom templates, read this):** Skills is the last section in the shipped HTML templates, so it has no following section marker for the strip to stop at. A template that renders a Skills section must therefore place a literal `<!-- END -->` comment immediately after it — that sentinel is what bounds the strip. The shipped LaTeX template opens on Professional Summary and ends on Education (Professional Summary → Technical Skills → Work Experience → Personal Projects → Awards & Honors → Education), so its `%%%%  END  %%%%` sentinel follows the Education section; the Skills block there is bounded by the Education banner that follows it.
 
 Getting this wrong is safe, by design. If the sentinel is missing, the empty-Skills strip simply does not run: the template is left byte-for-byte untouched and the Skills section renders as a bare header. That is a cosmetic bug, deliberately chosen over the alternative — without the sentinel *and* without this fail-safe, the strip would run to end-of-file and delete the closing `</div></body></html>` (`\end{document}`), producing a truncated document. Custom templates are validated only for `{{NAME}}`, `{{EXPERIENCE}}`, and `{{EDUCATION}}` (see `cv-templates.mjs`); the sentinel is not required, precisely because its absence degrades gracefully.
 
@@ -93,6 +93,55 @@ sections: all
 ```
 
 `sections: all` claims every section; `sections: experience, education` claims a subset. A declared section must exist (checked when the template resolves by name) and must parse with a non-empty `<!--ENTRY-->` zone (checked when the CV renders), or the build fails naming the file — it never falls back. Undeclared sections keep the silent fallback, so a pack written before this key exists behaves exactly as it did; a pack that declares nothing is simply a pack that has not made the claim. Prefer `sections: all` for a pack whose point is its DOM, as the ATS pack does: the alternative is being correct by a coincidence the pack never stated, which the next change to a built-in builder can end without any test noticing.
+
+### Distributable template packs (`pack.json`)
+
+A template pack you publish on its own is a directory with a `pack.json` at its root and the templates it declares. `validate-template-pack.mjs` is the structural gate for it. It reads the files as text and executes nothing.
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `packVersion` | yes | Manifest format version. The only supported value is the number `1`; anything else fails. |
+| `id` | yes | Lowercase letters, digits and hyphens, starting with a letter or digit (`^[a-z0-9][a-z0-9-]*$`). |
+| `name` | yes | Must equal `career-ops-template-` plus `id`. |
+| `displayName`, `description`, `author`, `license`, `version` | yes | Non-empty strings. |
+| `templates` | yes | Non-empty array of template entries (below). |
+
+Each entry in `templates`:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `id` | yes | Same format as the pack `id`. Unique within the pack. |
+| `displayName` | yes | Non-empty string. |
+| `kind` | yes | `cv`, `cover` or `both`. |
+| `ats` | yes | Boolean. When `true`, the ATS rules in `ats-rules.yml` run on the template and any finding fails the pack. |
+| `atsRisk` | yes | `none` or `design-forward`. |
+| `atsRiskNote` | when `atsRisk` is `design-forward` | Non-empty string saying what the risk is. |
+| `files.cv`, `files.cover` | one per kind (`both` needs both) | Path inside the pack. The filename must be `cv-template.<id>.html` or `cover-letter-template.<id>.html`, and the file must exist. |
+| `previews.cv`, `previews.cover` | one per kind | Path inside the pack to an existing preview file. |
+
+Declared paths must name their file directly. An absolute path, a path that leaves the pack, a `..` segment and a symlink that resolves outside the pack all fail. Fields not listed here are not checked.
+
+Every declared template must carry the placeholders `validateTemplate` requires, and must pass `renderLint`: a script, remote asset or other construct the renderer drops fails the pack, with no advisory tier.
+
+The validator lives in career-ops and imports `./cv-templates.mjs` and `./lib/is-main-module.mjs`, so a pack checkout does not contain it. Run it from a career-ops checkout, after `npm install --ignore-scripts` there, and pass the pack directory:
+
+```bash
+node <career-ops-checkout>/validate-template-pack.mjs <pack-dir>
+```
+
+It exits 0 and prints `✓ template pack is valid` when the pack passes. It exits 1 with one `✗` line per problem on stderr, and 2 when no directory is given. `--help` prints the usage. Fix every line, then run it again.
+
+To check a pack in its own CI, have the job check out career-ops next to the pack and run that same command. For example, in GitHub Actions:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: actions/checkout@v4
+  with:
+    repository: career-ops-hq/career-ops
+    path: career-ops
+- run: npm install --ignore-scripts --prefix career-ops
+- run: node career-ops/validate-template-pack.mjs .
+```
 
 ### resume-template.html
 

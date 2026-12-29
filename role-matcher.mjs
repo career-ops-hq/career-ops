@@ -127,19 +127,20 @@ export const BASELINE_TOKENS = new Set([
  * @param {unknown} value - Raw title, possibly not a string.
  * @returns {string} Lowercased, accent-folded text.
  */
-function normalizeTitle(value) {
+export function normalizeTitle(value) {
   const text = typeof value === 'string' ? value : String(value ?? '');
   return text
     .toLowerCase()
     .normalize('NFD')
-    // Only marks sitting on an ASCII Latin base. Stripping EVERY \p{Mn} also
+    // Only marks sitting on an ASCII Latin base, the whole run of them ("ế"
+    // decomposes to e + two marks). Stripping EVERY \p{Mn} also
     // reached marks that carry meaning in other scripts: Devanagari matras
     // (कंपनी and कपनी became one token), Cyrillic breve (Йогурт -> иогурт) and
     // Japanese dakuten (バックエンド -> ハックエント, voiced kana folded onto
     // unvoiced). Latin accent-folding — the reason this function exists, per
     // the Sênior case — is unchanged, because those marks always follow an
     // ASCII base once the title is lowercased.
-    .replace(/(?<=[a-z])\p{Mn}/gu, '')
+    .replace(/(?<=[a-z])\p{Mn}+/gu, '')
     .normalize('NFC');
 }
 
@@ -192,11 +193,40 @@ export function extractLevels(title) {
   return levels;
 }
 
+// "Jr."/"Sr."/"Snr" count as the words they stand for, so an abbreviated
+// junior title meets the same seniority gate as a spelled-out one.
 function extractSeniorities(title) {
+  return statedSeniorities(title);
+}
+
+/**
+ * Check whether two titles state the same seniority words.
+ *
+ * Stricter than roleFuzzyMatch, which lets "Senior" or "Principal" stand on one
+ * title alone. merge-tracker uses it where the posting URLs cannot tell one
+ * opening from two (two different boards), so the title is the only evidence.
+ *
+ * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
+ * "Jr." count as the words they stand for here, as they do in roleFuzzyMatch.
+ *
+ * @param {string} a - First role title.
+ * @param {string} b - Second role title.
+ * @returns {boolean} True when both titles state the same set of seniority words, or none.
+ */
+export function senioritiesAgree(a, b) {
+  const senA = statedSeniorities(a);
+  const senB = statedSeniorities(b);
+  return senA.size === senB.size && [...senA].every(s => senB.has(s));
+}
+
+const SENIORITY_ABBREVIATIONS = new Map([['sr', 'senior'], ['snr', 'senior'], ['jr', 'junior']]);
+
+function statedSeniorities(title) {
   return new Set(
     normalizeTitle(title)
       .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .split(/\s+/)
+      .map(w => SENIORITY_ABBREVIATIONS.get(w) ?? w)
       .filter(w => SENIORITY_TOKENS.has(w))
   );
 }
@@ -221,7 +251,12 @@ export function extractShortAcronyms(title) {
   const letters = text.replace(/[^\p{L}]/gu, '');
   if (letters === '' || letters.replace(/\p{Lu}/gu, '') === '') return new Set();
   const found = text.match(/(?<![A-Za-z0-9])[A-Z]{2,3}(?![A-Za-z0-9])/g) ?? [];
-  return new Set(found.filter(w => !SHORT_ACRONYM_NOISE.has(w)));
+  // A code that mixes capitals and digits splits a title the same way: the
+  // finance process codes (P2P, R2R, O2C), network generations (4G, 5G) and
+  // support tiers (L2, L3).
+  const mixed = (text.match(/(?<![A-Za-z0-9])[A-Z0-9]{2,4}(?![A-Za-z0-9])/g) ?? [])
+    .filter(w => /[A-Z]/.test(w) && /\d/.test(w));
+  return new Set([...found, ...mixed].filter(w => !SHORT_ACRONYM_NOISE.has(w)));
 }
 
 /**
@@ -242,8 +277,13 @@ export function roleFuzzyMatch(a, b) {
   // title that tokenizes to 0 words (e.g. a company posting just "Member of
   // Technical Staff" with no suffix) — tokenization can never be the reason
   // an exact repost fails to dedupe.
-  const textA = String(a ?? '').trim().toLowerCase();
-  const textB = String(b ?? '').trim().toLowerCase();
+  // Trim after the rewrite. cell() trims the stored slash, so a pipe at
+  // either edge ("VP |", "| Engineering") has to land on the same text.
+  // Any run of whitespace is one space, as in dedup-tracker's normalizeRole:
+  // "Software  Engineer" or a non-breaking space must not make a second row.
+  const storedTitle = (value) => String(value ?? '').toLowerCase().replace(/\s*\|\s*/g, ' / ').replace(/\s+/g, ' ').trim();
+  const textA = storedTitle(a);
+  const textB = storedTitle(b);
   if (textA && textA === textB) return true;
 
   const senA = extractSeniorities(a);

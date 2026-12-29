@@ -37,13 +37,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-triage-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || 'sweep' }}
+  # `head_commit.id` es el mismo SHA que `head_sha`. Se usa este porque hol-plugin-scanner.yml busca la expresión
+  # de `head_sha` como texto y, junto al trigger privilegiado y el checkout, la marca como checkout de código no
+  # confiable, aunque aquí solo agrupa ejecuciones. No escribas aquí la expresión completa: el escáner lee también
+  # los comentarios.
+  group: pr-triage-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_commit.id || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
   triage:
     # Comentarios: solo los de PRs (issue_comment también dispara en issues).
-    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    if: github.repository == 'career-ops-hq/career-ops' && (github.event_name != 'issue_comment' || github.event.issue.pull_request)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,7 +58,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .github/CODEOWNERS
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Triage

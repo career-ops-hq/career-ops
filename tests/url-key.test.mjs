@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isAggregatorUrl, aggregatorPostingId, postingLanguageKey, postingUrlRelation } =
+const { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -73,10 +73,22 @@ ok('a language query inside the fragment keeps two versions apart', () => {
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers#/jobs/123?lang=de'), 'distinct');
 });
+ok('a fragment language param is recognized regardless of its query-name case', () => {
+  const en = 'https://jobs.example.com/careers#/jobs/123?Lang=en';
+  const de = 'https://jobs.example.com/careers#/jobs/123?Lang=de';
+  assert.notEqual(normalizeUrl(en), normalizeUrl(de));
+  assert.equal(normalizeUrl(en), normalizeUrl('https://jobs.example.com/careers#/jobs/123?lang=en'));
+});
 ok('lang in the fragment and lang in the query name the same job', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers?lang=en#/jobs/123'), 'same');
+});
+ok('a language query on a #detail/job/<id> route is folded like the other fragment routes', () => {
+  const base = 'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001';
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=en-US`), 'same');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=de`), 'distinct');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, base), 'one-sided-language');
 });
 ok('a fragment language against the bare fragment job is one-sided', () => {
   assert.equal(postingUrlRelation(
@@ -148,12 +160,23 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://uk.indeed.com/viewjob?jk=abc',
     'https://www.glassdoor.com/job-listing/x',
     'https://www.ziprecruiter.com/c/Acme/Job/Director-of-Marketing',
+    'https://www.flexjobs.com/job/1',
+    'https://www.career.com/job/2',
+    'https://app.resuminder.com/j/3',
+    'https://jobs.chicagobusiness.com/job/4',
+    'https://www.builtinchicago.org/job/5',
+    'https://www.builtinchicago.com/job/5',
+    'https://jobs.lever.co/jobgether/abc',
+    'https://jobs.eu.lever.co/Jobgether/abc',
+    'https://joblink.delaware.gov/job/6',
+    'https://jobs.accel.com/companies/x/jobs/7',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must be recognized`);
 });
 ok('employer-controlled boards are never aggregators', () => {
   for (const u of [
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://jobs.lever.co/acme/abc-123',
+    'https://jobs.lever.co/jobgetherx/abc-123',
     'https://jobs.ashbyhq.com/acme/abc',
     'https://acme.wd1.myworkdayjobs.com/acme/job/Remote/Director_R1',
     'https://careers.acme.example/jobs/7001',
@@ -192,6 +215,12 @@ ok('the shared aggregator list feeds isAggregatorUrl', () => {
     'https://recruit.net/job/x',
     'https://lensa.com/job/x',
     'https://jora.com/job/x',
+    'https://betterteam.com/job/x',
+    'https://capjeff.com/job/x',
+    'https://example.jobboardly.com/job/x',
+    'https://nodegree.com/job/x',
+    'https://www.recruiter.com/job/x',
+    'https://vaia.com/job/x',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must come from the shared list`);
 });
 
@@ -225,6 +254,19 @@ ok('the supplement survives: boards the shared list deliberately omits', () => {
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must stay an aggregator`);
 });
 
+// ───────────────────────── aggregatorDomain (unit) ─────────────────────────
+console.log('\naggregatorDomain()');
+ok('names the board, folding region and www hosts onto one domain', () => {
+  assert.equal(aggregatorDomain('https://www.dice.com/job-detail/acme-tam-0001?src=32'), 'dice.com');
+  assert.equal(aggregatorDomain('https://uk.indeed.com/viewjob?jk=abc123'), 'indeed.com');
+  assert.equal(aggregatorDomain('https://www.indeed.com/viewjob?jk=abc123'), 'indeed.com');
+});
+ok('is null off an aggregator, and on a look-alike host', () => {
+  assert.equal(aggregatorDomain('https://boards.greenhouse.io/acme/jobs/7001'), null);
+  assert.equal(aggregatorDomain('https://linkedin.com.evil.example/jobs/view/4000001'), null);
+  assert.equal(aggregatorDomain('not a url'), null);
+});
+
 // ───────────────────────── aggregatorPostingId (unit) ─────────────────────────
 console.log('\naggregatorPostingId()');
 ok('LinkedIn: bare id, title slug and currentJobId are one posting id', () => {
@@ -249,6 +291,26 @@ ok('LinkedIn: the /comm/ link an alert email carries is the same posting id', ()
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/jobs/view/not-a-number'), null);
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/jobs/search?keywords=pm'), null);
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/psettings/email'), null);
+});
+ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts', () => {
+  assert.deepEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-123'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.deepEqual(aggregatorPostingId('https://jobs.eu.lever.co/Jobgether/abc-123/apply'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
+  assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
+});
+ok('Jobspresso: the /job/{slug}/ WordPress slug is the posting id', () => {
+  // WordPress keeps a post slug unique (a repeat title gets -2), so the slug
+  // names one listing. Without it two listings at one title read as UNKNOWN.
+  assert.deepEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics/'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.deepEqual(aggregatorPostingId('https://www.jobspresso.co/job/Customer-Success-Manager-Acme-Analytics'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.notEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics-2/').id,
+    'customer-success-manager-acme-analytics');
+  assert.equal(aggregatorPostingId('https://jobspresso.co/remote-customer-support-jobs/'), null);
+  assert.equal(aggregatorPostingId('https://jobspresso.co/job/'), null);
 });
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
@@ -287,6 +349,70 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // A slug-only path or a bare number is not the feed's shape: UNKNOWN.
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
+});
+ok('RemoteHunter and Haystack: the listing UUID is the posting id', () => {
+  const a = '11111111-2222-4333-8444-555555555555';
+  const b = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  assert.deepEqual(aggregatorPostingId(`https://www.remotehunter.com/apply-with-ai/${a}`),
+    { domain: 'remotehunter.com', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://remotehunter.com/apply-with-ai/${a.toUpperCase()}/`),
+    { domain: 'remotehunter.com', id: a });
+  // The job page and its auto-apply flow page are one listing on Haystack.
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}`),
+    { domain: 'haystackapp.io', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}/auto-apply/trial?src=linkedin-trial`),
+    { domain: 'haystackapp.io', id: a });
+  // Two listings at one employer and title stay two postings.
+  assert.equal(postingUrlRelation(`https://www.remotehunter.com/apply-with-ai/${a}`, `https://www.remotehunter.com/apply-with-ai/${b}`), 'distinct');
+  assert.equal(postingUrlRelation(`https://haystackapp.io/jobs/${a}/auto-apply/trial`, `https://haystackapp.io/jobs/${b}/auto-apply/trial`), 'distinct');
+  // A path without a listing UUID is UNKNOWN.
+  for (const u of [
+    'https://www.remotehunter.com/apply-with-ai/',
+    'https://www.remotehunter.com/jobs/security-analyst',
+    'https://haystackapp.io/jobs/united-states',
+    'https://haystackapp.io/companies/acme',
+  ]) assert.equal(aggregatorPostingId(u), null, u);
+});
+ok('Jobspresso is an aggregator: providers/jobspresso.mjs emits jobspresso.co URLs', () => {
+  // A row the scanner found on Jobspresso carries the board's URL, not the
+  // employer's, so it says nothing about which posting the employer runs.
+  assert.equal(isAggregatorUrl('https://jobspresso.co/job/customer-success-manager-acme-analytics/'), true);
+  assert.equal(isAggregatorUrl('https://www.jobspresso.co/job/senior-support-engineer-example-labs-2/'), true);
+});
+ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
+  // providers/builtin.mjs reads the same trailing number as the job id.
+  for (const host of ['builtinnyc.com', 'builtinchicago.org', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']) {
+    assert.deepEqual(aggregatorPostingId(`https://www.${host}/job/senior-engineer/4000001`), { domain: host, id: '4000001' }, host);
+  }
+  // Two requisitions at one title are two postings; a path without the id stays UNKNOWN.
+  assert.notEqual(aggregatorPostingId('https://www.builtinnyc.com/job/engineer/4000002').id, '4000001');
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/jobs/dev-engineering'), null);
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/job/engineer'), null);
+});
+ok('builtin.com: the number ending /job/{slug}/{id} is the posting id, as on the city sites', () => {
+  // providers/builtin.mjs also reads the national site, and its rows carry
+  // builtin.com URLs. Two requisitions at one title share the slug, so without
+  // the id they read as UNKNOWN and a fuzzy title match folds them into one row.
+  assert.deepEqual(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager/3300417'),
+    { domain: 'builtin.com', id: '3300417' });
+  assert.deepEqual(aggregatorPostingId('https://www.builtin.com/job/senior-customer-success-manager/3300417/'),
+    { domain: 'builtin.com', id: '3300417' });
+  assert.notEqual(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager/3300392').id, '3300417');
+  assert.equal(aggregatorPostingId('https://builtin.com/jobs/remote/customer-success'), null);
+  assert.equal(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager'), null);
+});
+ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () => {
+  // providers/wellfound.mjs builds every job URL this way from the listing id.
+  assert.deepEqual(aggregatorPostingId('https://wellfound.com/jobs/4881145-qa-engineer'),
+    { domain: 'wellfound.com', id: '4881145' });
+  // Another slug on the same id is the same posting; another id is another one.
+  assert.deepEqual(aggregatorPostingId('https://www.wellfound.com/jobs/4881145-senior-qa-engineer/'),
+    { domain: 'wellfound.com', id: '4881145' });
+  assert.notEqual(aggregatorPostingId('https://wellfound.com/jobs/4881146-qa-engineer').id, '4881145');
+  // A bare id answers 404, and the company-path form only redirects: UNKNOWN.
+  assert.equal(aggregatorPostingId('https://wellfound.com/jobs/4881145'), null);
+  assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs/4881145-qa-engineer'), null);
+  assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs'), null);
 });
 ok('the updater ships himalayas-posting.mjs, which url-key.mjs now imports', () => {
   // url-key.mjs is a system file: an upgraded install whose updater had no entry
@@ -353,6 +479,40 @@ ok('two spellings canonicalJobKey reads as one posting are the same page', () =>
   assert.equal(postingUrlRelation(WD, 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123'), 'same');
   assert.equal(postingUrlRelation(WD, 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R124'), 'distinct');
 });
+ok('a channel or frame param is not a second page on an ATS host that keeps the posting in its path', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123';
+  const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const AB = 'https://jobs.ashbyhq.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const IC = 'https://careers-acme.icims.com/jobs/1234/data-engineer/job';
+  assert.equal(postingUrlRelation(WD, `${WD}?source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(`${WD}?src=Indeed`, `${WD}?source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(LV, `${LV}?lever-source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(LV, `${LV}?lever-source%5B%5D=LinkedIn&lever-origin=applied`), 'same');
+  assert.equal(postingUrlRelation(AB, `${AB}?utm_source=x&source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(IC, `${IC}?in_iframe=1`), 'same');
+  assert.equal(postingUrlRelation(`${IC}?mode=job&in_iframe=1`, `${IC}?mode=job`), 'same');
+  assert.equal(postingUrlRelation(WD, `${WD}?Source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(`${WD}?source=a`, `${WD}?source=b`), 'same');
+  assert.equal(postingUrlRelation('https://jobs.jobvite.com/acme/job/oAbC123', 'https://jobs.jobvite.com/acme/job/oAbC123?source=LinkedIn'), 'same');
+  assert.equal(postingUrlRelation('https://apply.workable.com/acme/j/ABC123', 'https://apply.workable.com/acme/j/ABC123?source=LinkedIn'), 'same');
+  // Another posting, another functional param, or an iCIMS path in another
+  // case is still a second page.
+  assert.equal(postingUrlRelation(`${WD}?source=LinkedIn`, WD.replace('R123', 'R124')), 'distinct');
+  assert.equal(postingUrlRelation(`${LV}?team=sales`, LV), 'distinct');
+  assert.equal(postingUrlRelation(IC, `${IC.replace('data-engineer', 'Data-Engineer')}?in_iframe=1`), 'distinct');
+  assert.equal(postingUrlRelation('https://careers.acme.example/job?source=LinkedIn', 'https://careers.acme.example/job'), 'distinct');
+  assert.equal(postingUrlRelation('https://careers.acme.example/job?in_iframe=1', 'https://careers.acme.example/job'), 'distinct');
+});
+ok('sameFoldedPosting folds channel params only on an ATS host, and frame params only on iCIMS', () => {
+  const lever = normalizeUrl('https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902');
+  assert.equal(sameFoldedPosting('jobs.lever.co', lever, normalizeUrl(`${lever}?source=LinkedIn`)), true);
+  assert.equal(sameFoldedPosting('jobs.lever.co', lever, normalizeUrl(`${lever}?in_iframe=1`)), false);
+  const icims = normalizeUrl('https://careers-acme.icims.com/jobs/1234/analyst/job');
+  assert.equal(sameFoldedPosting('careers-acme.icims.com', icims, normalizeUrl(`${icims}?in_iframe=1&source=LinkedIn`)), true);
+  assert.equal(sameFoldedPosting('careers-acme.icims.com', icims, normalizeUrl(`${icims}?hub=7`)), false);
+  const generic = normalizeUrl('https://careers.acme.example/job');
+  assert.equal(sameFoldedPosting('careers.acme.example', generic, normalizeUrl(`${generic}?source=LinkedIn`)), false);
+});
 ok('the same page with a language on one side only is its own relation, in either order', () => {
   assert.equal(postingUrlRelation('https://acme.recruitee.com/o/a', 'https://acme.recruitee.com/o/a?lang=de'), 'one-sided-language');
   assert.equal(postingUrlRelation('https://acme.jobs.personio.de/job/1?language=en', 'https://acme.jobs.personio.de/job/1'), 'one-sided-language');
@@ -391,4 +551,99 @@ ok('two known, different languages are distinct; the same language (any region) 
   assert.equal(postingUrlRelation('https://acme.recruitee.com/o/a?lang=de', 'https://acme.recruitee.com/o/a?lang=en'), 'distinct');
   assert.equal(postingUrlRelation('https://acme.recruitee.com/o/a?lang=en-GB', 'https://acme.recruitee.com/o/a?lang=en'), 'same');
   assert.equal(postingUrlRelation('http://acme.recruitee.com/o/a/?utm_source=x', 'https://acme.recruitee.com/o/a'), 'same');
+});
+
+ok('one Microsoft requisition keys the same whether the job path or the Eightfold pid form wrote it', () => {
+  const job = 'https://apply.careers.microsoft.com/careers/job/1970000000000001';
+  const pid = 'https://apply.careers.microsoft.com/careers?pid=1970000000000001&domain=microsoft.com&hl=en&start=20';
+  assert.equal(normalizeUrl(job), normalizeUrl(pid));
+  assert.equal(normalizeUrl(job), 'https://apply.careers.microsoft.com/careers?domain=microsoft.com&pid=1970000000000001');
+  assert.equal(postingUrlRelation(job, pid), 'same');
+});
+ok('two Microsoft requisitions stay distinct, and a results page with no pid is left alone', () => {
+  const a = 'https://apply.careers.microsoft.com/careers?pid=1970000000000001&domain=microsoft.com';
+  const b = 'https://apply.careers.microsoft.com/careers/job/1970000000000002';
+  assert.notEqual(normalizeUrl(a), normalizeUrl(b));
+  assert.equal(postingUrlRelation(a, b), 'distinct');
+  assert.notEqual(
+    normalizeUrl('https://apply.careers.microsoft.com/careers?start=0&sort_by=timestamp'),
+    normalizeUrl('https://apply.careers.microsoft.com/careers?start=10&sort_by=timestamp'));
+});
+ok('a Microsoft posting keeps its pid key when the link also carries a gh_jid', () => {
+  const tagged = 'https://apply.careers.microsoft.com/careers/job/1970000000000001?gh_jid=42';
+  const clean = 'https://apply.careers.microsoft.com/careers?pid=1970000000000001&domain=microsoft.com';
+  assert.equal(canonicalJobKey(tagged), canonicalJobKey(clean));
+  assert.notEqual(canonicalJobKey(tagged), 'greenhouse:42');
+  // gh_jid still keys a non-Microsoft employer page.
+  assert.equal(canonicalJobKey('https://careers.example.com/jobs?gh_jid=42'), 'greenhouse:42');
+});
+ok('the Microsoft fold is limited to the Microsoft host', () => {
+  assert.notEqual(
+    normalizeUrl('https://careers.example.com/careers/job/42'),
+    normalizeUrl('https://careers.example.com/careers?pid=42&domain=example.com'));
+});
+ok('a #detail/job/<id> fragment route keeps two postings apart', () => {
+  assert.notEqual(
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'),
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1002'));
+});
+console.log('isLossyPostingKey()');
+ok('a dropped hash route is lossy: two SPA postings share one key (#9097)', () => {
+  const a = 'https://careers.acme.example/#/position/101';
+  const b = 'https://careers.acme.example/#/position/202';
+  assert.equal(normalizeUrl(a), normalizeUrl(b));
+  assert.equal(isLossyPostingKey(a), true);
+  assert.equal(isLossyPostingKey(b), true);
+});
+ok('a recognized #/job/{id} route is kept in the key, so it is not lossy', () => {
+  assert.equal(isLossyPostingKey('https://careers.acme.example/#/jobs/101'), false);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/#!/job/101/'), false);
+  assert.equal(isLossyPostingKey('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'), false);
+});
+ok('an index page with no query is lossy', () => {
+  assert.equal(isLossyPostingKey('https://careers.acme.example/'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/index.html'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/?utm_source=x'), true, 'tracking params do not identify a posting');
+});
+ok('a posting path, or a root with an identifying query, is not lossy', () => {
+  assert.equal(isLossyPostingKey('https://boards.greenhouse.io/acme/jobs/9001'), false);
+  assert.equal(isLossyPostingKey('https://acme.example/?gh_jid=9001'), false);
+  assert.equal(isLossyPostingKey('https://acme.example/careers/index'), false);
+});
+ok('no key, no lossiness', () => {
+  assert.equal(isLossyPostingKey(''), false);
+  assert.equal(isLossyPostingKey('N/A'), false);
+  assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
+});
+
+ok('the Built In .com city host carries the same posting id as the .org host', () => {
+  assert.deepEqual(aggregatorPostingId('https://www.builtinchicago.com/job/engineer/123'), { domain: 'builtinchicago.com', id: '123' });
+});
+
+ok('a hash-route posting is one posting in every language', () => {
+  // A single-page careers site keeps its route in the hash, so the language sits
+  // inside the fragment where the query-param loop never looked: every language
+  // read as a new posting and came back in Pending (#9832).
+  const en = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=en');
+  const de = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de');
+  const plain = canonicalJobKey('https://jobs.example.com/careers#/jobs/123');
+  assert.equal(en, plain);
+  assert.equal(de, plain);
+});
+
+ok('only the language comes out of a hash route', () => {
+  // Stripping the language must not collapse two postings: the route's own job
+  // id still tells them apart.
+  assert.notEqual(
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/124?lang=de'),
+  );
+});
+
+ok('a language inside the hash and one in the query give the same key', () => {
+  assert.equal(
+    canonicalJobKey('https://jobs.example.com/careers?lang=de#/jobs/123'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+  );
 });

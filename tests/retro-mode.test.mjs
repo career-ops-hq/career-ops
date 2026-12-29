@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fail, NODE, pass, rmSync, ROOT } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { refused } from './helpers/refusal.mjs';
 
 console.log('\nretro mode drives learn.mjs');
 
@@ -120,7 +121,7 @@ if (checkCommand && applyCommand) {
     try {
       writeExample(root);
       const r = run(root, argv(checkCommand, root, {}), { CAREER_OPS_HEADLESS: '1' });
-      assert(r.status !== 0, 'check ran headless');
+      assert(refused(r, { stderr: 'does not run headless: CAREER_OPS_HEADLESS is set' }), describeSpawn(r, 'check ran headless'));
       const dir = join(root, 'data/learning/pending');
       assert(!existsSync(dir) || readdirSync(dir).length === 0, 'a pending file was written');
     } finally {

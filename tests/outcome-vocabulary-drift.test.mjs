@@ -98,6 +98,10 @@ test('an unrecognized type is still unrecognized', () => {
   assert.equal(canonicalOutcome('nonsense'), null);
   assert.equal(canonicalOutcome(''), null);
   assert.equal(canonicalOutcome(null), null);
+  assert.equal(canonicalOutcome('constructor'), null);
+  assert.equal(canonicalOutcome('valueOf'), null);
+  assert.equal(canonicalOutcome('__proto__'), null);
+  assert.equal(parseOutcomeJournal(journal('constructor')).latestType, null);
 });
 
 test('a declined offer counts as reaching an offer, whichever spelling recorded it', () => {

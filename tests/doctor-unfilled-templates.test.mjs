@@ -158,7 +158,7 @@ try {
     const s = runDoctor(dir);
     const hit = (s.unpersonalized || []).find((u) => u.path === 'modes/_profile.md');
     if (s._error) fail(`half-filled: doctor crashed: ${s._error}`);
-    else if (hit && /still has 7 unfilled sections: 7 on template, 0 missing/.test(hit.reason) && hit.reason.includes('targetRoles') && !hit.reason.includes('compTargets')) {
+    else if (hit && /still has 8 unfilled sections: 8 on template, 0 missing/.test(hit.reason) && hit.reason.includes('targetRoles') && !hit.reason.includes('compTargets')) {
       const coreUnfilled = sectionState(halfFilled, tpl).filter((x) => x.state !== 'filled').map((x) => x.id);
       const doctorReportedIds = hit.reason.match(/\(([^)]+)\)/)?.[1].split(', ') ?? [];
       if (JSON.stringify(coreUnfilled) === JSON.stringify(doctorReportedIds)) {
@@ -209,7 +209,7 @@ try {
     }
   }
 
-  // 9. All 8 template headings present with empty bodies are diagnosed as unfilled (#5126).
+  // 9. All 9 template headings present with empty bodies are diagnosed as unfilled (#5126).
   {
     const dir = fixture('all-empty');
     const allEmpty = SECTIONS.map((s) => `${s.heading}\n\n`).join('');
@@ -219,11 +219,25 @@ try {
     const s = runDoctor(dir);
     const hit = (s.unpersonalized || []).find((u) => u.path === 'modes/_profile.md');
     if (s._error) fail(`all-empty: doctor crashed: ${s._error}`);
-    else if (hit && /8 unfilled sections: 0 on template, 8 missing/.test(hit.reason)) {
-      pass('profile with all 8 headings but empty bodies is flagged as 8 missing');
+    else if (hit && /9 unfilled sections: 0 on template, 9 missing/.test(hit.reason)) {
+      pass('profile with all 9 headings but empty bodies is flagged as 9 missing');
     } else {
       fail(`profile with all empty bodies not flagged: ${JSON.stringify(hit)}`);
     }
+  }
+
+  // 9b. A profile seeded before #824 has no naturalLevel heading. With every
+  //     other section filled, doctor stays quiet: no update adds that heading.
+  {
+    const dir = fixture('pre-824-profile');
+    const legacy = SECTIONS.filter((s) => s.id !== 'naturalLevel').map((s) => `${s.heading}\nFilled in by Jane.\n\n`).join('');
+    writeFileSync(join(dir, 'modes', '_profile.md'), legacy);
+    writeFileSync(join(dir, 'modes', '_brief.md'),
+      '# Jane Smith — Triage Brief\n\n## Identity\nSenior Backend Engineer, US remote.\n');
+    const s = runDoctor(dir);
+    if (s._error) fail(`pre-824-profile: doctor crashed: ${s._error}`);
+    else if (!flagged(s, 'modes/_profile.md')) pass('profile without the naturalLevel heading is not flagged once every other section is filled');
+    else fail(`profile without the naturalLevel heading was flagged: ${JSON.stringify(s.unpersonalized)}`);
   }
 
   // 10. An empty or whitespace-only file is unpersonalized, not "customized" (#5340).
@@ -244,6 +258,10 @@ try {
     if (s._error) fail(`${label}: doctor crashed: ${s._error}`);
     else if (hit && hit.reason === 'is empty' && !flagged(s, `modes/${other}`)) {
       pass(`${label}: empty ${file} is flagged as empty, the filled one is not`);
+      // An empty file holds no template text, so its impact cannot describe one.
+      if (!hit.impact || /template author|\{placeholders\}/.test(hit.impact)) {
+        fail(`${label}: the empty-file impact describes template content: ${JSON.stringify(hit.impact)}`);
+      } else pass(`${label}: the empty-file impact describes an empty file`);
     } else {
       fail(`${label}: not flagged as empty: ${JSON.stringify(s.unpersonalized)}`);
     }

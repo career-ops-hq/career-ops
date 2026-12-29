@@ -1,0 +1,148 @@
+{
+  "code": 0,
+  "data": {
+    "job_post_list": [
+      {
+        "id": "7711870212988291333",
+        "code": "A02875A",
+        "title": "TikTok Shop – Brand Campaign Manager",
+        "description": "The US Operations team onboards sellers, drives business growth, improves user experience, and provides operations and sales support in the US market. We are organized into Category Management teams that acquire new brands and incubate and accelerate them on TikTok Shop, alongside Central teams cove",
+        "requirement": "Minimum Qualifications:\n- Bachelor’s degree in Marketing, Business, Communications, or a related field. \n- 5 years or more of experience in brand marketing, e-Commerce campaign management, or a related field.",
+        "recruit_type": {
+          "id": "101",
+          "name": null,
+          "en_name": "Regular",
+          "i18n_name": "Regular"
+        },
+        "job_category": {
+          "id": "6704215882479962371",
+          "name": null,
+          "en_name": "Operations",
+          "i18n_name": "Operations",
+          "parent": null
+        },
+        "city_info": {
+          "code": "CT_157",
+          "location_type": 3,
+          "name": null,
+          "en_name": "Seattle",
+          "i18n_name": "Seattle",
+          "parent": {
+            "code": "ST_54",
+            "location_type": 2,
+            "name": null,
+            "en_name": "Washington",
+            "i18n_name": "Washington",
+            "parent": {
+              "code": "CN_6",
+              "location_type": 1,
+              "name": null,
+              "en_name": "United States of America",
+              "i18n_name": "United States of America",
+              "parent": null
+            }
+          }
+        },
+        "tag_list": null,
+        "job_subject": null,
+        "vacancies": null,
+        "department_info": null,
+        "job_post_info": {
+          "min_salary": null,
+          "max_salary": null,
+          "currency": null,
+          "required_degree": null,
+          "experience": null,
+          "sequence": null,
+          "min_level": null,
+          "max_level": null,
+          "highlight_list": null,
+          "job_post_object_value_list": null,
+          "expiry_time": null
+        },
+        "process_type": null,
+        "channel_online_status": null
+      },
+      {
+        "id": "7711598958485408053",
+        "code": "A244914A",
+        "title": "Backend Software Engineer - Intern (TikTok Privacy and Security) - 2027 Start",
+        "description": "The TikTok Privacy and Security (PnS) R&D team creates privacy solutions that are intuitive for users, auditable for regulators, and sustainable for the company, making TikTok a platform where people can safely discover, create, and connect.",
+        "requirement": "Minimum Qualification(s)\n- Undergraduate or Postgraduate currently pursuing a Degree/Master in Software Development, Computer Science, Computer Engineering, or a related technical discipline\n- Proficient in at least one of the following languages: Go, Python, Java, C++.",
+        "recruit_type": {
+          "id": "202",
+          "name": null,
+          "en_name": "Intern",
+          "i18n_name": "Intern"
+        },
+        "job_category": {
+          "id": "6704215862557018372",
+          "name": null,
+          "en_name": "Backend",
+          "i18n_name": "Backend",
+          "parent": {
+            "id": "6704215862603155720",
+            "name": null,
+            "en_name": "R&D",
+            "i18n_name": "R&D",
+            "parent": null
+          }
+        },
+        "city_info": {
+          "code": "CT_163",
+          "location_type": 3,
+          "name": null,
+          "en_name": "Singapore",
+          "i18n_name": "Singapore",
+          "parent": {
+            "code": "ST_100785",
+            "location_type": 2,
+            "name": null,
+            "en_name": "Singapore",
+            "i18n_name": "Singapore",
+            "parent": {
+              "code": "CN_25",
+              "location_type": 1,
+              "name": null,
+              "en_name": "Singapore",
+              "i18n_name": "Singapore",
+              "parent": null
+            }
+          }
+        },
+        "tag_list": null,
+        "job_subject": {
+          "id": "7602165701485299973",
+          "name": null,
+          "en_name": "Undergraduate/Master Intern - 2027 Start",
+          "i18n_name": "Undergraduate/Master Intern - 2027 Start"
+        },
+        "vacancies": null,
+        "department_info": null,
+        "job_post_info": {
+          "min_salary": null,
+          "max_salary": null,
+          "currency": null,
+          "required_degree": null,
+          "experience": null,
+          "sequence": null,
+          "min_level": null,
+          "max_level": null,
+          "highlight_list": null,
+          "job_post_object_value_list": null,
+          "expiry_time": null
+        },
+        "process_type": null,
+        "channel_online_status": null
+      }
+    ],
+    "count": 3444,
+    "BaseResp": {
+      "StatusMessage": "Success",
+      "StatusCode": 0,
+      "Extra": null
+    }
+  },
+  "message": "ok",
+  "error": null
+}

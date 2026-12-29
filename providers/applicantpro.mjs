@@ -30,6 +30,8 @@
 // first scan, or pinned with `applicantpro: { domainId }`) and one for the
 // list. The same JSON shape is what `providers/prevueaps.mjs` reads on a
 // white-label sibling of this platform.
+// A response with fewer rows than its `jobCount` is marked truncated, so a
+// role missing from it is not read as gone from the board.
 //
 // Opt-in `applicantpro: { fetchDetails: true, detailLimit: N }` additionally
 // fetches each posting's server-rendered page (capped at `detailLimit`,
@@ -53,12 +55,15 @@
 //     `requisitionId` is set (the payload has no employer requisition field);
 //     the posting id goes to `externalId`.
 
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { coerceId } from './_ids.mjs';
+import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 import { compensationPeriod, parseAmount } from './_salary-text.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantpro\.com$/;
@@ -205,13 +210,6 @@ export function parseListResponse(json, origin, companyName) {
   return jobs;
 }
 
-/** @param {any} value @returns {any[]} */
-function flattenJsonLd(value) {
-  if (Array.isArray(value)) return value.flatMap(flattenJsonLd);
-  if (!value || typeof value !== 'object') return [];
-  return [value, ...flattenJsonLd(value['@graph'])];
-}
-
 // Tenants write every `validThrough` as "2026-11-24 00:00:00T23:59": a date,
 // a midnight time, then a stray "T" and the closing hour. The shared parser
 // rightly refuses that string, so the date prefix is read here.
@@ -248,12 +246,9 @@ export function parseDetail(html) {
   for (const match of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi)) {
     let parsed;
     try { parsed = JSON.parse(match[1]); } catch { continue; }
-    const node = flattenJsonLd(parsed).find((item) => {
-      const type = item?.['@type'];
-      return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
-    });
+    const node = flattenJsonLd(parsed).find(isJobPosting);
     if (!node) continue;
-    const title = typeof node.title === 'string' ? node.title.replace(/\s+/g, ' ').trim() : '';
+    const title = typeof node.title === 'string' ? decodeEntities(node.title).replace(/\s+/g, ' ').trim() : '';
     const description = htmlToText(typeof node.description === 'string' ? node.description : '');
     const postedAt = toEpochMs(node.datePosted);
     const closesAt = tenantClosesAt(node, postedAt);
@@ -301,8 +296,10 @@ export default {
     const jobs = parseListResponse(json, origin, String(entry?.name || ''));
 
     const reported = Number(json?.data?.jobCount);
-    if (Number.isFinite(reported) && reported > (json?.data?.jobs?.length ?? 0)) {
-      console.error(`⚠️  applicantpro: ${entry?.name} returned ${json.data.jobs.length} of ${reported} postings — the list may be incomplete`);
+    const returned = json.data.jobs.length;
+    if (Number.isFinite(reported) && reported > returned) {
+      console.error(`⚠️  applicantpro: ${entry?.name} returned ${returned} of ${reported} postings — the list may be incomplete`);
+      markTruncated(jobs, 'unread-postings', { fetched: returned, total: reported });
     }
 
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;

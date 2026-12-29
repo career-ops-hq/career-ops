@@ -9,6 +9,9 @@ type shellExecuteFunc func(windows.Handle, *uint16, *uint16, *uint16, *uint16, i
 var shellExecute = shellExecuteFunc(windows.ShellExecute)
 
 func openWithDefaultApp(target string) error {
+	if err := checkOpenTarget(target); err != nil {
+		return err
+	}
 	verb, err := windows.UTF16PtrFromString("open")
 	if err != nil {
 		return err

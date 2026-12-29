@@ -11,7 +11,7 @@ database, no server. If you never run it, nothing about your CLI workflow change
 
 ## Quick start
 
-Requires Node 22.13+ (or 23.4+ on the 23.x line), the same floor as the rest of career-ops. `npm test` runs with `--experimental-strip-types` (see [Tests](#tests)) because some suites import `.ts` modules directly, and Node strips types by default only from 22.18.
+Requires Node 22.19+ (or 23.4+ on the 23.x line), the same floor as the rest of career-ops. `npm test` runs with `--experimental-strip-types` (see [Tests](#tests)) because some suites import `.ts` modules directly, and Node strips types by default only from 22.18.
 
 ```bash
 cd web
@@ -42,6 +42,15 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   jobs through an optional worker on Windows, macOS or Linux.
 - **Apply** — assisted form prefill with a hard rule inherited from the core:
   **it never submits for you** — you always press the button.
+- **New application** (`/workspace`) — paste a posting and its application
+  questions; your configured AI CLI drafts a cover letter, form answers, a
+  tailored CV and outreach messages, saved as a kit in
+  `data/application-kits/`. You can edit the drafts on the page, but edits
+  are saved only when you select **Mark applied now**; reloading before
+  then discards them. Marking applied adds a new tracker row through
+  `merge-tracker`, or updates the existing row for that company and role
+  through `set-status`, and sets it to Applied. It never submits anything
+  for you.
 - **Today / Analytics / CV / Config** — action queue, funnel + pipeline Sankey,
   CV editing with preview, settings. In **CV**, use **Upload PDF / TeX** to
   import a replacement, review the converted Markdown, then select **Update cv.md**.
@@ -50,7 +59,7 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
 ### Full or focused evaluation
 
 Open **Evaluation options** below the pasted-URL form, or select sections when
-confirming **Score shortlist**. Full evaluation is the default. **Essentials**
+confirming **Score shortlist** or **Score this** on one shortlist item. Full evaluation is the default. **Essentials**
 keeps a short job summary; you can also choose optional sections individually.
 Your selection is remembered in this browser.
 
@@ -66,6 +75,47 @@ The `/api/run` evaluate request accepts `evaluationSections`, an array of IDs:
 and `keywords`. Omitting it preserves the full evaluation; `[]` requests the
 required assessment without optional sections. Invalid selections return 400
 before starting an AI run.
+
+### Role Change Radar
+
+Open a tracked application in **Pipeline**, then **Check for changes**. Fetch the
+public posting or paste its complete text. Radar compares it with a preserved
+baseline, shows categorized before/after excerpts and full original texts, and
+keeps a selectable history with review status for each comparison. It uses no LLM,
+paid service, or background monitoring.
+
+Existing report-embedded archives and report-number/company-matched `jds/*.md`
+or `.txt` captures supply the baseline. They are labeled **Earliest saved
+description**, never assumed to be application-time snapshots. Explicit capture
+dates in JD filenames are used; evaluation dates and filesystem modification
+times are not capture dates. When dates are missing, ordering is uncertain and
+the UI says so. PDF-only archives cannot supply text in this version. The existing
+mutable `output/*/jd/current.md` and `previous.md` reuse inputs are not evidence of
+an application-time snapshot. If no suitable archive exists, explicitly save the
+current description for future checks.
+
+The baseline never changes. Public capture reuses `browser-extract.mjs`, including
+its URL and redirect guards, with a 25-second process deadline and a 60,000-character
+text ceiling. Blocked, empty, truncated or suspiciously short captures fail with a
+paste fallback. Extraction completeness and posting identity cannot be proven by
+heuristics: verify original excerpts, especially after large rewrites. Explicit
+identity conflicts and descriptions with almost no common text are refused.
+Pastes are labeled unverified. Rules categorize English wording conservatively;
+other languages and unmatched changes remain visible under **Other text changes**.
+Missing salary or remote wording does not establish reduced pay or an on-site role.
+
+State is stored under the configured data root in `data/role-change-radar/` using
+the core lock and atomic writer. Successful captures are deduplicated by exact
+text hash and provenance. Returning to an older revision creates a new unreviewed
+comparison; repeating the current revision preserves its review state. Failed
+checks retain the last successful result. Deleting this directory deletes Radar
+history and manually saved baselines, but does not change the tracker or reports.
+
+Focused verification: run `node --test tests/role-change-radar.test.mjs` from the
+repository root. After building the web app, run
+`npm run test:browser -- role-change-radar` from `web/`; it uses fictional data
+and verifies the real API, keyboard controls, mobile layout, safe text rendering,
+and history/review persistence without live posting requests.
 
 ## Safety
 
@@ -308,7 +358,7 @@ only `web/tests/lib/` and a suite outside it would never run in the required che
 needs **no registration** — just add the file. Glob discovery needs Node ≥ 22:
 earlier versions don't expand CLI globs for `node --test`, so `npm test` prints
 `Could not find '…'`, runs nothing and exits 1. `engines.node` in
-`web/package.json` sits higher still, at the project range (`^22.13.0 || >=23.4.0`,
+`web/package.json` sits higher still, at the project range (`^22.19.0 || >=23.4.0`,
 `NODE_ENGINES` in `lib/node-floor.mjs`), and well above what `next` itself asks for.
 
 Three constraints follow from all this:

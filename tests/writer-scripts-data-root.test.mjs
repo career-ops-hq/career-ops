@@ -152,7 +152,7 @@ test('generate-pdf does not treat the data root as outside its workspace', () =>
 // copied fails loudly here instead of silently resolving to the checkout.
 const CLOSURE = {
   'set-status.mjs': [
-    'set-status.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs',
+    'set-status.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs',
     'lib/yaml-document.mjs', 'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs', 'templates/states.yml',
     // lib/status-hooks.mjs (#5536): the hooks around a status change, and
     // session-activity.mjs (#4532), the advisory in-progress claim it takes
@@ -166,15 +166,16 @@ const CLOSURE = {
     // triggers a JD-archive check via these two (#4523), which in turn need
     // their own lib/ helpers.
     'check-jd-archive.mjs', 'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs',
-    'lib/jd-archive-section.mjs',
+    'lib/jd-archive-section.mjs', 'lib/ascii-fold.mjs', 'lib/machine-summary-section.mjs',
     // Runtime assets, not imports: an import scan does not see these and each
     // one only announces itself by crashing the child.
     'tracker-aliases.json',
   ],
   'generate-pdf.mjs': [
-    'generate-pdf.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs',
-    'tracker-parse.mjs', 'theme-style.mjs', 'lib/page-format.mjs', 'lib/is-main-module.mjs', 'lib/yaml-document.mjs',
+    'generate-pdf.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs',
+    'tracker-parse.mjs', 'theme-style.mjs', 'lib/page-format.mjs', 'lib/cv-section-aliases.mjs', 'lib/is-main-module.mjs', 'lib/yaml-document.mjs', 'lib/cv-markdown.mjs',
     'lib/browser-launch.mjs',
+    'lib/pdf-verify.mjs',
     'cv-sections-core.mjs', 'cv-experience-order.mjs', 'lib/local-today.mjs',
     'tracker-aliases.json',
   ],

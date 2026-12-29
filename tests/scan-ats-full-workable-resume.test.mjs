@@ -65,7 +65,7 @@ function writeCheckpoint(dir, fields) {
 function resume(dir) {
   const out = run(NODE, [join(dir, 'launch.mjs'), '--ats', 'workable', '--json', '--resume', '--dry-run'], {
     cwd: dir,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0' },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0' },
     timeout: 120_000,
   });
   if (out === null) return null;
@@ -155,7 +155,7 @@ function childEnv(dir) {
     CAREER_OPS_PIPELINE: '',
     CAREER_OPS_SCAN_HISTORY: '',
     CAREER_OPS_TRACKER: '',
-    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
     CAREER_OPS_TRUST_PROXY_EGRESS: '',
   };
   for (const key of ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY']) {

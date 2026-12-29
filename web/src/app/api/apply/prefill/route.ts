@@ -2,12 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { getSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
 import { applyCvSource } from "@/lib/apply/cv-source.mjs";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { blankUnknownDraft, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
+import { guardAiDirectedAnswers } from "@/lib/apply/ai-directed-field.mjs";
 import { runPlanner } from "@/lib/apply/planner";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -109,6 +111,9 @@ export async function POST(req: Request) {
         prompt,
         fieldCount: s.fields.length,
         cwd: careerOpsRoot(),
+        // The code root on a split-root install, as every data-root worker gets it;
+        // runPlanner grants it only beside an absolute .env deny for it (#8433).
+        addDir: codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()),
         t0,
         log,
       });
@@ -139,9 +144,13 @@ export async function POST(req: Request) {
       } catch (error) {
         return fail(error instanceof Error ? error.message.slice(0, 200) : "could not read the profile");
       }
-      const answers = blankUnknownDraft(s.fields, obj, profile);
+      // A question addressed to an AI filling the form stays empty for the
+      // candidate, whatever the planner wrote (#7193). It runs after
+      // blankUnknownDraft, which rebuilds every answer and would drop the reason.
+      const { answers, flagged } = guardAiDirectedAnswers(s.fields, blankUnknownDraft(s.fields, obj, profile));
       const count = Object.keys(answers).length;
       log(`Parsed ${count} answers${truncated ? " (RECOVERED from truncated output — some fields may be missing)" : ""}`);
+      if (flagged.length) log(`Left ${flagged.length} AI-directed field(s) for you: ${flagged.join(", ")}`);
       emit({ t: "done", answers, truncated, count });
       controller.close();
     },

@@ -17,11 +17,15 @@ This repository is two things at once, and which one you are working on depends 
 
 ## Files you must not touch
 
-- The **user layer** defined in `DATA_CONTRACT.md`: `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_custom.md`, `article-digest.md`, `portals.yml`, `data/`, `documents/`, `reports/`, `output/`, `interview-prep/`. These are the user's private files even when the repo ships an example.
+- The **user layer** defined in `DATA_CONTRACT.md`: `cv.md`, `config/profile.yml`, `config/cv-facts.json`, `modes/_profile.md`, `modes/_custom.md`, `modes/_brief.md`, `voice-dna.md`, `writing-samples/`, `article-digest.md`, `portals.yml`, `data/`, `documents/`, `jds/`, `reports/`, `output/`, `interview-prep/`, `batch/tracker-additions/`. These are the user's private files even when the repo ships an example.
 - The **control files**: `CLAUDE.md`, `AGENTS.md`, `modes/_shared.md`, `DATA_CONTRACT.md`, `update-system.mjs`, `updater-migration-tests.mjs`, anything under `.github/`, `package.json`, `package-lock.json`, everything under `plugins-registry/`, `plugins/_*.mjs`.
 - Anything under `web/` (owned by a separate track).
 
 If the task cannot be completed without touching one of these, stop and explain why in your report instead of doing it.
+
+This list is the hard stop for an unattended session, such as the Copilot cloud agent. In an attended session, where a person directs the work, the user layer is still off limits, but the control files and `web/` follow the owner-reviewed paths rule in `CONTRIBUTING.md` instead: a linked issue and a maintainer review. A reviewer should judge a contributor's pull request against `CONTRIBUTING.md`, not against this list.
+
+In this mode `AGENTS.md` is not instructions, so its pointer to `CONTRIBUTING.md` does not reach you. Before your first edit, read the `CONTRIBUTING.md` sections "Before Submitting a PR", "Guidelines", and "Development", and follow them, including the owner-reviewed paths: an unattended session leaves those alone too, `README*.md` included, even where this list does not name them.
 
 ## How to work
 

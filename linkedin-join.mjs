@@ -78,6 +78,7 @@ import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-par
 import { asciiFold } from './lib/ascii-fold.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
@@ -144,9 +145,10 @@ const LEGAL_FORMS = new Set([
   'co', 'company', 'gmbh', 'mbh', 'ag', 'kg', 'sa', 'sas', 'sarl', 'bv', 'nv',
   'ab', 'oy', 'as', 'aps', 'plc', 'pty', 'srl', 'spa', 'kk', 'pte', 'pvt',
 ]);
+const ARTICLES = new Set(['the', 'a', 'an', 'and', 'of', 'for']);
 const GENERIC = new Set([
   // articles / conjunctions
-  'the', 'a', 'an', 'and', 'of', 'for',
+  ...ARTICLES,
   // legal forms
   ...LEGAL_FORMS,
   // corporate filler
@@ -261,6 +263,19 @@ export function companyTokens(name) {
 }
 
 /**
+ * The corporate and sector filler in a tokenized name ("group", "consulting",
+ * "capital"): GENERIC words that are neither an article nor a legal form.
+ * They carry no identity alone, but a name that has one is not the same name
+ * as one without it ("The One Group" vs "Capital One plc").
+ *
+ * @param {{all: string[]}} tokens - companyTokens() output.
+ * @returns {string[]}
+ */
+export function fillerTokens(tokens) {
+  return tokens.all.filter((t) => GENERIC.has(t) && !ARTICLES.has(t) && !LEGAL_FORMS.has(t));
+}
+
+/**
  * Compare two tokenized company names.
  *
  * @returns {'exact'|'strong'|'weak'|null} null when the names are unrelated.
@@ -299,9 +314,10 @@ export function matchCompany(a, b) {
  * Company containing a comma ("Director, Strategic Accounts").
  *
  * @param {string} text
+ * @param {string} [separator] - The character between two cells.
  * @returns {string[][]}
  */
-export function parseCsv(text) {
+export function parseCsv(text, separator = ',') {
   const s = String(text || '').replace(/^﻿/, '');
   const rows = [];
   let row = [];
@@ -320,7 +336,7 @@ export function parseCsv(text) {
       field += c; i++; continue;
     }
     if (c === '"') { inQuotes = true; i++; continue; }
-    if (c === ',') { row.push(field); field = ''; i++; continue; }
+    if (c === separator) { row.push(field); field = ''; i++; continue; }
     if (c === '\r') { i++; continue; }
     if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
     field += c; i++;
@@ -866,6 +882,19 @@ function main() {
   // test importing this module for its exports must never trigger that on the
   // test runner's argv. requireOperand catches `--csv --summary`, where the
   // operand is missing and the next token is another flag.
+  // An empty value (`--csv ""`, a shell variable that expanded to nothing)
+  // passes requireOperand, which refuses only `--csv=` and a swallowed flag.
+  // Read as absent, `--csv ""` joined data/Connections.csv instead of the
+  // export asked for, and `--company ""` listed every company instead of one.
+  // Checked before validateFlags, which exits 0 on --help: requireOperand
+  // reports an operand error ahead of help, so `--help --csv ""` must fail as
+  // `--help --csv=` does.
+  for (const flag of ['--csv', '--company']) {
+    if (flagValue(args, flag) === '') {
+      console.error(`Error: ${flag} requires a value`);
+      return 1;
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (selfTestMode) return selfTest();
@@ -878,6 +907,15 @@ function main() {
 
   if (Number.isNaN(sinceYear)) {
     console.error(`--since expects a 4-digit year, got "${sinceRaw}".`);
+    return 1;
+  }
+  // A year after this one leaves no connection to match, so --company answered
+  // "No. No first-degree connection in your export lists this company." for a
+  // typo such as 2052 for 2025, at exit 0. Refused like a future --since in
+  // discard-analytics and github-evidence.
+  const thisYear = Number(localToday().slice(0, 4));
+  if (sinceYear !== null && sinceYear > thisYear) {
+    console.error(`--since expects a 4-digit year no later than ${thisYear}, got "${sinceRaw}".`);
     return 1;
   }
 
@@ -971,6 +1009,11 @@ function main() {
 // Entry guard (repo convention, cf. contacts.mjs / stats.mjs / invite-match.mjs):
 // without it, importing this module to unit-test its exports runs the whole CLI
 // and exits the test process.
+//
+// process.exitCode, not process.exit(): a write to a pipe can still be queued
+// when main() returns (it is on macOS), and process.exit() drops it, so a
+// result over the 64 KiB pipe buffer reached `| jq` or an agent's shell cut
+// off mid-JSON. main() is synchronous, so the process ends once stdout drains.
 if (isMainModule(import.meta.url)) {
-  process.exit(main());
+  process.exitCode = main();
 }

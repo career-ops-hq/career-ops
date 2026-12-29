@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Clock, Edit3, Globe, Loader2, MoreVertical, Pause, Play, Trash2, Zap } from "lucide-react";
 import type { ScheduledJob } from "@/lib/scheduled-jobs";
-import { scanEngineLabel, scheduleCadenceLabel } from "@/lib/schedule-label.mjs";
+import { scanEngineLabel, scheduleCadenceLabel, scheduleWeekdaysLabel } from "@/lib/schedule-label.mjs";
+import { scheduledRunFeedback } from "@/lib/scheduled-run-feedback.mjs";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 
@@ -53,7 +54,7 @@ export function JobCard({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Run failed");
 
-      setRunMessage(` Completed! Found ${data.rolesFound || 0} matching roles.`);
+      setRunMessage(scheduledRunFeedback(data));
       onRunFinished();
     } catch (err) {
       setRunMessage(` Error: ${err instanceof Error ? err.message : "Run failed"}`);
@@ -81,7 +82,7 @@ export function JobCard({
             </h2>
             <p className="mt-0.5 flex items-center gap-1.5 text-[13px] text-muted">
               <Clock className="size-3.5 text-faint" />
-              {scheduleCadenceLabel(job.every, job.unit)} · {job.timezone}
+              {scheduleCadenceLabel(job.every, job.unit)}{job.weekdays?.length ? ` · ${scheduleWeekdaysLabel(job.weekdays)}` : ""} · {job.timezone}
             </p>
           </div>
 
@@ -181,7 +182,9 @@ export function JobCard({
           ) : (
             <p className="text-faint">No runs recorded yet</p>
           )}
-          {runMessage && <p className="mt-1 font-medium text-brand-text">{runMessage}</p>}
+          <div role="status" aria-live="polite">
+            {runMessage && <p className="mt-1 font-medium text-brand-text">{runMessage}</p>}
+          </div>
         </div>
       </div>
 

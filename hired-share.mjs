@@ -34,6 +34,8 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMarkdownLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { parsedScanHistory } from './lib/scan-history-columns.mjs';
+import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 import { fileURLToPath } from 'url';
 
 // System-layer states.yml resolves from the codebase, not the data root (#3500).
@@ -246,7 +248,7 @@ function reportNumberFromReportCell(cell) {
   return match ? Number(match[1]) : null;
 }
 
-/** All tracker rows whose canonical state is Hired, as {report, role, company, location, date}. */
+/** All tracker rows whose canonical state is Hired, as {num, report, role, company, location, date}. */
 export function hiredRows(trackerText) {
   const lines = trackerText.split('\n');
   const colmap = resolveColumns(lines);
@@ -264,6 +266,7 @@ export function hiredRows(trackerText) {
     const reportNumbers = extractTrackerReportNumbers(row.report ?? '', row.notes ?? '');
     const loose = reportNumbers.length > 0 ? null : reportNumberFromReportCell(row.report ?? '');
     out.push({
+      num: row.num,
       report: reportNumbers.length > 0 ? String(reportNumbers[0]) : (loose != null ? String(loose) : ''),
       role: row.role ?? '',
       company: row.company ?? '',
@@ -272,6 +275,68 @@ export function hiredRows(trackerText) {
     });
   }
   return out;
+}
+
+// The states that close an application: an Offer before one of them is not
+// the offer that led to a later hire.
+const CLOSED_STATES = new Set(['Rejected', 'Discarded', 'SKIP']);
+
+/**
+ * Where "Time from first scan to offer" ends, from status-log.tsv: the day the
+ * row moved to Offer, for the offer that led to its current hire. The tracker's
+ * own Date is the evaluation date, often weeks earlier. Null, so the tracker
+ * date is used as before, when the log cannot say: its last entry for the row
+ * is not the move to Hired (or the log has none), no dated Offer move comes
+ * after the row last closed (Rejected, Discarded, SKIP), or the log misses a
+ * move between that offer and the hire: each entry must start from the status
+ * the one before it ended on. A change the log never recorded, such as a
+ * closure written to the tracker by a run that stopped before logging it, can
+ * mean the offer belongs to an earlier cycle. The Hired date is not used in its
+ * place, because the form asks for the offer.
+ *
+ * "Last" and "after" are in log order, the order `set-status --undo` takes
+ * changes back in, not by date: a status set with `--on` can carry an earlier
+ * date than the change before it, and a row can close and get a new offer on
+ * the same day. Of the Offer moves after the last closure, the latest by date
+ * counts, and a reconstructed (`backfill`) one does not.
+ *
+ * @param {string} statusLogText
+ * @param {number} num - Tracker row number, not the report number.
+ * @returns {string|null}
+ */
+export function offerDateFromStatusLog(statusLogText, num) {
+  const entries = replayObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
+  if (entries.at(-1)?.to !== 'Hired') return null;
+  const lastClosed = entries.findLastIndex((o) => CLOSED_STATES.has(o.to));
+  let offer = -1;
+  entries.forEach((o, i) => {
+    if (i > lastClosed && o.to === 'Offer' && o.dayMath && (offer === -1 || o.date >= entries[offer].date)) offer = i;
+  });
+  if (offer === -1) return null;
+  for (let i = offer + 1; i < entries.length; i++) {
+    if (entries[i].from !== entries[i - 1].to) return null;
+  }
+  return entries[offer].date;
+}
+
+/**
+ * How many tracker rows carry tracker number `num`. status-log.tsv knows a row
+ * by its number only, so it cannot tell two rows that share one apart.
+ *
+ * @param {string} trackerText
+ * @param {number} num
+ * @returns {number}
+ */
+export function rowsWithNumber(trackerText, num) {
+  const lines = trackerText.split('\n');
+  const colmap = resolveColumns(lines);
+  let count = 0;
+  for (const line of lines) {
+    if (!line.startsWith('|') || isSeparatorRow(line) || isHeaderRow(line)) continue;
+    const row = parseTrackerRow(line, colmap);
+    if (row && Number(row.num) === Number(num)) count++;
+  }
+  return count;
 }
 
 /**
@@ -283,10 +348,11 @@ export function hiredRows(trackerText) {
  */
 export function weeksFromScanHistory(scanHistoryText, endIso) {
   if (!scanHistoryText || !endIso) return null;
+  // first_seen is the second column (url first), so read it by name: a match
+  // anchored at the start of the line found no date in any real file.
   let earliest = null;
-  for (const line of scanHistoryText.split('\n')) {
-    const m = line.match(/^(\d{4}-\d{2}-\d{2})\t/);
-    if (m && (!earliest || m[1] < earliest)) earliest = m[1];
+  for (const { first_seen: seen } of parsedScanHistory(scanHistoryText)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(seen) && (!earliest || seen < earliest)) earliest = seen;
   }
   if (!earliest) return null;
   const ms = new Date(`${endIso}T12:00:00Z`) - new Date(`${earliest}T12:00:00Z`);
@@ -370,6 +436,20 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const bad = validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (bad) { process.exitCode = 1; return; }
+  // `--root ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--root=` and a swallowed flag. Read as
+  // absent, it read the configured data root's tracker, and `--mark` wrote
+  // that root's share state, instead of the workspace asked for. The same
+  // empty value for `--mark` drafted a share instead of recording the answer,
+  // `--anonymity` picked "role" for the user, and `--weeks` was guessed from
+  // the scan history.
+  for (const flag of ['--root', '--mark', '--anonymity', '--weeks']) {
+    if (flagValue(args, flag)?.trim() === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   // Default to the configured data root (CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR /
   // .career-ops-data marker), not process.cwd(): with the user layer outside the
@@ -421,7 +501,22 @@ async function main() {
   let weeks = flagValue(args, '--weeks');
   if (!weeks) {
     const shPath = join(root, 'data', 'scan-history.tsv');
-    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', hire.date) ?? '';
+    const logPath = join(dirname(trackerPath), 'status-log.tsv');
+    // The log is optional: one that cannot be read, or a tracker number two
+    // rows share, leaves the tracker date.
+    let offeredOn = null;
+    if (rowsWithNumber(tracker, hire.num) === 1) {
+      try {
+        if (existsSync(logPath)) offeredOn = offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num);
+      } catch (e) {
+        console.error(`Warning: cannot read ${logPath} (${e.message}); time to hire runs to the tracker date.`);
+      }
+    }
+    const scanHistory = existsSync(shPath) ? readFileSync(shPath, 'utf8') : '';
+    // An offer on the day of the first scan, or before it, gives no interval:
+    // the tracker date is used then, as before.
+    weeks = (offeredOn ? weeksFromScanHistory(scanHistory, offeredOn) : null)
+      ?? weeksFromScanHistory(scanHistory, hire.date) ?? '';
   }
 
   const story = flagValue(args, '--story') || '';
@@ -431,7 +526,7 @@ async function main() {
     companyType: '',
     story,
     feature,
-    timeToHire: weeks ? `${weeks} weeks` : '',
+    timeToHire: weeks ? `${weeks} week${Number(weeks) === 1 ? '' : 's'}` : '',
     anonymity,
   };
 

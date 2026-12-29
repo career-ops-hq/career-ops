@@ -35,6 +35,7 @@ import { join } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { matchedTitleKeywords, seenJobKey, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { foldTitle } from './title-keywords.mjs';
+import { normalizeCompanyName, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { parseScore, unwrapReportUrlToken } from './tracker-parse.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -70,11 +71,17 @@ by definition they match no positive keyword.`;
  * known to have written that layout (#6707), but read by the current column
  * order its title would land in `portal`, so a three-cell row takes its title
  * from there and has no company or status.
+ *
+ * `stats.titleRejected` counts the postings with a `skipped_title` row, deduped
+ * on the same key, so a caller can tell a scan whose title filter rejected
+ * every title from no scan at all.
  */
-export function readHistory(tsv) {
-  const lines = String(tsv ?? '').split('\n');
+export function readHistory(tsv, stats = {}) {
+  stats.titleRejected = 0;
+  const lines = String(tsv ?? '').replace(/^\uFEFF/, '').split('\n');
   if (lines[0]?.startsWith('url\t')) lines.shift();
   const seen = new Set();
+  const rejected = new Set();
   const rows = [];
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -84,8 +91,13 @@ export function readHistory(tsv) {
     const title = legacy ? parsed.portal : parsed.title;
     const company = legacy ? '' : parsed.company;
     const status = legacy ? '' : parsed.status;
-    if (!title || status === 'skipped_title') continue;
     const key = url ? seenJobKey(url) : `title:${title}`;
+    if (status === 'skipped_title') {
+      rejected.add(key);
+      stats.titleRejected = rejected.size;
+      continue;
+    }
+    if (!title) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     rows.push({ url, title, company });
@@ -122,28 +134,98 @@ export function readScoresByUrl(reports) {
   return map;
 }
 
-export function audit(titleFilter, history, scoresByUrl) {
-  // Keywords that compile to the same matcher are one keyword. matchedTitleKeywords
-  // returns one hit per entry, so a duplicate ("AI" twice, or "AI" and "ai")
-  // gave one title two hits, zeroed `unique` for both and called a load-bearing
-  // keyword redundant. The first spelling is kept; the rest are reported.
-  const raw = Array.isArray(titleFilter?.positive) ? titleFilter.positive : [];
+// Keywords that compile to the same matcher are one keyword. matchedTitleKeywords
+// returns one hit per entry, so a duplicate ("AI" twice, or "AI" and "ai")
+// gave one title two hits, zeroed `unique` for both and called a load-bearing
+// keyword redundant. The first spelling is kept; the rest are reported.
+function dedupePositives(list) {
   const byKey = new Map();
   const duplicates = [];
-  for (const k of raw) {
+  for (const k of Array.isArray(list) ? list : []) {
     if (typeof k !== 'string' || !k.trim()) continue;
     const key = foldTitle(k).trim();
     if (byKey.has(key)) duplicates.push(k);
     else byKey.set(key, k);
   }
-  const positives = [...byKey.values()];
+  return { positives: [...byKey.values()], duplicates };
+}
+
+const newStat = (keyword) => ({ keyword, hits: 0, unique: 0, scored: 0, scoreSum: 0, examples: [] });
+
+/**
+ * The tracked_companies entries with their own title_filter.positive (#7244),
+ * keyed by normalized company name. An entry without a usable positive list
+ * keeps the global positives, so it is left out. Entries that normalize to one
+ * name pool their keywords. A row is matched to its entry by `company`, which a
+ * provider fills with the entry's name; job_boards entries are not covered, as
+ * an aggregator records each posting's own employer.
+ *
+ * @returns {Map<string, {company: string, positive: string[]}>}
+ */
+export function companyTitleFilters(cfg) {
+  const byCompany = new Map();
+  const entries = Array.isArray(cfg?.tracked_companies) ? cfg.tracked_companies : [];
+  for (const entry of entries) {
+    const own = entry?.title_filter;
+    if (!own || typeof own !== 'object' || Array.isArray(own)) continue;
+    const { positives } = dedupePositives(own.positive);
+    const key = normalizeCompanyName(entry.name);
+    if (!positives.length || !key) continue;
+    const prior = byCompany.get(key);
+    if (prior) {
+      prior.positive.push(...positives);
+      prior.names.push(String(entry.name));
+      prior.contribs.push({ name: String(entry.name), positive: [...positives] });
+    } else byCompany.set(key, {
+      company: String(entry.name),
+      names: [String(entry.name)],
+      positive: [...positives],
+      contribs: [{ name: String(entry.name), positive: [...positives] }],
+    });
+  }
+  return byCompany;
+}
+
+export function audit(titleFilter, history, scoresByUrl, companyFilters = new Map(), { titleRejected = 0 } = {}) {
+  const { positives, duplicates } = dedupePositives(titleFilter?.positive);
   const filter = { ...titleFilter, positive: positives };
 
-  const stats = new Map(positives.map((k) => [k, { keyword: k, hits: 0, unique: 0, scored: 0, scoreSum: 0, examples: [] }]));
+  const stats = new Map(positives.map((k) => [k, newStat(k)]));
+  // A company's own filter replaces the global one: its rows are replayed against it.
+  const scopes = new Map();
+  for (const [key, { company, names, positive, contribs }] of companyFilters) {
+    const own = dedupePositives(positive).positives;
+    // Keyword provenance is kept per contributing entry: the pooled key
+    // merges a KK with a GK, and a row must only ever be replayed against
+    // the entries whose explicit form does not conflict with it.
+    const kept = contribs ?? [{ name: names?.[0] ?? company, positive }];
+    scopes.set(key, {
+      filter: { positive: own },
+      contribs: kept.map((c) => ({ name: c.name, positive: dedupePositives(c.positive).positives })),
+      stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
+    });
+  }
+  const companyKeys = new Map();
+  const companyKey = (name) => {
+    if (!companyKeys.has(name)) companyKeys.set(name, normalizeCompanyName(name));
+    return companyKeys.get(name);
+  };
   let unmatched = 0;
 
   for (const row of history) {
-    const hit = matchedTitleKeywords(row.title, filter);
+    const scopeFor = scopes.size && row.company ? scopes.get(companyKey(row.company)) : undefined;
+    // normalizeCompanyName strips CJK legal forms, so the key alone merges a
+    // KK with a GK: only the entries compatible with the row's explicit form
+    // contribute keywords (a bare entry or row matches either side), and the
+    // other entity's keywords never reach it.
+    const compatible = scopeFor
+      ? scopeFor.contribs.filter((c) => !hasConflictingCjkLegalForm(row.company, c.name))
+      : [];
+    const scope = compatible.length > 0 ? scopeFor : undefined;
+    const rowFilter = !scope ? filter
+      : compatible.length === scope.contribs.length ? scope.filter
+      : { positive: [...new Set(compatible.flatMap((c) => c.positive))] };
+    const hit = matchedTitleKeywords(row.title, rowFilter);
     if (hit.length === 0) {
       // Present in history but matched nothing: the filter changed since this
       // row was recorded. Worth surfacing rather than silently dropping.
@@ -152,7 +234,7 @@ export function audit(titleFilter, history, scoresByUrl) {
     }
     const score = row.url ? scoresByUrl.get(seenJobKey(row.url)) : undefined;
     for (const k of hit) {
-      const s = stats.get(k);
+      const s = (scope ? scope.stats : stats).get(k);
       if (!s) continue;
       s.hits++;
       if (hit.length === 1) s.unique++;
@@ -161,24 +243,33 @@ export function audit(titleFilter, history, scoresByUrl) {
     }
   }
 
-  const rows = [...stats.values()].map((s) => ({
+  const finish = (map) => [...map.values()].map((s) => ({
     ...s,
     avgScore: s.scored ? Number((s.scoreSum / s.scored).toFixed(2)) : null,
-  }));
-  rows.sort((a, b) => b.unique - a.unique || b.hits - a.hits || a.keyword.localeCompare(b.keyword));
+  })).sort((a, b) => b.unique - a.unique || b.hits - a.hits || a.keyword.localeCompare(b.keyword));
+  const rows = finish(stats);
+  const companyRows = [...scopes.values()].flatMap((scope) => finish(scope.stats))
+    .sort((a, b) => b.unique - a.unique || b.hits - a.hits || a.company.localeCompare(b.company) || a.keyword.localeCompare(b.keyword));
 
   return {
     offers: history.length,
+    titleRejected,
     keywords: positives.length,
     duplicates,
     unmatchedRows: unmatched,
-    dead: rows.filter((r) => r.hits === 0).map((r) => r.keyword),
+    // With no scan data at all there is no evidence either way: every keyword
+    // has zero hits because nothing was scanned yet, not because it is too
+    // narrow. A history of only skipped_title rows is evidence: every scanned
+    // title was checked and none matched, so those keywords stay dead.
+    dead: (history.length || titleRejected) ? rows.filter((r) => r.hits === 0).map((r) => r.keyword) : [],
     // Carries its weight only through other keywords: deleting it loses nothing.
     redundant: rows.filter((r) => r.hits > 0 && r.unique === 0).map((r) => r.keyword),
     // Admits a lot, and what it admits scores badly. The cost is real: every one
     // of these is a candidate someone might pay to evaluate.
     noisy: rows.filter((r) => r.hits >= 5 && r.avgScore !== null && r.avgScore < 2.5),
     rows,
+    // Keywords of a company's own title_filter, with that company's rows.
+    companyRows,
   };
 }
 
@@ -192,10 +283,22 @@ function printSummary(result) {
     console.log(`  DUPLICATE (${result.duplicates.length}) — the same keyword listed again; audited once:`);
     console.log(`    ${result.duplicates.join(', ')}\n`);
   }
+  if (result.offers === 0 && result.titleRejected) {
+    console.log(result.titleRejected === 1
+      ? '  The title filter rejected the one title in the scan history.\n'
+      : `  The title filter rejected all ${result.titleRejected} titles in the scan history.\n`);
+  } else if (result.offers === 0) {
+    console.log('  No offer in the scan history has passed the title filter yet, so no keyword can be judged.');
+    console.log('  Run a scan first, then audit again.');
+    return;
+  }
   if (result.dead.length) {
     console.log(`  NEVER MATCHED (${result.dead.length}) — too narrow, misspelled, or the market does not use the word:`);
     console.log(`    ${result.dead.join(', ')}\n`);
   }
+  // No offer passed the filter, so every section below would be a heading
+  // with nothing under it.
+  if (result.offers === 0) return;
   if (result.noisy.length) {
     console.log('  NOISY — admits volume, and what it admits scores badly:');
     for (const r of result.noisy) {
@@ -214,6 +317,12 @@ function printSummary(result) {
   for (const r of carrying) {
     console.log(`    ${String(r.unique).padStart(4)} unique  ${String(r.hits).padStart(4)} hits  ${r.avgScore !== null ? `avg ${r.avgScore}` : '  —  '}  ${r.keyword}`);
   }
+  if (result.companyRows.length) {
+    console.log('\n  COMPANY-LEVEL KEYWORDS — a company\'s own title_filter replaces the global one for its offers:');
+    for (const r of result.companyRows.filter((x) => x.hits > 0).slice(0, 12)) {
+      console.log(`    ${String(r.unique).padStart(4)} unique  ${String(r.hits).padStart(4)} hits  ${r.avgScore !== null ? `avg ${r.avgScore}` : '  —  '}  ${r.company}  ${r.keyword}`);
+    }
+  }
   console.log('\n  `unique` is the number to tune on. A keyword with hits but no unique can go;');
   console.log('  one with few hits and all of them unique is the only reason those were seen.');
 }
@@ -227,13 +336,14 @@ function main() {
     process.exit(1);
   }
   const cfg = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
-  const history = existsSync(SCAN_HISTORY_PATH) ? readHistory(readFileSync(SCAN_HISTORY_PATH, 'utf-8')) : [];
+  const historyStats = { titleRejected: 0 };
+  const history = existsSync(SCAN_HISTORY_PATH) ? readHistory(readFileSync(SCAN_HISTORY_PATH, 'utf-8'), historyStats) : [];
   const reports = existsSync(REPORTS_DIR)
     ? readdirSync(REPORTS_DIR)
       .filter((f) => f.endsWith('.md') && !f.includes('RESERVED'))
       .map((name) => ({ name, text: readFileSync(join(REPORTS_DIR, name), 'utf-8') }))
     : [];
-  const result = audit(cfg.title_filter, history, readScoresByUrl(reports));
+  const result = audit(cfg.title_filter, history, readScoresByUrl(reports), companyTitleFilters(cfg), historyStats);
 
   if (args.includes('--summary')) printSummary(result);
   else console.log(JSON.stringify(result, null, 2));

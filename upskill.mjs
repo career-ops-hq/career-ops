@@ -26,10 +26,15 @@ import { readFileSync, existsSync, statSync, realpathSync, writeFileSync, symlin
 import { join, dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
+import {
+  loadCanonicalStates,
+  resolveCanonicalStateId,
+  companiesMatchIgnoringCorporateForm,
+  LEGAL_SUFFIXES,
+} from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
 
 import { getCareerOpsRoot, getProfilePath, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
@@ -102,7 +107,12 @@ function readTextIfExists(path) {
 // a v1 gap list and a v2 one are not comparable — a gap "appearing" in v2 may
 // simply be a word the v1 vocabulary could not see, and a gap "closing" may be
 // an employer name that v1 mistook for a skill.
-export const SCHEMA_VERSION = 2;
+// v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
+// named only in a link target is a gap in v3 where v2 counted it as known.
+// v4 (2026-12-22): a tracker cell with a legal suffix ("Snowflake Inc.",
+// "Datadog, Inc.") now excludes the bare employer name, so an employer v3
+// listed as a gap is under excludedAsCompanyName in v4.
+export const SCHEMA_VERSION = 4;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
@@ -112,8 +122,10 @@ const LOW_FIT_SCORE = 4.0;
 // upskill, jd-skill-gap, and analyze-patterns share ONE source of truth. Re-
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
 export { extractSkills };
 
 // --- Known-skills text assembly ---
@@ -209,6 +221,10 @@ export function stripMarkdownComments(raw) {
  * aggregate and targeted paths cannot drift — the drift class #1896 exists to
  * prevent.
  *
+ * A markdown link in cv.md counts by its text, not its target, as in
+ * jd-skill-gap and keyword-match: a repo slug like `kafka-terraform-operator`
+ * in a URL is not a skill the CV shows a reader.
+ *
  * @param {string} cvRaw       raw cv.md (or cv-example.md)
  * @param {string} profileRaw  raw config/profile.yml
  * @param {(err: Error) => void} [onProfileParseFailure]  forwarded to yamlValueText
@@ -216,7 +232,7 @@ export function stripMarkdownComments(raw) {
  */
 export function knownSkillsText(cvRaw, profileRaw, onProfileParseFailure) {
   return [
-    stripMarkdownComments(cvRaw),
+    collapseMarkdownLinks(stripMarkdownComments(cvRaw)),
     yamlValueText(profileRaw, onProfileParseFailure),
   ].join('\n');
 }
@@ -265,21 +281,6 @@ export function readOptionalText(filePath) {
 }
 
 // --- Machine Summary + Gap table parsing ---
-// Mirrors analyze-patterns.mjs (duplicated by design, see header comment).
-function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
   if (value === null || value === undefined || value === '') return [];
@@ -292,13 +293,15 @@ function normalizeList(value) {
  * gapText concatenates every gap description (hard stops, soft gaps, Gap
  * table rows) — the haystack the skill tokenizer runs over.
  */
-export function parseReportGaps(content) {
+export function parseReportGaps(rawContent) {
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = String(rawContent ?? '').replace(/\r\n?/g, '\n');
   const gapDescriptions = [];
   let score = null;
   let hasMachineSummary = false;
   let requirements = [];
 
-  const summary = parseMachineSummary(content);
+  const summary = loadMachineSummary(content);
   if (summary) {
     hasMachineSummary = true;
     if (typeof summary.score === 'number' && Number.isFinite(summary.score)) score = summary.score;
@@ -336,6 +339,35 @@ export function companyKey(name) {
   return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+// Only true legal forms may differ between a tracker cell and a skill token.
+// The generic descriptors companiesMatchIgnoringCorporateForm() also accepts
+// ("Solutions", "Group", "Technologies") are often part of a distinct
+// consultancy's name ("Kafka Solutions"), and treating them as optional here
+// would hide a real skill behind an unrelated employer.
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
+
+/**
+ * True when a skill token names one of the user's tracked employers: the same
+ * key, or the same name under a legal suffix ("Snowflake" vs a tracker cell of
+ * "Snowflake Inc." or "Datadog, Inc.").
+ *
+ * @param {string} skill
+ * @param {Set<string>} companyLookup - companyKey()-normalized tracker cells
+ * @returns {boolean}
+ */
+function isTrackedCompany(skill, companyLookup) {
+  const key = companyKey(skill);
+  if (companyLookup.has(key)) return true;
+  // The cell must start with the skill spelled as the exact check spells it,
+  // so the helper's punctuation and accent folding cannot add a match that the
+  // same cell without its suffix would not make ("NET Inc" is not ".NET").
+  for (const company of companyLookup) {
+    if (company.startsWith(key)
+        && companiesMatchIgnoringCorporateForm(skill, company, LEGAL_FORM_WORDS)) return true;
+  }
+  return false;
+}
+
 /**
  * Pure aggregation over parsed reports. Exported for self-testing.
  *
@@ -343,7 +375,8 @@ export function companyKey(name) {
  * @param {Set<string>} knownSkills — canonical names already in cv/profile
  * @param {Set<string>} [companyNames] — normalized names of companies the user
  *   has evaluated (see companyKey). A skill token that IS one of them is an
- *   employer being cited, not a skill being demanded.
+ *   employer being cited, not a skill being demanded, as is the same name under
+ *   a legal suffix (see isTrackedCompany).
  */
 export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const scored = reports.filter(r => Number.isFinite(r.score));
@@ -356,6 +389,9 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const bySkill = new Map();
   const excludedCounts = new Map();
   const companyCounts = new Map();
+  // One verdict per distinct skill: the corporate-form match walks every
+  // tracked company, and the same skill recurs across many reports.
+  const trackedCompanyCache = new Map();
 
   for (const report of reports) {
     const skills = extractSkills(report.gapText);
@@ -376,7 +412,10 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
       // known-skills header above) is that a silent suppression is
       // indistinguishable from "never appeared", which is what made the
       // original bug expensive.
-      if (companyLookup.has(companyKey(skill))) {
+      if (!trackedCompanyCache.has(skill)) {
+        trackedCompanyCache.set(skill, isTrackedCompany(skill, companyLookup));
+      }
+      if (trackedCompanyCache.get(skill)) {
         companyCounts.set(skill, (companyCounts.get(skill) || 0) + 1);
         continue;
       }
@@ -492,10 +531,12 @@ function analyze(minReports) {
     reportsRead += 1;
     const { score, gapText, hasMachineSummary, requirements } = parseReportGaps(content);
     if (hasMachineSummary) reportsWithMachineSummary += 1;
-    const trackerScore = parseFloat(row.score);
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(row.score);
     parsedReports.push({
       num: row.num,
-      score: Number.isFinite(trackerScore) ? trackerScore : score,
+      score: trackerScore > 0 ? trackerScore : score,
       gapText,
       date: row.date,
       state: resolveCanonicalStateId(row.status, states),
@@ -775,36 +816,17 @@ soft_gaps:
   process.exit(0);
 }
 
-// Helper function to enforce egress guard against SSRF (Private/Loopback IPs)
-const dnsCache = new Map();
-
-async function validateUrlSecurity(urlString) {
-  const dns = await import('dns/promises');
+// The egress guard for --url-text (SSRF). It used to keep its own list, checked
+// on DNS answers only: `http://[::1]/` passed (the bracketed name resolves to
+// nothing, so no address was checked), and so did 0.0.0.0, IPv4-mapped IPv6 and
+// 100.64.0.0/10. It now asks the liveness guard, the literal host first and then
+// every address the name resolves to, both judged by providers/_ip-guard.mjs
+// isBlockedAddress. Exported for tests.
+export async function validateUrlSecurity(urlString) {
   const url = new URL(urlString.endsWith('.') ? urlString.slice(0, -1) : urlString);
-  const hostname = url.hostname;
-
-  if (hostname === 'localhost' || hostname.endsWith('.local')) {
-    throw new Error('Access denied: Localhost or internal domain target detected.');
-  }
-
-  let addresses;
-  if (dnsCache.has(hostname)) {
-    addresses = dnsCache.get(hostname);
-  } else {
-    addresses = await dns.resolve(hostname).catch(() => []);
-    const lookupRes = await dns.lookup(hostname).catch(() => null);
-    if (lookupRes) addresses.push(lookupRes.address);
-    dnsCache.set(hostname, addresses);
-  }
-
-  for (const ip of addresses) {
-    if (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.)/.test(ip)) {
-      throw new Error(`Access denied: Egress guard blocked private target IP ${ip}`);
-    }
-    if (ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc00:') || ip.startsWith('fd00:')) {
-      throw new Error(`Access denied: Egress guard blocked private target IPv6 ${ip}`);
-    }
-  }
+  const verdict = rejectPrivateOrInvalid(url.href);
+  if (verdict) throw new Error(`Access denied: Egress guard refused ${verdict.reason}`);
+  await validateResolvedAddresses(url.href);
   return url.toString();
 }
 
@@ -867,9 +889,23 @@ if (isMain) {
   // `--min-reports --summary` read '--summary' as the count, parseInt gave NaN
   // and the aggregate branch silently fell back to 5 — a gap map for a threshold
   // nobody asked for, at exit 0. `--url-text --help` printed usage and exited 0
-  // before the "provide a valid URL" check below could run (#2961). The
-  // non-numeric fallback (`--min-reports abc` → 5) is separate behaviour and is
-  // deliberately left alone here.
+  // before the "provide a valid URL" check below could run (#2961).
+  //
+  // A given --min-reports must be a positive integer. parseInt read
+  // `--min-reports abc`, `0`, `-1` and `""` as the default of 5, and `2x` as 2,
+  // so a typo gave a gap map for a threshold nobody asked for, at exit 0.
+  // Checked before validateFlags, which exits 0 on --help, so
+  // `--min-reports "" --help` fails as `--min-reports= --help` does.
+  // A swallowed flag (`--min-reports --summary`) is left to requireOperand.
+  const minReportsArg = flagValue(args, '--min-reports');
+  if (typeof minReportsArg === 'string' && minReportsArg.trim() === '') {
+    console.error('Error: --min-reports requires a value');
+    process.exit(1);
+  }
+  if (typeof minReportsArg === 'string' && !minReportsArg.startsWith('--') && !/^[1-9]\d*$/.test(minReportsArg)) {
+    console.error(`Error: --min-reports must be a positive integer, got ${JSON.stringify(minReportsArg)}`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (args.includes('--self-test')) runSelfTest();
 
@@ -891,16 +927,25 @@ if (isMain) {
         let browser;
         try {
           const secureUrl = await validateUrlSecurity(inputSource);
-          const { chromium } = await import('playwright');
+          const { chromium } = await import('./lib/hardened-chromium.mjs');
           browser = await chromium.launch(browserLaunchOptions({ headless: true }));
           const page = await browser.newPage();
 
           await page.route('**/*', async (route) => {
             const requestUrl = route.request().url();
+            // data: and blob: never leave the browser.
+            if (/^(?:data|blob):/i.test(requestUrl)) return route.continue();
             try {
               await validateUrlSecurity(requestUrl);
               await route.continue();
             } catch (err) {
+              // A subresource host that does not exist, or that the user's DNS
+              // filter sinkholes, is a dead tracker, not an attack: drop that
+              // request and keep reading the page.
+              if (route.request().resourceType() !== 'document'
+                && (err?.livenessCode === 'dns_no_addresses' || err?.livenessCode === 'dns_sinkhole')) {
+                return route.abort('blockedbyclient');
+              }
               console.error(`Security Violation on Redirect: ${err.message}`);
               await route.abort('blockedbyclient');
               process.exit(1);
@@ -917,8 +962,10 @@ if (isMain) {
             // steer the fetch at an internal host (SSRF). The Playwright path
             // re-validates per hop, but this plain fetch must refuse redirects
             // outright — fail closed rather than follow an unvetted Location (#1851).
-            const res = await fetch(secureUrl, { signal: AbortSignal.timeout(30000), redirect: 'error' });
-            if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+            // Through providers/_http.mjs: its lookup-time guard checks the
+            // address it actually dials, which a check made before fetch() cannot.
+            const { fetchResponse } = await import('./providers/_http.mjs');
+            const res = await fetchResponse(secureUrl, { redirect: 'error', timeoutMs: 30_000 });
             targetText = await res.text();
           } catch (fetchErr) {
             console.error(`Fatal: Failed to fetch JD from URL: ${fetchErr.message}`);
@@ -1003,11 +1050,8 @@ if (isMain) {
   } else {
     // ====== ORIGINAL AGGREGATE MODE PIPELINE ======
     const minReportsRaw = flagValue(args, '--min-reports');
-    const MIN_REPORTS = (() => {
-      if (minReportsRaw === undefined) return 5;
-      const n = parseInt(minReportsRaw, 10);
-      return Number.isNaN(n) || n < 1 ? 5 : n;
-    })();
+    // Validated as a positive integer at the top of the CLI.
+    const MIN_REPORTS = minReportsRaw === undefined ? 5 : Number(minReportsRaw);
 
     const result = analyze(MIN_REPORTS);
     if (args.includes('--summary')) {

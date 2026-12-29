@@ -16,7 +16,7 @@ const check = (ok, label, detail) => (ok ? pass(label) : fail(detail ? `${label}
 const cdata = (v) => `<![CDATA[${v}]]>`;
 
 /** One <job> element in the feed's own layout. */
-function job({ title, code, company = 'Acme GmbH', city = 'Berlin', state = 'Berlin', country = 'DE', remote = 'false', date = 'Mon, 09 Nov 2026 10:00:00 UTC', description = '<p>Build &amp; test.</p>', website = 'https://acme.example', url }) {
+function job({ title, code, company = 'Acme GmbH', city = 'Berlin', state = 'Berlin', country = 'DE', remote = 'false', date = 'Mon, 09 Nov 2026 10:00:00 UTC', description = '<p>Build &amp; test.</p>', website = 'https://acme.example', jobtype = 'Full-time', experience = '', url }) {
   const href = url ?? `https://apply.workable.com/j/${code}`;
   return `  <job>
     <title>
@@ -49,6 +49,12 @@ function job({ title, code, company = 'Acme GmbH', city = 'Berlin', state = 'Ber
     <description>
       ${cdata(description)}
     </description>
+    <jobtype>
+      ${cdata(jobtype)}
+    </jobtype>
+    <experience>
+      ${cdata(experience)}
+    </experience>
     <website>
       ${cdata(website)}
     </website>
@@ -89,6 +95,22 @@ const all = () => true;
   check(row?.shortlink === 'https://apply.workable.com/j/ABC123' && row.country === 'Germany' && row.telecommuting === true && row.company === 'Acme GmbH', 'a feed row becomes a widget-shaped row');
   check(feedRowToWidgetRow(job({ title: '', code: 'X1' })) === null, 'a row with no title is dropped');
 }
+{
+  // Labels as the feed writes them (2026-11-22 sample: Full-time, Contract,
+  // Part-time, Other, Temporary, or empty on about one row in seven).
+  const typeOf = async (jobtype, experience) => {
+    const { companies } = await loadWorkableFeed({
+      cutoffMs: CUTOFF, titleFilter: all, fetchStream: streamOf(feed(job({ title: 'QA Engineer', code: 'ET1', jobtype, experience }))),
+    });
+    return companies[0]?.jobs[0]?.employmentType;
+  };
+  check(await typeOf('Contract') === 'contract' && await typeOf('Part-time') === 'part_time' && await typeOf('Full-time') === 'full_time',
+    'a feed posting carries the employment type its <jobtype> states');
+  check(await typeOf('') === undefined && await typeOf('Other') === undefined,
+    'an empty or "Other" <jobtype> leaves the employment type unknown');
+  check(await typeOf('Full-time', 'Internship') === 'internship' && await typeOf('Full-time', 'Mid-Senior level') === 'full_time',
+    'an <experience> of Internship makes the posting an internship; another level leaves <jobtype> in charge');
+}
 
 // ── splitting ───────────────────────────────────────────────────────────
 {
@@ -104,6 +126,53 @@ const all = () => true;
 }
 
 // ── loadWorkableFeed ────────────────────────────────────────────────────
+{
+  const text = feed(
+    job({ title: 'Blockchain Engineer', code: 'BAD1', company: 'Invalid Only', url: 'https://evil.example/j/BAD1', website: 'https://invalid-only.example' }),
+    job({ title: 'Office Manager', code: 'GOOD1', company: 'Mixed URLs', website: '' }),
+    job({ title: 'Blockchain Engineer', code: 'BAD2', company: 'Mixed URLs', url: 'https://evil.example/j/BAD2', website: 'https://mixed.example' }),
+  );
+  for (const domainFilter of [null, (title) => /blockchain/i.test(title)]) {
+    const { companies, stats } = await loadWorkableFeed({
+      cutoffMs: CUTOFF, titleFilter: all, domainFilter, fetchStream: streamOf(text), maxKeptRows: 1,
+    });
+    const invalid = companies.find((c) => c.company === 'Invalid Only');
+    const mixed = companies.find((c) => c.company === 'Mixed URLs');
+    const mode = domainFilter ? 'with domain filtering' : 'without domain filtering';
+    check(companies.length === 2 && invalid?.website === 'https://invalid-only.example' && invalid.jobs.length === 0,
+      `invalid-URL-only employer keeps its website and empty board ${mode}`);
+    check(mixed?.website === 'https://mixed.example' && mixed.jobs.length === 1 && mixed.jobs[0].title === 'Office Manager',
+      `rejected row supplies missing employer website but no posting ${mode}`);
+    check(companies.every((c) => !c.jobs.workableDomainMatched) && stats.keptRows === 1 && stats.postings === 1,
+      `invalid URLs supply neither domain evidence nor kept rows ${mode}`);
+  }
+}
+{
+  const text = feed(
+    job({ title: 'Blockchain Engineer', code: 'DM1', company: 'Title Miss' }),
+    job({ title: 'Office Manager', code: 'OM1', company: 'Title Miss' }),
+    job({ title: 'Blockchain Engineer', code: 'DM2', company: 'Stale Match', date: 'Mon, 02 Nov 2026 10:00:00 UTC' }),
+    job({ title: 'Office Manager', code: 'OM2', company: 'Stale Match' }),
+    job({ title: 'Blockchain Engineer', code: 'DM3', company: 'Undated Match', date: 'soon' }),
+    job({ title: 'Office Manager', code: 'OM3', company: 'Undated Match' }),
+    job({ title: 'Office Manager', code: 'OM4', company: 'Off Domain' }),
+    job({ title: 'Blockchain Engineer', code: 'DM4', company: 'Invalid Evidence', url: 'https://evil.example/j/DM4' }),
+    job({ title: 'Office Manager', code: 'OM5', company: 'Invalid Evidence' }),
+  );
+  const { companies, stats } = await loadWorkableFeed({
+    cutoffMs: CUTOFF, domainFilter: (title) => /blockchain/i.test(title),
+    titleFilter: (title, company) => company !== 'Title Miss' || title === 'Office Manager',
+    fetchStream: streamOf(text), maxKeptRows: 5,
+  });
+  for (const company of ['Title Miss', 'Stale Match', 'Undated Match']) {
+    const jobs = companies.find((c) => c.company === company).jobs;
+    check(jobs.workableDomainMatched === true && jobs.length === 1 && jobs[0].title === 'Office Manager',
+      `${company}: domain evidence survives title/date rejection without retaining rejected postings`);
+  }
+  check(stats.keptRows === 5 && stats.postings === 5, 'domain evidence does not consume the kept-row budget');
+  check(companies.filter((c) => ['Off Domain', 'Invalid Evidence'].includes(c.company)).every((c) => !c.jobs.workableDomainMatched),
+    'off-domain and invalid-URL rows do not supply employer domain evidence');
+}
 {
   const text = feed(
     // one posting, two locations, the Munich row published first

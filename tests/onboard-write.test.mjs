@@ -185,8 +185,11 @@ test('an accented negative rejects the same title without accents', () => {
   } finally { cleanup(dir); }
 });
 
-test('AGENTS.md states remote-only location labels will not match a country allow-list', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
+// The onboarding steps moved from AGENTS.md to modes/_onboarding.md (#6693).
+const readOnboarding = () => readFileSync(join(ROOT, 'modes', '_onboarding.md'), 'utf8');
+
+test('the onboarding steps state remote-only location labels will not match a country allow-list', () => {
+  const agents = readOnboarding();
   assert.match(agents, /posting labeled only ["']Remote["']/i);
   assert.match(agents, /do not add ["']Remote["'] as an unconditional country match/i);
 });
@@ -215,6 +218,30 @@ test('cities go to allow only, and max_posting_age_days 0 leaves the age filter 
   } finally { cleanup(dir); }
 });
 
+test('remote regions join allow, never always_allow, and a region a country already names is written once', () => {
+  const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, countries: ['Spain'], cities: ['Madrid'], remote_regions: ['Europe', 'EMEA', 'Spain', 'Worldwide'] } };
+  const { dir, res, read } = run(answers);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const c = yaml.load(read('portals.yml'));
+    assert.deepEqual(c.location_filter.always_allow, ['Spain']);
+    assert.deepEqual(c.location_filter.allow, ['Spain', 'Madrid', 'Europe', 'EMEA', 'Worldwide']);
+    assert.equal(c.location_filter.strict, undefined, 'postings that state no place still pass');
+  } finally { cleanup(dir); }
+});
+
+test('Remote or Anywhere as a remote region exits 1, like any other place answer', () => {
+  for (const word of ['Remote', 'Anywhere']) {
+    const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, remote_regions: ['Europe', word] } };
+    const { dir, res } = run(answers);
+    try {
+      assert.equal(res.status, 1, describeSpawn(res));
+      assert.match(res.stderr, /remote_regions/);
+      assert.equal(existsSync(join(dir, 'portals.yml')), false);
+    } finally { cleanup(dir); }
+  }
+});
+
 test('no location answer leaves location_filter off', () => {
   const answers = { ...ANSWERS, portals: { positive: ['Data Analyst'] } };
   const { dir, res, read } = run(answers);
@@ -239,7 +266,13 @@ test('existing files are kept unless --force, and the summary says which', () =>
     assert.match(readFileSync(join(dir, 'portals.yml'), 'utf8'), /Mine/);
     const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--force'], { encoding: 'utf8', env });
     assert.equal(forced.status, 0, describeSpawn(forced));
-    assert.deepEqual(JSON.parse(forced.stdout).written.sort(), ['config/profile.yml', 'portals.yml']);
+    const forcedOut = JSON.parse(forced.stdout);
+    assert.deepEqual(forcedOut.written.sort(), ['config/profile.yml', 'portals.yml']);
+    // The replaced files were copied first, so the hand edit survives in the backup.
+    assert.equal(forcedOut.backedUp.length, 2);
+    const portalsBak = forcedOut.backedUp.find((rel) => rel.startsWith('portals.yml.bak-'));
+    assert.ok(portalsBak, JSON.stringify(forcedOut));
+    assert.match(readFileSync(join(dir, portalsBak), 'utf8'), /Mine/);
   } finally { cleanup(dir); }
 });
 
@@ -252,11 +285,47 @@ test('--force --only rewrites one file and leaves the other as the user edited i
     delete env.CAREER_OPS_ROOT;
     const again = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--force', '--only', 'portals'], { encoding: 'utf8', env });
     assert.equal(again.status, 0, describeSpawn(again));
-    assert.deepEqual(JSON.parse(again.stdout), { written: ['portals.yml'], kept: ['config/profile.yml'] });
+    const againOut = JSON.parse(again.stdout);
+    assert.deepEqual({ written: againOut.written, kept: againOut.kept }, { written: ['portals.yml'], kept: ['config/profile.yml'] });
+    assert.deepEqual(againOut.backedUp.map((rel) => rel.replace(/\.bak-.*$/, '')), ['portals.yml']);
     assert.match(readFileSync(join(dir, 'config', 'profile.yml'), 'utf8'), /Edited By Hand/);
     const bad = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--only', 'cv'], { encoding: 'utf8', env });
     assert.equal(bad.status, 1, describeSpawn(bad));
     assert.match(bad.stderr, /--only takes profile or portals/);
+  } finally { cleanup(dir); }
+});
+
+test('a forced rewrite reports the backup where it really is, also outside the data root', () => {
+  const { dir, res } = run(ANSWERS);
+  const elsewhere = mkdtempSync(join(tmpdir(), 'onboard-portals-'));
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const custom = join(elsewhere, 'my-portals.yml');
+    writeFileSync(custom, 'title_filter:\n  positive: ["Mine"]\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: custom };
+    for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete env[k];
+    const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--force', '--only', 'portals'], { encoding: 'utf8', env });
+    assert.equal(forced.status, 0, describeSpawn(forced));
+    const { backedUp } = JSON.parse(forced.stdout);
+    assert.equal(backedUp.length, 1);
+    assert.ok(backedUp[0].startsWith(`${custom}.bak-`), backedUp[0]);
+    assert.match(readFileSync(backedUp[0], 'utf8'), /Mine/);
+  } finally { cleanup(dir); cleanup(elsewhere); }
+});
+
+test('a backslash in a POSIX file name stays in the reported backup path', { skip: process.platform === 'win32' }, () => {
+  const { dir, res } = run(ANSWERS);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const custom = join(dir, 'my\\portals.yml');
+    writeFileSync(custom, 'title_filter:\n  positive: ["Mine"]\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: custom };
+    for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete env[k];
+    const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--force', '--only', 'portals'], { encoding: 'utf8', env });
+    assert.equal(forced.status, 0, describeSpawn(forced));
+    const { backedUp } = JSON.parse(forced.stdout);
+    assert.ok(backedUp[0].startsWith('my\\portals.yml.bak-'), backedUp[0]);
+    assert.match(readFileSync(join(dir, backedUp[0]), 'utf8'), /Mine/);
   } finally { cleanup(dir); }
 });
 
@@ -341,23 +410,21 @@ test('Remote or Hybrid as a location exits 1, since an allow-list entry admits e
   }
 });
 
-test('AGENTS.md onboarding calls the writer and builds the finish from doctor', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
-  const first = agents.split('### First Run')[1].split('### Personalization')[0];
+test('the onboarding steps call the writer and build the finish from doctor', () => {
+  const first = readOnboarding();
   const steps23 = first.split('#### Step 2')[1].split('#### Step 4')[0];
   assert.match(steps23, /node onboard-write\.mjs --answers/);
   assert.match(steps23, /do not edit `portals\.yml`[^.]*afterward/i);
   assert.match(steps23, /rerun with `--force --only/);
   assert.match(first.split('#### Step 2')[1].split('#### Step 3')[0], /salary target range and its currency/i);
-  const step6 = first.split('#### Step 6')[1];
-  assert.match(step6, /node doctor\.mjs/);
-  assert.match(step6, /only[^.]*fail/i);
-  assert.match(step6, /playwright install chromium/);
+  const ready = first.split('#### Step 7: Ready')[1];
+  assert.match(ready, /node doctor\.mjs/);
+  assert.match(ready, /only[^.]*fail/i);
+  assert.match(ready, /playwright install chromium/);
 });
 
 test('the Step 3 yaml example is what the writer writes for a US-only answer', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
-  const step3 = agents.split('#### Step 3: Portals')[1].split('#### Step 4')[0];
+  const step3 = readOnboarding().split('#### Step 3: Portals')[1].split('#### Step 4')[0];
   const example = yaml.load(step3.match(/```yaml\n([\s\S]*?)```/)[1]);
   const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, countries: ['United States', 'USA'] } };
   const { dir, res, read } = run(answers);

@@ -12,14 +12,18 @@ jobs:
     # repository-wide SBOM attached to it described the wrong thing. Since
     # releases are created with the release App's token (release.yml), they
     # trigger this workflow; with GITHUB_TOKEN they never did.
-    if: ${{ startsWith(github.event.release.tag_name, 'career-ops-v') }}
+    if: ${{ github.repository == 'career-ops-hq/career-ops' && startsWith(github.event.release.tag_name, 'career-ops-v') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes over git: the release asset goes up with
+          # `gh release upload` and its own GH_TOKEN. Keep the checkout tokenless.
+          persist-credentials: false
 
       - name: Generate SBOM (SPDX)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           artifact-name: career-ops-sbom.spdx.json
           format: spdx-json

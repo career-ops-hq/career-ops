@@ -39,24 +39,21 @@ language:
   modes_dir: modes/pt
 ```
 
-Lembre o Claude na primeira sessão de respeitar esse campo ("Olha no `profile.yml`, eu configurei `language.modes_dir`"). A partir daí, Claude usa automaticamente os modos em português.
-
-> Nota: O campo `language.modes_dir` é uma convenção, não um schema rígido. Se os mantenedores quiserem estruturar diferente, o campo pode ser renomeado a qualquer momento.
+O roteador do career-ops lê `language.modes_dir` do `config/profile.yml` em toda sessão e carrega sozinho os modos de `modes/pt/`. Não é preciso lembrar o agente.
 
 ## O que foi traduzido?
 
-Esta primeira iteração cobre os quatro modos com maior impacto:
+Esta primeira iteração cobre os modos com maior impacto:
 
 | Arquivo | Traduzido de | Finalidade |
 |---------|-------------|------------|
 | `_shared.md` | `modes/_shared.md` (EN) | Contexto compartilhado, arquétipos, regras globais, especificidades do mercado BR |
-| `oferta.md` | `modes/oferta.md` (ES) | Avaliação completa de uma vaga (Blocos A-H) |
+| `oferta.md` | `modes/oferta.md` (EN) | Avaliação completa de uma vaga (Blocos A-H) |
 | `aplicar.md` | `modes/apply.md` (EN) | Assistente ao vivo para formulários de candidatura |
-| `pipeline.md` | `modes/pipeline.md` (ES) | Inbox de URLs / Second Brain para vagas acumuladas |
+| `pipeline.md` | `modes/pipeline.md` (EN) | Inbox de URLs / Second Brain para vagas acumuladas |
+| `interview/` | `modes/interview/` (EN) | Entrevistas: plano de preparação, prática com feedback, debrief |
 
-Os demais modos (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) não estão neste PR de propósito. Eles continuam funcionando via os originais em EN/ES, pois seu conteúdo é majoritariamente tooling, caminhos e comandos de configuração — que devem ser independentes de idioma.
-
-Se a comunidade adotar os modos em português, mais modos serão traduzidos em PRs futuros.
+Os demais modos (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) não foram traduzidos. Eles funcionam via os originais em inglês em `modes/`, pois seu conteúdo é majoritariamente tooling, caminhos e comandos de configuração — que devem ser independentes de idioma.
 
 ## O que continua em inglês?
 

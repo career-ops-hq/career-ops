@@ -1,0 +1,254 @@
+/**
+ * tests/invite-match-negated-invite.test.mjs — an invite phrase that the email
+ * negates ("we have decided not to invite you to interview") or puts off to some
+ * future role ("we may invite you to interview in the future") is not an invite.
+ * Read as a strong invite, a rejection let `invite-match.mjs --apply` move the
+ * row to Interview.
+ *
+ * Run: node test-all.mjs --only invite-match-negated-invite
+ */
+
+import { mkdtempSync, writeFileSync, readFileSync } from 'fs';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { tmpdir } from 'os';
+import { execFileSync } from 'child_process';
+import { classifyEmail, analyzeInvite } from '../invite-match.mjs';
+import { outsideSpans } from '../lib/invite-evidence.mjs';
+import { pass, fail, rmSync } from './helpers.mjs';
+
+console.log('\ninvite-match.mjs — negated and future invite phrases');
+
+const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'invite-match.mjs');
+
+function expectClass(label, text, expected) {
+  const { classification } = classifyEmail(text);
+  if (classification === expected) pass(label);
+  else fail(`${label}: expected ${expected}, got ${classification} for ${JSON.stringify(text)}`);
+}
+
+// A negation before the phrase, with only the words a refusal puts between them.
+for (const text of [
+  'We regret to inform you that we have decided not to invite you to interview for this role.',
+  'We are unable to invite you to interview at this time.',
+  'Unfortunately we will not be able to schedule your interview.',
+  "We won't be able to schedule your interview for this position.",
+  'We are not in a position to invite you to interview.',
+  'We are no longer able to invite you to a phone screen.',
+  'We will never invite you to interview again.',
+  'We have decided not to invite you to interview with the team.',
+  'We are not able at this time to invite you to interview.',
+  'Unfortunately we cannot at this stage invite you to interview.',
+  'You have not been selected to interview with the hiring manager.',
+  'There will be no invitation to interview.',
+  'We will not be extending an invitation to interview.',
+  'We do not plan to invite you to interview.',
+  'We will not, at this time, invite you to interview.',
+  'We have decided not to invite you to\ninterview for this role.',
+  'We will not proceed to invite you to interview.',
+  'We would have liked to invite you to interview, but the role was filled.',
+  "We'd hoped to invite you to interview later in the year.",
+  'We have decided not to invite you to schedule a call.',
+  'We are not going to invite you to book a time with the team.',
+  'After checking whether your experience fits, we have decided not to invite you to interview.',
+  'We cannot invite you to interview although your phone screen went well.',
+  'We cannot invite you to a phone screen and a video interview.',
+  'We have decided not to invite you to interview and the reason is budget.',
+]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
+
+// An invite deferred to a future role.
+for (const text of [
+  'The position has been filled. We may invite you to interview in the future.',
+  'We will keep your details on file and may invite you to interview for future openings.',
+  'We would like to invite you to interview for future opportunities that match your profile.',
+  'In the future, we may invite you to interview.',
+  'Should a future opening arise, we may invite you to interview.',
+  'We may invite you to interview, should a future opening arise.',
+  'We may invite you to interview, in the future, for other roles.',
+  'We may invite you to interview should a suitable role open up.',
+  'Should another position become available, we would like to invite you to interview.',
+]) expectClass(`future-role invite is not an invite: ${text}`, text, 'unknown');
+
+// Real invites keep their classification: a negation that does not govern the
+// phrase, one after it, or one in another clause.
+for (const [text, strength] of [
+  ["Don't forget to schedule your interview using the link below.", 'strong'],
+  ['If you have not yet, please schedule your interview here.', 'strong'],
+  ['We would like to invite you to interview. We cannot wait to meet you.', 'strong'],
+  ['We will not be able to meet on Monday, so please schedule your interview for Tuesday.', 'strong'],
+  ['We decided not to invite you to interview for the PM role, but we invite you to interview for the CSM role.', 'strong'],
+  ['Looking forward to interviewing with you next Tuesday.', 'weak'],
+  ['In the future, please schedule your interview via the portal.', 'strong'],
+  ['We are excited to invite you to interview, and we will keep you in mind for future roles too.', 'strong'],
+  ['If you are unable to schedule your interview online, call us.', 'strong'],
+  ['If you cannot schedule your interview using the link, reply here.', 'strong'],
+  ['In the future we may change this format; for now, please schedule your interview below.', 'strong'],
+  ['In the future, recruiters might reach out directly. For now, schedule your interview using this link.', 'strong'],
+  ['Your interview is scheduled for Tuesday, a chance to discuss future opportunities at Fabrikam.', 'strong'],
+  ["I'd like to set up a time to chat about the role and future opportunities on the team.", 'weak'],
+  ['If you are in the U.S. and unable to schedule your interview online, please call us.', 'strong'],
+  ['If you are in the US and unable to schedule your interview online, please call us.', 'strong'],
+  ['We would like to invite you to interview for our current opening; if another role opens, we can discuss that too.', 'strong'],
+  ['Unfortunately we cannot invite you to our office, so we would like to invite you to interview by video.', 'strong'],
+  ['We cannot invite you to our office but would like to invite you to interview by video.', 'strong'],
+  ['We cannot invite you to our office, but would like to invite you to interview by video.', 'strong'],
+  ['You may schedule your interview now, and we will keep you in mind for future roles too.', 'strong'],
+  ['If you are in the U.S., unable to schedule your interview online, please call us.', 'strong'],
+  ['We cannot invite you to our Staff Engineer role and the hiring team would like to set up a call.', 'weak'],
+]) {
+  const r = classifyEmail(text);
+  if (r.classification === 'invite' && r.phraseStrength === strength) pass(`invite kept (${strength}): ${text}`);
+  else fail(`invite kept (${strength}): ${text}: got ${r.classification}/${r.phraseStrength}`);
+}
+
+// End to end: --apply on a refusal must refuse to write and leave the Applied
+// row alone. The second email's subject reads as an invite, so the evidence
+// pass must not count the refused phrase as a direct invitation either, even
+// when the row is named with --id.
+const ROW = '| 1 | 2026-06-01 | Fabrikam | Customer Success Manager | 4.2/5 | Applied | ❌ | — | — |';
+const REFUSAL = 'Thank you for applying for the Customer Success Manager role at Fabrikam. We regret to inform you that we have decided not to invite you to interview for this role.';
+for (const [label, subject, args] of [
+  ['--apply', 'Your application to Fabrikam', ['--apply']],
+  ['--apply --id 1 with an invite-like subject', 'Your application to Fabrikam - interview request', ['--apply', '--id', '1']],
+]) {
+  const email = ['From: Fabrikam Talent <talent@fabrikam.example>', `Subject: ${subject}`, '', REFUSAL].join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'co-invitematch-negated-'));
+  const tracker = join(dir, 'applications.md');
+  writeFileSync(tracker, [
+    '# Applications Tracker', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    ROW, '',
+  ].join('\n'));
+  let status = 0;
+  let stderr = '';
+  try {
+    execFileSync(process.execPath, [SCRIPT_PATH, ...args], {
+      encoding: 'utf-8',
+      cwd: dirname(SCRIPT_PATH),
+      env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
+      input: email,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    status = err.status;
+    stderr = String(err.stderr || '');
+  }
+  const after = readFileSync(tracker, 'utf-8');
+  if (status === 1 && stderr.includes('classified as "unknown"') && after.includes(ROW)) {
+    pass(`CLI: ${label} on a "decided not to invite you" email refuses and leaves the Applied row unchanged`);
+  } else {
+    fail(`CLI: ${label} on a "decided not to invite you" email: exit ${status}, stderr ${JSON.stringify(stderr.slice(0, 160))}, row ${after.split('\n').find((l) => l.startsWith('| 1 '))}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+  const analyzed = analyzeInvite(email, [{ num: 1, company: 'Fabrikam', role: 'Customer Success Manager', status: 'Applied', date: '2026-06-01', notes: '' }]);
+  if (analyzed.classification === 'unknown' && analyzed.clarificationDraft === null) pass(`analyzeInvite: ${label} email is not an invite and drafts nothing`);
+  else fail(`analyzeInvite: ${label} email: ${analyzed.classification}, draft ${analyzed.clarificationDraft ? 'present' : 'none'}, evidence ${JSON.stringify(analyzed.inviteEvidence?.reasons)}`);
+}
+
+// The evidence pass reads the refusal's whole clause, and a refusal with no
+// live invitation outweighs an invite-like subject (both found by a property
+// test).
+for (const [subject, body] of [
+  ['Interview request', 'We have decided not to invite you to schedule a call.'],
+  ['Invitation to interview', 'We have decided not to invite you to interview.'],
+  ['Invitation to interview', 'We have decided not to schedule your interview.'],
+  ['Invitation to interview', 'We have decided not to move you forward to the next round.'],
+  ['Re: Invitation to interview', 'Thank you for your patience. Unfortunately we will not be able to schedule your interview.'],
+]) {
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: ${subject}\n\n${body}`, [], { clarificationDraft: false });
+  if (r.classification !== 'invite') pass(`analyzeInvite: "${body}" under "${subject}" is not an invite`);
+  else fail(`analyzeInvite: "${body}" under "${subject}" read as an invite: ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A real invite that declines one format and offers another keeps the evidence.
+{
+  const r = analyzeInvite('From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nUnfortunately we cannot invite you to our office, so please pick a time for a video interview.', [], { clarificationDraft: false });
+  if (r.classification === 'invite') pass('analyzeInvite: declining one format and offering another stays an invite');
+  else fail(`analyzeInvite: declining one format and offering another: ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A condition in a German invite that a line break splits still counts, and a
+// booking link or an interview time stays an invitation when the email refuses
+// something else. The time is a few days ahead: the pass only reads times near
+// the email's date.
+const soon = new Date(Date.now() + 5 * 864e5);
+const SOON = `${String(soon.getDate()).padStart(2, '0')}.${String(soon.getMonth() + 1).padStart(2, '0')}.${soon.getFullYear()}`;
+for (const [label, subject, body, expected] of [
+  ['a conditional German invite split by a line break', 'Interview', 'Wir würden Sie gerne\nzu einem Gespräch einladen, falls Ihr Profil passt.', 'unknown'],
+  ['an office refusal next to a booking link', 'Video interview', 'Thank you for applying. We cannot invite you to our office. Book your video interview here: https://calendly.com/fabrikam/interview', 'invite'],
+  ['a refusal for another role next to a booking link', 'Invitation to interview', 'There is no invitation for the Staff Engineer role. For the Backend Engineer role, pick a slot here: https://calendly.com/fabrikam/interview', 'invite'],
+  ['a refusal for another role next to an interview time', 'Invitation to interview', `There is no invitation for the Staff Engineer role. Your interview for the Backend Engineer role is on ${SOON} at 10:00.`, 'invite'],
+  ['a refusal that holds the interview time', 'Invitation to interview', `Date: Mon, 21 Dec 2026 10:00:00 +0000\n\nUnfortunately we will not be able to schedule your interview on ${SOON} at 10:00.`, 'unknown'],
+]) {
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: ${subject}\n\n${body}`, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
+  else fail(`analyzeInvite: ${label}: expected ${expected}, got ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A time counts as a live invitation only outside every refusal and only when
+// tied to the interview; the subject's time, a header line and a date before
+// the refusal in its own sentence do not. A refusal past the evidence pass's
+// 20,000-character slice still counts, and so does one of this module's own
+// phrases next to a direct one.
+const later = new Date(Date.now() + 6 * 864e5);
+const LATER = `${String(later.getDate()).padStart(2, '0')}.${String(later.getMonth() + 1).padStart(2, '0')}.${later.getFullYear()}`;
+for (const [label, text, expected] of [
+  ['a refusal after 20,000 characters', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nCompany: Fabrikam\n${'x '.repeat(10000)}\nWe cannot invite you to interview.`, 'unknown'],
+  ['a refused phone screen joined to a direct phrase', 'From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Interview\n\nWe have decided not to offer a phone screen and please book a time for an interview.', 'unknown'],
+  ['a Betreff header that carries the time', `Betreff: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to interview.`, 'unknown'],
+  ['an indented Subject header that carries the time', `  Subject: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to interview.`, 'unknown'],
+  ['a date before the refusal in its sentence', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 10:00, we cannot invite you to interview.`, 'unknown'],
+  ['a refused time next to an office-closure time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to interview on ${SOON} at 10:00. Our office is closed on ${LATER} at 11:00.`, 'unknown'],
+  ['a thank-you for an earlier interview before "but" and a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nThank you for the interview on ${SOON} at 10:00, but we will not invite you to a second interview.`, 'unknown'],
+  ['a date before "however" and a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 11:00, however, we cannot invite you to interview.`, 'unknown'],
+  ['a quoted invitation under a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Re: Invitation to interview\n\nWe cannot invite you to interview after all.\n\n> Your interview for the Backend Engineer role is on ${SOON} at 10:00.`, 'unknown'],
+  ['a confirmed Date: label above a withdrawal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nYour interview has been confirmed\nDate: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
+  ['a confirmed When: label above a withdrawal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nYour interview has been confirmed\nWhen: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
+  ['a confirmed When: label above a withdrawal, under an Interview subject', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Interview\n\nYour interview has been confirmed\nWhen: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
+]) {
+  const r = analyzeInvite(text, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
+  else fail(`analyzeInvite: ${label}: expected ${expected}, got ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+{
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to interview on ${SOON} at 10:00. Your interview for the Backend Engineer role is on ${LATER} at 11:00.`, [], { clarificationDraft: false });
+  const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
+  if (r.classification === 'invite' && r.inviteEvidence?.when === want) pass('analyzeInvite: the time returned is the live one, not the refused one');
+  else fail(`analyzeInvite: returned time: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
+}
+// A Date: line under "Your interview has been confirmed" labels the interview
+// time, so blanking pasted headers keeps it; the subject's time does not lead.
+{
+  const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
+  for (const [label, text] of [
+    ['a confirmed Date: label beside a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to our office.\nWe would like to invite you to interview by video.\nYour interview has been confirmed\nDate: ${LATER} at 11:00`],
+    ['a confirmed Date: label beside a refusal, not the subject time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to our office.\nWe would like to invite you to interview by video.\nYour interview has been confirmed\nDate: ${LATER} at 11:00`],
+    ['a body time after a refusal, not the subject time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview ${SOON} at 10:00\n\nThere is no invitation for the Staff Engineer role.\nYour interview for the Backend Engineer role is on ${LATER} at 11:00.`],
+  ]) {
+    const r = analyzeInvite(text, [], { clarificationDraft: false });
+    if (r.classification === 'invite' && r.inviteEvidence?.when === want) pass(`analyzeInvite: ${label} keeps the time`);
+    else fail(`analyzeInvite: ${label}: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
+  }
+}
+// A wish that cancels, or a prerequisite about an interview or a meeting,
+// stays in the refusal; a wish to meet and an assessment request end it.
+for (const [text, expected] of [
+  ['We cannot invite you to our office and would like to cancel your phone screen.', 'unknown'],
+  ['We cannot invite you to our office and would like to extend our apologies for cancelling your phone screen.', 'unknown'],
+  ['We cannot invite you to our office and would like to have your phone screen cancelled.', 'unknown'],
+  ['We cannot invite you to our office and would like to offer you detailed phone screen feedback.', 'unknown'],
+  ['We cannot invite you to interview until we have reviewed your phone screen.', 'unknown'],
+  ['Subject: Re: Interview invitation\n\nWe cannot invite you to interview until after our internal meeting on 12 January 2027 at 10:00.', 'unknown'],
+  ['We cannot invite you to our office and would like to invite you to a video interview.', 'invite'],
+]) {
+  expectClass(`${expected === 'invite' ? 'a wish to meet ends the refusal' : 'stays refused'}: ${text.slice(0, 60)}…`, text, expected);
+}
+// outsideSpans keeps exactly the hits no span overlaps; touching is not overlap.
+{
+  const spans = [{ start: 30, end: 40 }, { start: 5, end: 10 }, { start: 8, end: 15 }];
+  const hits = [[0, 5], [4, 6], [15, 20], [14, 16], [25, 30], [39, 50], [40, 45]].map(([start, end]) => ({ start, end }));
+  const kept = outsideSpans(hits, spans).map((h) => `${h.start}-${h.end}`).join(',');
+  const brute = hits.filter((h) => !spans.some((r) => h.start < r.end && h.end > r.start)).map((h) => `${h.start}-${h.end}`).join(',');
+  if (kept === brute && kept === '0-5,15-20,25-30,40-45') pass('outsideSpans keeps the hits no span overlaps');
+  else fail(`outsideSpans: ${kept} (brute force ${brute})`);
+  if (outsideSpans(hits, []).length === hits.length) pass('outsideSpans with no spans keeps every hit');
+  else fail('outsideSpans with no spans dropped a hit');
+}

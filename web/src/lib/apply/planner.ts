@@ -1,8 +1,9 @@
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
+import { plannerSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import type { CliSpec } from "@/lib/clis";
 
 /**
@@ -31,6 +32,10 @@ import type { CliSpec } from "@/lib/clis";
 // then auto-approves (#2185, #2507).
 const ADVISOR_SCOPE = scopeFrom("Read,Glob,Grep");
 
+// The secret deny rules live in a plain .mjs so node --test imports them
+// directly; re-exported here so existing importers keep one entry point.
+export { SECRET_READ_DENY } from "@/lib/apply/planner-secret-deny.mjs";
+
 /**
  * One form control, as much of it as the planner needs. Structurally satisfied
  * by ApplyField; kept separate so this module does not import extract.ts and
@@ -42,6 +47,8 @@ export type PlannerField = {
   label: string;
   required?: boolean;
   options?: string[];
+  /** Word ceiling the field states about itself ("under 150 words"), when it states one. */
+  maxWords?: number;
 };
 
 /**
@@ -65,6 +72,20 @@ export function runPlanner(opts: {
   t0: number;
   log: (m: string) => void;
   /**
+   * The Claude allow list, when the caller needs less than the answer planner's
+   * Read,Glob,Grep. The form interpreter passes "Read". The deny list is still
+   * derived from it, never written by hand.
+   */
+  allowed?: string;
+  /**
+   * A directory to grant the Claude planner beside its cwd: the code root on a
+   * split-root install, as codeRootAddDir() returns it, and undefined otherwise.
+   * Claude-only, and granted only together with an absolute secret deny for it
+   * (plannerSecretDeny). Other CLIs build their argv from their spec and never
+   * see it.
+   */
+  addDir?: string;
+  /**
    * Whose command-line limit decides if the prompt must move to a file. Defaults
    * to this process's platform; exists so tests can exercise the Windows limit
    * on any OS (mirrors spillOversizedPrompt's own parameter).
@@ -72,14 +93,24 @@ export function runPlanner(opts: {
   platform?: NodeJS.Platform;
 }): Promise<PlannerRun> {
   const { cliId, spec, binPath, prompt, fieldCount, cwd, t0, log, platform } = opts;
+  const scope = opts.allowed ? scopeFrom(opts.allowed) : ADVISOR_SCOPE;
 
   const isClaude = cliId === "claude";
+  const secrets = plannerSecretDeny(isClaude ? opts.addDir : undefined, platform);
+  if (isClaude && opts.addDir && !secrets.addDir) {
+    log("Code root not granted to the planner: its path cannot be written as a secret deny rule");
+  }
   // --strict-mcp-config with no --mcp-config = load ZERO MCP servers → much
   // faster startup (skips the user's global playwright/gmail/linear/… servers
   // the planner doesn't need; it only reads local files).
   const buildArgs = (p: string) =>
     isClaude
-      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", ADVISOR_SCOPE.allowed, "--disallowedTools", ADVISOR_SCOPE.disallowed]
+      ? [
+          "-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config",
+          "--allowedTools", scope.allowed,
+          "--disallowedTools", `${scope.disallowed},${secrets.deny}`,
+          ...addDirArgs(secrets.addDir),
+        ]
       : spec.args(p);
   // A runtime with no verified fencing mechanism plans with its default access.
   // log() is the caller's non-fatal channel; it surfaces in the collapsed

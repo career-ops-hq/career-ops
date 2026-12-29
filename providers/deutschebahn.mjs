@@ -49,7 +49,7 @@ const SORT = 'pubExternalDate_tdt'; // newest first; see header for why not `sco
 
 /** @param {string} s */
 function clean(s) {
-  return decodeEntities(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 // Resolve the search-config base from api:/careers_url. Accepts either a full
@@ -102,7 +102,10 @@ export function parseHits(html, origin) {
     const locM = inner.match(/aria-label="Arbeitsort"[^>]*><\/i>([\s\S]*?)<\/li>/i);
     let url;
     try {
-      url = new URL(href, origin).href;
+      const parsed = new URL(href, origin);
+      // Reject non-HTTP(S) schemes (e.g. javascript:, data:) embedded in scraped anchor hrefs.
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+      url = parsed.href;
     } catch {
       continue;
     }

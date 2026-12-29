@@ -18,6 +18,7 @@
 // threshold that matches NO job, so the script always exits before spawning a
 // worker.
 import { pass, fail, rmSync, ROOT } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, writeFileSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -45,7 +46,8 @@ function runTailor(args, stateFile, cwd) {
     const out = execFileSync(NODE, [SCRIPT, ...args], { cwd: cwd || tmpdir(), env, encoding: 'utf-8', timeout: 30000 });
     return { code: 0, out };
   } catch (e) {
-    return { code: e.status ?? 1, out: `${e.stdout || ''}${e.stderr || ''}` };
+    // status is null for a killed child; keep it null so a timeout never reads as exit 1.
+    return { code: e.status, signal: e.signal, out: `${e.stdout || ''}${e.stderr || ''}` };
   }
 }
 
@@ -80,7 +82,7 @@ try {
   // genuinely empty batch.
   {
     const r = runTailor(['--min-score=abc'], sandbox.file);
-    if (r.code !== 0 && !/NaN/.test(r.out)) {
+    if (refused({ status: r.code, signal: r.signal, stderr: r.out }, { stderr: '--min-score expects a number, got "abc"' }) && !/NaN/.test(r.out)) {
       pass('a non-numeric --min-score is rejected instead of matching nothing');
     } else {
       fail(`bad value not rejected: code=${r.code} out=${r.out.trim().slice(0, 160)}`);
@@ -92,7 +94,7 @@ try {
   // caller never asked for.
   {
     const r = runTailor(['--min-scor=9.9'], sandbox.file);
-    if (r.code !== 0) {
+    if (refused({ status: r.code, signal: r.signal, stderr: r.out }, { stderr: 'unrecognized flag(s): --min-scor=9.9' })) {
       pass('an unrecognized flag is refused instead of running at the default');
     } else {
       fail(`typo accepted: code=${r.code} out=${r.out.trim().slice(0, 160)}`);
@@ -106,7 +108,7 @@ try {
   // because Number('') is 0, which is finite and would tailor everything.
   {
     const r = runTailor(['--min-score=4.5abc'], sandbox.file);
-    if (r.code !== 0 && !/NaN/.test(r.out)) {
+    if (refused({ status: r.code, signal: r.signal, stderr: r.out }, { stderr: '--min-score expects a number, got "4.5abc"' }) && !/NaN/.test(r.out)) {
       pass('--min-score=4.5abc is rejected, not silently truncated to 4.5');
     } else {
       fail(`trailing garbage accepted: code=${r.code} out=${r.out.trim().slice(0, 160)}`);
@@ -117,7 +119,8 @@ try {
   {
     const empty = runTailor(['--min-score='], sandbox.file);
     const blank = runTailor(['--min-score= '], sandbox.file);
-    if (empty.code !== 0 && blank.code !== 0) {
+    if (refused({ status: empty.code, signal: empty.signal, stderr: empty.out }, { stderr: '--min-score requires a value' })
+        && refused({ status: blank.code, signal: blank.signal, stderr: blank.out }, { stderr: '--min-score expects a number, got " "' })) {
       pass('an empty or blank --min-score is an error, never a 0 threshold');
     } else {
       fail(`empty/blank accepted: empty=${empty.code} blank=${blank.code} ${empty.out}${blank.out}`.slice(0, 200));

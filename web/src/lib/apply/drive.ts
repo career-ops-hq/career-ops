@@ -4,8 +4,9 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { executeAction, factsOf, listedFieldLabel, snapshotChoiceLine } from "./drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
+import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
 import { CAPS } from "../worker-capabilities.mjs";
 import { scopeFrom } from "../claude-invocation.mjs";
@@ -20,16 +21,19 @@ export type { DriveStep };
 //   • NEVER-SUBMIT is by CONSTRUCTION for the planner's action vocabulary — it has
 //     no "submit", a submit/apply-final control is listed with no ref so it cannot
 //     be named, and we re-check the element before every action that names one.
-//     What this does NOT construct away: an allowed control's own click handler can
-//     still call requestSubmit(). Closing that needs an interlock on the submit
-//     event itself, not another DOM heuristic (see submit-guard.mjs's header). The
-//     human submits every path this loop does cover.
+//     A page can still turn an allowed control into the submit button after that
+//     check, or submit from its handler, so the page's own form submission is
+//     blocked from each action until the page navigates or the drive ends. What
+//     that does NOT construct away is listed on armSubmitBlock. The human submits
+//     every path this loop does cover.
 //   • everything stays in OUR session (screenshots, handoff, the streamed UI).
 // HYBRID = drive only until a fillable application form is reached, then hand back
 // to deterministic fill+verify. FULL = keep driving (fill the fields too).
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[] };
+// unsupported: the page moved onto a refused host (Workday, iCIMS, UKG or
+// apply.handoff_hosts); the drive stopped there and its window is closed.
+export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string } };
 
 /** Controls tagged per turn. The planner reads every one of them. */
 const MAX_REFS = 70;
@@ -169,7 +173,33 @@ function parseAction(out: string): Action | null {
 /** Drive the page agentically toward the application form (hybrid) or through it
  *  (full). `isFormReady` lets the caller stop the loop the moment a fillable form
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
-export async function driveSession(
+export async function driveSession(page: Page, ...rest: DriveArgs): Promise<DriveResult> {
+  const run = await takeDrive(page);
+  let late = 0;
+  let result: DriveResult;
+  try {
+    result = await driveLoop(run, page, ...rest);
+  } finally {
+    // The human submits from this page next, so the block never outlives the drive.
+    late = await endDrive(page, run);
+  }
+  if (late) {
+    const s = lateStop(result.turns);
+    result.steps.push(s);
+    rest[3](s);
+  }
+  // Checked once here, after every way out of the loop and after the cleanup: a
+  // drive that lost the page has no result to finalize, whatever it last saw.
+  return run.ended ? { ...result, reached: false, reason: "ended" } : result;
+}
+
+/** A submission stopped after the step behind it was reported: a step of its own. */
+const lateStop = (turn: number): DriveStep => ({ turn, action: "stopped", detail: "a late form submission", note: "stopped the page from submitting the form (the human submits)", refusal: "submit-control" });
+
+type DriveArgs = Parameters<typeof driveLoop> extends [DriveRun, Page, ...infer Rest] ? Rest : never;
+
+async function driveLoop(
+  run: DriveRun,
   page: Page,
   cliId: string,
   goal: "reach" | "full",
@@ -177,9 +207,18 @@ export async function driveSession(
   emit: (s: DriveStep) => void,
   budget = 10,
   answers?: { label: string; value: string }[],
+  refused?: () => Promise<{ vendor: string; label: string; postingUrl: string } | null>,
 ): Promise<DriveResult> {
-  const resolved = resolveCli(cliId);
   const steps: DriveStep[] = [];
+  // A page on a refused host is never driven: checked before the first step,
+  // before each later one (the last action may have navigated), and at the end.
+  const stopIfRefused = async (turns: number): Promise<DriveResult | null> => {
+    const hit = await refused?.();
+    return hit ? { reached: false, turns, reason: "unsupported", steps, unsupported: hit } : null;
+  };
+  const refusedAtStart = await stopIfRefused(0);
+  if (refusedAtStart) return refusedAtStart;
+  const resolved = resolveCli(cliId);
   if (!resolved || cliId !== "claude") {
     return { reached: false, turns: 0, reason: "Agentic drive currently needs Claude Code (browser-driving CLI).", steps };
   }
@@ -190,21 +229,35 @@ export async function driveSession(
       return undefined;
     }
   };
-  const answersBlock = (answers ?? []).filter((a) => a.value?.trim()).map((a) => `- "${a.label}": ${a.value.replace(/\s+/g, " ")}`).join("\n");
-  const goalText =
-    goal === "reach"
-      ? `Your goal: navigate to the actual fillable JOB APPLICATION form (click 'Apply', pass any interstitial/pre-screen, reach the page with the Name/Email/Resume fields). Do NOT fill anything yet. Reply {"action":"reached_form"} once the form with those fields is visible.`
-      : `Your goal: FILL this job application with the candidate's answers below, matching each answer to its field by label, across all pages (click 'Next'/'Continue' between pages). Skip any field already correctly filled, and skip file-uploads (handled separately). NEVER submit — when everything is filled and you're on the final page, reply {"action":"done"}.
-Leave blank any field whose answer is not listed below. Never guess or infer a value.
-ANSWERS (match by the field's label):
-${answersBlock || "(no answers provided — just reach/observe)"}`;
+  const goalText = driveGoalText(goal, answers);
   let resumeId: string | null = null;
+  // A handler can validate first and submit after its step was reported. The stop
+  // is a step of its own then, and the planner hears of it on its next turn.
+  const reportLateStops = async (turn: number) => {
+    // The page's count belongs to the drive that has the page.
+    if (run.ended || !(await takeLateStops(page.mainFrame()))) return;
+    const s = lateStop(turn);
+    steps.push(s);
+    emit(s);
+  };
+  // Steps the planner has been told about.
+  let told = 0;
+  // Handed to the human, or taken over by a newer drive on the same page.
+  const ended = (turns: number): DriveResult => ({ reached: false, turns, reason: "ended", steps });
 
   const stopVerb = goal === "reach" ? '{"action":"reached_form"}            STOP — the fillable application form is now visible' : '{"action":"done"}                    STOP — every answer is filled (you NEVER submit; the human does)';
   for (let turn = 1; turn <= budget; turn++) {
+    if (turn > 1) {
+      const refusedNow = await stopIfRefused(turn - 1);
+      if (refusedNow) return refusedNow;
+    }
+    if (run.ended) return ended(turn - 1);
     if (goal === "reach" && (await isFormReady().catch(() => false))) return { reached: true, turns: turn - 1, reason: "form-reached", steps };
     await dropNewTabs(page); // any "Apply" link/popup navigates in OUR tab, not a new one
     const frame = page.mainFrame();
+    if (turn > 1) await reportLateStops(turn - 1);
+    const stopped = steps.slice(told).some((s) => s.refusal === "submit-control");
+    told = steps.length;
     const snap = await snapshot(frame).catch(() => ({ text: "", actionable: new Set<string>(), controls: new Map() }));
     const prompt =
       turn === 1
@@ -221,7 +274,7 @@ Reply with EXACTLY ONE action as a JSON object, nothing else:
 Page: "${await page.title().catch(() => "")}" (${page.url()})
 Elements:
 ${snap.text}`
-        : `New page state after your last action.
+        : `${stopped ? "Your last action was stopped, because it would have submitted the form. Do not repeat it." : "New page state after your last action."}
 Page: "${await page.title().catch(() => "")}" (${page.url()})
 Elements:
 ${snap.text}
@@ -229,6 +282,10 @@ ${snap.text}
 Reply ONE action JSON.`;
 
     const { out, sessionId } = await plannerTurn(resolved.binPath, prompt, resumeId);
+    // The page can move while the planner thinks: check it before acting on
+    // the reply, or before a "stuck" or "done" reply ends the drive.
+    const refusedAfterPlanning = await stopIfRefused(turn - 1);
+    if (refusedAfterPlanning) return refusedAfterPlanning;
     if (sessionId) resumeId = sessionId;
     const act = parseAction(out);
     if (!act) {
@@ -278,11 +335,16 @@ Reply ONE action JSON.`;
     if (goal === "full" && act.action === "click" && (control?.kind === "radio" || control?.kind === "checkbox")) {
       act.ensureChecked = true;
     }
-    const { detail, note, refusal } = await executeAction(page, frame, act, snap.actionable);
+    if (run.ended) return ended(turn - 1);
+    const acting = executeAction(page, frame, act, snap.actionable);
+    run.acting = acting;
+    const { detail, note, refusal } = await acting;
     await page.waitForTimeout(700);
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);
     emit(s);
   }
+  const refusedAtEnd = await stopIfRefused(budget);
+  if (refusedAtEnd) return refusedAtEnd;
   return { reached: await isFormReady().catch(() => false), turns: budget, reason: "budget-exhausted", steps };
 }

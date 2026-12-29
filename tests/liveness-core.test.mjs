@@ -315,6 +315,86 @@ hiringRoomHelp.result === 'uncertain' && hiringRoomHelp.code === 'no_apply_contr
   ? pass('the "¿Cómo me postulo?" help link is not an Apply control')
   : fail(`the help link alone classified ${hiringRoomHelp.result}/${hiringRoomHelp.code}, expected uncertain/no_apply_control`);
 
+console.log('\nliveness-core — the Computrabajo Apply control');
+
+// Computrabajo labels Apply "Postularme". Without a pattern for it every live
+// posting read no_apply_control and scan --verify dropped it (16 of 83 on
+// 2026-11-18). The label counts at the start of a control only, so a help link
+// such as "¿Cómo postularme?" is not an Apply control.
+const computrabajoUrl = 'https://ar.computrabajo.com/ofertas-de-trabajo/oferta-de-trabajo-de-administrador-de-infraestructura-y-seguridad-it-en-rosario-003A801106BD682E61373E686DCF3405';
+const computrabajoBody = 'Descripción de la oferta\nAdministrar y mantener la infraestructura de servidores físicos y virtuales, redes, storage y servicios en la nube.\n'.repeat(4);
+for (const label of ['Postularme', 'Postularme ahora']) {
+  const computrabajoApply = classifyLiveness({
+    status: 200,
+    requestedUrl: computrabajoUrl,
+    finalUrl: computrabajoUrl,
+    bodyText: computrabajoBody,
+    applyControls: ['Guardar', label],
+  });
+  computrabajoApply.result === 'active' && computrabajoApply.code === 'apply_control_visible'
+    ? pass(`"${label}" marks a Computrabajo posting active`)
+    : fail(`"${label}" classified ${computrabajoApply.result}/${computrabajoApply.code}, expected active/apply_control_visible`);
+}
+const computrabajoHelp = classifyLiveness({
+  status: 200,
+  requestedUrl: computrabajoUrl,
+  finalUrl: computrabajoUrl,
+  bodyText: computrabajoBody,
+  applyControls: ['Guardar', '¿Cómo postularme?'],
+});
+computrabajoHelp.result === 'uncertain' && computrabajoHelp.code === 'no_apply_control'
+  ? pass('the "¿Cómo postularme?" help link is not an Apply control')
+  : fail(`the help link alone classified ${computrabajoHelp.result}/${computrabajoHelp.code}, expected uncertain/no_apply_control`);
+
+console.log('\nliveness-core — the Apple "Submit Resume" control');
+
+// jobs.apple.com labels Apply "Submit Resume". Without a pattern for it a live
+// posting read no_apply_control. The label counts on that host only, and at the
+// start of a control only, so a link that merely contains the phrase is not an
+// Apply control.
+const appleUrl = 'https://jobs.apple.com/en-us/details/200000000/software-engineer';
+const appleBody = 'Summary\nJoin a team that builds and operates the services behind products used by people around the world.\n'.repeat(4);
+// The control walk joins the visible text and the aria-label into one string.
+for (const label of ['Submit Resume', 'Submit Résumé', 'Submit Resume Submit Resume: Software Engineer 200000000']) {
+  const appleApply = classifyLiveness({
+    status: 200,
+    requestedUrl: appleUrl,
+    finalUrl: appleUrl,
+    bodyText: appleBody,
+    applyControls: ['Share', label],
+  });
+  appleApply.result === 'active' && appleApply.code === 'apply_control_visible'
+    ? pass(`"${label}" marks an Apple posting active`)
+    : fail(`"${label}" classified ${appleApply.result}/${appleApply.code}, expected active/apply_control_visible`);
+}
+const appleHelp = classifyLiveness({
+  status: 200,
+  requestedUrl: appleUrl,
+  finalUrl: appleUrl,
+  bodyText: appleBody,
+  applyControls: ['Share', 'How do I submit resume updates?'],
+});
+appleHelp.result === 'uncertain' && appleHelp.code === 'no_apply_control'
+  ? pass('a help link with "submit resume" mid-label is not an Apply control')
+  : fail(`the help link alone classified ${appleHelp.result}/${appleHelp.code}, expected uncertain/no_apply_control`);
+
+for (const otherUrl of [
+  'https://careers.example.com/job/200000000',
+  'https://jobs.apple.com.example.com/en-us/details/200000000/software-engineer',
+]) {
+  const elsewhere = classifyLiveness({
+    status: 200,
+    requestedUrl: otherUrl,
+    finalUrl: otherUrl,
+    bodyText: appleBody,
+    applyControls: ['Share', 'Submit Resume'],
+  });
+  const host = new URL(otherUrl).hostname;
+  elsewhere.result === 'uncertain' && elsewhere.code === 'no_apply_control'
+    ? pass(`"Submit Resume" on ${host} is not an Apply control`)
+    : fail(`"Submit Resume" on ${host} classified ${elsewhere.result}/${elsewhere.code}, expected uncertain/no_apply_control`);
+}
+
 console.log('\nliveness-core — Bulgarian apply controls');
 
 // dev.bg and zaplata.bg label Apply "Кандидатствай", wherewework.bg
@@ -974,4 +1054,57 @@ for (const notice of ['Når søknadsfristen er utløpt, blir søkerlisten offent
   open.result === 'active' && open.code === 'apply_control_visible'
     ? pass(`"${notice}" leaves a Norwegian posting active`)
     : fail(`"${notice}" classified ${open.result}/${open.code}, expected active/apply_control_visible`);
+}
+
+console.log('\nliveness-core — the ITJobs.pt closed-ad banner');
+
+// ITJobs.pt answers a closed ad with HTTP 200, the banner below and a list of
+// related live ads; the apply addresses of a live ad sit behind a sign-in, so
+// neither page has an apply control. Before the pattern both read
+// no_apply_control (uncertain) and a closed ad was never dropped.
+const itjobsUrl = 'https://www.itjobs.pt/oferta/517413/devsecops';
+const itjobsRelated = 'Outros anúncios relacionados poderão ser do seu interesse:\nSenior DevSecOps Engineer\nLisboa\nPlatform Engineer\nPorto\n'.repeat(3);
+const itjobs = (bodyText, applyControls = []) => classifyLiveness({ status: 200, requestedUrl: itjobsUrl, finalUrl: itjobsUrl, bodyText, applyControls });
+for (const banner of [
+  'Anúncio inactivo\nO anúncio que procura expirou ou terá já sido removido.',
+  'O ANUNCIO QUE PROCURA EXPIROU OU TERA JA SIDO REMOVIDO',
+]) {
+  for (const controls of [[], ['Candidatar']]) {
+    const r = itjobs(`${banner}\n${itjobsRelated}`, controls);
+    r.result === 'expired' && r.code === 'expired_body'
+      ? pass(`ITJobs.pt "${banner.split('\n').pop()}" -> expired (controls: ${controls.length})`)
+      : fail(`ITJobs.pt closed ad classified ${r.result}/${r.code}, expected expired/expired_body`);
+  }
+}
+// A live ad whose copy says a certificate or a contract expired stays as it was.
+const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterior expirou; procuramos alguém para o renovar.\n${itjobsRelated}`);
+itjobsLive.result !== 'expired'
+  ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
+  : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);
+
+console.log('\nliveness-core — Swedish application controls classify active postings');
+
+// Measured 2026-12-26 on vgregion.varbi.com (jobID 995406): Varbi labels its
+// apply button "Logga in och sök jobbet" even on the posting's /en/ page, and
+// a live posting read no_apply_control because no Swedish pattern existed.
+// Closed Varbi postings answer 404, so the button never outlives the posting.
+const swedishUrl = 'https://vgregion.varbi.com/en/what:job/jobID:995406/';
+const swedishBody = 'Driven Testare inom test och testautomation till komplex IT-miljö\nVi söker dig som har erfarenhet av testautomatisering. '.repeat(30);
+const swedish = (applyControls) => classifyLiveness({ status: 200, requestedUrl: swedishUrl, finalUrl: swedishUrl, bodyText: swedishBody, applyControls });
+
+for (const label of ['Logga in och sök jobbet', 'Sök jobbet', 'Sök jobbet nu', 'Sök tjänsten', 'Ansök', 'Ansök nu', 'Ansök här']) {
+  const r = swedish([label]);
+  r.result === 'active' && r.code === 'apply_control_visible'
+    ? pass(`"${label}" reads as a live Swedish posting's apply control`)
+    : fail(`"${label}" classified ${r.result}/${r.code}, expected active/apply_control_visible`);
+}
+
+// False-positive guards: a bare "Sök" is every Swedish site's search button,
+// "ansökan" is the noun, and a help link is not Apply. None of them may open a
+// posting, the same discipline as the Norwegian "Søk" above.
+for (const label of ['Sök', 'Sök jobb', 'Sök lediga jobb', 'Ansökan', 'Så här ansöker du', 'Läs om ansökan']) {
+  const r = swedish([label]);
+  r.result === 'uncertain' && r.code === 'no_apply_control'
+    ? pass(`"${label}" is not an Apply control`)
+    : fail(`"${label}" classified ${r.result}/${r.code}, expected uncertain/no_apply_control`);
 }

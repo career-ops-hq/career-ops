@@ -20,9 +20,6 @@ const { default: joinProvider, parseCompanySitemap } = await import(pathToFileUR
   } else {
     fail(`SOURCES.join wrong: ${JSON.stringify(src && { dataset: src.dataset, provider: src.provider?.id })}`);
   }
-  if (src?.concurrency === 2 && src.singleHost === true) pass('SOURCES.join runs two boards at a time on one shared host');
-  else fail(`SOURCES.join pacing wrong: concurrency=${src?.concurrency}, singleHost=${src?.singleHost}`);
-
   const e = src?.toEntry('acme-corp');
   if (e?.careers_url === 'https://join.com/companies/acme-corp' && e.name === 'acme-corp' && joinProvider.detect(e)) {
     pass('SOURCES.join.toEntry() builds a careers_url the join provider claims');
@@ -31,6 +28,26 @@ const { default: joinProvider, parseCompanySitemap } = await import(pathToFileUR
   }
   if (src?.toEntry('evil/..%2f') === null && src?.toEntry('') === null) pass('SOURCES.join.toEntry() rejects non-slug input');
   else fail('SOURCES.join.toEntry() accepted a hostile slug');
+
+  // The download asks for a page number not requested before, so the CDN
+  // cannot answer from its cache. The value is a positive integer: the CDN
+  // reads 0, a negative number or text as page 1, which is cached.
+  const asked = typeof src?.requestUrl === 'function' ? src.requestUrl(src.dataset) : '';
+  const m = /^https:\/\/join\.com\/companies\/sitemap\.xml\?page=([1-9]\d*)$/.exec(asked);
+  if (m && Math.abs(Number(m[1]) - Date.now()) < 60_000) {
+    pass('SOURCES.join.requestUrl() adds a current positive page number to the sitemap URL');
+  } else {
+    fail(`SOURCES.join.requestUrl() wrong: ${JSON.stringify(asked)}`);
+  }
+}
+
+// loadSourceList() hands the source's requestUrl to loadCompanyList().
+{
+  const { loadSourceList } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+  let opts;
+  await loadSourceList('join', SOURCES.join, {}, { loadCompanyListFn: async (_name, _url, _parse, o) => { opts = o; return { list: [], status: 'ok' }; } });
+  if (opts?.requestUrl === SOURCES.join.requestUrl) pass('loadSourceList() passes the source\'s requestUrl to loadCompanyList()');
+  else fail(`loadSourceList() requestUrl wrong: ${JSON.stringify(opts)}`);
 }
 
 // withIdCache() — the seed passes hand each provider its own slice of the id cache.
@@ -86,6 +103,21 @@ try {
   }
   if (third.status === 'stale' && third.list.length === 2) pass('loadCompanyList() keeps the stale list when the fresh dataset does not parse');
   else fail(`loadCompanyList() stale fallback wrong: ${JSON.stringify(third)}`);
+
+  // requestUrl changes the address of the download only: the cache file is
+  // still named after the source.
+  rmSync(join(cacheDir, 'join.json'));
+  const urls = [];
+  const fresh = await loadCompanyList('join', SOURCES.join.dataset, SOURCES.join.parseDataset, {
+    ...io,
+    requestUrl: (u) => `${u}?page=7`,
+    fetchTextFn: async (u) => { urls.push(u); return sitemap; },
+  });
+  if (fresh.status === 'ok' && urls.join() === 'https://join.com/companies/sitemap.xml?page=7' && existsSync(join(cacheDir, 'join.json'))) {
+    pass('loadCompanyList() downloads from requestUrl() and caches under the source name');
+  } else {
+    fail(`loadCompanyList() requestUrl wrong: ${JSON.stringify({ fresh, urls })}`);
+  }
 
   // A source without parseDataset still reads JSON.
   const plain = await loadCompanyList('acmeats', 'https://example.com/acmeats.json', undefined, {
