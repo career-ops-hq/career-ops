@@ -477,6 +477,25 @@ const DATE_EVIDENCE_RE = new RegExp(
   'i',
 );
 
+// readsAsPastedHeader decides, for a row whose number cell is four digits and
+// whose table has no Date column, whether the line is a header of a table pasted
+// under the tracker rather than an application. A four-digit number is not
+// evidence on its own: a tracker that has been running a while really does reach
+// #1000, and rejecting every four-digit number dropped that row and every row
+// after it (coderabbit on #10434). A header carries no score, no status and no
+// link, and its remaining cells are short labels or repeat the year itself.
+function readsAsPastedHeader(cells, map, num) {
+  const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
+  const marked = ['score', 'status', 'report', 'url']
+    .map(cell)
+    .filter((value) => value !== '' && value !== '-' && value !== '—' && value !== '❌');
+  if (marked.length > 0) return false;
+  return ['company', 'role', 'notes'].every((key) => {
+    const value = cell(key);
+    return value === '' || value.includes(num) || value.length <= 12;
+  });
+}
+
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
 // than the header of a table pasted under it. A row carries a plain integer in
 // the row-number cell and, when the layout has a date column, a calendar date in
@@ -492,10 +511,10 @@ function isApplicationRow(line, map, options = {}) {
   if (map.date != null) {
     const date = String(layout.cells[map.date] ?? '').trim();
     if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
-  } else if (/^\d{4}$/.test(num)) {
-    // No date column to ask, so a four-digit cell that reads as a year is the
-    // only evidence left: a header starting with one is a header, not an
-    // application numbered 2026 (maintainer review on #10426).
+  } else if (/^\d{4}$/.test(num) && readsAsPastedHeader(layout.cells, map, num)) {
+    // No date column to ask, so the rest of the row decides: `| 2026 | FY 2026 |`
+    // is a year and a label, while a row numbered 1000 carries a score, a status
+    // or a report link (maintainer review on #10426; coderabbit on #10434).
     return false;
   }
   return true;
