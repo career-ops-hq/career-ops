@@ -325,6 +325,11 @@ if (flags.cv !== null) {
         const manifestText = readFileSync(manifestPath, 'utf-8');
         const pdfMap = parsePdfIndex(manifestText);
         const reportNums = extractTrackerReportNumbers(matchedRow.report);
+        // A mismatched link contributes both its label and target. Neither
+        // identifies a safe CV to archive or remove from output/.
+        if (reportNums.length > 1 && reportNums.some(num => pdfMap.has(String(num)))) {
+          failExit('Conflicting report numbers. Fix the Report cell or pass --cv explicitly.', 'ambiguous-report', EXIT_AMBIGUOUS);
+        }
         for (const num of reportNums) {
           const mappedPdf = pdfMap.get(String(num).padStart(3, '0')) || pdfMap.get(String(num));
           if (mappedPdf) {
