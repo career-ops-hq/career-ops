@@ -700,11 +700,11 @@ export async function scanBoardWithRetry(boardCfg, filters, {
  * filters accept, so a skip never blocks a later board's offer for that URL.
  * A posting skipped by one board and admitted by another, in either order, is
  * not also recorded as skipped. With `seenRoles`, an offer whose company and
- * title are already known goes to `roleSkipped`, which is counted and never
- * written: a history row would keep its link out for good.
+ * title are already known goes to `roleSkipped`, by its key, which is
+ * counted and never written: a history row would keep its link out for good.
  * @param {any} result
  * @param {string} company
- * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[], roleSkipped?: any[], seenRoles?: ReturnType<typeof loadSeenRoles> }} acc
+ * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[], roleSkipped?: Map<string, any>, seenRoles?: ReturnType<typeof loadSeenRoles> }} acc
  */
 export function foldBoardResult(result, company, acc) {
   const pairs = [
@@ -717,8 +717,8 @@ export function foldBoardResult(result, company, acc) {
   // A posting an earlier board admitted in this run is not also recorded as
   // skipped when a later board's own filters reject it.
   // A duplicate offer passed a board's filters too, so it counts as admitted.
-  const roleSkipped = acc.roleSkipped ?? [];
-  const admitted = new Set([...acc.newOffers, ...acc.dupeSkipped, ...roleSkipped].map((offer) => seenJobKey(offer.url)));
+  const roleSkipped = acc.roleSkipped ?? new Map();
+  const admitted = new Set([...[...acc.newOffers, ...acc.dupeSkipped].map((offer) => seenJobKey(offer.url)), ...roleSkipped.keys()]);
   for (const [skips, into] of pairs) {
     for (const skip of skips) {
       if (admitted.has(seenJobKey(skip.url))) continue;
@@ -729,9 +729,8 @@ export function foldBoardResult(result, company, acc) {
     const key = seenJobKey(offer.url);
     const duplicate = acc.seen.has(key);
     if (duplicate) acc.dupeSkipped.push(offer);
-    else if (acc.seenRoles?.has(offer)) {
-      if (!roleSkipped.some((known) => seenJobKey(known.url) === key)) roleSkipped.push(offer);
-    } else { acc.seen.add(key); acc.seenRoles?.add(offer); acc.newOffers.push(offer); }
+    else if (acc.seenRoles?.has(offer)) roleSkipped.set(key, offer);
+    else { acc.seen.add(key); acc.seenRoles?.add(offer); acc.newOffers.push(offer); }
     for (const into of [acc.titleSkipped, acc.locationSkipped, acc.contentSkipped, acc.countryEligibilitySkipped, acc.visaSkipped]) {
       for (let i = into.length - 1; i >= 0; i--) if (seenJobKey(into[i].url) === key) into.splice(i, 1);
     }
@@ -767,7 +766,7 @@ async function main() {
   const countryEligibilitySkipped = [];
   const visaSkipped = [];
   const dupeSkipped = [];
-  const roleSkipped = [];
+  const roleSkipped = new Map();
   const errors = [];
 
   for (const boardCfg of boards) {
@@ -813,7 +812,7 @@ async function main() {
   console.log(`Country ineligible: ${countryEligibilitySkipped.length}`);
   console.log(`Filtered by visa:   ${visaSkipped.length}`);
   console.log(`Duplicates:         ${dupeSkipped.length + newOffers.length - addedOffers.length}`);
-  console.log(`Same role known:    ${roleSkipped.length}`);
+  console.log(`Same role known:    ${roleSkipped.size}`);
   console.log(`New offers:         ${addedOffers.length}`);
 
   if (errors.length > 0) {

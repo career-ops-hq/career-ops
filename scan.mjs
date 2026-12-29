@@ -4469,6 +4469,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   applicationsPath = APPLICATIONS_PATH,
   includeLocation = false,
   ageCutoff = null,
+  extraTokensFor = (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null,
 } = {}) {
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
@@ -4482,7 +4483,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
     policy,
-    { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
+    { extraTokensFor, resolveLocalRef: localJdPostingUrl },
   );
   // Preserve the exported snapshot field for existing callers. The scanner's
   // decision uses locatedRequisitionsByBase, not this legacy set.

@@ -297,7 +297,7 @@ for (const abs of trackedFiles(ROOT, (rel) => /\.(?:mjs|ts)$/.test(rel) && !rel.
     if (BARE.test(line)) offenders.push(`${rel}:${i + 1}`);
   });
 }
-if (calls >= 2 && offenders.length === 0) {
+if (calls >= 1 && offenders.length === 0) {
   pass(`all ${calls} loadSeenUrls calls outside the tests pass a recheck policy`);
 } else {
   fail(`loadSeenUrls built with no policy (dedups forever, ignoring scan_history.recheck_after_days): ${JSON.stringify(offenders)} of ${calls} calls`);

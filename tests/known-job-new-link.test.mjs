@@ -162,6 +162,48 @@ for (const command of COMMANDS) {
   });
 }
 
+/** Run one of COMMANDS on other rows: a preload built from its own template. */
+function runCommand(t, name, body, { files = {}, args = [] } = {}) {
+  const command = COMMANDS.find((c) => c.name === name);
+  const dir = sandbox(t, { ...(command.portals ? { 'portals.yml': command.portals } : {}), ...command.files, ...files });
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };\n${body}\n`);
+  return { dir, result: run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, command.args[0]), ...command.args.slice(1), ...args]) };
+}
+
+// The name each source writes when it read no employer is not a company: two
+// such postings with one title are two employers' jobs.
+for (const [name, body] of [
+  ['scan-hn', `import provider from ${href('providers/hackernews.mjs')};
+provider.fetch = async ({ name }) => [1, 2].map((n) => ({ title: 'Platform Engineer', company: name, location: 'Remote', url: 'https://news.ycombinator.com/item?id=9300' + n }));`],
+  ['scan-topdev', `const API = () => ({});
+const ROWS = [1, 2].map((n) => ({ title: 'Platform Engineer', href: 'https://topdev.vn/viec-lam/engineer-9' + n, company: '', location: 'Hanoi', texts: [] }));
+${FAKE_BROWSER}`],
+  ['scan-interamt', `const API = () => ({});
+const ROWS = [1, 2].map((n) => ({ title: 'Platform Engineer', id: '7' + n, company: 'Interamt', modality: '', city: 'Berlin', publishedDate: '', deadline: '' }));
+${FAKE_BROWSER}`],
+]) {
+  test(`${name}: two postings that name no employer are two jobs`, (t) => {
+    const { dir, result } = runCommand(t, name, body);
+    assert.equal(added(dir).length, 2, result.stdout);
+  });
+}
+
+test('openrouter-runner scan: requisition numbers, aggregators and nameless boards count as in scan.mjs', (t) => {
+  const board = (name, slug, extra = '') => `  - ${name ? `name: ${name}\n    ` : ''}api: https://boards-api.greenhouse.io/v1/boards/${slug}/jobs${extra}\n`;
+  const dir = sandbox(t, {
+    'portals.yml': `tracked_companies:\n${board('Globex', 'globex')}${board('TalentPool', 'talentpool', '\n    aggregator: true')}${board('', 'one')}${board('', 'two')}`,
+  });
+  const job = (n, requisition_id) => ({ title: 'Nurse', absolute_url: `https://job-boards.greenhouse.io/x/jobs/${n}`, requisition_id });
+  const jobs = { globex: [job(1, 'R-1001'), job(2, 'R-1002'), job(3, 'R-1001')], talentpool: [job(4), job(5)], one: [job(6)], two: [job(7)] };
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `const JOBS = ${JSON.stringify(jobs)};
+globalThis.fetch = async (url) => new Response(JSON.stringify({ jobs: JOBS[String(url).split('/').at(-2)] }), { status: 200 });\n`);
+  const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'openrouter-runner.mjs'), 'scan']);
+  assert.deepEqual(added(dir).map((url) => Number(url.split('/').pop())).sort(), [1, 2, 4, 5, 6, 7], result.stdout + result.stderr);
+  assert.match(result.stdout, /^Skipped: 1 same role already known$/m);
+});
+
 // ── the shared check ─────────────────────────────────────────────────
 
 /** Verdicts of one gate per case, from a child that reads the sandbox's files. */
@@ -197,6 +239,12 @@ test('the gate compares company and title by the rules of scan.mjs', (t) => {
       [posting('Globex', 'Nurse', { requisitionId: 'R-1001' }), posting('Globex', 'Nurse', { requisitionId: 'R-1002' }), posting('Globex', 'Nurse', { requisitionId: 'R-1001' })], [null, null, known]],
     ['postings with no employer are compared by link', {}, [posting('', 'Nurse'), posting('', 'Nurse')], [null, null]],
     ['a stand-in for the employer is no employer', { options: { unnamedEmployers: ['HN'] } }, [posting('HN', 'Nurse'), posting('HN', 'Nurse')], [null, null]],
+    ['jobs under the name of an aggregator are different employers\'', { config: { job_boards: [{ name: 'Talent Pool', aggregator: true }] } },
+      [posting('Talent Pool', 'Nurse'), posting('Talent Pool', 'Nurse'), posting('talent-pool', 'Nurse'), posting('talent-pool', 'Nurse')], [null, null, null, null]],
+    ['an entry without the mark is one employer', { config: { tracked_companies: [{ name: 'Talent Pool' }] } }, [posting('Talent Pool', 'Nurse'), posting('Talent Pool', 'Nurse')], [null, known]],
+    ['a Telegram post is compared by link', {}, [{ ...posting('Acme', 'Data Engineer'), url: 'https://t.me/jobs_channel/41' }], [null]],
+    ['two languages are two jobs with dedup_include_language', { config: { scan_history: { dedup_include_language: true } } },
+      [posting('Globex', 'Nurse', { language: 'de' }), posting('Globex', 'Nurse', { language: 'en' }), posting('Globex', 'Nurse', { language: 'de' })], [null, null, known]],
     ['a posting a filter drops does not take the place of one that passes', { config: { location_filter: { allow: ['Berlin'] } } },
       [posting('Globex', 'Nurse', { location: 'Munich' }), posting('Globex', 'Nurse')], ['location', null]],
     ['results that are no job postings are compared by link', { options: { roles: null } }, [posting('Acme', 'Data Engineer')], [null]],
@@ -257,12 +305,12 @@ test('foldBoardResult: a known job is counted once and never recorded', () => {
   const roles = new Set(['Data Engineer']);
   const seenRoles = { seenUrls: new Set(), has: (o) => roles.has(o.title), add: (o) => { roles.add(o.title); } };
   const lists = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [] });
-  const acc = { seen: new Set(), ...lists(), dupeSkipped: [], newOffers: [], roleSkipped: [], seenRoles };
+  const acc = { seen: new Set(), ...lists(), dupeSkipped: [], newOffers: [], roleSkipped: new Map(), seenRoles };
   const url = (n) => `https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/${n}`;
   foldBoardResult({ ...lists(), found: [{ url: url(1), title: 'Data Engineer' }, { url: url(2), title: 'Nurse' }] }, 'Board A', acc);
   foldBoardResult({ ...lists(), found: [{ url: url(1), title: 'Data Engineer' }], titleSkipped: [] }, 'Board B', acc);
   foldBoardResult({ ...lists(), found: [], titleSkipped: [{ url: url(1), title: 'Data Engineer' }] }, 'Board C', acc);
-  assert.deepEqual(acc.roleSkipped.map((o) => o.url), [url(1)]);
+  assert.deepEqual([...acc.roleSkipped.values()].map((o) => o.url), [url(1)]);
   assert.deepEqual(acc.newOffers.map((o) => o.url), [url(2)]);
   assert.deepEqual([acc.dupeSkipped, acc.titleSkipped], [[], []], 'nothing that would write a history row for it');
 });
@@ -331,4 +379,53 @@ globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url
   const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'greenhouse', '--resume', '--json']);
   assert.deepEqual(added(dir), ['https://job-boards.greenhouse.io/acme/jobs/72'], result.stderr);
   assert.equal(JSON.parse(result.stdout).postingsDroppedKnownRole, 5);
+});
+
+/** The applied job and a new one under two links, as a sweep's provider returns them. */
+const SWEEP_JOBS = `const job = (title, n) => ({ title, url: 'https://jobs.example/sweep/' + n, company: 'acme', location: 'Remote', description: '', postedAt: Date.now() });
+const JOBS = [job('Data Engineer', 1), job('Platform Engineer', 2), job('Platform Engineer', 3)];`;
+
+test('the sweep: --liveness keeps the second link of a new job when the first one is dead', (t) => {
+  const { dir, result } = runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
+import { chromium } from ${JSON.stringify(import.meta.resolve('playwright'))};
+${SWEEP_JOBS}
+JOBS.push(job('Platform Engineer', 4));
+provider.fetchListing = undefined;
+provider.fetch = async () => JOBS;
+let at = '';
+const page = {
+  goto: async (url) => { at = url; return { status: () => (url.endsWith('/2') ? 404 : 200) }; },
+  url: () => at, title: async () => '', route: async () => {}, waitForTimeout: async () => {}, waitForLoadState: async () => {}, close: async () => {},
+  evaluate: async (fn, args) => (args ? [] : 'Platform Engineer. Join the team and build the platform with us.'),
+};
+chromium.launch = async () => ({ newContext: async () => ({ newPage: async () => page, close: async () => {} }), close: async () => {} });`, { args: ['--liveness', '--json'] });
+  assert.match(result.stderr, /expired +acme \| Platform Engineer/, 'premise: the first link is dead');
+  assert.deepEqual(added(dir), ['https://jobs.example/sweep/3'], result.stderr);
+  assert.equal(JSON.parse(result.stdout).postingsDroppedKnownRole, 2, 'the applied job and the third link');
+});
+
+test('the sweep: a --seeds pass gets the check too', (t) => {
+  const { dir, result } = runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
+import ashby from ${href('providers/ashby.mjs')};
+import lever from ${href('providers/lever.mjs')};
+import { SEED_SOURCES } from ${href('seeds/vc-portfolios.mjs')};
+${SWEEP_JOBS}
+SEED_SOURCES.yc.fetch = async () => [{ name: 'Acme', slug: 'acme' }];
+for (const p of [provider, ashby, lever]) p.fetch = async () => JOBS;`, { args: ['--seeds', 'yc', '--limit', '1', '--json'], files: { 'data/cache/ats-companies/greenhouse.json': '[]' } });
+  assert.deepEqual(added(dir), ['https://jobs.example/sweep/2'], result.stderr);
+  assert.equal(JSON.parse(result.stdout).postingsDroppedKnownRole, 2);
+});
+
+test('the sweep: a run that is stopped reports its count, and its checkpoint keeps it', (t) => {
+  const { dir, result } = runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
+${SWEEP_JOBS}
+provider.fetchListing = undefined;
+provider.fetch = async (entry) => {
+  if (entry.name === 'acme') return JOBS;
+  setTimeout(() => process.emit('SIGTERM'), 50);
+  return new Promise(() => {});
+};`, { args: ['--json'], files: { 'data/cache/ats-companies/greenhouse.json': '["acme", "globex"]' } });
+  const out = JSON.parse(result.stdout);
+  assert.deepEqual([out.stoppedEarly, out.postingsDroppedKnownRole], [true, 2], result.stderr);
+  assert.equal(JSON.parse(read(dir, 'data/cache/ats-full-checkpoint.json')).counters.droppedKnownRole, 2);
 });

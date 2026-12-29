@@ -432,7 +432,7 @@ async function main() {
           if (reason === 'title') { titleSkipped.push(canonical); continue; }
           if (reason === 'location') { locationSkipped.push(canonical); continue; }
           // Counted, with no history row: a skipped_dup row would keep this link
-          // out for good, also after the job it repeats is gone.
+          // out for good, also from an --all run after the job it repeats is gone.
           if (reason === 'duplicate-role') continue;
           // Same-day offers pass: lastScanDate is the day of the last run, and an
           // offer published later that same day should not be treated as stale.

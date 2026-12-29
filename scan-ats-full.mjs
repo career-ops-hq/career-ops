@@ -86,7 +86,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -2289,10 +2289,12 @@ async function main() {
   // does. `listingKey` is the row's provider listing identity, the token
   // scan.mjs matches a posting on when its URL changed; scan.mjs and this
   // sweep share the history, so each needs the other's identities.
-  // scanHistoryPolicy: the recheck window scan.mjs applies to the same history.
-  const { seen: seenUrls, identityPromotableUrls } = loadSeenUrls(scanHistoryPolicy(config), {
+  // One read gives the links and the company and title check, under the recheck
+  // window scan.mjs applies to the same history.
+  const seenRoles = loadSeenRoles(config, {
     extraTokensFor: (url, portal, listingKey) => [providerForSource(portal)?.dedupKey?.({ url }), listingKey ? `listing:${listingKey}` : null],
   });
+  const { seenUrls, identityPromotableUrls } = seenRoles;
   opts.identityPromotableUrls = identityPromotableUrls;
   const blacklist = loadBlacklist();
   opts.blacklist = blacklist;
@@ -2378,7 +2380,7 @@ async function main() {
     }
   }
 
-  const knownRoleGate = buildKnownRoleGate(loadSeenRoles(config), opts, checkpoint?.counters?.droppedKnownRole);
+  const knownRoleGate = buildKnownRoleGate(seenRoles, opts, checkpoint?.counters?.droppedKnownRole);
   opts.knownRoleGate = knownRoleGate;
   const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: (o) => identityClaimable(o, opts) })
     .filter((o) => knownRoleGate.keeps(o));
