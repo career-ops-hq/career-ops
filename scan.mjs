@@ -68,6 +68,7 @@ import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpC
 import { buildTrustValidator } from './providers/_trust-validator.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
+import { isCurrencyCode } from './providers/_salary-text.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
@@ -1904,7 +1905,12 @@ export function buildSalaryFilter(salaryFilter) {
         console.error(`Warning: salary_filter.min_by_currency.${cur} must be a non-negative number, entry ignored`);
         continue;
       }
-      floors.set(String(cur).trim().toUpperCase(), n);
+      const code = cur.trim().toUpperCase();
+      // Warn only: a board can send its own text ("NIS"), and then the floor works.
+      if (!isCurrencyCode(code)) {
+        console.error(`Warning: salary_filter.min_by_currency.${cur} is not a known currency code such as USD — its floor applies only to jobs that give exactly this as their currency`);
+      }
+      floors.set(code, n);
     }
     if (floors.size === 0) return () => true;
     return (salary) => {
@@ -1940,6 +1946,11 @@ export function buildSalaryFilter(salaryFilter) {
 
   // If both min and max are 0, no filtering applied
   if (min === 0 && max === 0) return () => true;
+
+  // Warn only: a board can send its own text ("NIS"), and then the filter works.
+  if (filterCurrency && !isCurrencyCode(filterCurrency)) {
+    console.error(`Warning: salary_filter.currency "${filterCurrency}" is not a known currency code such as USD — jobs that state pay in any other currency are dropped`);
+  }
 
   return (salary) => {
     // If no salary data exists, pass (conservative - many providers don't expose salary)
