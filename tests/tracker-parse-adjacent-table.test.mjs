@@ -168,6 +168,26 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   }
 }
 
+// ── a pipe header with tab padding is a pipe table ──
+{
+  // Ranking on the presence of a tab made a tab-padded pipe header a tab table,
+  // so a one-row example outranked the two-row tracker and the example's rows
+  // became the applications (coderabbit on #10426).
+  const SEP = '|---|---|---|---|---|---|---|---|';
+  const lines = [
+    '# Applications Tracker', '',
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |', SEP,
+    '| 9 | Example | Eng | 9/9 | Evaluated | ❌ | [9](z) | ex |', '',
+    '|\t# | Company | Role | Score | Status | PDF | Report | Notes |', SEP,
+    '| 1 | Acme | Eng | 4/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2 | Globex | Eng | 4/5 | Evaluated | ❌ | [2](y) | fit |', '',
+  ];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true }).filter(l => !l.includes('---'));
+  if (table?.headerIdx === 6 && rows.length === 2) pass('a tab-padded pipe header does not outrank the tracker');
+  else fail(`tab-padded header: headerIdx=${table?.headerIdx} rows=${rows.length}, want 6 and 2 (the example was selected)`);
+}
+
 // ── a bare year is not a date; a named month is ──
 {
   // `2026` matched the date evidence, so a pasted table's header counted as an
