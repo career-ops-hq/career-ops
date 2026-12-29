@@ -141,7 +141,7 @@ ${employer ? `tracked_companies:
     const queued = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split('\n')
       .filter((l) => l.startsWith('- [ ] ')).map((l) => l.split(' ')[3]);
     if (!employer) {
-      if (queued.includes('https://job-boards.greenhouse.io/acme/jobs/123')) pass('the respelled search hit is queued when no employer rejects it');
+      if (queued.some((url) => url === 'https://job-boards.greenhouse.io/acme/jobs/123')) pass('the respelled search hit is queued when no employer rejects it');
       else fail(`the respelled search hit was not queued on its own: ${JSON.stringify(queued)}`);
     } else if (!queued.some((url) => url.endsWith('/acme/jobs/123'))) pass('an employer location rejection holds for another spelling of the posting URL');
     else fail(`a respelled posting the employer location rejected was queued: ${JSON.stringify(queued)}`);
