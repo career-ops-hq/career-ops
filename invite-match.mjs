@@ -1409,10 +1409,14 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   return { subject: tpl.subject(company, role), body: lines.join('\n'), skipped: false, skipReason: null };
 }
 
+// For an application found only in plain characters (`needsConfirmation`).
+const MAY_BE_ANOTHER = 'The email has special characters, such as a curly apostrophe or a no-break hyphen, and may be about another company.';
+
 /**
  * End-to-end: parse invite text, load the tracker, return ranked candidates
  * plus the signals that were extracted (so the caller/CLI can show what was
- * understood from the email, not just the result).
+ * understood from the email, not just the result). `needsConfirmation: true` is
+ * added when the application was found only in plain characters.
  *
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
@@ -1435,15 +1439,16 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   const rows = trackerRows ?? loadTracker();
   const candidates = matchInvite(signals, rows);
   // Most name patterns know only the plain apostrophe, hyphen and space, so they
-  // miss a company with a typographic one. Read the mail in plain characters only
-  // when the text as written finds no application and names no company, or a phrase
-  // such as "the role": a name it does give is the better one ("an interview with
-  // Acme’s hiring team").
-  // Everything is read again, not only the name: a refusal can hold such a
-  // character too ("decided not to move forward" with a no-break space).
+  // miss a company with a typographic one. When the text as written finds no
+  // application, read all of it again in plain characters: a refusal can hold such
+  // a character too ("decided not to move forward" with a no-break space).
+  // The company found that way may only be mentioned in a mail about another one,
+  // so --apply does not write to its row without --id.
   const plain = plainTypography(text);
-  if (plain !== text && !candidates.length && (!company || /^\p{Ll}+\s/u.test(company))) {
-    return analyzeInvite(plain, rows, options);
+  if (plain !== text && !candidates.length) {
+    const again = analyzeInvite(plain, rows, options);
+    if (again.candidates.length) return { ...again, needsConfirmation: true };
+    if (!company) return again;
   }
   const phrases = classifyEmail(text);
   const { matchedPhrases, phraseStrength } = phrases;
@@ -1571,6 +1576,9 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  * branch directly (#2100 CodeRabbit review nitpick: this branch logic had no
  * direct test coverage).
  *
+ * An application found only in plain characters (`needsConfirmation`) is never
+ * changed without `--id`.
+ *
  * The single-candidate auto-select branch additionally requires confidence
  * and safety gates:
  *   - For rejection: requires exact company match (`nameScore === 1`) AND strong
@@ -1601,6 +1609,27 @@ export function selectApplyTarget(result, idArg) {
 
   if (result.candidates.length === 0) {
     return { error: 'invite-match: no matching tracker entries found — not applying.', code: 2 };
+  }
+
+  if (result.needsConfirmation) {
+    const [found, ...others] = result.candidates;
+    if (others.length) {
+      return {
+        error: `invite-match: found ${result.candidates.length} applications, but nothing was saved. ${MAY_BE_ANOTHER} `
+          + 'If it is about one of these, confirm that one with --id <#>.',
+        code: 3,
+        candidates: result.candidates,
+      };
+    }
+    const isInvite = result.classification === 'invite';
+    return {
+      error: `invite-match: found #${found.appNumber} ${found.company} — ${found.role} (${found.status}), but nothing was saved. ${MAY_BE_ANOTHER} `
+        + (found.nameScore === 1 ? '' : 'The company names are only similar. ')
+        + (result.phraseStrength === 'strong' ? '' : `Check that it really is ${isInvite ? 'an invitation' : 'a rejection'}. `)
+        + `If it is about this application, set it to ${isInvite ? 'Interview' : 'Rejected'} with --id ${found.appNumber}.`,
+      code: 2,
+      candidate: found,
+    };
   }
 
   if (result.candidates.length === 1) {
@@ -1671,6 +1700,7 @@ function printSummary(result) {
   if (constraints.some(c => c.key === 'length-not-stated')) {
     console.log('  Length not stated -- mark the calendar block as a guess.');
   }
+  if (result.needsConfirmation) console.log(`  Check the company:  ${MAY_BE_ANOTHER}`);
   console.log('');
   printClarificationDraft(result.clarificationDraft);
 
@@ -1750,9 +1780,9 @@ if (isMainModule(import.meta.url)) {
 
     const trackerRows = loadTracker();
     const result = analyzeInvite(text, trackerRows, { clarificationDraft: !noClarificationDraft });
-    // The date --apply writes is read from the text again. Take it from the plain
-    // text when that is the one the company was found in.
-    if (result.signals.company !== extractCompany(text)) text = plainTypography(text);
+    // The date --apply writes is read from the text again: from the one the
+    // application was found in.
+    if (result.needsConfirmation) text = plainTypography(text);
 
     if (applyMode) {
       if (result.classification !== 'rejection' && result.classification !== 'invite') {
@@ -1764,6 +1794,10 @@ if (isMainModule(import.meta.url)) {
       const selection = selectApplyTarget(result, idArg);
       if (selection.error) {
         console.error(selection.error);
+        if (result.needsConfirmation && selection.candidate) {
+          console.error(filePathArg ? 'To confirm:' : 'To confirm, with the same email as input:');
+          console.error(`  node invite-match.mjs${filePathArg ? ` --file "${filePathArg}"` : ''} --apply --id ${selection.candidate.appNumber}`);
+        }
         if (selection.candidates) {
           // Ambiguous multi-candidate case: the ranked list IS the
           // actionable output (each row's # is what --id expects), so print

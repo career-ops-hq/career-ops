@@ -8,7 +8,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { checkCompanyMatch, matchCandidates } from '../reply-matcher.mjs';
-import { analyzeInvite } from '../invite-match.mjs';
+import { analyzeInvite, selectApplyTarget } from '../invite-match.mjs';
 import { pass, fail, rmSync, NODE, ROOT } from './helpers.mjs';
 
 console.log('\nreply and invite matching — typographic marks in a company name');
@@ -106,14 +106,44 @@ for (const start of [
   check(signals.company === 'Acme' && candidates[0]?.nameScore === 1, `invite: "${start} ..." still finds Acme`);
 }
 
-// A company that is named but not tracked stays the company. The other one in the
-// mail does not take its place, so --apply cannot reach that row.
-for (const [text, tracked] of [
-  ['We know your interview with Coca\u2011Cola is still open. Thank you for applying to Initech. Unfortunately, we have decided not to move forward.', 'Coca-Cola'],
-  ['We would like to invite you to an interview with a member of our\u00a0team. Thank you for applying to Initech.', 'Bank of America'],
+// An application found only in plain characters is shown, and changed only with --id:
+// the mail may be about another company and just mention this one.
+const REJECTED = 'Unfortunately, we have decided not to move forward.';
+const INVITED = 'We would like to invite you to schedule your interview.';
+for (const about of [
+  'Your application to the New York Times.',
+  'Your application to 3M.',
+  'Thank you for applying to Initech.',
+  'Thank you for considering Initech.',
+  'Your application to Initech has been carefully reviewed by our hiring team over the past two weeks.',
+  'Thank you for your interest in the role.',
 ]) {
-  const { signals, candidates } = analyzeInvite(text, [row(1, tracked)]);
-  check(signals.company === 'Initech' && candidates.length === 0, `invite: "${text}" does not find the row "${tracked}"`);
+  for (const end of [REJECTED, INVITED]) {
+    const text = `${about} We know your interview with Coca\u2011Cola is still open. ${end}`;
+    const result = analyzeInvite(text, [row(1, 'Coca-Cola')]);
+    check(result.candidates[0]?.appNumber === 1 && result.needsConfirmation === true, `invite: "${text}" shows the row "Coca-Cola"`);
+    check(!selectApplyTarget(result, null).target, `invite: "${text}" changes nothing without --id`);
+    check(selectApplyTarget(result, 1).target?.appNumber === 1, `invite: "${text}" changes the row with --id`);
+  }
+}
+// The message says what would change, and what is weak about the match.
+for (const [text, company, says, not] of [
+  [`Your application to Coca\u2011Cola. ${INVITED}`, 'Coca-Cola', 'set it to Interview', 'only similar'],
+  [`Your application to Coca\u2011Cola. ${REJECTED}`, 'Coca-Cola', 'set it to Rejected', 'Check that it really is'],
+  [`Your application to Coca\u2011Cola. ${REJECTED}`, 'Coca-Cola Bottling Partners', 'only similar', 'Check that it really is'],
+  ['Your interview with Coca\u2011Cola was a pleasure.', 'Coca-Cola', 'Check that it really is an invitation', 'only similar'],
+]) {
+  const { error } = selectApplyTarget(analyzeInvite(text, [row(1, company)]), null);
+  check(error?.includes(says) && !error.includes(not), `invite: "${text}" with the row "${company}" says "${says}"`);
+}
+const twoFound = analyzeInvite(`Your application to Coca\u2011Cola. ${REJECTED}`, [row(1, 'Coca-Cola'), row(2, 'Coca-Cola', 'Data Analyst')]);
+check(twoFound.candidates.length === 2 && selectApplyTarget(twoFound, null).code === 3, 'invite: two rows found in plain characters stay ambiguous');
+
+// A mail that finds its application as written works as before, without a question,
+// also when a special character stands somewhere else in it.
+for (const text of [`Thank you for applying to Coca-Cola. ${REJECTED}`, `Thank you for applying to Coca-Cola.\u00a0${REJECTED}`]) {
+  const result = analyzeInvite(text, [row(1, 'Coca-Cola')]);
+  check(!('needsConfirmation' in result) && selectApplyTarget(result, null).target?.appNumber === 1, `invite: "${text}" needs no --id`);
 }
 
 // The second reading still ranks by requisition id, and still tells the company
@@ -143,26 +173,73 @@ for (const [name, tracked, found] of [['the Home Depot', 'Home Depot', 1], ['adi
 check(analyzeInvite('Please schedule your interview with Coca\u2011Cola.', [row(1, 'Coca-Cola')], { clarificationDraft: false }).clarificationDraft === null,
   'invite: no clarification draft when it is switched off');
 
-// --apply reads the date from the same text as the company: "reply by" with a
-// no-break space is still a deadline, not the interview date.
+// --- The commands ---
+
 const dir = mkdtempSync(join(tmpdir(), 'co-typographic-'));
+const tracker = join(dir, 'applications.md');
+const APPLIED = '| 1 | 2026-12-01 | Coca-Cola | Program Manager | 4.2/5 | Applied | - | - | |';
+const run = (script, args, input) => spawnSync(NODE, [script, ...args], {
+  cwd: ROOT, encoding: 'utf-8', input, env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
+});
+const INVITE_MATCH = join(ROOT, 'invite-match.mjs');
+const ICS_INTERVIEW = join(ROOT, 'ics-interview.mjs');
+const saved = () => readFileSync(tracker, 'utf-8').split('\n').find((line) => line.startsWith('| 1 ')) ?? '';
 try {
-  const tracker = join(dir, 'applications.md');
   writeFileSync(tracker, [
     '# Applications Tracker', '',
     '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
     '|---|------|---------|------|-------|--------|-----|--------|-------|',
-    '| 1 | 2026-12-01 | Coca-Cola | Program Manager | 4.2/5 | Applied | - | - | |', '',
+    APPLIED, '',
   ].join('\n'));
-  const run = spawnSync(NODE, [join(ROOT, 'invite-match.mjs'), '--apply'], {
-    cwd: ROOT,
-    encoding: 'utf-8',
-    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
-    input: 'Your interview for the Program Manager role, please reply\u00a0by December 20, 2026. Please schedule your interview. Thank you for applying to Coca\u2011Cola.',
-  });
-  const saved = readFileSync(tracker, 'utf-8').split('\n').find((line) => line.startsWith('| 1 ')) ?? '';
-  check(run.status === 0 && saved.includes('| Interview |') && saved.includes('Interview scheduled') && !saved.includes('2026-12-20'),
-    `invite --apply: the reply deadline is not saved as the interview date (exit ${run.status}, row ${saved})`);
+
+  // The first run says what it found, that nothing was saved, and how to confirm it.
+  const rejection = `Thank you for applying to Coca\u2011Cola. ${REJECTED}`;
+  const asked = run(INVITE_MATCH, ['--apply'], rejection);
+  check(asked.status === 2 && saved() === APPLIED, `invite --apply: the row is left as it is (exit ${asked.status}, row ${saved()})`);
+  check(/found #1 Coca-Cola — Program Manager \(Applied\), but nothing was saved\. .*may be about another company/.test(asked.stderr) && asked.stderr.includes('node invite-match.mjs --apply --id 1'),
+    'invite --apply: the message names the application and the command that confirms it');
+  const json = JSON.parse(asked.stdout);
+  check(json.needsConfirmation === true && !('applied' in json), 'invite --apply: the JSON does not say that anything was applied');
+
+  const mail = join(dir, 'the mail.txt');
+  writeFileSync(mail, rejection);
+  const fromFile = run(INVITE_MATCH, ['--file', mail, '--apply', '--summary']);
+  check(fromFile.stderr.includes(`node invite-match.mjs --file "${mail}" --apply --id 1`), 'invite --apply: the command names the file');
+  check(fromFile.stdout.includes('may be about another company') && saved() === APPLIED, 'invite --summary: says to check the company');
+
+  // The command that is printed works as it is.
+  check(asked.stderr.includes('with the same email as input:\n  node invite-match.mjs --apply --id 1\n'), 'invite --apply: the command stands on a line of its own');
+
+  // Two applications at the company: the same warning, and none is chosen.
+  const one = readFileSync(tracker, 'utf-8');
+  writeFileSync(tracker, `${one}| 2 | 2026-12-02 | Coca-Cola | Data Analyst | 4.1/5 | Applied | - | - | |\n`);
+  const two = run(INVITE_MATCH, ['--apply'], rejection);
+  check(two.status === 3 && /found 2 applications, but nothing was saved\. .*may be about another company/.test(two.stderr) && two.stderr.includes('#2\tCoca-Cola') && saved() === APPLIED,
+    `invite --apply: two applications get the same warning (exit ${two.status}, ${two.stderr})`);
+  writeFileSync(tracker, one);
+
+  // Ordinary characters: a weak match gets the message it had before, and no other.
+  const weak = run(INVITE_MATCH, ['--apply', '--summary'], 'Your interview with Coca-Cola was a pleasure.');
+  check(weak.stderr.includes('did not meet the confidence bar') && !`${weak.stderr}${weak.stdout}`.includes('may be about another company') && !weak.stderr.includes('To confirm'),
+    `invite --apply: nothing new for ordinary characters (${weak.stderr})`);
+
+  // --apply reads the date from the same text as the company: "reply by" with a
+  // no-break space is still a deadline, not the interview date.
+  const invite = 'Your interview for the Program Manager role, please reply\u00a0by December 20, 2026. Please schedule your interview. Thank you for applying to Coca\u2011Cola.';
+  const applied = run(INVITE_MATCH, ['--apply', '--id', '1'], invite);
+  check(applied.status === 0 && saved().includes('| Interview |') && saved().includes('Interview scheduled') && !saved().includes('2026-12-20'),
+    `invite --apply --id: saved, and the reply deadline is not the interview date (exit ${applied.status}, row ${saved()})`);
+
+  // ics-interview.mjs fills in its table row only for a company that is certain.
+  const calendar = join(dir, 'invite.ics');
+  writeFileSync(calendar, ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:1@mail.example', 'DTSTART:20270111T140000Z', 'DTEND:20270111T150000Z', 'SUMMARY:Interview', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'));
+  for (const [name, certain] of [['Coca-Cola', true], ['Coca\u2011Cola', false]]) {
+    const { row: filled, match } = JSON.parse(run(ICS_INTERVIEW, [calendar, '--match', `Your interview with ${name} is confirmed.`]).stdout);
+    check(match.candidates.length === 1 && (match.needsConfirmation === true) === !certain && filled.includes('Coca-Cola') === certain,
+      `ics-interview: "${name}" is ${certain ? '' : 'not '}filled in (${filled})`);
+    const summary = run(ICS_INTERVIEW, [calendar, '--summary', '--match', `Your interview with ${name} is confirmed.`]).stdout;
+    check(summary.includes('Check that the invite is about this company') === !certain, `ics-interview --summary: "${name}" ${certain ? 'needs no' : 'gets a'} warning`);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
