@@ -2374,7 +2374,7 @@ async function main() {
       employmentTypeGate.dropped = 0;
       employmentTypeGate.droppedUnknown = 0;
       // The discarded sweep's cutoff is not this run's --since window.
-      cutoff = Date.now() - opts.sinceDays * 86_400_000;
+      cutoff = runStartMs - opts.sinceDays * 86_400_000;
       ctx.sinceMs = cutoff;
     }
   }

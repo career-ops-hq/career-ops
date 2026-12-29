@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false, badRow = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false, badRow = false, slowClock = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
 // Fails the board after its fetch returned.
-const bad = [{ get title() { throw new Error('unreadable posting'); } }];
+const bad = [new Proxy({}, { get() { throw new Error('unreadable posting'); } })];
 let calls = 0;
 provider.fetch = async () => {
   if (${retryFails} && calls++) throw new Error('HTTP 500');
@@ -40,6 +40,12 @@ provider.fetch = async () => {
   throw err;
 };
 globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+if (${slowClock}) {
+  // Every reading is two seconds after the one before.
+  const now = Date.now;
+  let skew = 0;
+  Date.now = () => now() + (skew += 2000);
+}
 if (${planted}) {
   const day = new Date();
   const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
@@ -263,4 +269,15 @@ test('a board that fails after its fetch returned counts as read', () => {
     assert.equal(summary.partlyReadBoards, 1);
     assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board was only partly read\.$/m);
   }, { badRow: true });
+});
+
+test('a sweep that discards a stale checkpoint still names the --since window', () => {
+  withSweep(({ sweep, out, dir }) => {
+    assert.equal(sweep(['--since', '0.001']).outageCheckpointWritten, true);
+    const list = join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json');
+    writeFileSync(list, JSON.stringify([...JSON.parse(readFileSync(list, 'utf8')), 'fictional-employer-new']));
+    const summary = sweep(['--since', '0.001', '--resume-if-compatible'], { CO_TEST_ONLINE: '1' });
+    assert.equal(summary.resumed, false);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \| since 0\.001d \|/m);
+  }, { boards: 120, fail: true, slowClock: true });
 });
