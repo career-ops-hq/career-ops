@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import os from "node:os";
+import { isPluginInstallCopy, UnsafeDataRootError } from "./data-root.mjs";
 import path from "node:path";
 import { resolveCodeRoot } from "./code-root.mjs";
 
@@ -14,6 +16,21 @@ function rawTrackerPath(root) {
       ? path.join(root, "data/applications.md")
       : path.join(root, "applications.md")
   );
+}
+
+// Artifact links belong to the lexical tracker workspace, not the candidate
+// data root or the tracker symlink target. Keep an unsplit root intact even
+// when its own name is "data". Mirrors resolveWorkspaceRootFor in the core.
+export function resolveArtifactWorkspace(root) {
+  const dir = process.env.CAREER_OPS_TRACKER?.trim()
+    ? path.dirname(rawTrackerPath(root))
+    : null;
+  const workspace = dir === null ? path.resolve(root) : path.basename(dir) === "data" ? path.dirname(dir) : dir;
+  const host = { homedir: os.homedir, realpath: fs.realpathSync, platform: process.platform };
+  if (isPluginInstallCopy(workspace, process.env, host)) {
+    throw new UnsafeDataRootError(workspace, "CAREER_OPS_TRACKER", host);
+  }
+  return workspace;
 }
 
 // Synchronous mirror of path-resolver.mjs for the synchronous web readers.

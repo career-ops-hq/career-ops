@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
-import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
@@ -20,7 +20,7 @@ import { cvUploadName } from "./upload-name.mjs";
  * path or null.
  */
 export async function resolveTailoredCv(company?: string, applicationNumber?: string): Promise<string | null> {
-  const root = careerOpsRoot();
+  const root = artifactWorkspaceRoot();
   if (applicationNumber?.trim()) {
     const id = applicationNumber.trim();
     const app = findApplication(id);

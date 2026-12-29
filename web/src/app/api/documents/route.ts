@@ -1,4 +1,4 @@
-import { careerOpsRoot, isRegularContainedFile, readApplications } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, isRegularContainedFile, readApplications } from "@/lib/career-ops";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { handleDocumentsRequest } from "@/lib/documents";
 
@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  const root = careerOpsRoot();
+  const root = artifactWorkspaceRoot();
   const manifestPath = await resolvePdfIndexPath();
   let applications;
   if (!new URL(req.url).searchParams.get("id")) {

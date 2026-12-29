@@ -3,7 +3,7 @@ import path from "node:path";
 import { styledCvNames } from "@/lib/apply/ats-pdf.mjs";
 import { reportNumbersForCompany, resolveTailoredCv, trackerApplications } from "@/lib/apply/cv";
 import { keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCv, namesOtherReport, preferFoldedSlug, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
-import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, isRegularContainedFile, pdfPathStatusForReport } from "@/lib/career-ops";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { TAILORED_CV_MISSING } from "@/lib/tailored-cv-ready.mjs";
 
@@ -47,7 +47,7 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
   const key = companySlug(company);
   if (!key) return { status: 404, message: TAILORED_CV_MISSING };
   const { keys } = key;
-  const dir = path.join(careerOpsRoot(), "output");
+  const dir = path.join(artifactWorkspaceRoot(), "output");
 
   let files: string[];
   try {

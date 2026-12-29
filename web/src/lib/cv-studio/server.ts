@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { careerOpsRoot, findReportFile, isRegularContainedFile, pdfPathStatusForReport, rootScript } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, careerOpsRoot, findReportFile, isRegularContainedFile, pdfPathStatusForReport, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
@@ -64,7 +64,7 @@ function originalOf(htmlPath: string) {
  * original the tailor wrote.
  */
 async function findTailoredHtml(reportNum: string, slug: string): Promise<string | null> {
-  const dir = path.join(careerOpsRoot(), "output");
+  const dir = path.join(artifactWorkspaceRoot(), "output");
   const indexed = await pdfPathStatusForReport(reportNum);
   if ("html" in indexed && indexed.html) {
     const candidate = originalOf(indexed.html);
@@ -153,7 +153,7 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const stored = readEdits(id.reportNum, sourceHash);
   const { raw, edits, stale } = stored;
   const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(artifactWorkspaceRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
 }
 
 function readEdits(reportNum: string, sourceHash: string) {
@@ -242,7 +242,7 @@ export async function restoreIndexedFullPdf(reportNum: string, claim: () => bool
   const timeoutMs = Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000;
   return mod.withPipelineLock(indexPath, () => {
     const text = fs.readFileSync(indexPath, "utf8");
-    const root = careerOpsRoot();
+    const root = artifactWorkspaceRoot();
     const outputDir = path.resolve(root, "output");
     const result = restoreFullPdfIndex(text, reportNum, (rel) => {
       const abs = path.resolve(root, rel);
@@ -392,6 +392,11 @@ export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings:
  */
 export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, edits: StudioEdits): Promise<RenderOutcome> {
   const root = careerOpsRoot();
+  // The renderer still reads candidate facts from its artifact workspace.
+  // Until that authority is separated, do not enable export across roots.
+  if (path.resolve(artifactWorkspaceRoot()) !== path.resolve(root)) {
+    return { ok: false, error: "CV Studio export is unavailable when CAREER_OPS_TRACKER selects a different workspace. Candidate facts must remain in the data root." };
+  }
   const { view, added } = resolveStudio(load.doc, edits);
   const html = renderBlocks(load.tree, view, { added });
   const outDir = path.join(root, "output");

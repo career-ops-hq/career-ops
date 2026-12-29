@@ -1,7 +1,7 @@
-import { NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { artifactWorkspaceRoot } from "@/lib/career-ops";
 import { realInside } from "@/lib/safe-path.mjs";
 
 export const runtime = "nodejs";
@@ -21,8 +21,8 @@ type Entry = { path: string; size: number; mtime: number };
 // per-company folders) and interview-prep/ (the prep guides the interview-prep
 // mode writes). Listed paths are prefixed with the folder they live in.
 const roots = () => ({
-  output: path.resolve(careerOpsRoot(), "output"),
-  "interview-prep": path.resolve(careerOpsRoot(), "interview-prep"),
+  output: path.resolve(artifactWorkspaceRoot(), "output"),
+  "interview-prep": path.resolve(artifactWorkspaceRoot(), "interview-prep"),
 });
 
 function walk(prefix: string, base: string, dir: string, out: Entry[], recursive: boolean, skipped: { n: number }) {
