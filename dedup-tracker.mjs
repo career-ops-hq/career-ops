@@ -32,6 +32,7 @@ import {
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
@@ -150,6 +151,8 @@ const STATUS_RANK = {
   // Evaluated must not outrank Rejected. A higher score used to promote a
   // rejection to Evaluated, or delete the rejected row, on a title match.
   'rejected': 2,
+  'timeout': 2,
+  'offline': 2,
   'evaluated': 2,
   // A pitch that went out outranks a report that is still only evaluated, so a
   // later evaluation of the same role cannot demote it. Below Applied: nothing
@@ -233,7 +236,8 @@ function isAdvancedStatus(status) {
  * @returns {boolean}
  */
 function isRejectedStatus(status) {
-  return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
+  const id = resolveCanonicalStateId(status, CANONICAL_STATES);
+  return id === 'rejected' || id === 'timeout' || id === 'offline';
 }
 
 /**
@@ -747,15 +751,38 @@ for (const [company, companyEntries] of groups) {
     let bestStatus = keeper.status;
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
-      // Rejected and Evaluated share a rank. The higher score must not leave
-      // the surviving same-report row as Evaluated.
-      const rejectionWins = rank === bestStatusRank
-        && isRejectedStatus(cluster[k].status)
-        && !isRejectedStatus(bestStatus);
-      if (rank > bestStatusRank || rejectionWins) {
+      // Rejected/Timeout/Offline outrank pre-response states (Evaluated,
+      // Speculative, Applied — all ranks < responded) on a same-report merge
+      // regardless of row order. Responded and later stages still advance.
+      const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
+      const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
+      const candidateIsTerminal = isRejectedStatus(cluster[k].status);
+      const bestIsTerminal = isRejectedStatus(bestStatus);
+      const isTimeoutOrOffline = (id) => id === 'timeout' || id === 'offline';
+      const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
+      const terminalBeatsPreResponse = isTimeoutOrOffline(candidateId) && bestStatusRank < STATUS_RANK.responded && !bestIsTerminal;
+      const preResponseBlockedByTerminal = isTimeoutOrOffline(bestId) && rank < STATUS_RANK.responded && !candidateIsTerminal;
+      if ((rank > bestStatusRank && !preResponseBlockedByTerminal) || rejectionWins || terminalBeatsPreResponse) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }
+    }
+
+    // A dated Status cell (`Applied 2026-09-03`) this merge would drop: every
+    // removed row's, and the keeper's own when a promotion replaces it. Its date
+    // is often the only record of when the row reached that state, so the whole
+    // cell moves to the keeper's Notes below, as normalize-statuses does.
+    // A removed cell identical to the one the keeper keeps loses nothing.
+    const keptCell = bestStatus === keeper.status ? String(keeper.status ?? '').trim() : null;
+    const datedCells = [];
+    for (const row of cluster) {
+      const cell = String(row.status ?? '').trim();
+      if (cell === keptCell) continue;
+      if (statusDateInCell(cell) && !datedCells.includes(cell)) datedCells.push(cell);
+    }
+    if (datedCells.length && COLMAP.notes == null) {
+      console.warn(`⚠️  Skipping merge into #${keeper.num}: no Notes column to keep the status date in "${datedCells[0]}".`);
+      continue;
     }
 
     // Update keeper's status if a removed entry had a more advanced one
@@ -838,6 +865,24 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
+    // The moved cells go first, unless Notes already holds an apply date:
+    // parseAppliedDate() takes the first one, and a date the user wrote in
+    // Notes outranks one copied from a Status cell. They stay in the cluster's
+    // score order as one block: prepending them one at a time reversed it, and
+    // a moved `Applied` cell then sent the cells after it to the end. Loaded
+    // only when a dated cell moves, like the status hooks below.
+    const moved = datedCells.filter(cell => !hasNoteEntry(mergedNotes, cell));
+    if (moved.length) {
+      const { parseAppliedDate } = await import('./followup-cadence.mjs');
+      if (parseAppliedDate(mergedNotes)) {
+        // A bare final link needs its terminator once it is no longer last.
+        if (lastLink && mergedNotes.endsWith(lastLink)) mergedNotes += '.';
+        mergedNotes = `${mergedNotes}; ${moved.join('; ')}`;
+      } else {
+        mergedNotes = prependNote(mergedNotes, moved.join('; '));
+      }
+    }
+
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
@@ -910,14 +955,14 @@ if (!DRY_RUN) {
 }
 
 if (!DRY_RUN && pendingValid && removed > 0) {
-  const backupPath = `${APPS_FILE}.bak`;
+  const backupPath = `${APPS_FILE}.pre-dedup.bak`;
   const bakStat = lstatOrNull(backupPath);
   if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
     console.error(`Refusing unsafe backup target (symlink or non-regular file): ${backupPath}`);
     process.exitCode = 1;
     throw new Error(`Refusing unsafe backup target: ${backupPath}`);
   }
-  backupFileAtomically(APPS_FILE);
+  backupFileAtomically(APPS_FILE, '.pre-dedup.bak');
   // Loaded only when a status moves, so a run that just drops duplicates keeps
   // the import closure it always had.
   if (promotions.length > 0) {
@@ -1062,7 +1107,7 @@ try {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };
-      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE });
+      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
     }
   }

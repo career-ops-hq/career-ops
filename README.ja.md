@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>この翻訳は英語版 README より古い場合があります。内容が異なるときは<a href="README.md">英語版</a>が最新です。</sub></p>
+
 <details>
 <summary><strong>2.0 の新機能 · career-ops Map。</strong>スキャンで、数万社の何百万件もの求人を検索できるようになりました。<em>動画を見る（33&nbsp;秒）</em></summary>
 <br>
@@ -42,7 +45,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;作成者: <a href="https://github.com/santifer"><strong>@santifer</strong></a>、&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ja.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ja.md#builders">900+ のコントリビューター</a>と共に</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;作成者: <a href="https://github.com/santifer"><strong>@santifer</strong></a>、&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ja.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ja.md#builders">1000+ のコントリビューター</a>と共に</p>
 
 <p align="center">
 <strong>何か月も履歴書を送り続けて、返&#8288;事&#8288;は&#8288;沈&#8288;黙。</strong><br>
@@ -328,7 +331,7 @@ npm i -g @santifer/career-ops
 
 `/career-ops` だけを入力するとコマンドメニューが表示されます（これを使う CLI の場合）。普通の言葉は対応するどの CLI でも使えます。Claude Code のプラグインとして使う場合、コマンドは `/career-ops:career-ops` です。
 
-どの CLI も 1 つのルーター `.agents/skills/career-ops/SKILL.md` と同じ `modes/*.md` ファイルを共有しているため、どの CLI でもリクエストは同じように振り分けられます（ブラウザを多用するモードには Playwright ツールも必要です）。Codex ではスラッシュコマンドは保証されません。普通の言葉で頼むか、`codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` でプロンプトを 1 つヘッドレス実行してください（[docs/CODEX.md](docs/CODEX.md)）。対応する各 CLI での実行方法、ヘッドレスコマンドがある CLI のそのコマンド、CLI ごとのセットアップ上の注意は [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) にあります。
+どの CLI も 1 つのルーター `.agents/skills/career-ops/SKILL.md` と同じ `modes/*.md` ファイルを共有しているため、どの CLI でもリクエストは同じように振り分けられます（ブラウザを多用するモードには Playwright ツールも必要です）。Codex ではスラッシュコマンドは保証されません。普通の言葉で頼むか、`codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` でプロンプトを 1 つヘッドレス実行してください（[docs/CODEX.md](docs/CODEX.md)）。対応する各 CLI での実行方法、ヘッドレスコマンドがある CLI のそのコマンド、CLI ごとのセットアップ上の注意は [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) にあります。
 
 ### 日常的に使うコマンド
 
@@ -353,6 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | ポータルをスキャンして新しい求人を発見 |
 | [`discover`](modes/discover.md) | 企業名のリストをスキャン可能な ATS ボードに解決します。既定ではプレビューのみで、`--write` を付けたときだけ `portals.yml` に追加します（トークン不要） |
 | [`pipeline`](modes/pipeline.md) | 受信箱（`data/pipeline.md`）の未処理 URL を処理 |
+| [`capture`](modes/capture.md) | 求人を評価せずに受信箱へ記録（求人票のテキストがあれば一緒に保存）。「あとで見るから保存しておいて」というときに |
 | [`triage`](modes/triage.md) | フル評価の前に、`modes/_brief.md` に基づいて応募する・しないを素早くふるい分ける（ファイルは書き込まない） |
 | [`batch`](modes/batch.md) | ヘッドレスワーカーで多数の求人を評価（Claude では並列、他の CLI では 1 件ずつ） |
 | [`titles`](modes/titles.md) | CV から近い職種名を提案して、探す範囲を広げる |
@@ -378,7 +382,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 自分の `resume.tex` をその場で調整（オプトイン。既定は引き続き `cv.md`） |
 | [`cover`](modes/cover.md) | 貼り付けた求人票または評価済みレポートからカバーレターを作成（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式な応募メールの下書き。下書きのみ：送信・提出・クリックは一切しない |
+| [`proposal`](modes/proposal.md) | 求人または Upwork 向けの提案書を markdown で作成。下書きのみ：提出は一切しない |
 | [`contacto`](modes/contacto.md) | 採用担当者、リクルーター、同僚を探して、LinkedIn メッセージを下書き |
+| [`gambit`](modes/gambit.md) | 企業が募集していない職種を提案：根拠のあるニーズを調査し、職務内容、CV、カバーレター、提案文を下書き。下書きのみ：送信は一切しない |
 | [`apply`](modes/apply.md) | ライブ応募アシスタント（このチェックアウトから Playwright を使用）。送信はしない |
 
 **面接**
@@ -421,6 +427,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 評価済みレポート全体のスキルギャップ分析 |
 | [`training`](modes/training.md) | コースや資格をノーススターに照らして評価 |
 | [`project`](modes/project.md) | ポートフォリオ用プロジェクトのアイデアを評価 |
+| [`ideas`](modes/ideas.md) | 求人票とのスキルギャップを埋めるプロジェクトと資格のアイデア（無料・有料） |
 
 **システム**
 
@@ -444,7 +451,7 @@ career-ops には **50,000 社以上**のレジストリが付属しています
 **自動化：** n8n、Zapier、Make.com
 **欧州：** Factorial、Attio、Tinybird、Clarity AI、Travelperk
 
-**検索対象の求人サイト：** 55 以上のプロバイダーモジュールが、ATS の API、サイト全体のフィード、XML/RSS フィード、マークダウンフィード、ローカルパーサーをカバーします。完全な一覧は[対応求人サイト](docs/SUPPORTED_JOB_BOARDS.md)を参照してください。
+**検索対象の求人サイト：** 190 以上のプロバイダーモジュールが、ATS の API、サイト全体のフィード、XML/RSS フィード、マークダウンフィード、ローカルパーサーをカバーします。完全な一覧は[対応求人サイト](docs/SUPPORTED_JOB_BOARDS.md)を参照してください。
 
 デフォルトでは `node scan.mjs`（別名 `npm run scan`）は各 ATS フィードが返す内容を信頼します。一部の企業は募集終了後も公開 API に古い求人を残すため、期限切れの項目が `pipeline.md` に紛れ込むことがあります。`--verify` を付けると、API のパスの後に Playwright を起動し、期限切れの求人がパイプラインに入る前に除外します：
 
@@ -571,6 +578,17 @@ Go のダッシュボード TUI、Node.js スクリプト、AI エージェン�
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## career-ops づくりを支える企業
+
+career-ops は無料。以下の企業は、自社の製品を提供して支えてくれている。それによってロードマップへの発言権が生まれることはない。
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## 同じくオープンソース

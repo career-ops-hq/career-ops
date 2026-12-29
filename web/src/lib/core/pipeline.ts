@@ -36,7 +36,8 @@ function toCorePostedAt(value: unknown): number | undefined {
   return ms;
 }
 
-export type AddResult = { added: number; error?: string };
+/** `historyError`: the pipeline write went through, the scan-history one did not. */
+export type AddResult = { added: number; error?: string; historyError?: string };
 
 export function addOffersToPipeline(offers: DiscoveredOffer[]): Promise<AddResult> {
   const clean = offers
@@ -88,9 +89,14 @@ process.stdin.on("end", async () => {
     // add would otherwise stamp scan-history.tsv's first_seen a day ahead,
     // opening scan.mjs's recheck/cooldown gate a day late for this row (#3070).
     const date = localToday();
-    await appendToPipeline(offers);
-    await appendToScanHistory(offers, date, "added");
-    process.stdout.write(JSON.stringify({ added: offers.length }));
+    // The rows that landed (#7740): the core's dedup may write fewer than sent.
+    const added = await appendToPipeline(offers);
+    // Those rows are saved now. A history write that fails is reported beside
+    // the count, as linkedin-import.mjs does, not as an add that failed.
+    let historyError;
+    try { await appendToScanHistory(offers, date, "added"); }
+    catch (e) { historyError = String((e && e.message) || e); }
+    process.stdout.write(JSON.stringify({ added, historyError }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ added: 0, error: String((e && e.message) || e) }));
   }

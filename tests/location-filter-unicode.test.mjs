@@ -26,7 +26,7 @@ const boundaryCases = [
   ['montr', 'Montr', 'Montréal'],
   ['al,', 'AL, United States', 'Montre\u0301al, Quebec, Canada'],
   ['\u0301al', '(\u0301al)', 'e\u0301al'],
-  ['cafe', 'Cafe', 'Cafe\u0301'],
+  ['cafe', 'Cafe\u0301', 'Cafe\u0301teria'],
   ['cafe\u0301', '(Cafe\u0301)', 'Cafe\u0301teria'],
   ['é', '(É)', 'Pré'],
   ['é', '(É)', 'Évry'],
@@ -67,8 +67,8 @@ for (const [keyword, match, miss] of [
   equal(filter(match), true, `${keyword} keeps its literal standalone match`);
   equal(filter(miss), false, `${keyword} rejects its punctuation control`);
 }
-equal(buildLocationFilter({ allow: ['Montréal'] })('Montre\u0301al'), false,
-  'boundary matching does not introduce Unicode normalization or accent folding');
+equal(buildLocationFilter({ allow: ['Montréal'] })('Montre\u0301al'), true,
+  'a composed keyword matches the decomposed spelling (tests/location-filter-accents.test.mjs)');
 equal(buildLocationFilter({ allow: ['U.S.'] })('U.S.A.'), true,
   'punctuation-ended aliases retain their open right edge');
 
