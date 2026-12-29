@@ -781,10 +781,10 @@ export const SOURCES = {
     // saved from being added twice.
     restartOnResume: true,
     dataset: WORKABLE_FEED_URL,
-    loadDataset: async ({ cutoff, includeUndated, titleFilter, cacheDir }) => {
+    loadDataset: async ({ cutoff, includeUndated, titleFilter, domainFilter, cacheDir }) => {
       const cache = workableFeedCache(cacheDir ? { cacheDir } : {});
       try {
-        const { companies } = await loadWorkableFeed({ cutoffMs: cutoff, includeUndated, titleFilter, fetchStream: cache.fetchStream });
+        const { companies } = await loadWorkableFeed({ cutoffMs: cutoff, includeUndated, titleFilter, domainFilter, fetchStream: cache.fetchStream });
         cache.commit();
         return { list: companies, status: cache.from === 'stale-cache' ? 'stale' : 'ok' };
       } catch (err) {
@@ -1371,7 +1371,8 @@ export function resolveTitleFilterConfig(config) {
 // behaviour, which is a bounded failure and one of the reasons the whole
 // feature is opt-in.
 export function boardInDomain(jobs, domainFilter) {
-  return jobs.some(job => job?.title && domainFilter(job.title));
+  // The streamed Workable feed records this before discarding unwanted rows.
+  return jobs.workableDomainMatched === true || jobs.some(job => job?.title && domainFilter(job.title));
 }
 
 /**
@@ -2691,7 +2692,7 @@ async function main() {
     // directory cache.
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
-      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter, domainFilter });
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
