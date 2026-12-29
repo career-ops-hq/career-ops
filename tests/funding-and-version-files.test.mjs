@@ -31,7 +31,7 @@ test('funding.json carries the fields the directory requires', () => {
     for (const key of ['guid', 'name', 'description']) assert.ok(project[key], `${project.guid}: ${key}`);
     assert.ok(project.webpageUrl?.url && project.webpageUrl.wellKnown, `${project.guid}: webpageUrl`);
     assert.ok(project.repositoryUrl?.url, `${project.guid}: repositoryUrl`);
-    assert.ok(project.licenses?.length > 0, `${project.guid}: licenses`);
+    assert.ok(Array.isArray(project.licenses) && project.licenses.length > 0, `${project.guid}: licenses`);
   }
 });
 

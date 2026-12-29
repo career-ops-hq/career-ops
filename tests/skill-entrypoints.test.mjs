@@ -15,9 +15,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CANONICAL_SKILL_PATH, SKILL_ENTRYPOINTS, ensureSkillEntrypoints, materializeSkillEntrypoints } from '../scaffolder/bin/skill-entrypoints.mjs';
 import { prepareMaterializedSkillEntrypointsForStage } from '../update-system.mjs';
-import { hermeticGitEnv } from './helpers.mjs';
+import { sealProcessGitEnv } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+// An exported GIT_DIR would send the fixtures' git commands, and the updater's
+// own, to the repository it names.
+sealProcessGitEnv();
 const SKILL = '---\nname: career-ops\n---\n\n# canonical skill\n';
 const [CLAUDE, OPENCODE] = ['.claude/skills/career-ops/SKILL.md', '.opencode/skills/career-ops/SKILL.md'];
 const ALL = SKILL_ENTRYPOINTS.map((entry) => entry.path).sort();
@@ -108,17 +111,17 @@ test('a materialized entrypoint is staged as a regular file', (t) => {
   const { root } = checkout(t, {
     [CANONICAL_SKILL_PATH]: SKILL, [CLAUDE]: pointerOf(CLAUDE), [OPENCODE]: pointerOf(OPENCODE),
   });
-  const config = checkout(t, { gitconfig: '', excludes: '' }).root;
+  const excludes = join(checkout(t, { excludes: '' }).root, 'excludes');
   // The fixture stages .agents/, .claude/ and .opencode/, which many users
-  // ignore machine-wide (#2269): keep their git configuration out.
+  // ignore machine-wide (#2269): keep those rules out.
   const git = (args, opts = {}) => execFileSync('git', args, {
-    cwd: root, encoding: 'utf-8', timeout: 30_000, env: hermeticGitEnv(join(config, 'gitconfig')), ...opts,
+    cwd: root, encoding: 'utf-8', timeout: 30_000, ...opts,
   });
   git(['init', '-q']);
   mkdirSync(join(root, '.git', 'info'), { recursive: true });
   writeFileSync(join(root, '.git', 'info', 'exclude'), '');
   git(['config', 'core.symlinks', 'false']);
-  git(['config', 'core.excludesFile', join(config, 'excludes')]);
+  git(['config', 'core.excludesFile', excludes]);
   git(['add', '--', CANONICAL_SKILL_PATH]);
   const blob = git(['hash-object', '-w', '--stdin'], { input: pointerOf(CLAUDE) }).trim();
   for (const path of [CLAUDE, OPENCODE]) git(['update-index', '--add', '--cacheinfo', `120000,${blob},${path}`]);

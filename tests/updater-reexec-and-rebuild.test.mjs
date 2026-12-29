@@ -15,9 +15,12 @@ import {
   SEMVER_RE, UPDATE_PATH_CHECKOUT_BUDGET_MS, gitTimeoutMs, parsePositiveInt, reexecTimeoutMs, relativeImportSpecifiers,
 } from '../update-system.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
-import { hermeticGitEnv } from './helpers.mjs';
+import { sealProcessGitEnv } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+// An exported GIT_DIR would send the fixtures' git commands, and the updater's
+// own, to the repository it names.
+sealProcessGitEnv();
 
 function sandbox(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-updater-')));
@@ -84,9 +87,8 @@ test('the dashboard is rebuilt in place when its sources change', { skip: proces
   writeFileSync(join(root, 'dashboard', 'README.md'), 'dashboard\n');
   writeFileSync(join(root, 'update-system.mjs'),
     `${readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8')}\nexport { rebuildDashboardBinaryIfNeeded };\n`);
-  writeFileSync(join(bin, 'gitconfig'), '');
   const calls = join(bin, 'calls');
-  const env = { ...hermeticGitEnv(join(bin, 'gitconfig')), PATH: `${bin}${delimiter}${process.env.PATH}` };
+  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, env, stdio: 'pipe' });
   git('init', '-q');
   git('add', '-A', '-f');
