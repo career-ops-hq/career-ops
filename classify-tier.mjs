@@ -54,6 +54,9 @@ export function classifyTier(title) {
   // between ("Distinguished Software Engineer").
   const DISTINGUISHED_ROLE = "distinguished\\s+(?:[\\w-]+\\s+){0,2}(?:engineer|scientist|architect|fellow|researcher|developer|professor|lecturer|designer)";
   const DISTINGUISHED_ROLE_RE = new RegExp(`\\b${DISTINGUISHED_ROLE}\\b`, 'i');
+  // In accounting, law, healthcare, and hospitality, "staff" marks a regular
+  // non-management employee rather than the senior engineering band (#10485).
+  const STAFF_SENIOR_ROLE = "staff(?![\\s-]+(?:accountant|attorney|nurse|pharmacist|cook)s?\\b)";
 
   // Define matchers with tier and weight (higher weight wins)
   const matchers = [
@@ -63,7 +66,7 @@ export function classifyTier(title) {
     { pattern: /\bvice\s+president\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bdirector\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bprincipal\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\bstaff\b/i, tier: 'senior', weight: 4 },
+    { pattern: new RegExp(`\\b${STAFF_SENIOR_ROLE}\\b`, 'i'), tier: 'senior', weight: 4 },
     { pattern: /\blead\b(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))/i, tier: 'senior', weight: 4 },
     { pattern: /\bsenior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
     // Spanish and Portuguese spell it with an accent ("Sénior", "Sênior").
@@ -229,7 +232,7 @@ export function classifyTier(title) {
     // "Coordinator - Generation Director" still splits (#8990 review).
     const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|${STAFF_SENIOR_ROLE}|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
     }
   }
