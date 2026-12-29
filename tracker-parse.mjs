@@ -487,7 +487,7 @@ const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun
   + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 // A score as the tracker writes one: `4.2/5`, `**4.2/5**`, `4,2/5`, `0/5`, or a
 // bare `85`. Words around a number are not a score.
-const SCORE_SHAPE_RE = /^\**\s*\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*\**$/;
+const SCORE_SHAPE_RE = /^\**\s*\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?\s*\**$/;
 
 const HEADER_LABEL_RE = new RegExp(
   '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
@@ -525,7 +525,19 @@ function readsAsPastedHeader(cells, map, num) {
   // `Salary 2026` read as a score of 2026 and a header carrying it counted as an
   // application, while a real `0/5` read as no score at all (coderabbit on
   // #10426, #10433 and #10434).
-  if (SCORE_SHAPE_RE.test(cell('score'))) return false;
+  // The score is folded first, so a fullwidth `４.２/５` is a score too, and a
+  // trailing note in brackets (`4.2 (strong fit)`) does not hide it (coderabbit
+  // on #10426, #10433 and #10434).
+  if (SCORE_SHAPE_RE.test(foldScoreText(cell('score')))) return false;
+  // A report link or a status is what a real row carries and a header does not,
+  // so an unscored row numbered in the year range stays a row (coderabbit on
+  // #10434).
+  const linkEvidence = ['report', 'url'].some((key) => /\]\(|https?:/.test(cell(key)));
+  const status = cell('status');
+  const statusEvidence = status !== ''
+    && !['-', '—', '❌'].includes(status)
+    && !HEADER_LABEL_RE.test(status);
+  if (linkEvidence || statusEvidence) return false;
   // A number in the year range is a year.
   return /^(?:19|20|21)\d{2}$/.test(num);
 }
