@@ -7,26 +7,31 @@ import path from "node:path";
 import { isSafeScheduledId } from "../../src/lib/scheduled-jobs-store.mjs";
 import { stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
 import { scheduledRunFeedback } from "../../src/lib/scheduled-run-feedback.mjs";
+import { MAX_ATTEMPTS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
+import { runNowPlan, STEP_TIMEOUT_MS } from "../../src/lib/scheduled-pipeline.mjs";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const routeSource = readFileSync(new URL("../../src/app/api/scheduled-jobs/[id]/run/route.ts", import.meta.url), "utf8");
 
 // Execute the route itself with synthetic children and a clock that never waits.
-function routeHarness(job = {}, env = {}) {
+function routeHarness(job = {}, env = {}, overrides = {}) {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
   const kills = [];
   child.kill = (signal) => kills.push(signal);
   const timers = [];
+  const launches = [];
   const stubs = {
-    spawn: () => child,
+    spawn: (...args) => { launches.push(args); return child; },
     fs: { existsSync: () => true },
     path,
     NextResponse: Response,
     getScheduledJob: () => ({ id: ID, status: "active", ...job }),
     isSafeScheduledId,
     stderrCause,
+    MAX_ATTEMPTS,
+    scanTimeoutMs,
     resolveCodeRoot: () => "/synthetic",
     careerOpsRoot: () => "/synthetic",
     runNowPlan: () => ({ timeoutMs: 1_000, runnerArgs: ["--steps", ""] }),
@@ -37,11 +42,12 @@ function routeHarness(job = {}, env = {}) {
       return timer;
     },
     clearTimeout: (timer) => { timer.cleared = true; },
+    ...overrides,
   };
   const code = stripTypeScriptTypes(routeSource).replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
   const POST = new Function(...Object.keys(stubs), `${code}\nreturn POST;`)(...Object.values(stubs));
   return {
-    child, timers, kills,
+    child, timers, kills, launches,
     start: async () => {
       const response = POST(new Request("http://localhost/api/scheduled-jobs/run", { method: "POST" }), { params: Promise.resolve({ id: ID }) });
       await Promise.resolve();
@@ -49,6 +55,17 @@ function routeHarness(job = {}, env = {}) {
     },
   };
 }
+
+test("Run now fixes the scan limit and budgets every attempt plus the follow-up steps", async () => {
+  const job = { engine: "portals", scanTimeoutMinutes: 40, pipeline: { detectReposts: true } };
+  const harness = routeHarness(job, {}, { runNowPlan: (...args) => runNowPlan(...args, {}) });
+  const { response } = await harness.start();
+  assert.equal(harness.timers[0].delay, (40 * MAX_ATTEMPTS + 1) * 60_000 + STEP_TIMEOUT_MS);
+  assert.deepEqual(harness.launches[0][1].slice(1), ["--job", ID, "--scan-timeout-minutes", "40", "--steps", "reposts"]);
+  harness.child.stdout.emit("data", Buffer.from(JSON.stringify({ status: "success" })));
+  harness.child.emit("close", 0);
+  assert.equal((await response).status, 200);
+});
 
 for (const [label, summary, success, message] of [
   ["completed", { status: "success", state: "success", rolesFound: 2 }, true, " Completed! Found 2 matching roles."],
