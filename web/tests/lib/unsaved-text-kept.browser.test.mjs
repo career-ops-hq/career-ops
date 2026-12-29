@@ -77,6 +77,8 @@ test("application answers", { skip, timeout: 120_000 }, async (t) => {
   assert.match(fs.readFileSync(report, "utf8"), /A long answer about the build\./);
   assert.equal(await putBack(page).count(), 0);
   await leave(page);
+  // Looked at before the page opens again: opening it clears a draft that is already saved.
+  assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.includes("answers-draft"))), []);
   await show(page);
   assert.equal(await putBack(page).count(), 0);
 
@@ -137,9 +139,8 @@ test("application answers", { skip, timeout: 120_000 }, async (t) => {
   await page.unroute("**/api/answers?*");
   await show(page);
   assert.equal(await box(page).inputValue(), "Typed after the late failure.");
-  await panel(page).getByRole("button", { name: "Discard these changes" }).click();
 
-  // The report number now belongs to another job: its page shows none of this.
+  // With that text still unsaved, the report number goes to another job: its page shows none of it.
   fs.renameSync(report, path.join(root, "reports", "011-fixture-delta.md"));
   const tracker = path.join(root, "data", "applications.md");
   fs.writeFileSync(tracker, fs.readFileSync(tracker, "utf8").replaceAll("011-fixture-alpha", "011-fixture-delta"));
