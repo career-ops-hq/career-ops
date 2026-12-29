@@ -14,7 +14,7 @@ import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/lib/apply/answers-revision.mjs";
-import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
+import { MAX_ANSWERS_BODY_BYTES, pastLimit, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
@@ -62,6 +62,8 @@ type Stored = {
   revision: string;
   /** The whole section, for the core writer to compare. Missing with an older core. */
   identity?: string;
+  /** What the saved section holds past the panel's caps, "" when `freeText` is all of it. */
+  pastLimit: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -72,7 +74,7 @@ const UNREADABLE_SECTION =
   "this report already has an Application Answers section that could not be read, and saving replaces the whole section. Update application-answers.mjs in your career-ops checkout, then try again.";
 
 const SECTION_CHANGED =
-  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Reload the page, then try again.";
+  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Copy what you want to keep, reload the page, then try again.";
 
 const ANSWERS_CHANGED = {
   error: "The answers saved on this report are not the ones this page last loaded, so nothing was saved. Copy what you want to keep, then reload the page.",
@@ -122,7 +124,7 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { present: true, readable: false, date: "", state: "", freeText: [], revision: NO_ANSWERS, rest: EMPTY_REST };
+    return { present: true, readable: false, date: "", state: "", freeText: [], pastLimit: "", revision: NO_ANSWERS, rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
@@ -196,6 +198,10 @@ export async function POST(req: Request) {
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
 
+  // Said before anything is cut: a save replaces the whole list, so a question
+  // dropped here would be one the candidate believes is saved.
+  const tooMuch = pastLimit(body.questions);
+  if (tooMuch) return Response.json({ error: `Nothing was saved: ${tooMuch}.` }, { status: 400 });
   const questions = sanitizeQuestions(body.questions);
   // Only an explicit, literally empty list can remove the saved questions.
   // Sanitizing malformed input to [] must never turn it into a deletion.
@@ -216,7 +222,10 @@ export async function POST(req: Request) {
   // same report in that window (see buildSaveFromCurrent).
   const stored = await readStored(file);
   if (!mayReplaceSection(stored)) {
-    return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
+    const error = stored.readable
+      ? `Nothing was saved: this report holds more than this page can show (${stored.pastLimit}), and saving would delete the rest. Edit the Application Answers section in the report instead.`
+      : UNREADABLE_SECTION;
+    return Response.json({ error }, { status: 409 });
   }
   const core = await loadCore();
   const sentRevision = savedRevision(core, questions);
@@ -369,11 +378,15 @@ export async function POST(req: Request) {
   });
   const drafted = drafts.size;
 
+  // A draft past the limit would be saved once and then lock this page out of the report.
+  const draftTooLong = pastLimit(merged);
+  if (draftTooLong) return Response.json({ error: `Drafted, but nothing was saved: ${draftTooLong}.`, questions: merged }, { status: 500 });
+
   const saved = await save(merged);
   // The drafts took minutes, so they go back to the page even though they were not saved.
   if (saved.moved) return Response.json({ ...ANSWERS_CHANGED, questions: merged }, { status: 409 });
-  if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
-  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}` }, { status: 500 });
+  if (saved.conflict) return Response.json({ error: SECTION_CHANGED, questions: merged }, { status: 409 });
+  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}`, questions: merged }, { status: 500 });
   return Response.json({
     ok: true,
     questions: merged.map((q) => ({ ...q, maxWords: wordCapFrom(q.question) })),

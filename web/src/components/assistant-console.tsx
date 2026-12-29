@@ -36,7 +36,7 @@ type Part =
   | { type: "note"; text: string }
   | { type: "card"; jobId: string }
   | { type: "batch"; batchId: string; jobIds: string[] }
-  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
+  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; saved?: true; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
 type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
@@ -620,13 +620,10 @@ export function AssistantConsole() {
         return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
-      rememberFact: (fact) => {
-        fetch("/api/memory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fact }),
-        }).catch(() => {});
-      },
+      rememberFact: (fact) =>
+        postAssistantWrite("/api/memory", { fact }).then((failure) =>
+          failure ? t("This was NOT saved to your profile: {failure}.", { failure }) : null,
+        ),
       writeStatus: async (n, status) => {
         await writeAssistantStatus(n, status);
         router.refresh();
@@ -726,7 +723,7 @@ export function AssistantConsole() {
         setMessages((ms) => ms.map((m) => {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: "✓ saved" }) : p);
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
           if (!message && info.note) parts.push({ type: "note", text: info.note });
           return { ...m, parts };
         }));
@@ -1389,6 +1386,8 @@ function ConfirmationCard({ part, onConfirm }: {
   const resultId = `${id}-result`;
   const resultRef = useRef<HTMLDivElement>(null);
   const decisionRef = useRef<HTMLButtonElement | null>(null);
+  const previousState = useRef(part.state);
+  const [announcement, setAnnouncement] = useState("");
 
   // Only continue focus from the decision control being removed. Arrival,
   // history restoration and unrelated focus must never pull the user here.
@@ -1401,38 +1400,50 @@ function ConfirmationCard({ part, onConfirm }: {
     }
   }, [part.state]);
 
+  // Focus reads "saving…"; a save that finishes later is announced with its
+  // summary, since several can be pending. Only on that change, so a language
+  // switch or a reopened panel does not repeat it. A failure is an alert.
+  useLayoutEffect(() => {
+    if (previousState.current === part.state) return;
+    previousState.current = part.state;
+    setAnnouncement(part.saved ? `${part.summary} ${t("✓ saved")}` : "");
+  }, [part.state, part.saved, part.summary, t]);
+
   function decide(button: HTMLButtonElement, accept: boolean) {
     decisionRef.current = document.activeElement === button ? button : null;
     onConfirm(part.cid, accept);
   }
 
   return (
-    <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
-      <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
-      {part.state === "pending" ? (
-        <div className="mt-2 flex gap-2">
-          <button
-            aria-label={t("Confirm: {summary}", { summary: part.summary })}
-            onClick={(e) => decide(e.currentTarget, true)}
-            className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
-          >
-            {t("Confirm")}
-          </button>
-          <button
-            aria-label={t("Cancel: {summary}", { summary: part.summary })}
-            onClick={(e) => decide(e.currentTarget, false)}
-            className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            {t("Cancel")}
-          </button>
-        </div>
-      ) : (
-        <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
-          <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
-            {part.message ?? ({ done: t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
-          </span>
-        </div>
-      )}
-    </div>
+    <>
+      <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
+        <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
+        {part.state === "pending" ? (
+          <div className="mt-2 flex gap-2">
+            <button
+              aria-label={t("Confirm: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, true)}
+              className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
+            >
+              {t("Confirm")}
+            </button>
+            <button
+              aria-label={t("Cancel: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, false)}
+              className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        ) : (
+          <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
+            <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
+              {part.message ?? ({ done: part.saved ? t("✓ saved") : t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
+            </span>
+          </div>
+        )}
+      </div>
+      <span role="status" className="sr-only">{announcement}</span>
+    </>
   );
 }
