@@ -110,3 +110,60 @@ test('a real run annualizes a semi-monthly task at 24 a year', () => {
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+// A story that named more than one cadence took whichever came first in the
+// pattern table, not the cadence of the task that was sped up: "weekly payroll
+// reconciliation" plus "our daily standup" read as daily (260 a year), and the
+// story text beat an explicit --frequency weekly.
+const MIXED_CADENCE_STORY = 'The weekly payroll reconciliation was manual. I cut it from 8 hours to 2 hours. I demoed it in our daily standup.';
+
+test('a story naming two different cadences is not read as either', () => {
+  assert.equal(resolveFrequency(MIXED_CADENCE_STORY, {}), null);
+  assert.equal(resolveFrequency(MIXED_CADENCE_STORY, { frequency: 'weekly' }).occurrencesPerYear, 52);
+  assert.equal(resolveFrequency(MIXED_CADENCE_STORY, { occurrencesPerYear: 50 }).occurrencesPerYear, 50);
+  // One cadence named twice still reads.
+  assert.equal(per('It ran weekly. Every week the team reviewed it.'), 52);
+});
+
+function runMixedCadence(extraArgs) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-roi-mixed-'));
+  try {
+    mkdirSync(join(dataRoot, 'interview-prep'));
+    writeFileSync(join(dataRoot, 'cv.md'), '# Test\n- Automated payroll reconciliation, cutting it from 8 hours to 2 hours.\n');
+    writeFileSync(join(dataRoot, 'interview-prep', 'story-bank.md'), [
+      '# Story Bank', '',
+      '### [Process Improvement] Automated the payroll reconciliation', '',
+      '**Source:** Acme Corp, 2025', '',
+      '**S (Situation):** The weekly payroll reconciliation was manual.', '',
+      '**T (Task):** Reduce the manual processing time.', '',
+      '**A (Action):** I built a script that cut the reconciliation from 8 hours to 2 hours.', '',
+      '**R (Result):** I demoed it in our daily standup and the team adopted it.', '',
+      '**Reflection:** N/A', '',
+      '**Best for questions about:** automation', '',
+    ].join('\n'));
+    const r = spawnSync(process.execPath, [join(ROOT, 'negotiation-roi.mjs'), '--wage', '50', ...extraArgs], {
+      cwd: ROOT, encoding: 'utf-8',
+      env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
+test('a real run with two cadences in the story uses --frequency', () => {
+  const out = runMixedCadence(['--frequency', 'weekly']);
+  assert.equal(out.calculable.length, 1);
+  const calc = out.calculable[0].calculation;
+  assert.equal(calc.occurrencesPerYear, 52);
+  assert.equal(calc.annualValue, 6 * 50 * 52);
+});
+
+test('a real run with two cadences and no flag leaves the claim uncalculable', () => {
+  const out = runMixedCadence([]);
+  assert.equal(out.calculable.length, 0);
+  assert.equal(out.uncalculable.length, 1);
+  assert.match(out.uncalculable[0].reason, /several cadences \(daily, weekly\)/);
+  assert.match(out.uncalculable[0].reason, /--frequency/);
+});

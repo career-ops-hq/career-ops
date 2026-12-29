@@ -285,15 +285,27 @@ export function unitHints(claim, cvText) {
 // ── ROI calculation ───────────────────────────────────────────────────
 
 /**
+ * Every cadence the story text names, in table order, without duplicates.
+ * @param {string} storyText
+ * @returns {string[]}
+ */
+export function storyCadences(storyText) {
+  const text = String(storyText || '').replace(DASH_LIKE_RE, '-');
+  return FREQUENCY_TEXT_PATTERNS.filter(({ re }) => re.test(text)).map(({ key }) => key);
+}
+
+/**
  * Resolve occurrences/year for one claim: story text > CLI flag. Never guesses.
+ * A story that names two or more different cadences ("the weekly payroll
+ * run" and "our daily standup") does not say which one the sped-up task has,
+ * so only an explicit --occurrences/--frequency settles it; without one the
+ * result is null.
  * @returns {{ occurrencesPerYear: number, source: string } | null}
  */
 export function resolveFrequency(storyText, opts) {
-  const text = storyText.replace(DASH_LIKE_RE, '-');
-  for (const { re, key } of FREQUENCY_TEXT_PATTERNS) {
-    if (re.test(text)) {
-      return { occurrencesPerYear: FREQUENCY_MAP[key], source: `story text ("${key}")` };
-    }
+  const cadences = storyCadences(storyText);
+  if (cadences.length === 1) {
+    return { occurrencesPerYear: FREQUENCY_MAP[cadences[0]], source: `story text ("${cadences[0]}")` };
   }
   if (opts.occurrencesPerYear != null) {
     return { occurrencesPerYear: opts.occurrencesPerYear, source: 'CLI --occurrences' };
@@ -337,6 +349,10 @@ export function computeCalculation(claim, storyText, opts) {
 
   const freqResolved = resolveFrequency(storyText, opts);
   if (!freqResolved) {
+    const cadences = storyCadences(storyText);
+    if (cadences.length > 1) {
+      return { calculation: null, reason: `story names several cadences (${cadences.join(', ')}) — supply --frequency <${cadences.join('|')}> / --occurrences <N> for the task this claim is about` };
+    }
     return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
   }
 
