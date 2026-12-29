@@ -531,3 +531,54 @@ test('fixReportLinks lists the rows of a table it did not select', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The unselected table is read with its own header, not the selected table's
+// map: an indented example that orders its columns differently had its Report
+// cell read from the wrong index, so its dead link was reported as a live one
+// and the row never reached the list a human is meant to see (coderabbit Minor
+// on #10433).
+test('fixReportLinks reads an unselected table with its own column order', () => {
+  const root = makeRoot();
+  try {
+    const lines = [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|------|---------|------|-------|--------|-----|--------|-------|',
+      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | — | note 1 |',
+      '',
+      '  | # | Date | Company | Role | Score | Status | PDF | Notes | Report |',
+      '  |---|------|---------|------|-------|--------|-----|-------|--------|',
+      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | note 2 | [2](reports/2-gone.md) |',
+    ];
+    const result = fixReportLinks(lines, join(root, 'data'), root);
+    const listed = result.skipped.filter((s) => s.num === 2);
+    assert.equal(result.changed.length, 0, 'nothing outside the selected table is rewritten');
+    assert.equal(listed.length, 1, 'the reordered table row is listed for review');
+    assert.match(listed[0].link, /2-gone\.md/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// A row in an unselected table that could not be inspected is recorded, not
+// dropped: the row appeared in neither `skipped` nor `inspectionErrors`, so a
+// report link nobody could read vanished from the output entirely (coderabbit
+// Minor on #10433).
+test('fixReportLinks records an inspection failure in an unselected table', () => {
+  const root = makeRoot();
+  try {
+    const lines = [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|------|---------|------|-------|--------|-----|--------|-------|',
+      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | — | note 1 |',
+      '',
+      '  | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '  |---|------|---------|------|-------|--------|-----|--------|-------|',
+      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-locked.md) | note 2 |',
+    ];
+    const denied = () => { const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e; };
+    const result = fixReportLinks(lines, join(root, 'data'), root, { stat: denied });
+    const failures = result.inspectionErrors.filter((e) => e.num === 2);
+    assert.equal(failures.length, 1, 'the uninspectable row is reported');
+    assert.equal(result.changed.length, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

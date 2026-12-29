@@ -25,6 +25,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
 import {
   resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, resolveTrackerHeader, resolveTrackerTable,
+  detectColumns, isSeparatorRow, splitTrackerCells,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -139,20 +140,41 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   // saying so. The rows that read in their own layout are listed instead, so the
   // ambiguous case is visible for a human to settle (coderabbit Minor on #10433).
   if (table) {
-    for (let i = 0; i < lines.length; i++) {
-      if (i >= rowStart && i < rowEnd) continue;
-      const line = lines[i];
-      if (!line.trimStart().startsWith('|')) continue;
-      if (line === line.trimStart() && !line.includes('\t')) continue;
-      const row = parseTrackerRow(line, headerColumns ?? COLS, PARSE_OPTIONS);
-      if (!row) continue;
-      const link = findDeadReportLink(row.report, trackerDir, dataRoot, { stat: options.stat });
-      if (link === null) continue;
-      skipped.push({
-        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
-        link: firstLinkTarget(row.report),
-        reason: 'this row is in a table that was not selected as the tracker, so its report link was not inspected',
-      });
+    // Each unselected table is read with its own header and its own bounds. The
+    // selected table's map read an example's Report cell from the wrong index
+    // when the example ordered its columns differently, so a dead link there was
+    // reported as a live one and a different cell was listed as its report
+    // (coderabbit Minor on #10433). A failure to inspect one of these rows is
+    // recorded like any other instead of being dropped with no line of output.
+    for (const other of unselectedTableBounds(lines, rowStart, rowEnd)) {
+      const otherMap = detectColumns(lines.slice(other.headerIdx, other.end), PARSE_OPTIONS)
+        ?? headerColumns ?? COLS;
+      for (let i = other.start; i < other.end; i++) {
+        const line = lines[i];
+        if (!line.trimStart().startsWith('|')) continue;
+        if (line === line.trimStart() && !line.includes('\t')) continue;
+        if (isSeparatorRow(splitTrackerCells(line).join('|').trimStart())) continue;
+        const row = parseTrackerRow(line, otherMap, PARSE_OPTIONS);
+        if (!row) continue;
+        let inspectionFailure = null;
+        const link = findDeadReportLink(row.report, trackerDir, dataRoot, {
+          stat: options.stat,
+          onInspectionError: (failure) => { inspectionFailure = failure; },
+        });
+        if (inspectionFailure) {
+          inspectionErrors.push({
+            num: row.num, company: row.company, role: row.role, cell: row.report,
+            line: i + 1, ...inspectionFailure,
+          });
+          continue;
+        }
+        if (link === null) continue;
+        skipped.push({
+          num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
+          link: firstLinkTarget(row.report),
+          reason: 'this row is in a table that was not selected as the tracker, so its report link was not inspected',
+        });
+      }
     }
   }
 
@@ -169,6 +191,24 @@ const USAGE = `Usage: node fix-report-links.mjs [options]
   --dry-run        List the rows that would change without writing applications.md
   -h, --help       Show this help and exit
   `;
+
+// unselectedTableBounds returns the row range of every table outside the
+// tracker: a table starts under its header's separator and ends at the first
+// line that is not a table line, so a scan reads each table's own rows and
+// nothing else.
+function unselectedTableBounds(lines, rowStart, rowEnd) {
+  const tables = [];
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (i >= rowStart && i < rowEnd) continue;
+    if (!lines[i].trimStart().startsWith('|')) continue;
+    if (!isSeparatorRow(splitTrackerCells(lines[i + 1]).join('|').trimStart())) continue;
+    let end = i + 2;
+    while (end < lines.length && lines[end].trimStart().startsWith('|')) end++;
+    tables.push({ headerIdx: i, start: i + 2, end });
+    i = end - 1;
+  }
+  return tables;
+}
 
 function describe(info) {
   return `#${info.num} ${info.company} — ${info.role}: ${info.link}`;
