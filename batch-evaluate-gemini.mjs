@@ -40,6 +40,10 @@ try {
   // read before, still supplies what the data root's leaves unset.
   config({ path: [join(getCareerOpsRoot(), '.env'), join(process.cwd(), '.env')] });
 } catch {}
+// scan.mjs owns the do-not-apply list (#1742). Importing it loads the data
+// root's .env, so it has to come after the browser snapshot above; a static
+// import would run first.
+const { findBlacklistEntry, loadBlacklist } = await import('./scan.mjs');
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -171,7 +175,12 @@ Needs GEMINI_API_KEY in .env. Every evaluation spends Gemini quota.
   --model NAME     Gemini model (default: from spend_tier in config/profile.yml)
   --mode MODE      full (default) or match, the single-pass CV-match evaluation
   --single-pass    Same as --mode match
-  --help, -h       Print this help and exit`;
+  --help, -h       Print this help and exit
+
+An offer on your do-not-apply list (data/blocklist.md or data/blacklist.md) is
+not evaluated. It stays pending and does not count towards --limit. When only
+the posting itself shows that the company is listed, the offer is read first and
+does count; nothing is saved.`;
 
 const VALUE_FLAGS = ['--limit', '--concurrency', '--model', '--mode'];
 
@@ -221,6 +230,45 @@ export function pendingOfferIndices(pipelineLines, limit) {
     .filter(entry => !entry.finished && !entry.expired && !entry.indented)
     .map(entry => entry.index);
   return limit > 0 ? indices.slice(0, limit) : indices;
+}
+
+/**
+ * Why the user's do-not-apply list holds a posting, in the user's own words.
+ *
+ * @param {Map<string, {company: string, since: string, reason: string}>} blacklist - From loadBlacklist().
+ * @param {string} company
+ * @param {string} url
+ * @returns {string} '' when the list does not name the posting.
+ */
+function blacklistHold(blacklist, company, url) {
+  const entry = findBlacklistEntry(blacklist, company, url);
+  if (!entry) return '';
+  const since = entry.since ? ` (since ${entry.since})` : '';
+  return `${entry.company} is on your do-not-apply list${since}${entry.reason ? `: ${entry.reason}` : ''}`;
+}
+
+/**
+ * The offers this run evaluates, and the ones the do-not-apply list holds back.
+ * A held offer stays pending, so counting it towards the limit would let a few
+ * of them at the top of the inbox use up every later run.
+ *
+ * @param {string[]} pipelineLines - data/pipeline.md split into lines.
+ * @param {number} limit - From parseBatchArgs; 0 means every pending offer.
+ * @param {Map<string, object>} blacklist - From loadBlacklist().
+ * @returns {{indices: number[], held: {url: string, hold: string}[]}}
+ *   `held` stops where the limit was reached.
+ */
+export function selectOffers(pipelineLines, limit, blacklist) {
+  const indices = [];
+  const held = [];
+  for (const index of pendingOfferIndices(pipelineLines, 0)) {
+    if (limit > 0 && indices.length === limit) break;
+    const [url, company = ''] = parsePipelineEntry(pipelineLines[index]).cells;
+    const hold = blacklistHold(blacklist, company, url);
+    if (hold) held.push({ url, hold });
+    else indices.push(index);
+  }
+  return { indices, held };
 }
 
 function setupEnvironment(modelArg) {
@@ -440,7 +488,7 @@ async function verifyPostingLiveness(browser, url) {
   }
 }
 
-export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
+export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness, blacklist = loadBlacklist()) {
   const entry = parsePipelineEntry(line);
   if (!entry || entry.checked || entry.expired || !/^https?:\/\//i.test(entry.cells[0])) return { line, processed: false };
 
@@ -506,6 +554,14 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     // existing company and role. Leave incomplete evaluations pending for retry.
     if (!company || !role || company.toLowerCase() === 'unknown' || role.toLowerCase() === 'unknown') {
       throw new Error('SCORE_SUMMARY requires a company and role before saving the evaluation');
+    }
+    // selectOffers checked the row. A row with only a URL names no company
+    // until the model has read the posting, so check once more before saving.
+    // The row stays as it is, so say how to keep the next run from reading it.
+    const hold = blacklistHold(blacklist, company, url);
+    if (hold) {
+      console.log(`⏸️ On hold, nothing saved: ${url} (${hold}). Every run reads this offer again until you remove its row or make "${company}" the company after the link.`);
+      return { line, processed: false, outcome: 'blacklisted' };
     }
     const score = summary.score || 'unknown';
     const archetype = summary.archetype || 'unknown';
@@ -635,7 +691,7 @@ export const EXIT_QUOTA = 75;
  * Counts for the end-of-run summary, and the exit status they imply. Before,
  * the run exited 0 whatever happened to the offers, so a scheduler could not
  * tell a run that evaluated 15 offers from one where every call failed.
- *   0           every started offer was evaluated, closed, or left for a re-check
+ *   0           every started offer was evaluated, closed, on hold, or left for a re-check
  *   EXIT_QUOTA  the daily quota stopped the run; the rest stays pending
  *   1           at least one offer failed for another reason
  *
@@ -643,12 +699,13 @@ export const EXIT_QUOTA = 75;
  * @param {number} pendingCount offers selected for this run
  */
 export function summarizeBatch(results, pendingCount) {
-  const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, quotaHit: false };
+  const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, held: 0, quotaHit: false };
   for (const res of results.values()) {
     if (res.outcome === 'dead-posting') counts.closed++;
     else if (res.processed) counts.evaluated++;
     else if (res.outcome === 'quota-exhausted') counts.quotaHit = true;
     else if (res.outcome === 'unconfirmed-dead-posting') counts.recheck++;
+    else if (res.outcome === 'blacklisted') counts.held++;
     else counts.failed++;
   }
   const notStarted = pendingCount - results.size;
@@ -674,9 +731,20 @@ async function main() {
   }
 
   const pipelineLines = readFileSync(PATHS.pipeline, 'utf-8').split('\n');
-  const pendingIndices = pendingOfferIndices(pipelineLines, limitCount);
+  let blacklist;
+  try {
+    blacklist = loadBlacklist();
+  } catch (err) {
+    console.error(`❌ Could not read your do-not-apply list, so nothing was evaluated: ${err.message}`);
+    process.exit(1);
+  }
+  const { indices: pendingIndices, held } = selectOffers(pipelineLines, limitCount, blacklist);
+  for (const { url, hold } of held) console.log(`⏸️ On hold: ${url} (${hold})`);
+  if (held.length > 0) {
+    console.log('Offers on hold stay pending. To evaluate one, ask for it in a session and say "evaluate anyway".');
+  }
   if (pendingIndices.length === 0) {
-    console.log("No pending [-] offers found in pipeline.md.");
+    console.log(held.length > 0 ? `No other pending offers in pipeline.md (${held.length} on hold).` : 'No pending [-] offers found in pipeline.md.');
     return;
   }
   console.log(`Found ${pendingIndices.length} pending offers.`);
@@ -686,14 +754,14 @@ async function main() {
   ));
   
   const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
-    return processOffer(browser, pipelineLines[lineIdx], runIdx);
+    return processOffer(browser, pipelineLines[lineIdx], runIdx, undefined, undefined, blacklist);
   });
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
   const summary = summarizeBatch(results, pendingIndices.length);
   console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
-    `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
+    `left for re-check ${summary.recheck}, on hold ${held.length + summary.held}, not started ${summary.notStarted}` +
     (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
   process.exitCode = summary.exitCode;
 

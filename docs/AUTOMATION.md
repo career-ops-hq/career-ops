@@ -59,7 +59,7 @@ the posting page is not covered by these retries. Then it exits:
 
 | Exit | Meaning |
 |------|---------|
-| 0 | Every offer it started was evaluated, closed, or left for a re-check |
+| 0 | Every offer it started was evaluated, closed, left for a re-check, or on hold because your do-not-apply list names it |
 | 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
 | 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
 
