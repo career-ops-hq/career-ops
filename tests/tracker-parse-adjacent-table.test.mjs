@@ -167,3 +167,46 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     fail(`a numeric header joined a non-ISO tracker: endIdx=${table && table.endIdx} rows=${JSON.stringify(rows)}`);
   }
 }
+
+// ── a bare year is not a date; a named month is ──
+{
+  // `2026` matched the date evidence, so a pasted table's header counted as an
+  // application row and the tracker swallowed the table under it (maintainer
+  // review on #10426). A named month is a date and was not matched at all.
+  const lines = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-06-01 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2026 | FY 2026 | | | | | | | |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 9 | 2026-07-01 | Pasted | Eng | 4/5 | Evaluated | ❌ | [9](z) | pasted |',
+  ];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  if (table?.endIdx === 3) pass('bare year: the tracker stops before the pasted header');
+  else fail(`bare year: endIdx=${table?.endIdx}, want 3 (the pasted header counted as a row)`);
+
+  const named = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 1 | Jul 15, 2026 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2 | 15 Jul 2026 | Globex | Eng | 4/5 | Evaluated | ❌ | [2](y) | fit |',
+  ];
+  const table2 = resolveTrackerTable(named, { allowTabs: true, allowIndentation: true });
+  if (table2?.endIdx === 4) pass('named month: both dated rows stay in the table');
+  else fail(`named month: endIdx=${table2?.endIdx}, want 4 (a named month read as a header)`);
+}
+
+// ── with no date column, a header that starts with a year is not a row ──
+{
+  const lines = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2026 | FY 2026 | | | | | | |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 9 | Pasted | Eng | 4/5 | Evaluated | ❌ | [9](z) | pasted |',
+  ];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  if (table?.endIdx === 3) pass('no date column: the pasted header ends the tracker');
+  else fail(`no date column: endIdx=${table?.endIdx}, want 3`);
+}
