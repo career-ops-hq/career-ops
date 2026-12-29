@@ -181,3 +181,16 @@ test('a range from zero does not stand as the salary beside a small range', asyn
   assert.deepEqual([salary?.min, salary?.max, salary?.period], [2000, 2000, 'year']);
 });
 
+test('a bonus range does not stand as the salary beside a small range', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['Base $30-$35; bonus $0.5K-2K', 'Base $30-$35, bonus $1K-2K', 'Base $30-$35; sign-on $1,000-$5,000']) {
+    const p = parseCompText(text);
+    assert.deepEqual([p?.min, p?.period, p?.periodUnstated], [30, null, true], text);
+  }
+  // A range stays the salary when its clause labels it so, or names no bonus.
+  for (const text of ['Equipment $30-35; Salary $50K-60K (bonus eligible)', 'Equipment $30-35; $50K-60K', 'Equipment $30-35; $50K-60K plus bonus']) {
+    const p = parseCompText(text);
+    assert.deepEqual([p?.min, p?.max, p?.period], [50000, 60000, 'year'], text);
+  }
+});
+
