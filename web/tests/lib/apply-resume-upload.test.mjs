@@ -321,6 +321,68 @@ test("a file the user picks while the earlier CV is being taken off is kept", as
   });
 });
 
+/** Start `second` when the page is next asked about this input, without waiting
+ *  for it, and give it every chance to run before the page answers. */
+function overlap(input, second, readFails = false) {
+  const evaluate = input.evaluate;
+  const started = {};
+  input.evaluate = async (read, arg) => {
+    input.evaluate = evaluate;
+    const result = readFails ? null : await evaluate(read, arg);
+    started.second = second();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (readFails) throw new Error("input was replaced");
+    return result;
+  };
+  return started;
+}
+
+// Two fills of one form can overlap when the connection drops during the first.
+for (const readFails of [false, true]) {
+  test(`a CV sent while an earlier one is being taken off stays on record (${readFails ? "failed" : "good"} read)`, async () => {
+    const { one, two, frame, page } = twoResumes();
+    await withSession(frame, page, async (id) => {
+      await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      const started = overlap(frame.locator('"resume"').first(), () => fillSession(id, {}, [resume2], "/fixture/other-cv.pdf"), readFails);
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), [readFails ? "cv-may-remain" : "cv-removed"]);
+      await started.second;
+      assert.deepEqual(namesOn(two), ["other-cv.pdf"]);
+      assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2])), ["cv-removed"]);
+      assert.deepEqual([one.files, two.files], [[], []]);
+    });
+  });
+}
+
+test("a clean-up during an upload does not forget the CV on another field", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    const input = frame.locator('"resume"').first();
+    const setInputFiles = input.setInputFiles;
+    let cleanup;
+    input.setInputFiles = async (file) => {
+      input.setInputFiles = setInputFiles;
+      await setInputFiles(file);
+      cleanup = fillSession(id, {}, [resume]); // the new file is on the form, not on record
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await fillSession(id, {}, [resume], "/fixture/other-cv.pdf");
+    assert.deepEqual(codes(await cleanup), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(one), namesOn(two)], [[], ["cv.pdf"]]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-removed"]);
+    assert.deepEqual(two.files, []);
+  });
+});
+
+test("a CV step that fails does not hold up the next one", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await assert.rejects(fillSession(id, {}, [resume], "/no-such-folder/cv.pdf", "Jane-Doe-CV.pdf"));
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+  });
+});
+
 // Browser proof: only local DOM and disposable documents; no ATS or CLI.
 test("a re-rendered resume field never receives its CV through the cover input", async (t) => {
   const { chromium } = await import("playwright-core");

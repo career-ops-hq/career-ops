@@ -188,7 +188,7 @@ type SentCv = { field: string; file: string };
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; cvStep?: Promise<unknown>; handoffHosts?: string[] };
 
 // Which question each field id stands for (askedAs), kept as long as the session:
 // the page may still hold the fields of an earlier read. One list per reader.
@@ -646,6 +646,15 @@ function settleUpload(sent: SentCv[], field: string, file: string): void {
   if (at >= 0) sent.splice(at, 1);
 }
 
+/** Run the CV steps of one form one at a time. Two fills can overlap when the
+ *  connection drops during the first, and the form and the list of uploads must
+ *  not change in between. */
+function oneCvStep<T>(s: Session, step: () => Promise<T>): Promise<T> {
+  const run = (s.cvStep ?? Promise.resolve()).then(step);
+  s.cvStep = run.catch(() => {});
+  return run;
+}
+
 /** Take a CV this session attached on an earlier try off the form, for a try
  *  that attaches none. Otherwise the app says no CV is attached while the form
  *  still holds one. The file itself is matched, not only the field, because a
@@ -654,7 +663,11 @@ function settleUpload(sent: SentCv[], field: string, file: string): void {
  *  unless every upload is accounted for, the user is told to look. */
 export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
   const s = SESSIONS.get(id);
-  if (!s?.cvFiles?.length) return [];
+  return s ? oneCvStep(s, () => takeEarlierCvOff(s, fieldsMeta)) : [];
+}
+
+async function takeEarlierCvOff(s: Session, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
+  if (!s.cvFiles?.length) return [];
   const ours = s.cvFiles.map((cv) => cv.file);
   let left = [...s.cvFiles];
   let removed = false;
@@ -728,7 +741,7 @@ export async function fillSession(
   //    answer). The real <input type=file> was tagged data-co-field at extract
   //    time; setInputFiles works even when the ATS visually hides it behind a
   //    dropzone. Other file fields (cover letter, portfolio) are left to the user.
-  if (cvPath) {
+  if (cvPath) await oneCvStep(s, async () => {
     // The employer sees the uploaded file's name, so send cvUploadName when
     // given; the file on disk keeps its own name (#6399).
     const cvFile = cvUploadFile(cvPath, cvUploadName);
@@ -762,7 +775,7 @@ export async function fillSession(
       }
       steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
     }
-  }
+  });
 
   const earlierCv = cvPath ? [] : await removeEarlierCv(id, fieldsMeta);
 
