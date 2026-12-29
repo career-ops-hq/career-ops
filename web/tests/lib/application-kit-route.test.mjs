@@ -542,3 +542,38 @@ for (const [company, expectedSlug] of [
     }
   });
 }
+
+test("a kit is not stored as applied when its follow-up could not be written, and saving again finishes it (#10526)", async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-followup-"));
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  const previousFollowups = process.env.CAREER_OPS_FOLLOWUPS;
+  const followupsDir = join(altRoot, "followups");
+  const followupsPath = join(followupsDir, "follow-ups.md");
+  const kitFile = join(altRoot, "data", "application-kits", "kit-fu.json");
+  const kit = { id: "kit-fu", company: "Followup Co", role: "Engineer", appliedAt: "2026-11-18T00:00:00.000Z" };
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_FOLLOWUPS = followupsPath;
+  try {
+    await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+    await writeFile(join(altRoot, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-01 | Followup Co | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/001-followup-co-2026-11-01.md) | | |\n");
+    await writeFile(kitFile, `${JSON.stringify({ ...kit, appliedAt: null })}\n`);
+    // A file where the follow-ups folder belongs: the follow-up write cannot succeed.
+    await writeFile(followupsDir, "");
+    await assert.rejects(syncKitToTracker({ ...kit }, kitFile), /Save again to finish/);
+    const stored = JSON.parse(await readFile(kitFile, "utf8"));
+    assert.equal(stored.appliedAt, null);
+    assert.match(await readFile(join(altRoot, "data", "applications.md"), "utf8"), /Applied/);
+
+    await rm(followupsDir);
+    await mkdir(followupsDir);
+    const result = await syncKitToTracker({ ...kit }, kitFile);
+    assert.ok(result.rowNum);
+    assert.equal(JSON.parse(await readFile(kitFile, "utf8")).trackerNum, result.rowNum);
+    assert.match(await readFile(followupsPath, "utf8"), /next #1 /);
+  } finally {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+    if (previousFollowups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = previousFollowups;
+  }
+});

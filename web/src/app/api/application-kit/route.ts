@@ -197,6 +197,25 @@ export function applicationDate(appliedAt: unknown) {
   return Number.isNaN(parsed.getTime()) ? localISODate() : localISODate(parsed);
 }
 
+export class PartialSaveError extends Error {}
+
+/**
+ * set-status exits 0 once the status is written, even when the status-log line
+ * or the follow-up could not be. Storing the kit as applied then would leave
+ * that part missing with no way to retry (#10526). Throw so the kit stays
+ * unsaved; the status that was written stays, and saving again repairs the rest.
+ */
+export function assertStatusComplete(rowNum: number, stdout: string) {
+  const out: any = extractJson(stdout);
+  if (!out || typeof out !== "object") return;
+  const failed = new Set<string>();
+  if (out.followupSeeded?.reason === "error" || out.followupMissing) failed.add("the follow-up");
+  if (out.statusLogged === false || out.statusLogRepair?.error || out.statusLogMissing) failed.add("the status log");
+  if (failed.size) {
+    throw new PartialSaveError(`The status of row #${rowNum} was saved, but ${[...failed].join(" and ")} could not be written. Save again to finish.`);
+  }
+}
+
 export async function syncKitToTracker(kit: any, kitFile?: string) {
   const root = careerOpsRoot();
   const today = applicationDate(kit.appliedAt);
@@ -246,11 +265,14 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       "--source",
       "web",
       "--detach-jd-archive",
+      "--repair-status-log",
+      "--repair-followup",
       "--json",
     ]);
     if (statusRes.code !== 0) {
       throw new Error(`Status update failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
+    assertStatusComplete(rowNum, statusRes.stdout);
 
     kit.trackerNum = rowNum;
     kit.reportLink = reportLink;
@@ -324,12 +346,6 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     }
     const trackerRowNum = mergedRows[0].number;
 
-    kit.trackerNum = trackerRowNum;
-    kit.reportLink = reportLink;
-    if (kitFile) {
-      writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
-    }
-
     await releaseReservation();
 
     // Transition status to Applied through canonical set-status
@@ -344,10 +360,21 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       "--source",
       "web",
       "--detach-jd-archive",
+      "--repair-status-log",
+      "--repair-followup",
       "--json",
     ]);
     if (statusRes.code !== 0) {
       throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
+    }
+    assertStatusComplete(trackerRowNum, statusRes.stdout);
+
+    // Stored as applied only now that the status, its log line and the
+    // follow-up are all written. A retry finds the row by its kit marker.
+    kit.trackerNum = trackerRowNum;
+    kit.reportLink = reportLink;
+    if (kitFile) {
+      writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
     }
 
     return { rowNum: trackerRowNum, reportLink };
@@ -614,6 +641,7 @@ export async function PATCH(req: Request) {
       trackerInfo = await syncKitToTracker(kit, file);
     } catch (err: any) {
       console.error("Failed to sync application kit to tracker:", err?.message || err);
+      if (err instanceof PartialSaveError) return Response.json({ error: err.message }, { status: 500 });
       return Response.json({ error: "The tracker update failed. Check data/applications.md before you retry." }, { status: 500 });
     }
     return Response.json({ kit, trackerInfo });
