@@ -294,12 +294,43 @@ test('a closure notice on a 429 or 5xx page is tried again; on any other page it
     const { results, seen } = await inBrowser([A], { alpha: () => ({ status, at: [[0, notice]] }) });
     assert.deepEqual([results[A].code, seen.visits.length], ['closed', 1], `HTTP ${status}`);
   }
-  // What only a person can pass, and another posting's page, stay final on an outage's status.
+  // Wherever the site sent the posting, an outage there says nothing final.
+  for (const landsOn of ['https://careers.alpha.example/maintenance', 'https://status.alpha.example/', B]) {
+    for (const [status, code] of [[429, 'rate_limited'], [503, 'http_error']]) {
+      const down = await inBrowser([A], { alpha: () => ({ status, landsOn, at: [[0, notice]] }) });
+      assert.deepEqual([down.results[A].code, down.results[A].status, down.seen.visits.length], [code, status, 4], `HTTP ${status} at ${landsOn}`);
+      const back = await inBrowser([A], { alpha: (n) => (n === 1 ? { status, landsOn, at: [[0, notice]] } : readable()) });
+      assert.deepEqual([back.results[A].ok, back.seen.visits.length], [true, 2], `HTTP ${status} at ${landsOn}, then the JD`);
+    }
+    for (const status of [200, 404, 410]) {
+      const { results, seen } = await inBrowser([A], { alpha: () => ({ status, landsOn, at: [[0, notice]] }) });
+      assert.deepEqual([results[A].code, seen.visits.length], ['moved', 1], `HTTP ${status} at ${landsOn}`);
+    }
+  }
+  // What only a person can pass stays final on an outage's status.
   const captcha = await inBrowser([A], { alpha: () => ({ status: 503, at: [[0, 'Please verify that you are human to continue']] }) });
   assert.deepEqual([captcha.results[A].code, captcha.seen.visits.length], ['bot_challenge', 1]);
-  const other = await inBrowser([A], { alpha: () => ({ status: 503, landsOn: B, at: [[0, notice]] }) });
-  assert.equal(other.results[A].ok, false);
-  assert.notEqual(other.results[A].code, 'closed');
+});
+
+test('an employer segment that shares the job\'s first number is not compared with the job', async () => {
+  const { staysOnPosting } = await import('../browser-extract.mjs');
+  const [owner, job, other] = ['10000-company-11111', '10000-engineer-22222', '10000-engineer-33333'];
+  const at = (path) => `https://jobs.example/${path}`;
+  for (const [from, to, stays] of [
+    [`${owner}/jobs/${job}`, `${owner}/jobs/${job}?lang=en`, true], [`${owner}/jobs/${job}`, `en/${owner}/jobs/${job}`, true],
+    [`${owner}/jobs/${job}`, `jobs/${job}`, true], [`jobs/${job}`, `${owner}/jobs/${job}`, true],
+    [`${owner}/jobs/${job}`, `${owner}/jobs/10000-engineer`, true],
+    [`${owner}/${job}`, `${owner}/${job}?lang=en`, true], [`${owner}/${job}`, `en/${job}`, true], [`${job}/jobs`, `${job}/jobs?lang=en`, true],
+    [`jobs/${job}/apply`, `jobs/${job}`, true],
+    [`${owner}/jobs/${job}`, `${owner}/jobs/${other}`, false], [`${owner}/${job}`, `${owner}/${other}`, false], [`${job}/jobs`, `${other}/jobs`, false],
+    [`jobs/${job}`, `${job}/jobs/${other}`, false], [`jobs/${job}`, `jobs/${job}/similar/${other}`, false],
+    [`jobs/${job}`, `jobs/${other}/company-10000`, false], [`jobs/${job}/company-10000`, `jobs/${other}/company-10000`, false],
+    [`#/jobs/${job}`, `#/jobs/${other}`, false],
+  ]) assert.equal(staysOnPosting(at(from), at(to)), stays, `${from} -> ${to}`);
+  const url = at(`${owner}/jobs/${job}`);
+  const landing = async (landsOn) => (await inBrowser([url], { 'jobs.example': () => ({ landsOn, at: [[0, JD]] }) })).results[url];
+  assert.equal((await landing(`${url}?lang=en`)).ok, true);
+  assert.equal((await landing(at(`${owner}/jobs/${other}`))).code, 'moved');
 });
 
 test('a 404 page is not tried again', async () => {
