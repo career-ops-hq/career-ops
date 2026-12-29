@@ -869,6 +869,26 @@ run_with_state_flock() {
 }
 
 # Get status of an offer from state file
+# One field of an offer's row in the state file, with the trailing carriage
+# return removed and only the first row for that id read. The file is meant to
+# be readable and hand-editable, so a copy that went through a CRLF tool keeps a
+# return on its last column: an unstripped retry count is not a number to bash,
+# `(( retries >= MAX_RETRIES ))` becomes a syntax error, and the offer is run
+# again past its limit.
+state_field() {
+  local id="$1" column="$2"
+  [[ -f "$STATE_FILE" ]] || return 0
+  # The last row wins: the runner writes a row by rewriting the file, and a
+  # file that gained a second row for an id (an older reader piled them up) has
+  # the newest write last.
+  awk -F'\t' -v id="$id" -v column="$column" '
+    $1 == id {
+      value = $column
+      sub(/\r$/, "", value)
+    }
+    END { if (value != "") print value }' "$STATE_FILE"
+}
+
 get_status() {
   local id="$1"
   if [[ ! -f "$STATE_FILE" ]]; then
@@ -876,7 +896,7 @@ get_status() {
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  status=$(state_field "$id" 3)
   echo "${status:-none}"
 }
 
@@ -888,8 +908,15 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
-  echo "${retries:-0}"
+  retries=$(state_field "$id" 9)
+  # Every caller compares this with (( ... )): a cell that is not a count (empty,
+  # "-", a note) has to read as no retries rather than as an arithmetic error.
+  [[ "$retries" =~ ^[0-9]+$ ]] || retries=0
+  # A hand-edited count can be zero-padded ("08"), which bash reads as octal and
+  # errors on inside (( ... )): the limit check would fall through and the offer
+  # would run again. Compare and print it as decimal.
+  retries=$((10#$retries))
+  echo "$retries"
 }
 
 # Whether waiting offer $1, with link $2, was taken out of the queue. The run
@@ -1936,7 +1963,7 @@ process_offer() {
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
     local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    report_num=$(state_field "$id" 6) || report_num=""
     [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
     quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
@@ -1959,7 +1986,11 @@ process_offer() {
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
   local report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  # Through state_field, like the status: a file with two rows for one offer
+  # would otherwise answer with both numbers ("001\n002"), and the artifact
+  # patterns built from that match nothing, so the superseded attempt's report
+  # and tracker row stayed where the new attempt would merge them.
+  last_num=$(state_field "$id" 6) || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
     report_num="$last_num"
     if report_num_shared "$last_num"; then
