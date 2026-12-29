@@ -67,6 +67,10 @@ try {
   if (vpDupFlagged() === true) pass('same posting URL (tracking params only differ) is still flagged as duplicate reports');
   else fail('same posting URL not flagged as duplicate reports');
 
+  setPair(ownLine('https://careers.acme.example/#/position/101'), ownLine('https://careers.acme.example/#/position/202'));
+  if (vpDupFlagged() === false) pass('two postings named only after the # are not flagged as duplicate reports');
+  else fail('two postings named only after the # falsely flagged as duplicate reports');
+
   setPair(ownLine('https://jobs.example.com/acme/111'), report('Acme', 'Staff AI Engineer'));
   if (vpDupFlagged() === true) pass('a report with no URL cannot prove two reports distinct: still flagged');
   else fail('group with a URL-less report was exempted from the duplicate check');

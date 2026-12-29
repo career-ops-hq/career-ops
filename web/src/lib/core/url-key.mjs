@@ -190,8 +190,9 @@ function stripFragmentLanguage(url) {
  * The posting a URL names, apart from the language it asks for.
  *
  * @param {unknown} raw - A posting URL (or any string).
- * @returns {{key: string, language: string, script: string}} `key` is '' when
- *   there is no key; `language` is '' when the URL names none.
+ * @returns {{key: string, language: string, script: string, fragment?: string}}
+ *   `key` is '' when there is no key; `language` is '' when the URL names none;
+ *   `fragment` is what droppedFragment() says.
  */
 export function postingLanguageKey(raw) {
   if (typeof raw !== "string") return { key: "", language: "", script: "" };
@@ -213,7 +214,8 @@ export function postingLanguageKey(raw) {
     language = fromFragment.language;
     script = fromFragment.script;
   }
-  return { key: normalizeUrl(u.href), language, script };
+  const fragment = droppedFragment(u.href);
+  return { key: normalizeUrl(u.href), language, script, ...(fragment && { fragment }) };
 }
 
 /**
@@ -253,10 +255,83 @@ export function languageSubtag(value) {
   }
 }
 
+// What a posting key leaves out of the part after the `#`, as in the core:
+// fragmentPostingId, foldFragmentQuery, fragmentRouteKey, dropsFragmentIdentity,
+// PAGE_ANCHOR, droppedFragment and postingIdentityKey (url-key.mjs, root). Keep the
+// bodies aligned; the parity test in tests/lib/url-key.test.mjs compares the answers.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+
+function fragmentPostingId(hash) {
+  const match = FRAGMENT_POSTING_ROUTE.exec(hash);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]) || null; } catch { return null; }
+}
+
+function foldFragmentQuery(query) {
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return String(searchParams);
+}
+
+function fragmentRouteKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return "";
+  const { hash } = new URL(raw.trim());
+  if (!fragmentPostingId(hash)) return "";
+  return `${key}#${foldFragmentQuery(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? "")}`;
+}
+
+function dropsFragmentIdentity(hash) {
+  if (hash.length <= 1) return false;
+  const id = fragmentPostingId(hash);
+  if (!id) return true;
+  if (/\d/.test(id)) return false;
+  const query = new URLSearchParams(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? "");
+  return [...query.keys()].some((name) => !LANGUAGE_PARAMS.includes(name.toLowerCase())
+    && !TRACKING_PARAMS.some((re) => re.test(name)));
+}
+
+const PAGE_ANCHOR = /^\/?(?:app|apply|apply-now|application|application-form|top)$/i;
+
+function droppedFragment(raw) {
+  if (typeof raw !== "string" || !raw.includes("#") || !normalizeUrl(raw)) return "";
+  const url = new URL(raw.trim());
+  url.hash = url.hash.replace(/:~:.*$/s, "").replace(/^#!/, "#");
+  if (!dropsFragmentIdentity(url.hash)) return "";
+  const route = fragmentRouteKey(url.href);
+  if (route) return route.slice(route.indexOf("#"));
+  const part = url.hash.slice(1);
+  const cut = /^[^/?]*=/.test(part) ? 0 : (part + "?").indexOf("?");
+  const path = part.slice(0, cut).replace(/\/+$/, "");
+  const query = foldFragmentQuery(part.slice(cut).replace(/^\?/, ""));
+  if (!query) {
+    const page = new URL(normalizeUrl(raw));
+    if (!path || PAGE_ANCHOR.test(path)) return "";
+    if (/^[a-z_-]+$/i.test(path) && /\d/.test(page.pathname + page.search)) return "";
+  }
+  return `#${path}${path && query && "?"}${query}`;
+}
+
+/**
+ * The normalizeUrl() key, plus the part after the `#` where that key alone may
+ * stand for several postings (`/#/position/101` and `/#/position/202`). Use it
+ * wherever an equal key means "the same posting".
+ *
+ * @param {unknown} raw - A posting URL (or any string).
+ * @returns {string} "" when there is no key, as normalizeUrl().
+ */
+export function postingIdentityKey(raw) {
+  const key = normalizeUrl(raw);
+  return key && key + droppedFragment(raw);
+}
+
 /**
  * What two posting URLs say about whether they name the same posting:
- * `'no-key'` (either side has no key), `'same'`, `'distinct'` (two pages, or
- * one page in two known languages or scripts) or `'one-sided-language'` (one
+ * `'no-key'` (either side has no key), `'same'`, `'distinct'` (two pages, two
+ * different parts after the `#` that may each name a posting, or one page in
+ * two known languages or scripts) or `'one-sided-language'` (one
  * page with a language on one side only: proof of neither one posting nor two).
  *
  * @param {string} rawA
@@ -268,6 +343,7 @@ export function postingUrlRelation(rawA, rawB) {
   const b = postingLanguageKey(rawB);
   if (!a.key || !b.key) return "no-key";
   if (a.key !== b.key && !sameJobSpelling(a.key, b.key)) return "distinct";
+  if (a.key === b.key && a.fragment && b.fragment && a.fragment !== b.fragment) return "distinct";
   if (a.language === b.language) {
     if (a.language && a.script && b.script && a.script !== b.script) return "distinct";
     return "same";
@@ -544,7 +620,8 @@ export function canonicalJobKey(raw) {
   if (/\.teamtailor\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, "$1");
   }
-  return out.toString();
+  // The posting may be named only after the `#`, which the key above dropped.
+  return out.toString() + droppedFragment(u.href);
 }
 
 export function postingKey(raw) {

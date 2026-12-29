@@ -6684,7 +6684,7 @@ async function main() {
         }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
-        const locationUrl = normalizeUrlForDedup(job.url);
+        const locationUrl = seenJobKey(job.url);
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
         if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {

@@ -317,3 +317,20 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   assert.equal(facts.postedAt, '');
   assert.equal(facts.repostedAt, '2026-11-20');
 });
+
+test('two jobs named only after the # keep their own dates and liveness', () => {
+  const a = 'https://careers.acme.example/#/position/101';
+  const b = 'https://careers.acme.example/#/position/202';
+  const history = [
+    HEADER,
+    row({ url: a, first_seen: '2026-11-01', status: 'added', posted_at: '2026-10-30' }),
+    row({ url: b, first_seen: '2026-11-20', status: 'added' }),
+  ].join('\n');
+  const log = mergeLivenessLog('', [{ url: a, result: 'expired', code: 'expired_banner' }], '2026-11-21');
+  const index = postingFactsIndex(history, log);
+  assert.equal(postingFactsForUrl(index, a).firstSeen, '2026-11-01');
+  assert.equal(postingFactsForUrl(index, b).firstSeen, '2026-11-20');
+  assert.equal(postingFactsForUrl(index, b).postedAt, '');
+  assert.equal(postingFactsForUrl(index, a).check?.result, 'expired');
+  assert.equal(postingFactsForUrl(index, b).check, null, 'a closed job does not close its neighbour');
+});

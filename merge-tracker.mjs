@@ -2398,6 +2398,8 @@ export async function mergeTracker(options = {}) {
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
           if (declaredEmployerConflict(app, addition)) continue;
+          // One key, but another part after the `#` names the job: not this link.
+          if (postingUrlRelation(appPostingUrl, addition.url) === 'distinct') continue;
           duplicate = app;
           dupReason = 'url';
           break;

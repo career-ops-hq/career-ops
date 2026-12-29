@@ -99,3 +99,14 @@ test("report URL lines: inline and wrapped URLs count, links in prose do not", (
     assert.deepEqual(reportPostingUrls(line), [], line);
   }
 });
+
+test("an evaluated job does not clear another job that differs only after the #", () => {
+  const inbox = [
+    { url: "https://careers.acme.example/#/position/101", done: false, role: "Data Engineer" },
+    { url: "https://careers.acme.example/#/position/202", done: false, role: "Product Designer" },
+    { url: "https://careers.acme.example/#/position/303", done: false, role: "Office Manager" },
+  ];
+  assert.equal(pendingInbox(inbox).length, 3, "three jobs are listed, not one");
+  const reconciled = reconcileInbox(inbox, [{ url: "https://careers.acme.example/#/position/101/", score: "4.1/5", status: "Evaluated" }]);
+  assert.deepEqual(pendingInbox(reconciled).map((j) => j.role), ["Product Designer", "Office Manager"]);
+});

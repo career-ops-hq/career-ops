@@ -181,3 +181,11 @@ test("a Microsoft posting tracked in its job-path shape is evaluated when the sc
   };
   assert.equal(matchEvaluatedPosting(rows, offer, norm)?.n, "7");
 });
+
+test("a job is not already evaluated because another job on its site is", () => {
+  const rows = [{ n: "5", company: "Acme", role: "Data Engineer", url: "https://careers.acme.example/#/position/101" }];
+  const offer = (id, title) => ({ company: "Acme", title, url: `https://careers.acme.example/#/position/${id}` });
+  assert.equal(matchEvaluatedPosting(rows, offer(202, "Product Designer"), norm), null);
+  assert.equal(matchEvaluatedPosting(rows, offer(202, "Data Engineer"), norm), null, "same title, another opening");
+  assert.equal(matchEvaluatedPosting(rows, offer(101, "Data Engineer"), norm)?.n, "5");
+});

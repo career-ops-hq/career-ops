@@ -153,6 +153,25 @@ test('a tracked posting is found again when the import adds a channel tag to its
   });
 });
 
+test('two jobs named only after the # in their links are two rows', () => {
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const tracker = trackerText([
+    `| 1 | 2026-06-01 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | [acme](${link(101)}) |`,
+  ]);
+  const csv = [
+    'Company,Job Position,Status,Date Applied,Job URL',
+    `Acme Example,Data Engineer,Applied,2026-06-01,${link(101)}`,
+    `Acme Example,Product Designer,Applied,2026-06-02,${link(202)}`,
+    `Acme Example,Office Manager,Applied,2026-06-03,${link(303)}`,
+  ].join('\n');
+  withRoot({ tracker, csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const roles = rowsOf(readFileSync(fx.trackerPath, 'utf-8')).map((c) => c[4]).sort();
+    assert.deepEqual(roles, ['Data Engineer', 'Office Manager', 'Product Designer']);
+  });
+});
+
 test('a language version of a tracked posting is its own row, and the preview names the linked row', () => {
   const personio = 'https://globex-example.jobs.personio.de/job/100000';
   const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';

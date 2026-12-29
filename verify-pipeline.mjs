@@ -43,7 +43,7 @@ import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
-import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
+import { postingIdentityKey, postingUrlRelation } from './url-key.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
 import { normalizeStatus } from './followup-cadence.mjs';
 import { checkFollowupsSchema } from './stats.mjs';
@@ -484,13 +484,13 @@ function extractRole(reportContent) {
 // matched anywhere on the line, not from column 0, because the documented
 // header is inline (`**Score:** 4.1/5 | **URL:** https://… | **PDF:** …`);
 // `[ \t]*` and `\S+` cannot cross a newline, so an empty header cannot
-// capture the next header's text. What comes back is the normalizeUrl() key,
+// capture the next header's text. What comes back is the postingIdentityKey(),
 // never the raw text: `**URL:** N/A` (a recruiter-sourced role) has no key and
 // must stay "unknown", not become a value that two reports can differ on.
 function extractReportUrlKey(reportContent) {
   const m = reportContent.match(/\*\*URL:\*\*[ \t]*(\S+)/);
   if (!m) return '';
-  return normalizeUrl(unwrapReportUrlToken(m[1]));
+  return postingIdentityKey(unwrapReportUrlToken(m[1]));
 }
 
 // Report numbers a tracker row's Report cell links: the [NNN] link text(s) and

@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
+const { normalizeUrl, isLossyPostingKey, postingIdentityKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -666,4 +666,91 @@ ok('a language inside the hash and one in the query give the same key', () => {
     canonicalJobKey('https://jobs.example.com/careers?lang=de#/jobs/123'),
     canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
   );
+});
+
+console.log('postingIdentityKey()');
+const ROUTE_101 = 'https://careers.acme.example/#/position/101';
+const ROUTE_202 = 'https://careers.acme.example/#/position/202';
+ok('two jobs named only after the # get two keys, and are two postings', () => {
+  assert.equal(normalizeUrl(ROUTE_101), normalizeUrl(ROUTE_202), 'the shared key this guards against');
+  assert.notEqual(postingIdentityKey(ROUTE_101), postingIdentityKey(ROUTE_202));
+  assert.notEqual(canonicalJobKey(ROUTE_101), canonicalJobKey(ROUTE_202));
+  assert.equal(postingUrlRelation(ROUTE_101, ROUTE_202), 'distinct');
+  assert.equal(postingUrlRelation('https://acme.example/v2/careers#/data-engineer', 'https://acme.example/v2/careers#/office-manager'), 'distinct', 'a number in the page address does not turn a route into a place on the page');
+  assert.equal(postingUrlRelation('https://acme.example/careers#backend', 'https://acme.example/careers#frontend'), 'distinct');
+});
+ok('a #/jobs/ link that names the job in its query is told apart by that query', () => {
+  const detail = (query) => `https://careers.acme.example/#/jobs/detail?${query}`;
+  assert.equal(normalizeUrl(detail('id=101')), normalizeUrl(detail('id=202')), 'the shared key this guards against');
+  assert.notEqual(postingIdentityKey(detail('id=101')), postingIdentityKey(detail('id=202')));
+  assert.notEqual(canonicalJobKey(detail('id=101')), canonicalJobKey(detail('id=202')));
+  assert.equal(postingUrlRelation(detail('id=101'), detail('id=202')), 'distinct');
+  for (const same of ['id=101&utm_source=x', 'utm_source=x&id=101']) {
+    assert.equal(postingIdentityKey(detail(same)), postingIdentityKey(detail('id=101')), same);
+    assert.equal(postingUrlRelation(detail(same), detail('id=101')), 'same', same);
+  }
+  assert.equal(postingIdentityKey(detail('b=2&id=101')), postingIdentityKey(detail('id=101&b=2')), 'parameter order');
+  // A language stays what it was: two versions, or no proof when one side names none.
+  assert.equal(postingUrlRelation(detail('id=101&lang=de'), detail('id=101&lang=en')), 'distinct');
+  assert.equal(postingUrlRelation(detail('id=101&lang=de'), detail('id=101')), 'one-sided-language');
+  assert.equal(canonicalJobKey(detail('id=101&lang=de')), canonicalJobKey(detail('id=101')));
+});
+ok('spellings of one job named after the # stay one posting', () => {
+  for (const same of [
+    'http://Careers.acme.example/?utm_source=x#/position/101',
+    'https://careers.acme.example/#/position/101/',
+    'https://careers.acme.example/#!/position/101',
+    'https://careers.acme.example/#/position/101:~:text=Data%20Engineer',
+    'https://careers.acme.example/#/position/101?utm_source=x',
+    'https://careers.acme.example/#/position/101/?gh_src=x',
+    'https://careers.acme.example/#/position/101?lang=en',
+  ]) {
+    assert.equal(postingIdentityKey(same), postingIdentityKey(ROUTE_101), same);
+    assert.equal(canonicalJobKey(same), canonicalJobKey(ROUTE_101), same);
+    assert.equal(postingUrlRelation(same, ROUTE_101), 'same', same);
+  }
+});
+ok('a query after the # names the job by its own params, in any order', () => {
+  const at = (part) => postingIdentityKey(`https://careers.acme.example/#${part}`);
+  assert.notEqual(at('/position?id=101'), at('/position?id=202'));
+  assert.notEqual(at('id=101'), at('id=202'));
+  assert.equal(at('/position?id=101&b=2'), at('/position/?b=2&utm_source=x&id=101'));
+});
+ok('a # part that names no posting changes nothing', () => {
+  for (const [plain, marked] of [
+    ['https://careers.acme.example/jobs/123', 'https://careers.acme.example/jobs/123#apply'],
+    ['https://careers.acme.example/job?id=123', 'https://careers.acme.example/job?id=123#how-to-apply'],
+    ['https://careers.acme.example/jobs/data-engineer', 'https://careers.acme.example/jobs/data-engineer#:~:text=Remote'],
+    ['https://careers.acme.example/jobs/data-engineer', 'https://careers.acme.example/jobs/data-engineer#apply'],
+    ['https://careers.acme.example/jobs/123', 'https://careers.acme.example/jobs/123#/apply'],
+    ['https://careers.acme.example/jobs/data-engineer', 'https://careers.acme.example/jobs/data-engineer#utm_source=x'],
+    ['https://careers.acme.example/', 'https://careers.acme.example/#/'],
+    ['https://careers.acme.example/', 'https://careers.acme.example/#'],
+  ]) {
+    assert.equal(postingIdentityKey(marked), normalizeUrl(plain), marked);
+    assert.equal(canonicalJobKey(marked), canonicalJobKey(plain), marked);
+    assert.equal(postingUrlRelation(marked, plain), 'same', marked);
+  }
+});
+ok('a # part on one side only leaves the relation as it was', () => {
+  assert.equal(postingUrlRelation('https://careers.acme.example/', ROUTE_101), 'same');
+  assert.equal(postingUrlRelation('https://acme.example/jobs/data-engineer', 'https://acme.example/jobs/data-engineer#apply'), 'same');
+});
+ok('postingIdentityKey is normalizeUrl for every other link', () => {
+  for (const url of [
+    'https://boards.greenhouse.io/acme/jobs/9001?gh_src=x',
+    'https://careers.acme.example/#/jobs/101',
+    'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001',
+    'https://careers.acme.example/',
+    'https://www.linkedin.com/jobs/view/4100000001/#top',
+    '', 'N/A', 'local:jds/acme.md', null, undefined,
+  ]) {
+    assert.equal(postingIdentityKey(url), normalizeUrl(url), String(url));
+  }
+});
+ok('a key with a # part does not change when it is keyed again', () => {
+  for (const url of [ROUTE_101, 'https://careers.acme.example/#/jobs/detail?id=101&lang=de', 'https://acme.example/careers/#!/position/101/', 'https://acme.example/careers#backend', 'https://acme.example/careers#/position?b=2&id=101', 'https://acme.example/careers#//']) {
+    assert.equal(postingIdentityKey(postingIdentityKey(url)), postingIdentityKey(url), url);
+    assert.equal(canonicalJobKey(canonicalJobKey(url)), canonicalJobKey(url), url);
+  }
 });

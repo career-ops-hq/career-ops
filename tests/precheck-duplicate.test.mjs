@@ -76,6 +76,12 @@ try {
   if (hits.join('|') === '5:url|5:url|6:url||||8:url|||11:url||8:url|11:url||12:url|') pass('another spelling of the same posting is a URL match, locale and apply-form spellings of a Workday posting and channel params on an ATS posting included; another id, or a generic path in another case, with extra slashes or another ?ref=, is not');
   else fail(`same-posting spellings: ${JSON.stringify(hits)}`);
 
+  // 1c. A job named only after the # is matched by that part, not by its site.
+  const hashRow = [{ num: 13, date: '2026-04-09', company: 'Acme', role: 'Data Engineer', status: 'Applied', notes: '', url: 'https://careers.acme.example/#/position/101' }];
+  const hashHits = ['101', '202'].map((id) => findDuplicateCandidates(hashRow, { url: `https://careers.acme.example/#/position/${id}` }).length);
+  if (hashHits.join() === '1,0') pass('a job named after the # is a URL match only for its own link');
+  else fail(`hash-route matches: ${JSON.stringify(hashHits)}`);
+
   // 2. Repost under a new title but the same requisition ID.
   r = json(['--company', 'Northwind Hospital', '--title', 'Service Desk Lead', '--req', 'JR-1001']);
   if (r.candidates[0]?.num === 1 && r.candidates[0].reason === 'req') pass('same requisition ID at the same company matches');

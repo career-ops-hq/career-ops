@@ -243,3 +243,10 @@ test('CLI: multi-report row matching one report by same-posting spelling exits 0
   assert.equal(json.mismatches.length, 0);
   assert.equal(json.skipped['row-agrees-with-another-report'], 1);
 });
+test('a report for another job on the same # site is a mismatch', () => {
+  for (const route of ['#/position/', '#/jobs/detail?id=']) {
+    const link = (id) => `https://careers.acme.example/${route}${id}`;
+    assert.equal(classifyPair(link(101), link(202)).verdict, 'mismatch', route);
+    assert.equal(classifyPair(link(101), link(101).replace('/#', '/?utm_source=x#')).verdict, 'match', route);
+  }
+});

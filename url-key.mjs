@@ -74,7 +74,8 @@ function decodeQueryPart(part) {
 /**
  * Removes click and campaign tracking from a posting URL and changes nothing
  * else. It is meant for the URL a person reads and opens (a pipeline.md row),
- * not for comparing URLs: normalizeUrl and canonicalJobKey are the keys.
+ * not for comparing URLs: normalizeUrl, postingIdentityKey and canonicalJobKey are
+ * the keys.
  *
  * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
  * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
@@ -566,6 +567,16 @@ export function fragmentPostingId(hash) {
   try { return decodeURIComponent(match[1]) || null; } catch { return null; }
 }
 
+// The query of a hash route, folded the way normalizeUrl() folds a URL's own
+// (tracking params, param order, encoding), without its language.
+function foldFragmentQuery(query) {
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return String(searchParams);
+}
+
 /**
  * normalizeUrl()'s key plus the query of a recognized posting route, which
  * that key drops. Two URLs that share it are two spellings of one link: the
@@ -582,12 +593,7 @@ export function fragmentRouteKey(raw) {
   if (!key) return '';
   const { hash } = new URL(raw.trim());
   if (!fragmentPostingId(hash)) return '';
-  const query = FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '';
-  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
-  for (const name of [...searchParams.keys()]) {
-    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
-  }
-  return `${key}#${searchParams}`;
+  return `${key}#${foldFragmentQuery(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '')}`;
 }
 
 /**
@@ -820,10 +826,12 @@ function stripFragmentLanguage(url) {
  * the language versions of one posting share it. `language` is the param's
  * value reduced to its language subtag (`en-GB` → `en`), or '' when the URL
  * names no language — which means "the posting's default version, language
- * unknown", not a language of its own.
+ * unknown", not a language of its own. `fragment` is the part after the `#`
+ * that `key` leaves out although it may name the posting (droppedFragment()).
  *
  * @param {string} raw - A posting URL (or any string) from a tracker row / TSV.
- * @returns {{key: string, language: string}} `key` is '' when there is no key.
+ * @returns {{key: string, language: string, script: string, fragment?: string}}
+ *   `key` is '' when there is no key.
  */
 export function postingLanguageKey(raw) {
   if (typeof raw !== 'string') return { key: '', language: '', script: '' };
@@ -845,7 +853,8 @@ export function postingLanguageKey(raw) {
     language = fromFragment.language;
     script = fromFragment.script;
   }
-  return { key: normalizeUrl(u.href), language, script };
+  const fragment = droppedFragment(u.href);
+  return { key: normalizeUrl(u.href), language, script, ...(fragment && { fragment }) };
 }
 
 /**
@@ -916,13 +925,66 @@ export function languageSubtag(value) {
   }
 }
 
+// A place on a posting's own page, not a posting: `/jobs/data-engineer#apply`.
+const PAGE_ANCHOR = /^\/?(?:app|apply|apply-now|application|application-form|top)$/i;
+
+/**
+ * The part after the `#` that normalizeUrl() drops although it may name the
+ * posting (dropsFragmentIdentity()), or ''. Its query is folded as
+ * foldFragmentQuery() does; the rest is kept as written, except that
+ * `#!/position/101/` is read as `#/position/101`. These name no posting: a text
+ * highlight (`#:~:text=…`), a query of only tracking params, a PAGE_ANCHOR, and
+ * any plain word on a page whose own path or query already carries a number
+ * (`/jobs/123#benefits`). Every other part counts, so `/careers#backend` and
+ * `/careers#frontend` are two postings.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {string} With its leading `#`.
+ */
+function droppedFragment(raw) {
+  if (typeof raw !== 'string' || !raw.includes('#') || !normalizeUrl(raw)) return '';
+  const url = new URL(raw.trim());
+  url.hash = url.hash.replace(/:~:.*$/s, '').replace(/^#!/, '#');
+  if (!dropsFragmentIdentity(url.hash)) return '';
+  const route = fragmentRouteKey(url.href);
+  if (route) return route.slice(route.indexOf('#'));
+  // `#/position?id=101` is a path and a query, `#id=101` only a query.
+  const part = url.hash.slice(1);
+  const cut = /^[^/?]*=/.test(part) ? 0 : (part + '?').indexOf('?');
+  const path = part.slice(0, cut).replace(/\/+$/, '');
+  const query = foldFragmentQuery(part.slice(cut).replace(/^\?/, ''));
+  if (!query) {
+    const page = new URL(normalizeUrl(raw));
+    if (!path || PAGE_ANCHOR.test(path)) return '';
+    if (/^[a-z_-]+$/i.test(path) && /\d/.test(page.pathname + page.search)) return '';
+  }
+  return `#${path}${path && query && '?'}${query}`;
+}
+
+/**
+ * The normalizeUrl() key, plus the part after the `#` where that key alone may
+ * stand for several postings: `/#/position/101` and `/#/position/202` are two
+ * jobs on one careers site. Use it wherever an equal key means "the same
+ * posting". A reader that wants the spelling folds too uses canonicalJobKey(),
+ * which keeps that part as well.
+ *
+ * @param {string} raw - A posting URL (or any string).
+ * @returns {string} '' when there is no key, as normalizeUrl().
+ */
+export function postingIdentityKey(raw) {
+  const key = normalizeUrl(raw);
+  return key && key + droppedFragment(raw);
+}
+
 /**
  * What two posting URLs say about whether they name the same posting.
  *
  * - `'no-key'`: either side has no key — no evidence at all.
  * - `'same'`: the same page in the same language, or both without one. Two
- *   spellings of one posting count as one page (sameJobSpelling()).
- * - `'distinct'`: two different pages, or the same page in two known,
+ *   spellings of one posting count as one page (sameJobSpelling()). A part
+ *   after the `#` on one side only does not change that answer.
+ * - `'distinct'`: two different pages, two different parts after the `#` that
+ *   may each name a posting (droppedFragment()), or the same page in two known,
  *   different languages — two language versions of one posting are kept as
  *   two tracker rows. Two known, different SCRIPTS of one language count here
  *   too (`zh-Hant` vs `zh-Hans`): a script is not a regional variant, it is
@@ -948,13 +1010,14 @@ export function postingUrlRelation(rawA, rawB) {
  * Same answers as postingUrlRelation(). A caller that already parsed both
  * URLs compares the keys here instead of parsing them again.
  *
- * @param {{key: string, language: string, script: string}} a
- * @param {{key: string, language: string, script: string}} b
+ * @param {{key: string, language: string, script: string, fragment?: string}} a
+ * @param {{key: string, language: string, script: string, fragment?: string}} b
  * @returns {'no-key'|'same'|'distinct'|'one-sided-language'}
  */
 export function relatePostingLanguageKeys(a, b) {
   if (!a.key || !b.key) return 'no-key';
   if (a.key !== b.key && !sameJobSpelling(a.key, b.key)) return 'distinct';
+  if (a.key === b.key && a.fragment && b.fragment && a.fragment !== b.fragment) return 'distinct';
   if (a.language === b.language) {
     // One language, two scripts: two versions, not one page. Only when BOTH
     // sides actually state a script — `zh` vs `zh-Hant` stays 'same', because
@@ -1252,7 +1315,8 @@ export function canonicalJobKey(raw) {
   if (/\.teamtailor\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, '$1');
   }
-  return out.toString();
+  // The posting may be named only after the `#`, which the key above dropped.
+  return out.toString() + droppedFragment(u.href);
 }
 
 export function postingKey(raw) {

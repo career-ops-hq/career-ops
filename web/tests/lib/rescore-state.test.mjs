@@ -42,3 +42,10 @@ test("values without a posting key only match themselves", () => {
   assert.deepEqual(rescoreState([job("text", 1, "running", { input: "pasted text" })], "other text"), { kind: "idle" });
   assert.deepEqual(rescoreState([job("none", 1, "running", { input: undefined })], "other text"), { kind: "idle" });
 });
+
+test("a run for another job on the same # site does not count", () => {
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const jobs = [job("other", 1, "running", { input: link(202) })];
+  assert.deepEqual(rescoreState(jobs, link(101)), { kind: "idle" });
+  assert.deepEqual(rescoreState(jobs, `${link(202)}/`), { kind: "running", jobId: "other" });
+});

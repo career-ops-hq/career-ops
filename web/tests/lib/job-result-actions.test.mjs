@@ -90,3 +90,10 @@ test("report query and fragment suffixes cannot select a different tracker row",
     assert.equal(jobResultTargets({ ...run, reportN: 50 }, [app], []).discard, null);
   }
 });
+
+test("quick skip finds the pending job by the part after the #", () => {
+  const link = (id) => `https://careers.acme.example/#/position/${id}`;
+  const inbox = [{ url: link(101), done: false }, { url: link(202), done: false }];
+  assert.equal(jobResultTargets({ input: link(202) }, [], inbox).skipUrl, link(202));
+  assert.equal(jobResultTargets({ input: link(202) }, [], [inbox[0]]).skipUrl, null, "never another job's link");
+});

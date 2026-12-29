@@ -1110,3 +1110,37 @@ ok('#9097: two roles linked to the same careers index page stay two rows', () =>
     assert.equal(roleCell(rowNumbered(rows, 1)), 'Director of Platform Engineering', 'the Applied row keeps its role');
   } finally { cleanup(env); }
 });
+
+ok('a similar title does not join two SPA postings that differ after the #', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Senior Data Engineer | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/position/101 |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-25', 'Acme', 'Senior Data Engineer', 'Evaluated', '4.6/5', '❌',
+      '[2](reports/2-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#/position/202']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    const applied = rowNumbered(rows, 1);
+    assert.equal(statusCell(applied), 'Applied');
+    assert.equal(reportCell(applied), '[1](reports/1-acme-2026-06-01.md)', 'the Applied row keeps its report link');
+  } finally { cleanup(env); }
+});
+
+ok('a re-evaluation finds its own SPA row behind another row with the same title', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Senior Data Engineer | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/position/101 |',
+      '| 2 | 2026-06-02 | Acme | Senior Data Engineer | 3.6/5 | Evaluated | ❌ | [2](reports/2-acme-2026-06-02.md) | n | https://careers.acme.example/#/position/202 |',
+    ]);
+    addTsv(env, '9-acme.tsv', ['9', '2026-06-25', 'Acme', 'Senior Data Engineer', 'Evaluated', '4.6/5', '❌',
+      '[9](reports/9-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#/position/202?utm_source=x']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    assert.match(rowNumbered(rows, 1), /4\.3\/5/, 'the other posting keeps its score');
+    assert.match(rowNumbered(rows, 2), /4\.6\/5/, 'the evaluated posting took the new score');
+  } finally { cleanup(env); }
+});

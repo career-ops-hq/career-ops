@@ -1,7 +1,7 @@
 import { careerOpsRoot, readApplications, readLinkedReport, readPipelineText, readScanHistoryLines } from "@/lib/career-ops";
 import { getNormalizeTextKey } from "@/lib/core/text-key";
 import { getAggregatorRule } from "@/lib/core/aggregator-id";
-import { normalizeUrl } from "@/lib/core/url-key.mjs";
+import { postingIdentityKey } from "@/lib/core/url-key.mjs";
 import { evaluatedKeys, isEvaluated, processedUrlKeys } from "@/lib/whats-new-suppression.mjs";
 import type { DiscoveredOffer } from "@/lib/explore";
 import { collectWhatsNew, resolveOfferLimit } from "@/lib/whats-new.mjs";
@@ -77,7 +77,7 @@ export async function GET(req: Request) {
     if (isEvaluated(evaluated, normalizeTextKey, company, title, url, aggregator)) return null;
     // Triage that leaves no tracker row — FAIL, pre-screen skip, below-the-bar
     // PASS, duplicate — is recorded only on the processed pipeline row (#9162).
-    if (processed.has(normalizeUrl(url))) return null;
+    if (processed.has(postingIdentityKey(url))) return null;
     if (!workplacePolicy(location || "", title || "").eligible) return null;
     return {
       url,

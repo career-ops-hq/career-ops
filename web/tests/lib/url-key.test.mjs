@@ -318,3 +318,50 @@ test('a hash-route posting is one posting in every language', () => {
   assert.equal(de, plain);
   assert.notEqual(de, webCanonical('https://jobs.example.com/careers#/jobs/124?lang=de'));
 });
+
+test("web keys the part after the # exactly as core does", async () => {
+  const core = await import(pathToFileURL(join(ROOT, "url-key.mjs")).href);
+  const web = await import("../../src/lib/core/url-key.mjs");
+  const URLS = [
+    "https://careers.acme.example/#/position/101",
+    "https://careers.acme.example/#/position/202",
+    "https://careers.acme.example/#!/position/101/",
+    "https://careers.acme.example/?utm_source=x#/position/101",
+    "https://careers.acme.example/#/jobs/101",
+    "https://careers.acme.example/#/jobs/detail?id=101",
+    "https://careers.acme.example/#/jobs/detail?id=202",
+    "https://careers.acme.example/#/jobs/detail?utm_source=x&id=101",
+    "https://careers.acme.example/#/jobs/detail?id=101&lang=de",
+    "https://careers.acme.example/#/jobs/detail?lang=de",
+    "https://careers.acme.example/#/jobs/101?tab=a",
+    "https://careers.acme.example/#/jobs/%zz",
+    "https://careers.acme.example/#/",
+    "https://careers.acme.example/",
+    "https://careers.acme.example/index.html",
+    "https://careers.acme.example/#/position/101/?utm_source=x",
+    "https://careers.acme.example/#/position/101?lang=de",
+    "https://careers.acme.example/#/position?b=2&id=101",
+    "https://careers.acme.example/#id=101",
+    "https://careers.acme.example/#utm_source=x",
+    "https://acme.example/jobs/data-engineer#apply",
+    "https://acme.example/jobs/123#/apply",
+    "https://acme.example/v2/careers#/data-engineer",
+    "https://acme.example/v2/careers#/office-manager",
+    "https://acme.example/careers#backend",
+    "https://acme.example/careers#frontend",
+    "https://acme.example/jobs/123#apply",
+    "https://acme.example/jobs/data-engineer#:~:text=Remote",
+    "https://acme.example/?gh_jid=9001#/position/101",
+    "https://acme.ripplehire.com/candidate/?token=t#detail/job/1001",
+    "https://www.linkedin.com/jobs/view/4100000001/#top",
+    "", "N/A", "local:jds/acme.md", null,
+  ];
+  for (const a of URLS) {
+    assert.equal(web.postingIdentityKey(a), core.postingIdentityKey(a), `identity: ${a}`);
+    assert.equal(web.canonicalJobKey(a), core.canonicalJobKey(a), `canonical: ${a}`);
+    assert.deepEqual(web.postingLanguageKey(a), core.postingLanguageKey(a), `language: ${a}`);
+    for (const b of URLS) assert.equal(web.postingUrlRelation(a, b), core.postingUrlRelation(a, b), `${a} vs ${b}`);
+  }
+  assert.equal(web.postingUrlRelation(URLS[0], URLS[1]), "distinct");
+  assert.notEqual(web.postingIdentityKey(URLS[0]), web.postingIdentityKey(URLS[1]));
+});

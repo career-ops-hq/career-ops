@@ -28,7 +28,7 @@ import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
-import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
+import { postingIdentityKey, postingUrlRelation } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
@@ -284,7 +284,7 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
     return (matches.find((c) => c.urlKey && urlKey) ?? matches[0])?.value;
   };
   const tracked = index();
-  for (const t of trackerRows) remember(tracked, t.url, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
+  for (const t of trackerRows) remember(tracked, t.url, postingIdentityKey(t.url), roleKey(t.company, t.role), t.num);
   const seen = index();
 
   const entries = body.map((r) => {
@@ -298,7 +298,7 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
     const status = resolveStage(sourceStatus, states);
     if (status === NOT_APPLIED) return { ...base, outcome: 'not-applied' };
     if (!status) return { ...base, outcome: 'unknown-status' };
-    const urlKey = normalizeUrl(url);
+    const urlKey = postingIdentityKey(url);
     const rk = roleKey(company, role);
     const trackedNum = lookup(tracked, url, urlKey, rk);
     if (trackedNum != null) return { ...base, status, outcome: 'tracked', trackedNum };
