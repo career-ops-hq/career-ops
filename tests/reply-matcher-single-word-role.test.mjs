@@ -82,6 +82,23 @@ test('two title words in a row count like the title', () => {
   assertAmbiguous(match({ body_snippet: `${REJECTION} Our engineer team keeps its backend open.` }, apps));
 });
 
+test('two title words in a row count whatever punctuation the title has', () => {
+  const body_snippet = 'We will not be moving forward with your application to Acme for Data Analyst.';
+  for (const title of ['Senior-Data Analyst', 'Senior–Data Analyst', 'Senior—Data Analyst', 'Senior,Data Analyst', 'Sr.Data Analyst', 'BI&Data Analyst', 'Senior|Data Analyst']) {
+    const result = match({ body_snippet }, [row(1, title), row(2, 'Product Designer')]);
+    assert.equal(result.application_num, 1, title);
+    assert.equal(result.confidence, 'high', title);
+  }
+  // One letter of an abbreviation or after an apostrophe is no word of the title.
+  for (const [title, footer] of [
+    ["Women's Support Worker", "Visit Acme's support page."],
+    ['U.S. Support Engineer', "Visit Acme's support page."],
+    ['I.T. Support Specialist', "We don't support replies to this address."],
+    ['FP&A Manager', 'If a role opens, a manager will contact you.'],
+    ['M&A Support Analyst', 'Open a support ticket.'],
+  ]) assertAmbiguous(match({ body_snippet: `${REJECTION} ${footer}` }, [row(1, title), row(2, 'Product Designer')]), title);
+});
+
 test('a lone word of one title keeps a weaker sign of the other from winning', () => {
   const customer = [row(1, 'Data Analyst'), row(2, 'Customer Support Engineer')];
   const position = 'We will not be moving forward with your application for the Analyst position.';
@@ -120,6 +137,10 @@ test('a title word in the company name or the sender picks no application', () =
   const apps = [row(1, 'Data Analyst', { company }), row(2, 'Support Engineer', { company })];
   assertAmbiguous(match({ subject: 'Your application to Acme Data', body_snippet: 'We will not be moving forward.' }, apps));
   assertAmbiguous(match({ from: 'Acme Support <support@acme.com>' }));
+  // Two words of the title are the name of a department here.
+  const customer = [row(1, 'Data Analyst'), row(2, 'Customer Support Engineer')];
+  assertAmbiguous(match({ from: 'Acme Customer Support <jobs@mail.example>' }, customer));
+  assertAmbiguous(match({ from: 'Acme <customer.support@mail.example>' }, customer));
 });
 
 test('a stray word does not choose between two companies either', () => {

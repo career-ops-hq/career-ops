@@ -435,10 +435,14 @@ const TITLE_CONNECTORS = new Set(['of', 'and', 'for', 'the', 'in', 'at', 'to', '
 // ("Backend Engineer" for "PY01_Senior Backend Engineer"), unless both are
 // generic recruiting words.
 // `messageKey` is the subject and body as space-separated words, with a space
-// at both ends.
+// at both ends. The sender is left out: "Acme Customer Support" is a department
+// at any company, not a reply about "Customer Support Engineer".
 function isLoneTitleWord(messageKey, role) {
   if (isSingleWordRole(role)) return false;
-  const words = role.split(ROLE_SEPARATORS).map(part => normalizeTextKey(part, ' ')).filter(Boolean);
+  // Punctuation parts two words ("Senior–Data Analyst", "Sr.Data Analyst"), but
+  // not inside "Women's", "FP&A" or "U.S.": their single letters would pair with
+  // "Acme's support" and "a manager".
+  const words = role.split(/[^\p{L}\p{M}\p{N}'’&.]+|[&.](?=\p{L}{3})/u).map(part => normalizeTextKey(part, ' ')).filter(Boolean);
   const isSignificant = word => word.length > 3 && !GENERIC_ROLE_WORDS.has(word);
   for (let i = 0; i < words.length; i++) {
     if (TITLE_CONNECTORS.has(words[i])) continue;
