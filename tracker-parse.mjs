@@ -487,7 +487,13 @@ const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun
   + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 // A score as the tracker writes one: `4.2/5`, `**4.2/5**`, `4,2/5`, `0/5`, or a
 // bare `85`. Words around a number are not a score.
-const SCORE_SHAPE_RE = /^\**\s*\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?\s*\**$/;
+const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?$/;
+// isScoreCell reports whether a cell holds a score the tracker would read: the
+// bold markers come off first, so `**4.2** (strong match)` counts as well as
+// `**4.2/5**` and `4.2 (strong fit)` (coderabbit on #10434).
+const isScoreCell = (value) => SCORE_SHAPE_RE.test(
+  foldScoreText(String(value ?? '')).replace(/\*\*/g, '').trim(),
+);
 
 const HEADER_LABEL_RE = new RegExp(
   '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
@@ -528,7 +534,7 @@ function readsAsPastedHeader(cells, map, num) {
   // The score is folded first, so a fullwidth `４.２/５` is a score too, and a
   // trailing note in brackets (`4.2 (strong fit)`) does not hide it (coderabbit
   // on #10426, #10433 and #10434).
-  if (SCORE_SHAPE_RE.test(foldScoreText(cell('score')))) return false;
+  if (isScoreCell(cell('score'))) return false;
   // A report link or a status is what a real row carries and a header does not,
   // so an unscored row numbered in the year range stays a row (coderabbit on
   // #10434).
