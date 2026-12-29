@@ -385,11 +385,10 @@ function readIfExists(path) {
   }
 }
 
-function loadContext({ dataRoot, trackerPath, today, days, states }) {
+function loadContext({ dataRoot, trackerPath, followupsPath, today, days, states }) {
   const interviewsPath = existsSync(join(dataRoot, 'data/active-interviews.md'))
     ? join(dataRoot, 'data/active-interviews.md')
     : join(dataRoot, 'active-interviews.md');
-  const followupsPath = resolveFollowupsPath(dataRoot);
   const followupsMd = readIfExists(followupsPath);
   return {
     today,
@@ -476,6 +475,9 @@ if (isMainModule(import.meta.url)) {
   const confirm = hasFlag(args, '--confirm');
   const dataRoot = getCareerOpsRoot();
   const trackerPath = resolveTrackerPath(dataRoot);
+  // Resolved with the tracker: its symlink may move during the wait for the
+  // lock, and another tracker's pins say nothing about these rows.
+  const followupsPath = resolveFollowupsPath(dataRoot);
   const tag = noteTag(today, days);
 
   const warnings = [];
@@ -483,7 +485,7 @@ if (isMainModule(import.meta.url)) {
   // a row (#9088), so a write waits until the user merges or relocates it.
   let strayLog;
   try {
-    strayLog = strayLedgers(dataRoot).find((l) => l.name === 'follow-ups.md');
+    strayLog = strayLedgers(dataRoot, { followups: followupsPath }).find((l) => l.name === 'follow-ups.md');
   } catch (err) {
     const why = `Cannot tell whether an unread follow-up log still protects a row: ${err.message}. Make that path readable, then run this again.`;
     if (confirm) fail(`--confirm refused: ${why}`, 2);
@@ -514,7 +516,7 @@ if (isMainModule(import.meta.url)) {
       content = confirm ? tx.read() : readFileSync(trackerPath, 'utf-8');
       // Signals are read INSIDE the lock window on --confirm, so a status-log
       // line a concurrent set-status appends cannot be missed.
-      const ctx = loadContext({ dataRoot, trackerPath, today, days, states });
+      const ctx = loadContext({ dataRoot, trackerPath, followupsPath, today, days, states });
       const classified = classifyRows(content, ctx);
       let closed = 0;
       if (classified.candidates.length && classified.colmap?.notes == null) {

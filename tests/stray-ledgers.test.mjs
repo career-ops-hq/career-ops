@@ -183,6 +183,18 @@ test('doctor --target reads the named checkout, not this shell\'s tracker', () =
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('doctor --json reports a ledger it cannot inspect as a warning', { skip: process.platform === 'win32' }, () => {
+  const root = movedTracker();
+  try {
+    rmSync(join(root, 'data', 'contacts.tsv'));
+    symlinkSync('contacts.tsv', join(root, 'data', 'contacts.tsv'));
+    const r = run('doctor.mjs', ['--json'], root, { CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') });
+    assert.ok(r.stdout.trim().startsWith('{'), `no JSON: ${r.stderr}`);
+    const { warnings } = JSON.parse(r.stdout);
+    assert.ok(warnings.some((w) => /Could not look for unread.*ELOOP/.test(w)), JSON.stringify(warnings));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // chmod does not bind root, and Windows has no such mode.
 const noModes = process.platform === 'win32' || process.getuid?.() === 0;
 

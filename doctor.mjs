@@ -1731,7 +1731,7 @@ function checkStrayLedgers(root) {
     return {
       warn: true,
       label: `Could not look for unread follow-up or contacts ledgers: ${err.message}`,
-      fix: 'Make that path readable, then run doctor again',
+      fix: ['Make that path readable, then run doctor again'],
     };
   }
   if (stray.length === 0) return null;

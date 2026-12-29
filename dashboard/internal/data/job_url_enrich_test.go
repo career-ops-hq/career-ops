@@ -76,3 +76,37 @@ func TestEnrichByCompanyMatchesLegalSuffixVariants(t *testing.T) {
 		t.Errorf("JobURL = %q, want https://jobs/1", apps[0].JobURL)
 	}
 }
+
+// A scan-history row is the application's posting only when company and title
+// both match and one URL does: anything looser opens another job's page.
+func TestScanHistoryURLNeedsOneTitleMatch(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CAREER_OPS_SCAN_HISTORY", "")
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := "url\tfirst_seen\tsource\ttitle\tcompany\n" +
+		"https://jobs/solo\t2026-01-01\tx\tAccount Executive\tSolo\n" +
+		"https://jobs/many-1\t2026-01-01\tx\tAccount Executive\tMany\n" +
+		"https://jobs/many-2\t2026-01-01\tx\tStaff Platform Engineer\tMany\n" +
+		"https://jobs/twin-1\t2026-01-01\tx\tPlatform Engineer\tTwin\n" +
+		"https://jobs/twin-2\t2026-01-01\tx\tPlatform Engineer\tTwin\n" +
+		"https://jobs/good-1\t2026-01-01\tx\tAccount Executive\tGood\n" +
+		"https://jobs/good-2\t2026-01-01\tx\tPlatform Engineer (Remote)\tGood Inc.\n" +
+		"https://jobs/good-2\t2026-02-01\tx\tPlatform Engineer, Remote\tGood\n"
+	if err := os.WriteFile(filepath.Join(dir, "data", "scan-history.tsv"), []byte(rows), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	apps := []model.CareerApplication{
+		{Company: "Solo", Role: "Platform Engineer"},
+		{Company: "Many", Role: "Platform Engineer"},
+		{Company: "Twin", Role: "Platform Engineer"},
+		{Company: "Good", Role: "platform engineer - remote"},
+	}
+	enrichFromScanHistory(dir, apps)
+	for i, want := range []string{"", "", "", "https://jobs/good-2"} {
+		if apps[i].JobURL != want {
+			t.Errorf("%s: JobURL = %q, want %q", apps[i].Company, apps[i].JobURL, want)
+		}
+	}
+}

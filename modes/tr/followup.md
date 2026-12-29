@@ -12,7 +12,7 @@ Aktif başvurular için takip ritmini (cadence) izle. Gecikmiş (overdue) takipl
 
 - `data/applications.md` — Başvuru takipçisi
 - `data/active-interviews.md` — Mülakat turu tarihleri (Adım 1b okur)
-- `data/follow-ups.md` — Takip geçmişi (ilk kullanımda oluşturulur)
+- Takip günlüğü — Takip geçmişi (ilk kullanımda oluşturulur): ayarlıysa `CAREER_OPS_FOLLOWUPS` ile belirtilen dosya; değilse `CAREER_OPS_TRACKER` ayarlıysa takipçinin yanındaki `follow-ups.md`; o da değilse `data/follow-ups.md`
 - `reports/` — Değerlendirme raporları (taslaklarda bağlam için)
 - `config/profile.yml` — Kullanıcı profili (isim, kimlik)
 - `cv.md` — Taslaklardaki kanıt noktaları için CV
@@ -175,7 +175,7 @@ Her taslak için şunu göster:
 
 Kullanıcı inceleyip bir takip gönderdiğini söyledikten sonra, bunu kaydet:
 
-1. Eğer `data/follow-ups.md` yoksa, oluştur (tam olarak bu başlıkla — web arayüzünün yazdığıyla aynı; `followup-cadence.mjs` bu sütunları ayrıştırır):
+1. Eğer takip günlüğü (Girdiler bölümüne bak) yoksa, oluştur (tam olarak bu başlıkla — web arayüzünün yazdığıyla aynı; `followup-cadence.mjs` bu sütunları ayrıştırır):
 
    ```markdown
    # Follow-ups
@@ -200,7 +200,7 @@ Kullanıcı inceleyip bir takip gönderdiğini söyledikten sonra, bunu kaydet:
 
 ### Sabitlenmiş sonraki tarihler & otomatik ekleme (seeding)
 
-`data/follow-ups.md` ayrıca tek bir başvuru için hesaplanan programı geçersiz kılan (override) sabitleme satırlarını da destekler:
+Takip günlüğü ayrıca tek bir başvuru için hesaplanan programı geçersiz kılan (override) sabitleme satırlarını da destekler:
 
 ```text
 - next #42 2026-07-10 (set 2026-07-02)

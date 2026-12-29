@@ -46,6 +46,11 @@ const CAREER_OPS = getCareerOpsRoot();
 // fixture so the real user tracker is never touched.
 const RAW_APPS_FILE = rawTrackerPath(CAREER_OPS);
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
+// Resolved with the tracker: its symlink may move during the wait for the lock,
+// and these moves name APPS_FILE's rows, not another tracker's.
+const CONTACTS_FILE = contactsPath(CAREER_OPS);
+const FOLLOWUPS_FILE = followupsPath(CAREER_OPS);
+const findStray = (name) => strayLedgers(CAREER_OPS, { contacts: CONTACTS_FILE, followups: FOLLOWUPS_FILE }).find((l) => l.name === name);
 // Report links resolve against the same root merge-tracker.mjs uses, so the
 // two tools read the same report for the same cell.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
@@ -1040,23 +1045,23 @@ try {
   const movers = {
     contacts: async (moves) => {
       const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
-      const { moved } = await rekeyContacts(contactsPath(CAREER_OPS), moves, { live: liveNums });
+      const { moved } = await rekeyContacts(CONTACTS_FILE, moves, { live: liveNums });
       if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
       // A stray ledger may hold more of the moved row's contacts (#9088): keep
       // the move pending until the user merges it, as for follow-ups below.
       // Moving again is safe: the rows moved above no longer cite the old number.
-      const strayLedger = strayLedgers(CAREER_OPS).find((l) => l.name === 'contacts.tsv');
+      const strayLedger = findStray('contacts.tsv');
       if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; merge its rows into ${strayLedger.resolved} and delete it`);
     },
     followups: async (moves) => {
       const { recordFollowupRedirects } = await import('./followup-seed.mjs');
       const { moved } = await recordFollowupRedirects(moves, {
-        followupsPath: followupsPath(CAREER_OPS),
+        followupsPath: FOLLOWUPS_FILE,
       });
       if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
       // A stray log may hold more of the moved row's follow-ups (#9088): keep
       // the move pending until the user merges it. A redirect is recorded once.
-      const strayLog = strayLedgers(CAREER_OPS).find((l) => l.name === 'follow-ups.md');
+      const strayLog = findStray('follow-ups.md');
       if (strayLog) throw new Error(`${strayLog.stray} is no longer read; merge its rows into ${strayLog.resolved} and delete it, or set CAREER_OPS_FOLLOWUPS`);
     },
     salary: async (moves) => {
@@ -1115,7 +1120,7 @@ try {
         if (unmovedFollowups.some((m) => m.to === keeper.num)) {
           console.error(`⚠ no follow-up was scheduled for #${keeper.num}: the removed row's follow-ups are not moved yet. After the next run moves them, node set-status.mjs --row ${keeper.num} Applied --repair-followup adds one if it is still missing`);
         } else {
-          await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
+          await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE, expectRow: keeper });
         }
       }
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
