@@ -476,6 +476,48 @@ const DATE_EVIDENCE_RE = new RegExp(
   + `|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_NAME},?\\s+\\d{4}\\b`,
   'i',
 );
+// The column values a header may carry. Only used to ask whether *every* cell
+// after the number is a label: a pasted header fills its row with them
+// (`| 1000 | Jan | Feb | ... |`), while a real sparse row leaves placeholders
+// (`| 1000 | MarshMcLennan | Junior | - | - | x | - | - |`) and names.
+// Month names are exact here: MONTH_NAME allows any suffix for date parsing,
+// which made `MarshMcLennan` and `Marketing` month labels and swallowed a real
+// sparse row (coderabbit on #10433 and #10434).
+const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?'
+  + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const HEADER_LABEL_RE = new RegExp(
+  '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4}|\\d{4}'
+  + `|${MONTH_LABEL})[.]?$`,
+  'i',
+);
+// readsAsPastedHeader decides, for a row whose table has no Date column, whether
+// the line is the header of a table pasted under the tracker. There is no date
+// to ask, so the number and the rest of the row answer together:
+//
+//   - a numeric score makes it a row, whatever its number is, so a tracker that
+//     has run long enough to reach a year-shaped number keeps its row
+//     (coderabbit on #10426 and #10433);
+//   - a number in the year range makes it a header: `| 2026 | FY 2026 |`,
+//     `| 2026 | Salary | Bonus |` and `| 2026 | Jan | ... |` are all headers,
+//     and no list of labels can name every one of them (maintainer review on
+//     #10426, coderabbit on #10432, #10433 and #10434);
+//   - otherwise a row whose every cell after the number is a label is a header
+//     too, which is the `| 1000 | Jan | Feb | ... |` shape: a real row that
+//     sparse carries placeholders, not a label in every column (coderabbit on
+//     #10433).
+function readsAsPastedHeader(cells, map, num) {
+  const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
+  // A score the tracker would recognise (`4.2/5`) makes it a row, whatever its
+  // number says.
+  if (SCORE_CELL_RE.test(cell('score'))) return false;
+  const values = Object.values(map)
+    .map((index) => String(cells[index] ?? '').trim())
+    .filter((value) => value !== '' && value !== '-' && value !== '—' && value !== '❌');
+  const others = values.filter((value) => value !== num);
+  if (/^(?:19|20|21)\d{2}$/.test(num)) return true;
+  return others.length > 0 && others.every((value) => HEADER_LABEL_RE.test(value));
+}
 
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
 // than the header of a table pasted under it. A row carries a plain integer in
@@ -492,7 +534,7 @@ function isApplicationRow(line, map, options = {}) {
   if (map.date != null) {
     const date = String(layout.cells[map.date] ?? '').trim();
     if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
-  } else if (/^(?:19|20|21)\d{2}$/.test(num)) {
+  } else if (readsAsPastedHeader(layout.cells, map, num)) {
     // No date column to ask, so the number cell is the evidence: a header that
     // starts with a year is a header, not an application numbered 2026
     // (maintainer review on #10426).
