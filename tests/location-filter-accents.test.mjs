@@ -95,6 +95,14 @@ test('a generic Remote entry does not admit another country\'s accented city', (
   assert.equal(f('Remote - Deutschland'), true);
 });
 
+test('a generic remote entry is recognized in its decomposed spelling', () => {
+  for (const form of ['NFC', 'NFD']) {
+    const f = buildLocationFilter({ allow: ['Télétravail'.normalize(form), 'Germany'] });
+    assert.equal(f('Télétravail - Poland'), false, form);
+    assert.equal(f('Télétravail'), true, form);
+  }
+});
+
 test('workplace_policy reads an onsite location without its accents', () => {
   const f = buildLocationFilter({
     allow: ['Lodz'],

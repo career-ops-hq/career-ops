@@ -922,7 +922,7 @@ function isRemoteUsLabel(lower) {
   return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
 }
 
-const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
+const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')].map(foldPlaceName));
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
 
@@ -980,7 +980,7 @@ export function buildLocationFilter(locationFilter) {
   // the lists also name a home country, it cannot admit a location that names
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
-  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
+  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(foldPlaceName(allowKeywords[i]))));
   // `exact:United States` still names the home country, so read through the
   // prefix here. usExpansion above does not: adding the state matchers would
   // admit the "City, ST" locations `exact:` is there to leave out.
