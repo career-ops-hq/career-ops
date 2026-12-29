@@ -216,9 +216,11 @@ test("assistant confirmations report settled writes and an empty launch accurate
 
   // The profile card only fills scan targets, and says what happened to them.
   writeResponse = undefined;
-  assert.deepEqual(targetWrites, []);
   await send("Save roles");
-  await latest.getByRole("button", { name: /^Confirm: Save your profile.*Titles and locations you already have stay as they are\.$/ }).click();
+  const saveRoles = latest.getByRole("button", { name: /^Confirm: Save your profile.*Titles and locations you already have stay as they are\.$/ });
+  await saveRoles.waitFor();
+  assert.deepEqual(targetWrites, [], "no scan target is written before the click");
+  await saveRoles.click();
   for (let i = 0; i < 200 && !writeResponse; i++) await new Promise(resolve => setTimeout(resolve, 25));
   assert.ok(writeResponse, "profile write reached the fixture");
   await writeResponse.fulfill({ status: 200, json: { ok: true } });
