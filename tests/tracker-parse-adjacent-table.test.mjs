@@ -415,6 +415,26 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   ];
   const wordStatusRows = trackerRowLines(wordStatus, { allowTabs: true, allowIndentation: true })
     .filter((line) => !line.includes('---'));
+  // A bolded label is still a label, and a header's own link (`[Report](docs.md)`)
+  // is not a report link (coderabbit on #10432).
+  for (const [name, header] of [
+    ['bold labels', '| 2026 | **Jan** | **Feb** | **Mar** | **Apr** | **May** | **Jun** | **Jul** |'],
+    ['a linked Report label', '| 2026 | Jan | Feb | Mar | Apr | May | [Report](docs.md) | Jul |'],
+  ]) {
+    const lines = [
+      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|',
+      '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+      header,
+      '|---|---|---|---|---|---|---|---|',
+      '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+    ];
+    const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    if (rows.length === 1) pass(`no date column: a header with ${name} ends the tracker`);
+    else fail(`no date column: ${name}: rows=${JSON.stringify(rows)}, want 1`);
+  }
+
   if (wordStatusRows.length === 1) pass('no date column: a word in the Status column does not save a header');
   else fail(`no date column: rows=${JSON.stringify(wordStatusRows)}, want 1 (a header saved by its status cell)`);
 }

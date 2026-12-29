@@ -510,6 +510,13 @@ const isScoreCell = (value) => SCORE_SHAPE_RE.test(
   foldScoreText(String(value ?? '')).replace(/[*_]/g, '').trim(),
 );
 
+// The column names a header carries, without the numeric alternatives: used to
+// tell a header's own link (`[Report](docs.md)`) from a report link.
+const HEADER_WORD_RE = new RegExp(
+  '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4})[.]?$',
+  'i',
+);
 const HEADER_LABEL_RE = new RegExp(
   '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
   + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4}|\\d{4}'
@@ -537,9 +544,12 @@ function readsAsPastedHeader(cells, map, num) {
   // them, so this comes before the score shortcut - `| 2024 | Jan | Feb | 2026 |
   // ... |` has a bare number in the score column and would otherwise pass as a
   // row (coderabbit on #10432).
+  // Emphasis comes off first: a header someone bolded (`| 2026 | **Jan** | ... |`)
+  // is still a header (coderabbit on #10432).
+  const labelOf = (index) => String(cells[index] ?? '').trim().replace(/[*_]/g, '');
   const allLabels = Object.values(map)
     .filter((index) => index !== map.num)
-    .every((index) => HEADER_LABEL_RE.test(String(cells[index] ?? '').trim()));
+    .every((index) => HEADER_LABEL_RE.test(labelOf(index)));
   if (allLabels) return true;
   // A score-shaped cell makes it a row, whatever its number says. The shape is
   // what counts, not the number: `parseScore` digs a number out of any text, so
@@ -560,7 +570,17 @@ function readsAsPastedHeader(cells, map, num) {
   // (coderabbit on #10432, #10433 and #10434). Every case that needed a status
   // here also carried a link, so the link decides and the class of findings goes
   // away with the branch.
-  if (['report', 'url'].some((key) => /\]\(|https?:/.test(cell(key)))) return false;
+  // A link in the Report column is row evidence only when it is a report link. A
+  // header can carry a link of its own - `[Report](docs.md)` - and that is still a
+  // header (coderabbit on #10432).
+  const linkIsRowEvidence = ['report', 'url'].some((key) => {
+    const value = cell(key);
+    const labelled = value.match(/^\[([^\]]*)\]\(/);
+    // A number as the label (`[2024](y)`) is a report link; a column name is not.
+    if (labelled) return !HEADER_WORD_RE.test(labelled[1].trim());
+    return /https?:/.test(value);
+  });
+  if (linkIsRowEvidence) return false;
   // A number in the year range is a year.
   return /^(?:19|20|21)\d{2}$/.test(num);
 }
