@@ -16,7 +16,7 @@ import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, statusDateInCell } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
@@ -688,6 +688,16 @@ export function resolveAppliedDate(app, statusLogDate = null) {
   const fromNotes = parseAppliedDate(app?.notes, { requireValidCalendarDate: true });
   if (fromNotes) return { appliedDate: fromNotes, appDateSource: 'notes' };
   if (statusLogDate) return { appliedDate: statusLogDate, appDateSource: 'status-log' };
+  // Legacy trackers kept the submission date in the Applied cell. Other
+  // states' dates describe later events, not the application. The shared
+  // decoration parser does not validate token boundaries or calendar dates.
+  if (normalizeStatus(app?.status) === 'applied') {
+    const fromStatus = statusDateInCell(app.status);
+    const token = String(app.status).match(/[\w-]*\d{4}-\d{2}-\d{2}[\w-]*/);
+    if (token?.[0] === fromStatus && isRealCalendarDate(fromStatus)) {
+      return { appliedDate: fromStatus, appDateSource: 'status-cell' };
+    }
+  }
   return { appliedDate: app?.date ?? null, appDateSource: 'evaluation-date-fallback' };
 }
 
@@ -814,7 +824,7 @@ export function statusLogStageDates(statusLogContent) {
 // mode is the dangerous direction: the pin vanishes, the computed cadence
 // takes over, and the application reports overdue when the user had
 // explicitly deferred it.
-const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-].*)?\s*$/i;
+const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-](.*))?\s*$/i;
 
 export function parseNextOverrides(content) {
   const byApp = new Map();
@@ -824,7 +834,13 @@ export function parseNextOverrides(content) {
     const date = m[2];
     if (!parseDate(date)) continue; // an impossible pinned date never poisons the analysis
     const appNum = parseInt(m[1]);
-    byApp.set(appNum, { appNum, date, setDate: m[3] || date });
+    const previous = byApp.get(appNum);
+    byApp.set(appNum, {
+      appNum, date, setDate: m[3] || date,
+      ...(m[3] ? { stampedSetDate: m[3] } : {}),
+      ...(m[4]?.trim() ? { explicit: true } : {}),
+      ...(previous ? { replaced: true, previousSetDate: previous.stampedSetDate } : {}),
+    });
   }
   return byApp;
 }
@@ -912,6 +928,17 @@ export function resolveRedirect(num, redirects, live) {
     current = next;
   }
   return current;
+}
+
+// The kept row's own pin or retirement wins over one carried from a removed row.
+export function carryFollowupDirectives(map, homeOf) {
+  const out = new Map();
+  for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
+  for (const [n, v] of map) {
+    const home = homeOf(n);
+    if (home !== n && !out.has(home)) out.set(home, v);
+  }
+  return out;
 }
 
 // --- Extract contacts from notes ---
@@ -1219,18 +1246,8 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   const redirects = parseRedirects(followupsContent);
   const liveNums = new Set(apps.map(a => a.num));
   const homeOf = (n) => resolveRedirect(n, redirects, liveNums);
-  // The kept row's own pin or retirement wins over one carried from a removed row.
-  const carry = (map) => {
-    const out = new Map();
-    for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
-    for (const [n, v] of map) {
-      const home = homeOf(n);
-      if (home !== n && !out.has(home)) out.set(home, v);
-    }
-    return out;
-  };
-  const overrides = carry(overridesRaw);
-  const cleared = carry(clearedRaw);
+  const overrides = carryFollowupDirectives(overridesRaw, homeOf);
+  const cleared = carryFollowupDirectives(clearedRaw, homeOf);
 
   // Group follow-ups by app number
   const followupsByApp = new Map();
@@ -1279,7 +1296,15 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
     const clockStart = stageDate ?? appliedDate;
     const lastTouch = stageDate && (lastFollowupDate ?? '') < stageDate ? null : lastFollowupDate;
     const pin = overrides.get(app.num);
-    const seededPin = stageDate !== null && pin?.date === addDays(appDate, CADENCE.applied_first);
+    // A later replacement is explicit intent even when its date equals the
+    // seed (#9859's documented collision). Seeding backdated transitions
+    // stamps the write day, so setDate alone cannot distinguish an original
+    // seed from a later pin: retain the previous directive's timing too.
+    const laterPin = pin?.explicit || (pin?.replaced
+      && (!pin.previousSetDate || pin.setDate >= pin.previousSetDate)
+      && pin.setDate > appliedDate);
+    const seededPin = stageDate !== null && !laterPin
+      && pin?.date === addDays(appDate, CADENCE.applied_first);
 
     // Extracted before urgency: whether a person can be written to is an input to it.
     const contacts = extractContacts(app.notes);

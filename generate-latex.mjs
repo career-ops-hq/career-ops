@@ -280,8 +280,8 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   // input twice), so a passed verdict would not pin what gets compiled.
   const patched = engine === 'tectonic'
     ? content
-      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
+      .replace(/\\pdfgentounicode\s*=\s*\d+/g, '')
+      .replace(/\\input\{glyphtounicode\}/g, '')
     : content;
   const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
   const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);

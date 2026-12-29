@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
 
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
@@ -40,10 +41,8 @@ function assertArbeitnowUrl(url) {
 }
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+function resolveMaxPages(entry, ctx) {
+  return resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
 }
 
 /**
@@ -120,7 +119,7 @@ export default {
 
   async fetch(entry, ctx) {
     assertArbeitnowUrl(FEED_BASE);
-    const maxPages = resolveMaxPages(entry);
+    const maxPages = resolveMaxPages(entry, ctx);
     const fallbackCompany = entry?.name;
     const out = [];
 
