@@ -141,6 +141,8 @@ const TOOL_BOUNDARY = new RegExp(String.raw`\b${TOOL_LINK}\s+`, 'i');
 // Keep contracted subjects intact in both the clause split and the author check.
 const PERFECT_SUFFIX = String.raw`(?:['’](?:ve|d))?`;
 const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)${PERFECT_SUFFIX}\s+(?:${TEAM_ADVERBS}(?:have|had)\s+)?${TEAM_ADVERBS}`;
+// "I'd implemented" states a fact. "I'd have implemented" does not.
+const CONDITIONAL_WORK_RE = new RegExp(String.raw`\b(?:I|we)(?:['’]d|\s+would)\s+${TEAM_ADVERBS}have\s+${TEAM_ADVERBS}$`, 'i');
 const PREDICATE_BOUNDARY = new RegExp(
   String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
   + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b)`, 'i',
@@ -1994,7 +1996,8 @@ function executionPredicates(statement) {
       const relative = RELATIVE_OBJECT_RE.exec(prefix);
       // "which I developed and implemented Y" keeps the same subject.
       let object = match[2] ?? '';
-      if (relative) personal = relative[2].toLowerCase() === 'i';
+      if (CONDITIONAL_WORK_RE.test(before)) personal = false;
+      else if (relative) personal = relative[2].toLowerCase() === 'i';
       else if (team && before.trim()) personal = false;
       if (!personal) return null;
       if (team) {

@@ -389,3 +389,17 @@ test('a contracted subject starts its own claim after a shared clause', t => {
     assert.equal(check(claim, team + '\n' + mixed.replace('and I', 'and we')).verdict, 'block', subject);
   }
 });
+
+test('a conditional clause is not evidence of completed work', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  const source = 'Our team built the dashboard using the billing API, which ';
+  for (const subject of ["I'd have", 'I’d have', 'I’d also have', 'I would have']) {
+    const direct = 'Our team built the billing API, and ' + subject + ' implemented the billing API if assigned.';
+    assert.equal(check(claim, direct).verdict, 'block', subject);
+    assert.equal(check(claim, source + subject + ' implemented if I had been assigned to it.').verdict, 'block', subject);
+  }
+  for (const subject of ["I'd", 'I’d already', "I've", 'I also have']) {
+    assert.equal(check(claim, source + subject + ' implemented.').verdict, 'pass', subject);
+  }
+});
