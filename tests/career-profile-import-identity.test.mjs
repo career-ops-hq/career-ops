@@ -189,3 +189,15 @@ scenario('source spelling follows the same platform rule as parser IDs', ({ impo
   assert.equal(result.status, 0, result.stderr);
   assert.equal(profile().experiences.length, process.platform === 'win32' ? 2 : 4);
 });
+
+scenario('legacy migration cannot claim a generated ID retained by another job', ({ importCv, profile, file }) => {
+  assert.equal(importCv(initial, 'y\ny\ny\ny\n').status, 0);
+  const [alpha, beta] = ['alpha', 'beta'].map(word => profile().experiences.find(e => e.facts[0].text.includes(word)));
+  writeFileSync(file, readFileSync(file, 'utf8').replace(beta.id, 'legacy-beta'));
+  const result = importCv(expanded, 'y\ny\ny\ny\ny\ny\n');
+  assert.equal(result.status, 0, result.stderr);
+  const entries = profile().experiences;
+  assert.equal(entries.length, 2);
+  assert.ok(entries.find(e => e.id === alpha.id).facts.every(f => f.text.includes('alpha')));
+  assert.ok(entries.find(e => e.id === 'legacy-beta').facts.every(f => f.text.includes('beta')));
+});

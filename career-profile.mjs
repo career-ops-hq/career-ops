@@ -451,8 +451,13 @@ async function doImport(args) {
       // migrating legacy entries only when the incoming ID is free.
       const targetIds = new Map();
       for (const [id, prior] of reidentified) {
-        const generated = prior.id.startsWith(key + '-') && /^[a-f0-9]{12}$/.test(prior.id.slice(key.length + 1));
-        targetIds.set(id, generated || byId.has(id) ? prior.id : id);
+        if (prior.id.startsWith(key + '-') && /^[a-f0-9]{12}$/.test(prior.id.slice(key.length + 1))) {
+          targetIds.set(id, prior.id);
+        }
+      }
+      const reserved = new Set(targetIds.values());
+      for (const [id, prior] of reidentified) {
+        if (!targetIds.has(id)) targetIds.set(id, reserved.has(id) || byId.has(id) ? prior.id : id);
       }
       for (const [id, prior] of reidentified) {
         const targetId = targetIds.get(id);
