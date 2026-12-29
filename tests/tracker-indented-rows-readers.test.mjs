@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 
 import { parseTrackerRows as findRows } from '../find.mjs';
 import { analyze, renderSummary } from '../funnel-velocity.mjs';
@@ -27,7 +28,7 @@ const indented = flush.split('\n').map((line) => `  ${line}`).join('\n');
 // The shipped template, not the developer's own config/benchmarks.yml: a
 // malformed local file would otherwise throw here and take every case in this
 // suite with it (CodeRabbit, #9865).
-const benchmarks = loadBenchmarks(new URL('../templates/benchmarks.yml', import.meta.url).pathname);
+const benchmarks = loadBenchmarks(fileURLToPath(new URL('../templates/benchmarks.yml', import.meta.url)));
 
 const shape = (rows) => rows.map((r) => [r.num ?? r.trackerNum, r.company, r.role, r.score, r.status]);
 
