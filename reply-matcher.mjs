@@ -320,11 +320,19 @@ export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
 }
 
 export function checkRoleMatch(text, role) {
-  if (!role || !text) return false;
+  return checkRoleMatchExact(text, role) || partialRoleMatch(text, role) !== null;
+}
 
-  if (checkRoleMatchExact(text, role)) return true;
+const ROLE_SEPARATORS = /[\s_\\/()-]+/;
+
+// What part of a role title the text holds, when not the whole of it:
+// 'word' for one plain Latin word, 'title' for any other part, which can be the
+// whole title behind a code ("PY01_python开发工程师"), null for neither.
+function partialRoleMatch(text, role) {
+  if (!role || !text) return null;
 
   const tNorm = normalizeStr(text);
+  let found = null;
 
   // Sometimes role has extra descriptors, we check if a significant part matches
   // Like "PY01_python开发工程师" vs "python开发工程师". Generic recruiting words
@@ -335,8 +343,7 @@ export function checkRoleMatch(text, role) {
   // tests the RAW text, because normalizeStr strips all whitespace and a
   // boundary rule needs the delimiters intact — there is nothing left to anchor
   // to once every character is adjacent to another.
-  const roleParts = role.split(/[\s_\\/()-]+/);
-  for (const part of roleParts) {
+  for (const part of role.split(ROLE_SEPARATORS)) {
     if (part.length <= 3) continue;
 
     // Splitting on [\s_\\/()-]+ leaves attached punctuation behind ("Director,"
@@ -393,7 +400,7 @@ export function checkRoleMatch(text, role) {
       // routed to the branch below, so this can never fire here — it is kept so
       // the two paths can be read as "unchanged" and "new" rather than
       // diffed for silent omissions.
-      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return true;
+      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return 'title';
       continue;
     }
 
@@ -410,11 +417,46 @@ export function checkRoleMatch(text, role) {
     // and misses "data_engineer", though "_" is one of the separators the role
     // title itself is split on.
     if (matchesOnWordBoundary(text, stripped)) {
-      return true; // partial match on a significant word
+      found = 'word'; // partial match on a significant word
     }
   }
 
-  return false;
+  return found;
+}
+
+// Small words that join a title. They are no partner for the word beside them:
+// "Head of" in anyone's signature is not "Head of Growth, EMEA".
+const TITLE_CONNECTORS = new Set(['of', 'and', 'for', 'the', 'in', 'at', 'to', 'de', 'du', 'des', 'la', 'et', 'und', 'für', 'y', 'e']);
+
+// True when a mail that holds a word of a title holds no more of it than that.
+// "data" and "support" are in job titles and in the footer of any mail, so one
+// word alone does not say which application a reply is about. A title that is
+// one word is not lone, and neither is a word beside its neighbor from the title
+// ("Backend Engineer" for "PY01_Senior Backend Engineer"), unless both are
+// generic recruiting words.
+// `messageKey` is the subject and body as space-separated words, with a space
+// at both ends.
+function isLoneTitleWord(messageKey, role) {
+  if (isSingleWordRole(role)) return false;
+  const words = role.split(ROLE_SEPARATORS).map(part => normalizeTextKey(part, ' ')).filter(Boolean);
+  const isSignificant = word => word.length > 3 && !GENERIC_ROLE_WORDS.has(word);
+  for (let i = 0; i < words.length; i++) {
+    if (TITLE_CONNECTORS.has(words[i])) continue;
+    let next = i + 1;
+    while (TITLE_CONNECTORS.has(words[next])) next++;
+    if (next < words.length && (isSignificant(words[i]) || isSignificant(words[next]))
+      && messageKey.includes(` ${words.slice(i, next + 1).join(' ')} `)) return false;
+  }
+  return true;
+}
+
+// A subject says what the mail is about, so one title word there does count
+// ("Acme Backend application"), unless it is part of the company's own name
+// ("Your application to Acme Data").
+function subjectHoldsTitleWord(subject, app) {
+  const companyWords = new Set(normalizeTextKey(app.company, ' ').split(' '));
+  const ownWords = app.role.split(ROLE_SEPARATORS).filter(part => !companyWords.has(normalizeTextKey(part)));
+  return partialRoleMatch(subject, ownWords.join(' ')) !== null;
 }
 
 // Shared ATS, job board, and webmail hosts. Mail from one of these identifies a
@@ -615,6 +657,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     const messageText = messageFields.join(' ');
     const textFields = [cand.from || '', ...messageFields];
     const textContext = textFields.join(' ');
+    const messageKey = ` ${normalizeTextKey(messageText, ' ')} `;
     const { email } = parseFromHeader(cand.from);
     const fromDomain = email?.split('@')[1];
     const hasValidSenderDomain = fromDomain && DOMAIN_SHAPE.test(fromDomain);
@@ -628,6 +671,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     let anyRoleMatch = false;
     const excludedRoles = [];
     const possibleMatches = [];
+    const loneWordMatches = [];
     
     for (const app of apps) {
       const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
@@ -640,11 +684,15 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Partial role matches need company or domain evidence (#2671).
       // An inferred company alone needs a bounded title in the message itself.
       const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const partialRole = isRoleExactMatch ? null : partialRoleMatch(textContext, app.role);
+      const isRolePartialMatch = partialRole !== null;
       const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
-      const hasBoundedRole = usesInferredName && !hasDomainMatch
+      const needsBoundedRole = usesInferredName && !hasDomainMatch;
+      const hasBoundedRole = needsBoundedRole
         && messageFields.some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
-      const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
+      const isLoneWord = !needsBoundedRole && namesRole && partialRole === 'word' && isLoneTitleWord(messageKey, app.role);
+      const isLoneSubjectWord = isLoneWord && subjectHoldsTitleWord(cand.subject, app);
+      const isRoleMatch = needsBoundedRole ? hasBoundedRole : namesRole && (!isLoneWord || isLoneSubjectWord);
       if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
 
       // The tracker Date is an evaluation date. Only an explicit own submission
@@ -679,8 +727,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
         companyHint = companyHint || app.company;
       }
 
+      // A lone word may still be the short name of this role ("the Analyst
+      // position"), so against other rows it weighs as much as a title.
+      const rivalScore = score + (isRoleMatch || isLoneWord ? 1.5 : 0);
+      if (isLoneWord) loneWordMatches.push({ applicationNum: app.num, score: rivalScore, inSubject: isLoneSubjectWord });
+
       if (isRoleMatch) {
-        score += 1.5;
+        score += isLoneWord ? 1 : 1.5;
         signals.push('role-title');
         roleHint = app.role;
       }
@@ -688,10 +741,10 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Cross-field mentions can make a competing attribution plausible.
       // Keep that evidence out of selection and unattended corroboration.
       if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 2 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 2 });
       } else if (usesInferredName && !isRoleMatch
         && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 1.5 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -705,7 +758,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
 
       if (score > 0) {
         let confidence = 'low';
-        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch) {
+        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch && !isLoneWord) {
           confidence = 'high';
         } else if ((isCompanyMatch || hasDomainMatch) && hasPostAppKeyword) {
           confidence = 'high';
@@ -737,7 +790,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
-    const competingApplication = possibleMatches.some(possible => possible.score >= highestScore
+    // A lone word gives way to a whole title: any lone word to a title in the
+    // subject, one outside the subject also to a title in the body.
+    const [titleInSubject, titleInBody] = messageFields.map(text => bestMatches.some(match =>
+      match.signals.includes('role-title') && checkRoleMatchExact(text, match.role_hint, { bounded: true })));
+    const rivals = [...possibleMatches, ...loneWordMatches.filter(({ inSubject }) =>
+      !titleInSubject && (inSubject || !titleInBody))];
+    const competingApplication = rivals.some(possible => possible.score >= highestScore
       && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
