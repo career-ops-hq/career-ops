@@ -966,8 +966,10 @@ export function buildLocationFilter(locationFilter) {
     return [...new Set([value, exactLocationValue(value)])].filter(Boolean);
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
+  // Read one entry at a time: a region in the list ("Worldwide", "Europe") empties
+  // the whole set above, but it does not take the US off the list.
+  const usHome = homeKeywords.some(k => homeCountryCodes([k], US_STATE_NAMES).has('US'));
   // The URL hint can name a place the display string leaves out ("Remote").
-  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${withUsStateComma(hint)}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
