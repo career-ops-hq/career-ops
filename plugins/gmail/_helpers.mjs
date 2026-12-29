@@ -218,11 +218,15 @@ export function parseRoleAtCompany(subject) {
     return null;
   };
   const hiringMatch = clean.match(/^(.+?)\s+is\s+hiring(?::|\s+(?:a|an)\b)?\s+(.+)$/i);
-  if (hiringMatch) return accept(hiringMatch[2], hiringMatch[1]);
-  const atMatch = clean.match(/^(.+?)\s+at\s+(.+)$/i);
-  if (atMatch) return accept(atMatch[1], atMatch[2]);
+  if (hiringMatch) {
+    const nestedAt = hiringMatch[2].match(/^(.+?)\s+(?:@|at)\s+(.+)$/i);
+    if (nestedAt) return accept(nestedAt[1], nestedAt[2]);
+    return accept(hiringMatch[2], hiringMatch[1]);
+  }
   const atSignMatch = clean.match(/^(.+?)\s+@\s+(.+)$/);
   if (atSignMatch) return accept(atSignMatch[1], atSignMatch[2]);
+  const atMatch = clean.match(/^(.+?)\s+at\s+(.+)$/i);
+  if (atMatch) return accept(atMatch[1], atMatch[2]);
   return null;
 }
 

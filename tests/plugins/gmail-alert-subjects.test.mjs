@@ -4,7 +4,7 @@
 // summary when admission filters out clean URLs instead of failing silently.
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { pathToFileURL } from 'node:url';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseRoleAtCompany } from '../../plugins/gmail/_helpers.mjs';
@@ -64,6 +64,16 @@ try {
       { role: 'Principal Engineer', company: 'Stripe' },
       'classic "{Role} at {Company}" format still works',
     ],
+    [
+      'Engineer @ At Home',
+      { role: 'Engineer', company: 'At Home' },
+      'spaced "@" wins over "at" inside company name',
+    ],
+    [
+      'Our client is hiring a Senior Engineer at Acme',
+      { role: 'Senior Engineer', company: 'Acme' },
+      'recruiter-led "is hiring ... at {Company}" preserves explicit company',
+    ],
   ];
 
   for (const [subject, expected, label] of cases) {
@@ -100,6 +110,9 @@ try {
     const logs = [];
     const sandbox = mkdtempSync(join(tmpdir(), 'gmail-subjects-'));
     mkdirSync(join(sandbox, 'data'));
+    writeFileSync(join(sandbox, 'data', 'gmail-state.json'), '{"processed_message_ids":[]}\n', 'utf-8');
+    const prevPipeline = process.env.CAREER_OPS_PIPELINE;
+    process.env.CAREER_OPS_PIPELINE = join(sandbox, 'data', 'pipeline.md');
     try {
       const jobs = await gmail.ingest({
         dataRoot: sandbox,
@@ -120,6 +133,8 @@ try {
       });
       return { jobs, logs };
     } finally {
+      if (prevPipeline === undefined) delete process.env.CAREER_OPS_PIPELINE;
+      else process.env.CAREER_OPS_PIPELINE = prevPipeline;
       rmSync(sandbox, { recursive: true, force: true });
     }
   };
