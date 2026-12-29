@@ -107,8 +107,9 @@ export function warnFollowupSettings(profilePath = PROFILE_FILE) {
     text = readFileSync(profilePath, 'utf-8');
     lines = followupSettingProblems(loadYaml(text)).map(({ message }) => message);
   } catch (err) {
-    // A profile problem is not reported for settings the user never set.
-    if (text !== undefined && !/^(followup_cadence|follow_ups)\b/m.test(text)) return;
+    // A profile problem is not reported for settings the user never set. The key
+    // may be quoted or indented; \s also takes the mark Notepad puts at the start.
+    if (text !== undefined && !/^\s*["']?(followup_cadence|follow_ups)\b/m.test(text)) return;
     lines = [`the follow-up settings could not be read, so the defaults apply: ${String(err?.message ?? err).split('\n')[0]}`];
   }
   for (const line of lines.map((what) => `⚠️  ${profilePath}: ${what}`)) {

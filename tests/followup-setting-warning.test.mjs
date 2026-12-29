@@ -130,10 +130,17 @@ try {
   check('followup-cadence.mjs --summary says why follow-ups are still on', on.status === 0
     && on.warnings.length === 1 && on.warnings[0].includes('follow_ups.enabled is "no"'), on);
 
-  const broken = run(makeRoot('followup_cadence: [\n'), 'followup-cadence.mjs');
-  check('a cadence in a profile that does not parse is reported', broken.status === 0 && broken.json !== null
-    && broken.warnings.length === 1 && broken.warnings[0].includes('could not be read'), broken);
-  const other = run(makeRoot('# followup_cadence: see the example\nnarrative: see follow_ups\ncv: [\n'), 'followup-cadence.mjs');
+  for (const [label, start] of [
+    ['a cadence', 'followup_cadence:'],
+    ['a cadence after a byte order mark', '\uFEFFfollowup_cadence:'],
+    ['a quoted cadence', '"followup_cadence":'],
+    ['an indented cadence', '  followup_cadence:'],
+  ]) {
+    const broken = run(makeRoot(`${start} [\n`), 'followup-cadence.mjs');
+    check(`${label} in a profile that does not parse is reported`, broken.status === 0 && broken.json !== null
+      && broken.warnings.length === 1 && broken.warnings[0].includes('could not be read'), broken);
+  }
+  const other = run(makeRoot('# followup_cadence: see the example\n  # follow_ups: too\nnarrative: see follow_ups\ncv: [\n'), 'followup-cadence.mjs');
   check('a broken profile without these settings is not reported here', other.status === 0 && other.stderr === '', other);
 
   // The date is saved, so the commands that save it say so too, once.
@@ -146,7 +153,8 @@ try {
     && backfill.json?.seeded[0]?.nextDate === '2026-01-08' && backfill.warnings.length === 2, backfill);
 
   const verify = run(makeRoot(WRONG), 'verify-pipeline.mjs');
-  check('a script that only imports the module says nothing about it', !verify.stderr.includes('followup_cadence'), verify);
+  check('a script that only imports the module says nothing about it', [0, 1].includes(verify.status)
+    && verify.stdout.includes('Pipeline Health:') && !verify.stderr.includes('followup_cadence'), verify);
 
   const prune = run(makeRoot('', 'portal_prune_quiet_days: 90 days\nportal_health_threshold: 4\ntracked_companies: []\n'), 'stats.mjs', '--prune');
   check('stats.mjs --prune names the wait it cannot read', prune.status === 0 && prune.json?.portalRecommendations.quietDays === 30
