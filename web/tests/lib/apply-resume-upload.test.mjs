@@ -281,14 +281,30 @@ test("sending a CV to one field again does not forget the other field's copy", a
   });
 });
 
-test("a CV is still taken off when its field came back under another id", async () => {
+// Nothing tells a field that got another id from a second field with a copy of
+// the file, so the CV comes off and the user is still told to look.
+test("a CV whose field came back under another id comes off, and is reported", async () => {
   const { live, frame, page } = liveResume();
   await withSession(frame, page, async (id) => {
     await fillSession(id, {}, [resume], "/fixture/cv.pdf");
-    await fillSession(id, {}, [resume2], "/fixture/cv.pdf");
-    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-removed"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-may-remain"]);
     assert.deepEqual(live.files, []);
   });
+});
+
+test("a CV that the form copied into another field is not forgotten when the copy goes", async () => {
+  for (const replacedFirst of [true, false]) {
+    const { one, two, frame, page } = twoResumes();
+    await withSession(frame, page, async (id) => {
+      await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      two.files = [...one.files];
+      if (replacedFirst) await fillSession(id, {}, [resume2], "/fixture/other-cv.pdf");
+      assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-may-remain"]);
+      assert.deepEqual([namesOn(one), namesOn(two)], [["cv.pdf"], []]);
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+      assert.deepEqual(one.files, []);
+    });
+  }
 });
 
 test("a CV sent over the user's own file is the only one left to take off", async () => {
