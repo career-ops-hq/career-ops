@@ -846,7 +846,12 @@ for (const [company, companyEntries] of groups) {
       continue;
     }
 
-    // Update keeper's status if a removed entry had a more advanced one
+    // Update keeper's status if a removed entry had a more advanced one.
+    // The promotion is only recorded once this cluster's merge is complete: a
+    // merge abandoned below puts the row back as it was, and a promotion left
+    // in the list would then write a status-log line, and run the hooks, for a
+    // change that never happened.
+    let promotion = null;
     if (bestStatus !== keeper.status) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
@@ -861,7 +866,7 @@ for (const [company, companyEntries] of groups) {
         setRowCell(lineIdx, COLMAP.status, promoted);
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
-        promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
+        promotion = { keeper, from: keeper.status, to: promoted, donorNum };
       }
     }
 
@@ -999,6 +1004,9 @@ for (const [company, companyEntries] of groups) {
         console.log(`🗑️  Remove #${dup.num} (${dup.company} — ${dup.role}, ${dup.score}) → kept #${keeper.num} (${keeper.score})`);
       }
     }
+
+    // Nothing below this point abandons the cluster, so the promotion is real.
+    if (promotion) promotions.push(promotion);
   }
 }
 
