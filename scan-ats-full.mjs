@@ -2732,7 +2732,10 @@ async function main() {
         identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
       // On the job itself, so a resumed run knows it for a saved match too.
-      if (sharedNames.get(sourceName.replace(/-history$/, ''))?.has(seenRoles.companyKey(companySlug))) job.companyNameShared = true;
+      // A directory this run did not read (--seeds, finished before --resume, or
+      // a failed download) leaves open whether a name is shared, so its boards count as shared.
+      const sourceId = sourceName.replace(/-history$/, '');
+      if (SOURCES[sourceId]?.freeTextNames && (sharedNames.get(sourceId)?.has(seenRoles.companyKey(companySlug)) ?? true)) job.companyNameShared = true;
       if (!knownRoleGate.keeps(job)) { count('droppedKnownRole'); continue; }
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
@@ -2783,7 +2786,7 @@ async function main() {
     const datasetHash = source.restartOnResume ? null : datasetFingerprint(list);
     const entriesAll = sampleCompanies(list, opts.limit, opts.shuffle).map(source.toEntry).filter(Boolean);
     // From the whole list, so --limit does not hide the second board of a name.
-    if (source.freeTextNames) sharedNames.set(name, sharedBoardNames(list.map(source.toEntry), seenRoles.companyKey));
+    if (source.freeTextNames && status !== 'empty') sharedNames.set(name, sharedBoardNames(list.map(source.toEntry), seenRoles.companyKey));
 
     let startAt = 0;
     let resumeRecord = checkpointResumeRecord(checkpoint, name);

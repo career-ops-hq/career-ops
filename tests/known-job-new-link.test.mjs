@@ -447,6 +447,8 @@ test('the sweep: a name several boards share does not tell the employer', (t) =>
   const dir = sandbox(t, { 'portals.yml': 'title_filter:\n  positive: [engineer]\n', 'data/cache/ats-companies/paylocity.json': JSON.stringify(boards) });
   const preload = join(dir, 'preload.mjs');
   writeFileSync(preload, `import provider from ${href('providers/paylocity.mjs')};
+import { SEED_SOURCES } from ${href('seeds/vc-portfolios.mjs')};
+SEED_SOURCES.yc.fetch = async () => [];
 globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };
 const LINKS = ${JSON.stringify({ [guid(1)]: [url(1)], [guid(2)]: [url(2)], [guid(3)]: [url(3), url(4)] })};
 provider.fetch = async (entry) => Object.entries(LINKS).find(([id]) => entry.careers_url.includes(id))[1]
@@ -458,11 +460,20 @@ provider.fetch = async (entry) => Object.entries(LINKS).find(([id]) => entry.car
 
   // The boards taken from the user's own history are no different: here the
   // second "Careers" board is read only by that pass.
-  writeFileSync(join(dir, 'data/pipeline.md'), PIPELINE);
-  rmSync(join(dir, 'data/scan-history.tsv'));
   writeFileSync(join(dir, 'data/applications.md'), TRACKER.replace(/https:\S+/, `https://recruiting.paylocity.com/Recruiting/Jobs/All/${guid(2)}`).replace('Acme', 'Careers').replace('Data Engineer', 'Platform Engineer'));
-  const again = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity', '--limit', '1', '--history-seeds']);
-  assert.ok(added(dir).includes(url(2)), again.stdout + again.stderr);
+  const pipeline = join(dir, 'data/pipeline.md');
+  const historyRun = (...args) => {
+    writeFileSync(pipeline, PIPELINE);
+    rmSync(join(dir, 'data/scan-history.tsv'), { force: true });
+    const again = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), ...args, '--history-seeds']);
+    assert.ok(added(dir).includes(url(2)), `${args.join(' ')}\n${again.stdout}${again.stderr}`);
+  };
+  historyRun('--ats', 'paylocity', '--limit', '1');
+
+  // With the directory not read in this run, nothing says the name is shared.
+  historyRun('--seeds', 'yc');
+  rmSync(join(dir, 'data/cache/ats-companies/paylocity.json'));
+  historyRun('--ats', 'paylocity');
 });
 
 test('buildKnownRoleGate: a shared board name is compared by link, under --liveness too', () => {
