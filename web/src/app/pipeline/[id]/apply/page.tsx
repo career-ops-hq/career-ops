@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { notFound } from "next/navigation";
-import { careerOpsRoot, findApplication, isRegularContainedFile, readReport, rootScript } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, careerOpsRoot, findApplication, isRegularContainedFile, readReport, rootScript } from "@/lib/career-ops";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { parseReport } from "@/lib/format";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
@@ -62,13 +62,14 @@ export default async function ApplyPage({
       indexText = "";
     }
   }
-  const resumeHit = reportNum == null ? null : indexedPdf(indexText, reportNum, "cv", root, (abs) => fileUnderOutput(root, abs));
-  const coverHit = reportNum == null ? null : indexedPdf(indexText, reportNum, "cover", root, (abs) => fileUnderOutput(root, abs));
+  const workspace = artifactWorkspaceRoot();
+  const resumeHit = reportNum == null ? null : indexedPdf(indexText, reportNum, "cv", workspace, (abs) => fileUnderOutput(workspace, abs));
+  const coverHit = reportNum == null ? null : indexedPdf(indexText, reportNum, "cover", workspace, (abs) => fileUnderOutput(workspace, abs));
   const resume = resumeHit
     ? { relativePath: resumeHit.relativePath, downloadHref: `/api/cv-pdf?n=${reportNum}` }
     : null;
   const fields = pasteCopyFields(
-    resumeHit ? tailoredResumeText(indexText, resumeHit.relativePath, root, (abs: string) => fs.readFileSync(abs, "utf8")) : null,
+    resumeHit ? tailoredResumeText(indexText, resumeHit.relativePath, workspace, (abs: string) => fs.readFileSync(abs, "utf8")) : null,
     cvText,
   );
   const cover = coverHit

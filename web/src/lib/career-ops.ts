@@ -7,7 +7,7 @@ import { atomicWrite } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mjs";
-import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core/tracker-files.mjs";
+import { readTrackerFile, resolveTrackerPath, trackerLinkDirs, resolveArtifactWorkspace } from "@/lib/core/tracker-files.mjs";
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
@@ -37,6 +37,11 @@ import { pdfIndexEntriesByReport, readyReportNumbers } from "@/lib/apply/cv-sele
 // reader) cannot drift apart, and so the read rule is testable from web/tests.
 import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
+
+/** Artifact placement only; candidate facts remain under careerOpsRoot(). */
+export function artifactWorkspaceRoot(): string {
+  return resolveArtifactWorkspace(careerOpsRoot());
+}
 
 /**
  * Resolve the career-ops DATA root — the directory holding the user's files
@@ -549,7 +554,7 @@ export async function pdfPathStatusForReport(n: string, kind: "cv" | "cover" = "
   if (!entries) return { status: "not-found" };
   const entry = entries.get(target);
   if (!entry) return { status: "not-found" };
-  const root = careerOpsRoot();
+  const root = artifactWorkspaceRoot();
   const outputDir = path.resolve(root, "output");
   // Studio can still open the recorded HTML when the PDF is unavailable.
   const html = entry.html ? containedOutputFile(root, outputDir, entry.html) : null;
@@ -571,7 +576,7 @@ export async function pdfReadyReportNumbers(reports: ReadonlySet<number>): Promi
   if (reports.size === 0) return new Set();
   const entries = await indexedPdfEntries("cv");
   if (!entries) return new Set();
-  const root = careerOpsRoot();
+  const root = artifactWorkspaceRoot();
   const outputDir = path.resolve(root, "output");
   return readyReportNumbers(entries, reports, (rel: string) => containedOutputFile(root, outputDir, rel) !== null);
 }
@@ -596,9 +601,9 @@ async function indexedPdfEntries(kind: "cv" | "cover"): Promise<Map<number, { pa
  *  The manifest is a user-layer file (generate-pdf.mjs writes it, but nothing
  *  stops a hand edit) turned into a filesystem read that the viewer route then
  *  serves — the path must be contained BY CONSTRUCTION, not by trusting the
- *  writer. Rows are written relative to the WORKSPACE root (careerOpsRoot()),
- *  not to the manifest's own data/ directory — same base the pre-ACL version
- *  of this lookup used — and must stay under the project's output/ tree.
+ *  writer. Rows are written relative to the tracker-selected artifact workspace,
+ *  not to the candidate data root or the manifest's own data/ directory,
+ *  and must stay under that workspace's output/ tree.
  *  The realpath check is scoped to outputDir, not the broader root: the
  *  lexical startsWith check only rejects an unresolved path outside output/,
  *  but a symlink PLACED under output/ can still resolve to somewhere else

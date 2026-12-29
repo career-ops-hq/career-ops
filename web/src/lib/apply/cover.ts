@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
@@ -60,7 +60,7 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
 
   const key = companySlug(app?.company ?? company);
   if (!key) return null;
-  const dir = path.join(careerOpsRoot(), "output");
+  const dir = path.join(artifactWorkspaceRoot(), "output");
 
   let files: string[];
   try {

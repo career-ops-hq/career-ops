@@ -1,5 +1,5 @@
 import path from "node:path";
-import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
+import { artifactWorkspaceRoot, isRegularContainedFile, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
 import { cvDiskState } from "@/lib/cv-disk-state.mjs";
 import { listOutputPdfNames } from "@/lib/output-pdf-names.mjs";
 import { reportApplyPdfReady, tailoredCvOnDisk } from "@/lib/tailored-cv-ready.mjs";
@@ -7,7 +7,7 @@ import { reportApplyPdfReady, tailoredCvOnDisk } from "@/lib/tailored-cv-ready.m
 type CvRow = { n: string; company: string; trackerMarked?: boolean; reportNumber?: number | null };
 
 export async function readCvDiskForRows(rows: CvRow[]) {
-  const filenames = listOutputPdfNames(path.join(careerOpsRoot(), "output"), isRegularContainedFile);
+  const filenames = listOutputPdfNames(path.join(artifactWorkspaceRoot(), "output"), isRegularContainedFile);
   // Every company the TRACKER knows, not just the rows whose readiness was
   // asked for: readCvDiskState passes a single row, and a legacy slug another
   // company answers to must be reserved there too, or the link appears and the
