@@ -185,6 +185,15 @@ test("a form that submits itself during a fill is not sent, and the human can st
 
   const cases = [];
   const add = (name, fn) => cases.push(t.test(name, fn));
+  /** What a fill that must not hang returns. */
+  const inTime = async (filled) => {
+    let timer;
+    try {
+      return await Promise.race([filled, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("still waiting")), 60_000); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   for (const [name, body, options] of [
     ["when a choice is made", NAME + NOTICE("this.form.submit()") + CITY],
@@ -1054,11 +1063,21 @@ test("a form that submits itself during a fill is not sent, and the human can st
       }
       return evaluate(fn, arg);
     };
-    const result = await Promise.race([form.post(), new Promise((resolve) => setTimeout(resolve, 60_000, "still waiting"))]);
-    assert.notEqual(result, "still waiting");
+    const result = await inTime(form.post());
     assert.ok(looks >= 2);
     assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
     assert.equal(result.handedOff, false);
+    await form.close();
+  });
+
+  add("a page that stops answering while the answers are read back does not keep the fill waiting", async () => {
+    const form = await open(NAME + CITY);
+    const evaluate = form.frame.evaluate.bind(form.frame);
+    let reads = 0;
+    form.frame.evaluate = (fn, arg) => (arg?.checkboxWanted ? (reads++, new Promise(() => {})) : evaluate(fn, arg));
+    const result = await inTime(form.post());
+    assert.equal(reads, 1);
+    assert.ok(codes(result).includes("fill-unverified"), JSON.stringify(codes(result)));
     await form.close();
   });
 

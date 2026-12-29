@@ -23,9 +23,8 @@ export type ExtractedForm = {
 
 /** A question on the page. `name` is its control's name (an upload without one goes
  *  by its id), `site` the site that asks it, and `tag` the field id the control still
- *  has from an earlier read. `listInLabel`: a search list inside its label, so what the
- *  list shows is part of the words. */
-export type Question = { type: string; label: string; name: string; tag: string; site: string; listInLabel?: boolean };
+ *  has from an earlier read. */
+export type Question = { type: string; label: string; name: string; tag: string; site: string };
 /** `lost`: its control asks something else now, or it could be either of two. Its
  *  answer goes nowhere from then on, also when the same words turn up elsewhere
  *  (a slower read that began before this keeps its own list, where it is not lost).
@@ -64,7 +63,14 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       const c = node.cloneNode(true) as Element;
       // Lever keeps the suggestions for a typed place in the label ("dropdown-results").
       c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i], [class*='dropdown-' i][class*='-results' i]").forEach((n) => n.remove());
-      return normalize(c.textContent);
+      // What a search list in it shows (its pick or "Select...", its menu, its hints) changes
+      // while the list is filled (also in captureCandidates). The css- names are those
+      // react-select gives by itself. Sometimes the question is in there too, with at
+      // most a star outside it.
+      const all = normalize(c.textContent);
+      c.querySelectorAll?.('[class*="select__control"], [class*="select__menu"], [class*="css-"][class$="-control"], [class*="css-"][class$="-menu"], [class*="a11yText"], [role="combobox"], [role="listbox"], [role="option"]').forEach((n) => n.remove());
+      const left = normalize(c.textContent);
+      return /\p{L}/u.test(left) ? left : all;
     };
     // A heading that also wraps the radios keeps its own text. Drop each option
     // label, including a sibling label[for], so a star after the question stays
@@ -389,7 +395,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
     const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
       const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
-      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin, listInLabel: el?.getAttribute("role") === "combobox" && !!el.closest("label") };
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
   }, read);

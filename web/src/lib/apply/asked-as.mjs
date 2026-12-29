@@ -44,12 +44,6 @@ export function askedAs(questions, known, prefix) {
   return { ids: questions.map((q) => ids.get(q)), asked };
 }
 
-/** How many first characters two labels share. */
-const alike = (a, b) => {
-  let i = 0;
-  while (i < a.length && a[i] === b[i]) i++;
-  return i;
-};
 const plain = (label) => label.replace(/\s+/g, " ").replace(/\s*\*\s*$/, "").trim();
 
 /**
@@ -108,11 +102,7 @@ export function askingElse(known, now, answers = {}) {
   const changed = boxes.filter((box) => !sameControl(box) || plain(box.was.label) !== plain(box.q.label));
   // A reader that finds no words for a control says so with none, or with its name: a
   // follow-up question in the same block has that effect.
-  // What a list shows inside its label comes after the question's words. Those have to
-  // stay, and not be more like another question's.
-  const sameList = ({ was, q }) => q.listInLabel && alike(was.label, q.label) >= 2
-    && known.every((k) => alike(k.label, q.label) <= alike(was.label, q.label));
-  const canBeSame = ({ was, q }) => !q.label || q.label === q.name || sameList({ was, q })
+  const canBeSame = ({ was, q }) => !q.label || q.label === q.name
     || (!!was.file && (saysFile(was, q) || isResumeLabel(q.label)))
     || sameWords(was.label, q.label, { named: !!was.name && known.filter((k) => k.name === was.name).length === 1, answer: answers[was.id] });
   const before = known.map((k) => ({ of: k.id, label: k.label }));

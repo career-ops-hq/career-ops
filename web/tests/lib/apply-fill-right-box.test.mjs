@@ -24,6 +24,7 @@ const { extractForm } = await import("../../src/lib/apply/extract.ts");
 const { restoreAgentTags } = await import("../../src/lib/apply/agent-interpret.ts");
 const { fillSession } = await import("../../src/lib/apply/session.ts");
 const { showPrefilledBanner } = await import("../../src/lib/apply/prefilled-banner.mjs");
+const { handoffDecision } = await import("../../src/lib/apply/handoff-gate.mjs");
 const { POST } = await import("../../src/app/api/apply/fill/route.ts");
 
 const box = (label, { type = "text", name = label.replace(/\W+/g, "_").toLowerCase(), more = "" } = {}) =>
@@ -45,7 +46,7 @@ const HELPERS = `<script>
     then();
   });
 </script>`;
-const ANSWERS = { "First name": "Jane", "Last name": "Doe", Email: "jane@example.test", Phone: "5550100", City: "Springfield", "City of birth": "Oslo", Website: "jane.example.test", Country: "Norway", Town: "Oslo", Remote: "Yes", "About you 0/500": "Hello", "City *": "Springfield" };
+const ANSWERS = { "First name": "Jane", "Last name": "Doe", Email: "jane@example.test", Phone: "5550100", City: "Springfield", "City of birth": "Oslo", Website: "jane.example.test", Country: "Norway", Town: "Oslo", Remote: "Yes", "* Remote": "Yes", "About you 0/500": "Hello", "City *": "Springfield" };
 
 test("an answer only goes into a box that still asks its question", { concurrency: 6, timeout: 120_000 }, async (t) => {
   let browser;
@@ -82,7 +83,8 @@ test("an answer only goes into a box that still asks its question", { concurrenc
     let fields;
     if (ai) {
       session.agentAsked = await restoreAgentTags(frame, []);
-      fields = session.agentAsked.map(({ id, type, label }) => ({ id, type, label, required: false }));
+      const lists = await page.evaluate(() => [...document.querySelectorAll("[role=combobox]")].map((el) => el.getAttribute("data-co-agent")));
+      fields = session.agentAsked.map(({ id, type, label }) => ({ id, type: lists.includes(id) ? "select" : type, combobox: lists.includes(id), label: label.trim(), required: false }));
     } else {
       const form = await extractForm(frame);
       ({ fields } = form);
@@ -104,11 +106,13 @@ test("an answer only goes into a box that still asks its question", { concurrenc
       }
       return {
         has: await page.evaluate("read()"),
+        picks: await page.evaluate("typeof picks === \"undefined\" ? [] : picks"),
         ticked: await page.evaluate(() => [...document.querySelectorAll(":checked[type=checkbox]")].map((el) => el.id)),
         named: result.issues.find((issue) => issue.code === "box-changed")?.message.split(": ").at(-1) ?? "",
         left: result.steps.filter((step) => !step.ok).map((step) => step.label),
         ready: showPrefilledBanner("done", result.issues),
         issues: result.issues,
+        opens: cv ? handoffDecision({ fields, answers, cvAttached: true, steps: result.steps, issues: result.issues }).handoff : result.handedOff,
       };
     } finally {
       globalThis.__coApplySessions.delete(session.id);
@@ -225,12 +229,52 @@ test("an answer only goes into a box that still asks its question", { concurrenc
     assert.equal(form.named, "Country.");
   });
 
+  // The label holds the menu and the pick of its list too.
+  const CONTROL = `<div class="select__control"><div class="shows">Select...</div><input role="combobox"></div>`;
+  const MENU = `<div class="select__menu"></div>`;
+  const WIDGET = `<script>
+    const picks = [];
+    for (const field of document.querySelectorAll(".list")) {
+      const [input, menu, shows, words] = ["[role=combobox]", ".select__menu", ".shows", ".words"].map((what) => field.querySelector(what));
+      input.addEventListener("click", () => {
+        menu.innerHTML = '<div class="select__option">Yes</div><div class="select__option">No</div>';
+        window.opened?.(words);
+      });
+      menu.addEventListener("click", ({ target }) => {
+        picks.push(target.textContent);
+        menu.innerHTML = "";
+        input.value = shows ? "" : target.textContent;
+        if (shows) Object.assign(shows, { textContent: target.textContent, className: "select__single-value" });
+        window.picked?.(words);
+      });
+    }
+  </script>`;
+  for (const [name, list, ai] of [
+    ["inside its label", `<label class="field list"><span class="words">Remote</span> ${CONTROL}${MENU}</label>`, false],
+    ["inside its label (read by the AI)", `<label class="field list"><span class="words">Remote</span> ${CONTROL}${MENU}</label>`, true],
+    ["inside its label, with the default class names", `<label class="field list"><span class="words">Remote</span> ${CONTROL.replace("select__control", " css-1x2y3z-control")}${MENU}</label>`, false],
+  ]) add(`a search list ${name}`, async () => {
+    const asks = (when) => `<script>window.${when} = (words) => { words.textContent = "Remote work: do you object?"; };</script>`;
+    const [same, opened, picked] = await Promise.all(["", asks("opened"), asks("picked")].map((more) => fill(`${list}${box("Email")}${WIDGET}${more}`, { ai })));
+    assert.deepEqual([same.left, same.named, same.picks], [[], "", ["Yes"]]);
+    assert.deepEqual([opened.named, opened.picks, opened.ready], ["Remote.", [], false]);
+    assert.deepEqual([picked.named, picked.ready], ["Remote.", false]);
+  });
+
+  add("a search list that shows its question as its placeholder", async () => {
+    for (const star of ["", "* "]) {
+      const form = await fill(`<label class="field list">${star}<div class="select__control"><div class="shows">Remote</div><input role="combobox"></div>${MENU}</label>${WIDGET}`);
+      assert.deepEqual(form.picks, ["Yes"], star);
+    }
+  });
+
   add("an upload that asks for another document after the first one", async () => {
     const form = await fill(`${box("Resume", { type: "file" })}${box("CV", { type: "file" })}<script>
       once("change", "Resume", () => { document.querySelector("[for=CV]").textContent = "Cover letter"; });
     </script>`, { cv: true });
     assert.deepEqual(form.has, { Resume: 1, "Cover letter": 0 });
     assert.equal(form.named, "CV.");
+    assert.equal(form.opens, true);
   });
 
   add("an upload whose label becomes the name of the file", async () => {

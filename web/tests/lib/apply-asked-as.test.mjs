@@ -125,21 +125,6 @@ test("a title that the reader loses to a follow-up question in the same block is
   assert.deepEqual([...askingElse(two, [q("", { type: "radio", name: "visa", tag: "co0" }), q("", { name: "", tag: "co1" })])], []);
 });
 
-test("what a search list shows inside its label does not make it another question by itself", () => {
-  const list = (label, tag = "") => ({ ...q(label, { type: "select", tag }), listInLabel: true });
-  const { asked } = askedAs([list("Country Select..."), q("City")], undefined, "co");
-  assert.deepEqual([...askingElse(asked, [list("Country Norway", "co0"), q("City", { tag: "co1" })])], []);
-  assert.deepEqual([...askingElse(asked, [list("City Norway", "co0"), q("Country", { tag: "co1" })])], ["co0", "co1"]);
-  const { asked: short } = askedAs([list("国家Select..."), list("性别Select...")], undefined, "co");
-  assert.deepEqual([...askingElse(short, [list("国家挪威", "co0"), list("性别Select...", "co1")])], []);
-  // Two lists swap once something was picked, or go on to other questions.
-  const lists = (...labels) => labels.map((label, i) => list(label, `co${i}`));
-  const { asked: two } = askedAs(["Country of residence Select...", "Country of birth Select..."].map((label) => list(label)), undefined, "co");
-  assert.deepEqual([...askingElse(two, lists("Country of residence Norway", "Country of birth Sweden"))], []);
-  assert.deepEqual([...askingElse(two, lists("Country of birth Norway", "Country of residence Sweden"))], ["co0", "co1"]);
-  assert.deepEqual([...askingElse(two, lists("Nationality Norway", "Language Sweden"))], ["co0", "co1"]);
-});
-
 test("an upload still asks its question once it shows the file a fill put there", () => {
   const { asked } = askedAs([q("Resume", { type: "file" })], undefined, "co");
   const now = (label) => [q(label, { type: "file", tag: "co0" })];

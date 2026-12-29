@@ -621,7 +621,7 @@ export async function closeSession(id: string): Promise<void> {
   if (SESSIONS.size === 0) scheduleIdleClose();
 }
 
-export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
+export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string; asksElse?: boolean };
 
 /** True for a file field that wants the candidate's résumé/CV (vs. cover letter,
  *  portfolio, or a generic attachment we leave for the user). */
@@ -651,8 +651,9 @@ async function fillFields(
     }
   };
 
+  const asksElse = async (id: string) => (await boxesAskingElse(s, frame, fieldsMeta, answers)).has(id);
   const stillAsked = async (id: string) => {
-    if ((await boxesAskingElse(s, frame, fieldsMeta, answers)).has(id)) throw new Error("its box asks something else");
+    if (await asksElse(id)) throw new Error("its box asks something else");
   };
 
   // 1) Attach the tailored CV to every résumé/CV file field (even with no text
@@ -666,9 +667,11 @@ async function fillFields(
     for (const meta of fieldsMeta) {
       if (!isResumeField(meta)) continue;
       let ok = false;
+      let changed = false;
       try {
         if (!(await mayFill())) throw new Error("not filled");
-        await stillAsked(meta.id);
+        changed = await asksElse(meta.id);
+        if (changed) throw new Error("its box asks something else");
         await frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
         ok = true;
         // The label may now become this name (askedAs).
@@ -680,7 +683,7 @@ async function fillFields(
         // the user rather than attach the CV to an unrelated field.
         ok = false;
       }
-      steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
+      steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot(), ...(changed ? { asksElse: true } : {}) });
     }
   }
 
@@ -841,8 +844,9 @@ export async function heldFill(id: string): Promise<FillResult | null> {
  *  they hold now says nothing about the answer. Asked last, so that a box that changed
  *  hands while it was read counts too. */
 async function readBack(s: ReadAs, frame: Frame, fields: ApplyField[], answers: Record<string, string>, steps: FillStep[]): Promise<ApplyIssue[]> {
-  const issues = await verifyFill(frame, fields, answers);
+  const issues = await answered(verifyFill(frame, fields, answers));
   const changed = await boxesAskingElse(s, frame, fields, answers);
+  for (const step of steps) if (step.asksElse) changed.add(step.fieldId);
   if (!changed.size) return issues;
   const labels = fields
     .filter((f) => changed.has(f.id) && (f.required || answers[f.id]?.trim() || steps.some((step) => step.fieldId === f.id)))

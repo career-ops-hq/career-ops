@@ -14,7 +14,7 @@ import { runPlanner } from "./planner";
 // the LLM interprets, never blind-clicks. Robust to any markup change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Cand = { n: number; mark: string; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string; site: string; listInLabel?: boolean };
+type Cand = { n: number; mark: string; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string; site: string };
 
 /** Tag + capture every interactive control in the frame as a browser_snapshot-style
  *  text list the LLM can reason over. Radio groups collapse to one candidate. Each
@@ -76,13 +76,17 @@ async function captureCandidates(frame: Frame, look?: true): Promise<Cand[]> {
       let opts: string[] = [];
       if (tag === "select") opts = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
       // Without what can change inside the label: a select's or textarea's text, and
-      // the suggestions Lever shows for a typed place (as extractForm does).
+      // the suggestions Lever shows for a typed place, and what a search list shows (as
+      // extractForm does).
       const label = Array.from((el as HTMLInputElement).labels ?? []).map((l) => {
         const copy = l.cloneNode(true) as HTMLElement;
         copy.querySelectorAll("select, textarea, [class*='dropdown-' i][class*='-results' i]").forEach((e) => e.remove());
-        return (copy.textContent || "").replace(/\s+/g, " ").trim();
+        const words = () => (copy.textContent || "").replace(/\s+/g, " ").trim();
+        const all = words();
+        copy.querySelectorAll('[class*="select__control"], [class*="select__menu"], [class*="css-"][class$="-control"], [class*="css-"][class$="-menu"], [class*="a11yText"], [role="combobox"], [role="listbox"], [role="option"]').forEach((e) => e.remove());
+        return /\p{L}/u.test(words()) ? words() : all;
       }).join(" ");
-      cands.push({ n, mark: `${pass} ${n}`, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)), site: location.origin, listInLabel: role === "combobox" && !!el.closest("label") });
+      cands.push({ n, mark: `${pass} ${n}`, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)), site: location.origin });
       n++;
     }
     return cands;
@@ -134,7 +138,7 @@ type Interpreted = { n: number; skip?: boolean; label?: string; type?: string; o
 export type AgentInterpretation = { fields: ApplyField[]; spawned: boolean; refused?: string; asked?: Asked[] };
 
 const questionsOf = (cands: Cand[]): Question[] =>
-  cands.map((c) => ({ type: c.type, label: c.asks, name: c.ownName, tag: c.tagged, site: c.site, listInLabel: c.listInLabel }));
+  cands.map((c) => ({ type: c.type, label: c.asks, name: c.ownName, tag: c.tagged, site: c.site }));
 
 /** The ids of these controls (askedAs). Not the page reader's co0, co1, ...: the
  *  two readers take their words from different places. */

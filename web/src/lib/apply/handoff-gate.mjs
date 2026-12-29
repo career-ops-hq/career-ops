@@ -80,7 +80,7 @@ function blank(value) {
  *   fields?: { id?: string, type?: string, label?: string, required?: boolean }[],
  *   answers?: Record<string, string>,
  *   cvAttached?: boolean,
- *   steps?: { fieldId?: string, ok?: boolean }[],
+ *   steps?: { fieldId?: string, ok?: boolean, asksElse?: boolean }[],
  *   unmetLabels?: string[],
  *   blankAnswersBlock?: boolean,
  *   issues?: { code?: string }[],
@@ -127,7 +127,9 @@ export function handoffDecision({
       const step = steps.find((item) => item.fieldId === field.id);
       const attached = !!cvAttached && step?.ok === true && !unmet.has(field.label || "");
       const claimed = !!cvAttached;
-      const mustHaveFile = claimed || field.required === true;
+      // A box that asks for something else by now isn't filled by a retry either: the
+      // person has to look at it, and box-changed says so.
+      const mustHaveFile = !(step?.asksElse && page.has("box-changed")) && (claimed || field.required === true);
       if (mustHaveFile && !attached) {
         gaps.push({
           level: "warn",
@@ -288,7 +290,7 @@ function fieldLabel(field) {
 /** These fields as questions of the controls with their DOM ids, for askingElse. An id that
  *  several share is none. */
 const byNativeId = (fields) => [...uniqueIndex(fields, (field) => field?.nativeId || "").values()].map((field) => ({
-  id: field.nativeId, tag: field.nativeId, type: field.type, name: field.nativeName || field.nativeId, label: fieldLabel(field), site: "", listInLabel: !!field.combobox,
+  id: field.nativeId, tag: field.nativeId, type: field.type, name: field.nativeName || field.nativeId, label: fieldLabel(field), site: "",
 }));
 
 /**

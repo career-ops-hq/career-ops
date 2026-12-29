@@ -157,6 +157,21 @@ test("a claimed résumé that failed to attach holds the form", () => {
   assert.match(decision.gaps[0].message, /The tailored CV did not attach to Resume\/CV/);
 });
 
+test("a résumé whose box asks something else by then does not hold the form, but any other does", () => {
+  const second = { ...resume, id: "cv2", label: "Resume" };
+  const decide = (ok, issues = [{ code: "box-changed" }]) => handoffDecision({
+    fields: [{ ...resume, required: true }, second],
+    cvAttached: true,
+    steps: [{ fieldId: "cv", ok: false, asksElse: true }, { fieldId: "cv2", ok }],
+    issues,
+  });
+  assert.deepEqual(decide(true), { handoff: true, gaps: [] });
+  assert.equal(decide(true, [{ code: "fill-unverified" }]).handoff, false, "nothing names the box");
+  const failed = decide(false);
+  assert.equal(failed.handoff, false);
+  assert.deepEqual(failed.gaps.map((gap) => gap.field), ["Resume"]);
+});
+
 test("a résumé the live form still reports empty holds the form even after an ok step", () => {
   const decision = handoffDecision({
     fields: [{ ...resume, required: true }],
@@ -265,8 +280,8 @@ test("an answer does not follow a DOM id that the page gave to another question"
   assert.deepEqual(answersForRefreshedFields(cities, moved, [{ id: "co1", label: "City", value: "Oslo" }]), { answers: { co1: "Oslo" }, dropped: [] });
   const drawnAgain = [{ id: "co3", label: "City of birth", nativeId: "i1" }, { id: "co4", label: "Languages", nativeId: "i2" }];
   assert.deepEqual(answersForRefreshedFields(cities, drawnAgain, [{ id: "co1", label: "City", value: "Oslo" }]), { answers: {}, dropped: ["City"] });
-  const country = (id, label) => [{ id, label, type: "select", combobox: true, nativeId: "c1" }];
-  assert.deepEqual(answersForRefreshedFields(country("co1", "Country Select..."), country("co3", "Country Norway"), [{ id: "co1", label: "Country Select...", value: "Norway" }]), { answers: { co3: "Norway" }, dropped: [] });
+  const phone = (id, label) => [{ id, label, type: "select", combobox: true, nativeId: "p1" }];
+  assert.deepEqual(answersForRefreshedFields(phone("co1", "Phone type"), phone("co3", "Phone number"), [{ id: "co1", label: "Phone type", value: "Mobile" }]), { answers: {}, dropped: ["Phone type"] });
   // A DOM id that two controls share says nothing about the others.
   const phones = ["Home phone", "Work phone"].map((label, i) => ({ id: `co${i}`, label, nativeId: "p" }));
   const count = (id, label) => [...phones, { id, label, nativeId: "s" }];
