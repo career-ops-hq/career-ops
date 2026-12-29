@@ -246,7 +246,7 @@ test('a perfect tense auxiliary keeps the team as the author in either document'
   const { check } = sourceDir(t);
   const personal = 'Built the payments dashboard.';
   const team = 'Our team built the payments dashboard.';
-  for (const subject of ['Our team has', 'My teammates have', 'Our engineering team had also']) {
+  for (const subject of ['Our team has', 'My teammates have', 'Our engineering team had also', 'Our team also has']) {
     const shared = `${subject} built the payments dashboard.`;
     const escalated = check(personal, shared);
     assert.equal(escalated.verdict, 'block', shared);
@@ -274,4 +274,24 @@ test('a team prefix cannot hide a new personal claim in a relative clause', t =>
   assert.equal(check(target, source).verdict, 'block');
   assert.equal(check(target.replace('which I', 'which we'), source).verdict, 'pass');
   assert.equal(check(target, 'I developed the payments dashboard.').verdict, 'pass');
+});
+
+test('a coordinated verb inherits the personal or team subject', t => {
+  const { check } = sourceDir(t);
+  const target = 'Implemented the billing API.';
+  const source = 'Our team built the platform, which I developed and implemented the billing API.';
+  assert.equal(check(target, source).verdict, 'pass');
+  assert.equal(check(target, source.replace('which I', 'which we')).verdict, 'block');
+  assert.equal(check(target, 'Our team built the platform and implemented the billing API.').verdict, 'block');
+  assert.equal(check(source, 'Our team implemented the billing API.').verdict, 'block');
+});
+
+test('using a team artifact is not evidence of building it', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['using', 'with', 'via']) {
+    const source = 'Our team built the billing API.\n'
+      + `Our team built the payments dashboard, which I implemented ${connector} the billing API.`;
+    assert.equal(check('Built the billing API.', source).verdict, 'block', connector);
+    assert.equal(check('Implemented the payments dashboard.', source).verdict, 'pass', connector);
+  }
 });

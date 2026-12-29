@@ -132,7 +132,8 @@ const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS
 const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
 const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
-const TEAM_PREDICATE = String.raw`(?:(?:has|have|had)\s+)?(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const TEAM_ADVERBS = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}`;
+const TEAM_PREDICATE = String.raw`(?:${TEAM_ADVERBS}(?:has|have|had)\s+)?${TEAM_ADVERBS}(?:${EXECUTION_VERBS})\b`;
 const PREDICATE_BOUNDARY = new RegExp(
   String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
 );
@@ -1976,14 +1977,21 @@ function executionPredicates(statement) {
   // can claim personal work. Keep X as its object, without the team verb.
   const team = TEAM_SUBJECT_RE.exec(statement);
   const work = team ? statement.slice(team[0].length) : statement;
+  let personal = false;
   return work.split(PREDICATE_BOUNDARY).flatMap(part => (
     [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
-      const object = match[2] ?? '';
       // "X using Y, which I built" attributes Y alone to the candidate.
       const before = part.slice(0, match.index);
       const prefix = team ? before.split(/\s+(?:using|via|with|and)\s+/i).at(-1) : before;
       const relative = RELATIVE_OBJECT_RE.exec(prefix);
-      if (team && relative?.[2].toLowerCase() !== 'i') return null;
+      // "which I developed and implemented Y" keeps the same subject.
+      // A tool used to do that work is not itself evidence of authorship.
+      let object = match[2] ?? '';
+      if (team) {
+        if (relative || before.trim()) personal = relative?.[2].toLowerCase() === 'i';
+        if (!personal) return null;
+        object = object.split(/\b(?:using|via|with)\s+/i, 1)[0];
+      }
       return {
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
