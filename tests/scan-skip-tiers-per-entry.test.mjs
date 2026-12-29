@@ -2,7 +2,7 @@
 //
 // A tracked_companies / job_boards entry's own skip_tiers replaces the global
 // list for that entry, and [] turns the tier filter off there. compileFilters()
-// resolves the list and compileFieldFilters() checks it. Two scans of a
+// resolves the list and compileFieldFilters() checks it. Three scans of a
 // local-parser board with one intern, one entry and one senior posting show
 // main() filters on the result, in the pipeline and on the summary line.
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
@@ -66,6 +66,15 @@ const kept = urls => [1, 2, 3].filter(n => urls.some(u => u.includes(`/jobs/${n}
     if (JSON.stringify(got) === JSON.stringify(expected)) pass(label);
     else fail(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
   }
+}
+
+// Global list only.
+{
+  const { stdout, urls } = runScan('skip_tiers: [intern, entry]\n', '');
+  if (JSON.stringify(kept(urls)) === '[3]') pass('the scan drops the global tiers for an entry without its own list');
+  else fail(`expected only the senior posting, got ${JSON.stringify(urls)}`);
+  if (/Filtered by tier:\s+2 removed/.test(stdout)) pass('the global filter is counted in the summary');
+  else fail(`expected "Filtered by tier: 2 removed":\n${stdout}`);
 }
 
 // An empty entry list turns the filter off for that entry.

@@ -74,8 +74,9 @@ test('a valid field_filters block compiles to a predicate per field', () => {
 
 test('a scan drops postings outside --posted-before', () => {
   const root = mkdtempSync(join(tmpdir(), 'scan-compile-'));
-  const env = { ...process.env, CAREER_OPS_ROOT: root };
-  delete env.CAREER_OPS_PORTALS;
+  // An override in the caller's shell would point the scan at real files.
+  const inherited = Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_'));
+  const env = { ...Object.fromEntries(inherited), CAREER_OPS_ROOT: root };
   try {
     writeFileSync(join(root, 'portals.yml'), `tracked_companies:
   - name: Dated Board
