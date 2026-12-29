@@ -483,18 +483,27 @@ const DATE_EVIDENCE_RE = new RegExp(
 // under the tracker rather than an application. A four-digit number is not
 // evidence on its own: a tracker that has been running a while really does reach
 // #1000, and rejecting every four-digit number dropped that row and every row
-// after it (coderabbit on #10434). A header carries no score, no status and no
-// link, and its remaining cells are short labels or repeat the year itself.
+// after it (coderabbit on #10434).
+//
+// The cells after it are the evidence, and they have to be *labels* to make it a
+// header. A pasted header says `| 2026 | Jan | Feb | Mar | Apr | ... |` or
+// `| 2026 | FY 2026 |`: months, quarters, a repeated year, or one of the
+// column names the tracker uses. Counting any non-empty cell as row evidence
+// let `Mar` pass as a score and `Apr` as a status, so the header counted as an
+// application and the example under it joined the tracker (coderabbit on
+// #10432, #10433 and #10434).
+const HEADER_LABEL_RE = new RegExp(
+  '^(?:#|no\.?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  + '|q[1-4]|fy\\s*\\d{4}|\\d{4}'
+  + `|${MONTH_NAME})\\.?$`,
+  'i',
+);
+
 function readsAsPastedHeader(cells, map, num) {
-  const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
-  const marked = ['score', 'status', 'report', 'url']
-    .map(cell)
+  const values = Object.values(map)
+    .map((index) => String(cells[index] ?? '').trim())
     .filter((value) => value !== '' && value !== '-' && value !== '—' && value !== '❌');
-  if (marked.length > 0) return false;
-  return ['company', 'role', 'notes'].every((key) => {
-    const value = cell(key);
-    return value === '' || value.includes(num) || value.length <= 12;
-  });
+  return values.every((value) => value === num || HEADER_LABEL_RE.test(value));
 }
 
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
