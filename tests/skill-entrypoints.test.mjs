@@ -40,7 +40,8 @@ function checkout(t, files) {
 // A tracked entrypoint missing from SKILL_ENTRYPOINTS stays a line of text on
 // Windows. Kimi shipped that way, after the list was written.
 test('the tracked entrypoints are the registered ones', () => {
-  const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf-8', maxBuffer: 1 << 26 })
+  // The seal hides a safe.directory entry a checkout owned by someone else needs.
+  const tracked = execFileSync('git', ['-c', 'safe.directory=*', 'ls-files'], { cwd: ROOT, encoding: 'utf-8', maxBuffer: 1 << 26 })
     .split('\n')
     .filter((path) => /^\.[^/]+\/skills\/career-ops\/SKILL\.md$/.test(path) && path !== CANONICAL_SKILL_PATH);
   assert.deepEqual(tracked.sort(), ALL);
@@ -117,9 +118,7 @@ test('a materialized entrypoint is staged as a regular file', (t) => {
   const git = (args, opts = {}) => execFileSync('git', args, {
     cwd: root, encoding: 'utf-8', timeout: 30_000, ...opts,
   });
-  git(['init', '-q']);
-  mkdirSync(join(root, '.git', 'info'), { recursive: true });
-  writeFileSync(join(root, '.git', 'info', 'exclude'), '');
+  git(['init', '-q', '--template=']);
   git(['config', 'core.symlinks', 'false']);
   git(['config', 'core.excludesFile', excludes]);
   git(['add', '--', CANONICAL_SKILL_PATH]);

@@ -90,7 +90,7 @@ test('the dashboard is rebuilt in place when its sources change', { skip: proces
   const calls = join(bin, 'calls');
   const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, env, stdio: 'pipe' });
-  git('init', '-q');
+  git('init', '-q', '--template='); // no hooks from the user's template
   git('add', '-A', '-f');
   git('commit', '-q', '-m', 'base');
 
