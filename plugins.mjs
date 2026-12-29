@@ -41,7 +41,6 @@ import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './pat
 import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { coerceId } from './providers/_ids.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -71,10 +70,6 @@ function sanitizeJob(job) {
   const out = { title, url };
   if (typeof job.company === 'string') out.company = job.company.trim();
   if (typeof job.location === 'string') out.location = job.location.trim();
-  // The company and title check tells two openings apart by these.
-  const requisitionId = coerceId(job.requisitionId);
-  if (requisitionId) out.requisitionId = requisitionId;
-  if (typeof job.language === 'string' && job.language.trim()) out.language = job.language.trim();
   if (job.salary !== undefined) out.salary = job.salary;
   return out;
 }
@@ -152,11 +147,9 @@ export function newPipelineJobs(found, pipelineUrls) {
  * normalized URL: checking the pipeline alone re-queued roles already applied
  * to. A plugin whose manifest declares `jobPostings: true` also gets the
  * scanner's discovery filters, data/blacklist.md and the title and location
- * filters, and its company and title check, which drops a known job posted
- * under a new link. Other ingests (google-calendar and outlook-interviews
- * return interview events titled "Interview with Acme") would lose every row to
- * a title filter written for job titles, and a second interview to the first,
- * so they skip those checks.
+ * filters. Other ingests (google-calendar and outlook-interviews return
+ * interview events titled "Interview with Acme") would lose every row to a
+ * title filter written for job titles, so they skip those filters.
  *
  * @param {Array<object>} found - Hook results, validated before admission.
  * @param {object} options
@@ -170,8 +163,11 @@ export function admitPluginJobs(found, { id, jobPostings = false, pipelineUrls =
   found = found.map(sanitizeJob).filter(Boolean);
   const discoveryFilters = jobPostings
     ? { config }
-    : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), roles: null };
-  const gate = createAdmissionGate({ ...discoveryFilters, ...gateOptions });
+    : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map() };
+  // Compared by link only: a plugin's title need not be the posting's own. Gmail
+  // names every link in a mail after its subject, so the company and title check
+  // would keep the first and lose the others.
+  const gate = createAdmissionGate({ ...discoveryFilters, roles: null, ...gateOptions });
   // Dedup against the pipeline entries the gate still holds as seen. A
   // checked-off entry whose scan-history rows the recheck window released is
   // not one of them, so it comes back through plugin ingest as it does through

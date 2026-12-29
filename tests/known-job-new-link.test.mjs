@@ -293,32 +293,15 @@ test('scan-interamt: a posting the date check drops does not hide a newer one', 
   assert.deepEqual(added(dir), ['https://interamt.de/koop/app/stelle?id=96'], result.stdout);
 });
 
-test('plugins: job postings get the check, interview events do not', (t) => {
+test('plugins are compared by link only: the jobs of one mail share its subject as title', (t) => {
   const dir = sandbox(t);
   const result = run(dir, ['--input-type=module', '-e', `
     import { admitPluginJobs } from ${href('plugins.mjs')};
-    const found = () => [{ title: 'Data Engineer', url: 'https://jobs.example/plugin/1', company: 'Acme' }];
-    const leads = admitPluginJobs(found(), { id: 'demo', jobPostings: true });
-    const events = admitPluginJobs(found(), { id: 'demo' });
-    console.log(JSON.stringify([leads.jobs.length, leads.counts.duplicateRole, events.jobs.length]));
+    const lead = (n) => ({ title: 'Data Engineer', url: 'https://jobs.example/mail/' + n, company: 'Acme' });
+    const { jobs, counts } = admitPluginJobs([lead(1), lead(2), lead(3), lead(1)], { id: 'gmail', jobPostings: true });
+    console.log(JSON.stringify([jobs.map((j) => j.url.slice(-1)), counts.duplicateRole]));
   `]);
-  assert.deepEqual(JSON.parse(result.stdout), [0, 1, 1]);
-});
-
-test('plugins: two requisitions or two languages of one title are two jobs, as in scan.mjs', (t) => {
-  const dir = sandbox(t);
-  const result = run(dir, ['--input-type=module', '-e', `
-    import { admitPluginJobs } from ${href('plugins.mjs')};
-    let n = 0;
-    const nurse = (extra) => ({ title: 'Nurse', url: 'https://jobs.example/plugin/' + ++n, company: 'Globex', ...extra });
-    const admit = (rows, config) => admitPluginJobs(rows.map(nurse), { id: 'demo', jobPostings: true, config }).jobs.map((j) => j.requisitionId ?? j.language);
-    console.log(JSON.stringify([
-      admit([{ requisitionId: 'R-1001' }, { requisitionId: ' R-1002 ' }, { requisitionId: 'R-1001' }, { requisitionId: 1003 }]),
-      admit([{ language: 'de' }, { language: 'en' }, { language: 'de' }], { scan_history: { dedup_include_language: true } }),
-      admit([{ language: 'de' }, { language: 'en' }]),
-    ]));
-  `]);
-  assert.deepEqual(JSON.parse(result.stdout), [['R-1001', 'R-1002', '1003'], ['de', 'en'], ['de']]);
+  assert.deepEqual(JSON.parse(result.stdout), [['1', '2', '3'], 0]);
 });
 
 // ── Dayforce boards ──────────────────────────────────────────────────
