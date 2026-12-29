@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
-import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
+import { resolveColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
 import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
@@ -307,8 +307,14 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept = atsVend
 export function parseTrackerAtsSeeds(text, { reportsRoot } = {}) {
   if (typeof text !== 'string' || !text) return [];
   const lines = text.split(/\r?\n/);
-  const columns = detectColumns(lines);
-  if (!columns || columns.company == null) return [];
+  // resolveColumns(), not detectColumns(): a headerless tracker whose rows come
+  // before a headed archive used to borrow that archive's labels. Detection now
+  // refuses to adopt a later table (a summary table under the tracker is not the
+  // tracker's header), so the rows before it fall back to the legacy order -
+  // which is what a headerless tracker is read with everywhere else. Returning
+  // [] here instead would drop every board those rows' report links name.
+  const columns = resolveColumns(lines);
+  if (columns.company == null) return [];
   const seeds = [];
   for (const line of lines) {
     if (!line.startsWith('|') || isHeaderRow(line) || isSeparatorRow(line)) continue;
