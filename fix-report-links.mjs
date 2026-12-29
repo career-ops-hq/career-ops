@@ -23,7 +23,10 @@
 import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
-import { resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
+import {
+  resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, replaceTrackerCell, resolveTrackerHeader, resolveTrackerTable,
+  detectColumns, isSeparatorRow, splitTrackerCells,
+} from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -39,23 +42,64 @@ const NO_REPORT = '—';
  * @param {{stat?: Function}} [options] - Test seam for filesystem inspection.
  * @returns {{lines: string[], changed: object[], skipped: object[], inspectionErrors: object[], hasReportColumn: boolean}}
  */
-const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
-
 export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
-  // The tracker's own table and the row layout it is written in: a tracker with
-  // a tab-separated or indented row is repaired like any other, and the map is
-  // the one the tracker's header gives, not an example's above it (coderabbit on
-  // #10433).
-  const table = resolveTrackerTable(lines, PARSE_OPTIONS);
-  const COLS = table?.map ?? resolveColumns(lines, PARSE_OPTIONS);
-  if (COLS.report == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
+  const COLS = resolveColumns(lines);
+  // The tracker's own header, not the first table that looks like one: an example
+  // pasted above the real header would otherwise supply the Report index, and on a
+  // custom column order that index is the PDF cell.
+  const headerColumns = resolveTrackerHeader(lines, { allowTabs: true, allowIndentation: true });
+  const REPORT_COL = (headerColumns ?? COLS).report;
+  if (REPORT_COL == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
+  // A row whose cells are tab-separated, or that is indented, is a live
+  // application: verify-pipeline.mjs reports its dead Report link, set-status
+  // and the dashboard read it. Reading with the pipe-only split here made this
+  // repair blind to it - "0 dead report link(s) found" over a row the checker
+  // had just named - so the tool that exists to fix what Check 3 reports never
+  // reached the row.
+  const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+  // A row that only reads in those layouts needs a header that reads in them
+  // too: resolving the map from the pipe-only header and then indexing an
+  // indented row with it points COLS.report at whatever the header's layout put
+  // there - on a tracker with Location before Score, the PDF cell. When there is
+  // no such header the row is listed for review instead of rewritten.
+
+  // The map belongs to the table it was read from, so the repair stays inside
+  // that table: applied to every line it reached an example pasted above the
+  // tracker, and on a different column order the example's Notes cell is the
+  // Report index - a link in that note was replaced with the "no report" marker
+  // and the note was gone (coderabbit Major on #10433). With no table to resolve,
+  // every line stays a candidate and the legacy map reads what it always read.
+  const table = headerColumns ? resolveTrackerTable(lines, PARSE_OPTIONS) : null;
+  const rowStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+  let rowEnd = table && table.endIdx > rowStart ? table.endIdx : lines.length;
+  // A blank line inside the tracker does not end it. Stopping at the gap left
+  // every row below it unrepaired while the checker still reported their dead
+  // links, and those rows then surfaced again as "left alone, please check by
+  // hand" rows of a table that was never selected. The scan carries on across
+  // blank lines and stops at the next header (a line followed by a separator),
+  // at a line that is not a row, or at the end of the file.
+  if (table) {
+    let scan = rowEnd;
+    while (scan < lines.length) {
+      const line = lines[scan];
+      if (line.trim() === '') { scan++; continue; }
+      const next = lines[scan + 1];
+      if (next !== undefined
+          && isSeparatorRow(splitTrackerCells(next).join('|').trimStart())) break;
+      if (!line.trimStart().startsWith('|') && !line.includes('\t')) break;
+      scan++;
+    }
+    rowEnd = scan;
+  }
 
   const out = lines.slice();
   const changed = [];
   const skipped = [];
   const inspectionErrors = [];
-  for (let i = 0; i < lines.length; i++) {
-    const row = parseTrackerRow(lines[i], COLS, PARSE_OPTIONS);
+  for (let i = rowStart; i < rowEnd; i++) {
+    const rowCols = headerColumns ?? COLS;
+    const plainRow = parseTrackerRow(lines[i], rowCols);
+    const row = plainRow ?? parseTrackerRow(lines[i], rowCols, PARSE_OPTIONS);
     if (!row) continue; // header, separator, non-row, or a row missing cells
     if (!plainRow && !headerColumns) {
       // The row only reads in the tab/indented layout and there is no header
@@ -96,21 +140,16 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     const info = { num: row.num, company: row.company, role: row.role, link, cell: row.report, line: i + 1 };
 
-    // Replace one cell in the reader's own index space. The raw split is not that
-    // space: a pipe typed into Notes is folded into the cell before it by the
-    // reader, so indexing the raw parts wrote `—` into the tail of a note and left
-    // the dead Report link in place (coderabbit on #10433). Everything else on the
-    // line - indentation, padding, the row's separator, its closing-pipe style -
-    // comes back as it was.
-    const rebuilt = replaceTrackerCell(lines[i], COLS, COLS.report, NO_REPORT, PARSE_OPTIONS);
-    if (rebuilt === null) {
-      inspectionErrors.push({
-        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
-        errors: [{ path: `line ${i + 1}`, error: { code: 'row-unreadable', message: 'the row could not be read back in this layout' } }],
-      });
+    // One cell, in the reader's own index space: a pipe folded into Notes is
+    // replaced where the reader folded it, and the indentation, the other cells'
+    // padding, the row's separator and its closing-pipe style all come back as
+    // they were.
+    const next = replaceTrackerCell(lines[i], rowCols, rowCols.report, NO_REPORT, PARSE_OPTIONS);
+    if (next === null) {
+      skipped.push({ ...info, reason: 'this row could not be read back in its own layout' });
       continue;
     }
-    out[i] = rebuilt;
+    out[i] = next;
     changed.push(info);
   }
   // Rows of a table that was not selected are outside this repair, which is
