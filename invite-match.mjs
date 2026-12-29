@@ -620,8 +620,10 @@ function calledOff(body, index) {
 }
 
 // The same in German: "abgesagt", "verschoben".
-// "Ein Verschieben des Termins" names the act without doing it.
-const CALLED_OFF_GERMAN = /\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b/i;
+// "Ein Verschieben des Termins" and "das Absagen" name the act without doing it, while
+// "Leider müssen wir das absagen" does it: after "das" the capital tells them apart.
+const GERMAN_CALL_OFF_TERM = String.raw`(?:[Aa]bgesagt|ABGESAGT|[Vv]erschoben|VERSCHOBEN|(?<!\b(?:[Ee]in|[Kk]ein|[Bb]eim|[Zz]um|[Dd]as)\s)(?:[Aa]bsagen|ABSAGEN|[Vv]erschieben|VERSCHIEBEN)|(?<=\b[Dd]as\s)(?:absagen|verschieben))`;
+const CALLED_OFF_GERMAN = new RegExp(String.raw`\b${GERMAN_CALL_OFF_TERM}\b`);
 const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
 // "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
 const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
@@ -631,14 +633,21 @@ const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n
 const DEFINITE_CALL_OFF = new RegExp([
   String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
   String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
-  String.raw`\b(?:wurden?|haben|mussten?)\b[^,]{0,120}?\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b`,
 ].join('|'), 'i');
-// "If you have not heard, your interview is cancelled" tells the news, whatever the reader knows.
-const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b/i;
+const DEFINITE_CALL_OFF_GERMAN = new RegExp(String.raw`\b(?:[Ww]urden?|[Hh]aben|[Mm]ussten?)\b[^,]{0,120}?\b${GERMAN_CALL_OFF_TERM}\b`);
+// "If you have not heard, your interview is cancelled" tells the news, whatever the reader
+// knows. "If you have not heard from us by tomorrow, ..." sets a deadline instead.
+const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b(?![^,]*\b(?:by(?!\s+(?:now|e-?mail|phone)\b)|before|until|till|within)\b)/i;
+// "If you already booked, your interview is cancelled": the reader's step is behind them,
+// so "is cancelled" is the state of things.
+const PAST_STEP_CONDITION = /^if\s+you(?:\s+have|['’]ve)?\s+already\b/i;
+const IS_CALLED_OFF = new RegExp(String.raw`\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`, 'i');
 const withoutCallOffCondition = (condition) => {
   const comma = condition.indexOf(',');
   const mainClause = comma === -1 ? '' : condition.slice(comma);
-  return DEFINITE_CALL_OFF.test(mainClause) || NEWS_CONDITION.test(condition) ? mainClause : ' ';
+  const callsOff = DEFINITE_CALL_OFF.test(mainClause) || DEFINITE_CALL_OFF_GERMAN.test(mainClause)
+    || NEWS_CONDITION.test(condition) || (PAST_STEP_CONDITION.test(condition) && IS_CALLED_OFF.test(mainClause));
+  return callsOff ? mainClause : ' ';
 };
 // "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
 const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
