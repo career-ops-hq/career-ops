@@ -1265,7 +1265,8 @@ export function classifyReply(cand) {
   // A caller's interview signal outranks receipt wording in either language,
   // as a French invitation does.
   const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
-    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && (checkFrench(FRENCH_AUTO) || checkGerman(germanReceipts)));
+    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && (checkFrench(FRENCH_AUTO)
+      || (!interviewKeywords.some((keyword) => liveLower.includes(keyword.toLowerCase())) && checkGerman(germanReceipts))));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
