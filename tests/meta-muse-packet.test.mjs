@@ -102,6 +102,8 @@ test('validateApplyUrl and detectAtsFromUrl enforce HTTPS with loopback exceptio
   assert.equal(detectAtsFromUrl('https://acme.myworkdayjobs.com/en-US/careers'), 'workday');
   assert.throws(() => validateApplyUrl('http://boards.greenhouse.io/acme/jobs/1'), /non-HTTPS/i);
   assert.throws(() => validateApplyUrl('https://user:pass@boards.greenhouse.io/acme'), /embedded credentials/i);
+  assert.throws(() => validateApplyUrl('https://boards.greenhouse.io/acme/jobs/12345#access_token=dummy'), /fragment/i);
+  assert.equal(validateApplyUrl('https://boards.greenhouse.io/acme/jobs/12345#apply'), 'https://boards.greenhouse.io/acme/jobs/12345#apply');
 });
 
 test('checkBlocklist handles shared company normalization (leading The) and domain scopes', () => {
@@ -168,6 +170,27 @@ test('parseReportMetadata ignores forged archived Machine Summary and reads loca
   assert.equal(parsedMixed.draftAnswers.length, 2);
   assert.equal(parsedMixed.draftAnswers[0].question, 'Why here?');
   assert.equal(parsedMixed.draftAnswers[1].question, 'Years?');
+
+  // Bullets before Section H must NOT switch standalone-bold parsing inside Section H.
+  const bulletBeforeH = [
+    '# Evaluation: Delta Co',
+    '- **Score:** Strong fit',
+    '',
+    '## H) Draft Application Answers',
+    '**Why here?**',
+    '**Distributed systems** are my specialty.',
+    '',
+    '## Machine Summary',
+    '```yaml',
+    'company: "Delta Co"',
+    'role: "Staff Engineer"',
+    'url: "https://boards.greenhouse.io/delta/jobs/42"',
+    '```',
+  ].join('\n');
+  const parsedDelta = parseReportMetadata(bulletBeforeH);
+  assert.equal(parsedDelta.draftAnswers.length, 1);
+  assert.equal(parsedDelta.draftAnswers[0].question, 'Why here?');
+  assert.equal(parsedDelta.draftAnswers[0].answer, '**Distributed systems** are my specialty.');
 });
 
 test('checkTrackerDuplicates uses localized aliases, shared company normalization, and exact posting IDs', () => {

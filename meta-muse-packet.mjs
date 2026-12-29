@@ -35,7 +35,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -176,8 +176,23 @@ export function validateCredentialRef(raw) {
 
 const SENSITIVE_URL_PARAM_RE = /^(?:access_?token|refresh_?token|id_?token|api_?key|apikey|token|secret|password|passwd|auth|authorization|sig|signature|x-amz-signature|x-amz-security-token)$/i;
 
+function hashHasSecret(hash) {
+  if (!hash || hash === '#') return false;
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (detectSecretLikeValue(raw)) return true;
+  if (raw.includes('=')) {
+    const params = new URLSearchParams(raw.startsWith('?') ? raw.slice(1) : raw);
+    for (const [key, val] of params.entries()) {
+      if (SENSITIVE_URL_PARAM_RE.test(key) || detectSecretLikeValue(val)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Strip embedded userinfo and redact sensitive query parameters from a URL
+ * Strip embedded userinfo and redact sensitive query/fragment parameters from a URL
  * before storing or rendering it in a packet. Returns null if unparseable.
  * @param {string | null | undefined} rawUrl
  * @returns {string | null}
@@ -192,14 +207,12 @@ export function sanitizeUrlForPacket(rawUrl) {
   }
   parsed.username = '';
   parsed.password = '';
-  let changed = false;
   for (const key of [...parsed.searchParams.keys()]) {
     if (SENSITIVE_URL_PARAM_RE.test(key)) {
       parsed.searchParams.set(key, '[REDACTED]');
-      changed = true;
     }
   }
-  if (!changed && parsed.hash && detectSecretLikeValue(parsed.hash)) {
+  if (parsed.hash && hashHasSecret(parsed.hash)) {
     parsed.hash = '';
   }
   return parsed.toString();
@@ -208,7 +221,7 @@ export function sanitizeUrlForPacket(rawUrl) {
 /**
  * Validate an application URL: https:// required for remote hosts; plain http://
  * is accepted only for loopback hosts (localhost, 127.0.0.1, ::1). Never allows
- * embedded credentials or secret-bearing query parameters.
+ * embedded credentials or secret-bearing query/fragment parameters.
  * @param {string} rawUrl
  * @returns {string}
  */
@@ -226,6 +239,9 @@ export function validateApplyUrl(rawUrl) {
     if (SENSITIVE_URL_PARAM_RE.test(key) || detectSecretLikeValue(val)) {
       throw new Error('Refusing apply URL containing secret-bearing query parameters.');
     }
+  }
+  if (parsed.hash && hashHasSecret(parsed.hash)) {
+    throw new Error('Refusing apply URL containing secret-bearing fragment parameters.');
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
@@ -278,13 +294,14 @@ function computePacketId(company, role, reportPath, applyUrl) {
  * @param {string} label
  * @returns {string}
  */
-function assertInsideDirCanonical(candidate, rootDir, label) {
+function assertInsideDirCanonical(candidate, rootDir, label, lexicalRoot = rootDir) {
   if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0')) {
     throw new Error(`Invalid ${label} path.`);
   }
   const absRoot = resolve(rootDir);
-  const absTarget = resolve(rootDir, candidate);
-  if (!pathIsInsideCanonical(absTarget, absRoot)) {
+  const absLexRoot = resolve(lexicalRoot);
+  const absTarget = resolve(absLexRoot, candidate);
+  if (!pathIsInsideCanonical(absTarget, absLexRoot) && !pathIsInsideCanonical(absTarget, absRoot)) {
     throw new Error(`Refusing ${label} outside ${absRoot}.`);
   }
   if (existsSync(absTarget)) {
@@ -389,16 +406,21 @@ export function checkBlocklist(company, applyUrl, resolved) {
  * @param {string} markdown
  * @returns {Array<{ question: string, answer: string }>}
  */
-function parseSectionHBullets(markdown) {
+function extractSectionHBody(markdown) {
   const normalized = String(markdown || '').replace(/\r\n/g, '\n');
   // Stop at the archived job description so untrusted posting text is never read.
   const archiveIdx = normalized.search(/^##[ \t]+(?:Job Description|JD\b|Posting\b).*$/mi);
   const body = archiveIdx === -1 ? normalized : normalized.slice(0, archiveIdx);
   const heading = /^##[ \t]+H\)[ \t]+\S.*$/m.exec(body);
-  if (!heading) return [];
+  if (!heading) return '';
   const rest = body.slice(heading.index + heading[0].length);
   const nextH2 = rest.search(/^##[ \t]+.+$/m);
-  const section = nextH2 === -1 ? rest : rest.slice(0, nextH2);
+  return nextH2 === -1 ? rest : rest.slice(0, nextH2);
+}
+
+function parseSectionHBullets(markdown) {
+  const section = extractSectionHBody(markdown);
+  if (!section) return [];
   const out = [];
   let currentQ = '';
   let currentA = [];
@@ -445,12 +467,12 @@ export function parseReportMetadata(markdown) {
   const url = String(yamlMeta.url ?? pickHeader(/^\*\*URL:\*\*\s*(https?:\/\/\S+)/mi) ?? '').trim();
 
   const sharedBlockH = parseDraftAnswersBlockH(text);
-  const bulletAnswers = parseSectionHBullets(text);
-  // Prefer the mixed-format-aware parser whenever bullet-style items are present
-  // so standalone-bold and `- **Q?** A` entries in one Section H stay distinct.
-  const hasBulletQuestion = /^[-*]\s+\*\*.+?\*\*/m.test(text.slice(0, Math.max(0, text.search(/^##[ \t]+(?:Job Description|JD\b|Posting\b).*$/mi) >>> 0)));
+  const sectionHBody = extractSectionHBody(text);
+  // Inspect only Section H when deciding whether bullet-style questions exist
+  // so bullets earlier in the report never alter standalone-bold parsing.
+  const hasBulletQuestion = /^[-*]\s+\*\*.+?\*\*/m.test(sectionHBody);
   const rawAnswers = hasBulletQuestion || !sharedBlockH?.freeText?.length
-    ? bulletAnswers
+    ? parseSectionHBullets(text)
     : sharedBlockH.freeText;
   const draftAnswers = rawAnswers.map((item) => ({
     question: item.question,
@@ -792,23 +814,69 @@ function collectRepeatedFlag(args, flag) {
 export function writePacketPair(jsonPath, mdPath, jsonText, mdText, writer = writeFileAtomic) {
   assertNotSymlinkIfExists(jsonPath, 'JSON packet');
   assertNotSymlinkIfExists(mdPath, 'Markdown packet');
-  const hadJson = existsSync(jsonPath);
-  const priorJson = hadJson ? readFileSync(jsonPath, 'utf-8') : null;
-  writer(jsonPath, jsonText);
+  const lockPath = `${jsonPath}.lock`;
+  let lockFd;
   try {
-    writer(mdPath, mdText);
-  } catch (mdErr) {
-    try {
-      if (hadJson && priorJson !== null) {
-        writer(jsonPath, priorJson);
-      } else if (existsSync(jsonPath)) {
-        unlinkSync(jsonPath);
-      }
-    } catch (rollbackErr) {
-      throw new Error(`Markdown packet write failed (${mdErr.message}); rollback of JSON packet also failed (${rollbackErr.message}).`);
+    lockFd = openSync(lockPath, 'wx');
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      throw new Error(`Packet write already in progress (lock exists): ${basename(lockPath)}`);
     }
-    throw mdErr;
+    throw err;
   }
+  try {
+    const hadJson = existsSync(jsonPath);
+    const priorJson = hadJson ? readFileSync(jsonPath, 'utf-8') : null;
+    writer(jsonPath, jsonText);
+    try {
+      writer(mdPath, mdText);
+    } catch (mdErr) {
+      try {
+        if (hadJson && priorJson !== null) {
+          writer(jsonPath, priorJson);
+        } else if (existsSync(jsonPath)) {
+          unlinkSync(jsonPath);
+        }
+      } catch (rollbackErr) {
+        throw new Error(`Markdown packet write failed (${mdErr.message}); rollback of JSON packet also failed (${rollbackErr.message}).`);
+      }
+      throw mdErr;
+    }
+  } finally {
+    try { closeSync(lockFd); } catch { /* ignore */ }
+    try { unlinkSync(lockPath); } catch { /* ignore */ }
+  }
+}
+
+function loadActiveTrackerForRoot(realRoot) {
+  const explicitTracker = Boolean(process.env.CAREER_OPS_TRACKER?.trim());
+  const candidates = explicitTracker
+    ? [resolveTrackerPath(realRoot)]
+    : [join(realRoot, 'data', 'applications.md'), join(realRoot, 'applications.md')];
+
+  for (const candidate of candidates) {
+    let st;
+    try {
+      st = statSync(candidate);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        if (explicitTracker) {
+          return { markdown: '', error: `Configured CAREER_OPS_TRACKER does not exist: ${candidate}` };
+        }
+        continue;
+      }
+      return { markdown: '', error: `Cannot access tracker (${err?.code || 'error'}): ${candidate}` };
+    }
+    if (!st.isFile()) {
+      return { markdown: '', error: `Tracker path is not a file: ${candidate}` };
+    }
+    try {
+      return { markdown: readFileSync(candidate, 'utf-8'), error: null };
+    } catch (err) {
+      return { markdown: '', error: `Cannot read active tracker (${err?.code || 'error'}): ${candidate}` };
+    }
+  }
+  return { markdown: '', error: null };
 }
 
 function runCli() {
@@ -829,7 +897,7 @@ function runCli() {
   const realRoot = realpathSync(dataRoot);
   let absReport;
   try {
-    absReport = assertInsideDirCanonical(reportArg, realRoot, '--report');
+    absReport = assertInsideDirCanonical(reportArg, realRoot, '--report', dataRoot);
   } catch (err) {
     console.error(`Error: ${err.message}`);
     process.exit(1);
@@ -845,8 +913,8 @@ function runCli() {
     const outputDir = join(realRoot, 'output');
     let absPdf;
     try {
-      const checkedRoot = assertInsideDirCanonical(pdfArg, realRoot, '--pdf');
-      absPdf = assertInsideDirCanonical(checkedRoot, outputDir, '--pdf');
+      const checkedRoot = assertInsideDirCanonical(pdfArg, realRoot, '--pdf', dataRoot);
+      absPdf = assertInsideDirCanonical(checkedRoot, outputDir, '--pdf', outputDir);
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);
@@ -868,19 +936,7 @@ function runCli() {
   const blocklistResolved = resolveBlocklistPath(realRoot);
   const blocklistResult = checkBlocklist(metaPreview.company, applyUrlOverride || metaPreview.url, blocklistResolved);
 
-  const explicitTracker = Boolean(process.env.CAREER_OPS_TRACKER?.trim());
-  const trackerPath = resolveTrackerPath(realRoot);
-  let applicationsMarkdown = '';
-  let trackerError = null;
-  if (existsSync(trackerPath)) {
-    try {
-      applicationsMarkdown = readFileSync(trackerPath, 'utf-8');
-    } catch {
-      trackerError = `Cannot read active tracker: ${trackerPath}`;
-    }
-  } else if (explicitTracker) {
-    trackerError = `Configured CAREER_OPS_TRACKER does not exist: ${trackerPath}`;
-  }
+  const { markdown: applicationsMarkdown, error: trackerError } = loadActiveTrackerForRoot(realRoot);
 
   const cvAbs = join(realRoot, 'cv.md');
   const profileAbs = getProfilePath(realRoot);
