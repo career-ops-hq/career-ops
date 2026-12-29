@@ -156,7 +156,12 @@ handle_result
     assert.equal(existsSync(join(work, 'logs', 'quarantine')), false);
   });
 
+  // With the columns reordered, a tab lost before the url column leaves the url
+  // alone in the last cell. Nothing is glued to it, so there is no tab to restore.
+  const reportLast = (tsv) => tsv.replace(/^((?:[^\t\n]*\t){7})([^\t\n]*)\t([^\t\n]*)\t/gm, '$1$3\t$2\t');
+
   for (const [name, tsv] of [
+    ['a row whose last cell is exactly the URL and lacks an earlier tab', reportLast(skipRow()).replace(/\t-\t(?=[^\t]*\n$)/, '-\t')],
     ['a glued row for another URL', glue(skipRow({ url: 'https://jobs.example.test/other' }))],
     ['a glued row that is not SKIP', glue(skipRow({ status: 'Evaluated' }))],
     ['a glued row with another number than the reserved one', glue(skipRow({ num: '041' }))],
