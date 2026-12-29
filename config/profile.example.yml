@@ -153,6 +153,8 @@ language:
 
 # Optional follow-up cadence preferences for `node followup-cadence.mjs`.
 # CLI flags still win for one-off runs (for example `--applied-days 10`).
+# Write whole numbers without a unit, and true or false. Any other value is not
+# used: the default applies, and the command names the setting.
 # followup_cadence:
 #   applied_first_days: 7
 #   applied_subsequent_days: 7

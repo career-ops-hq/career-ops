@@ -60,7 +60,7 @@ function fakeArchiveCodeRoot() {
   for (const sub of ['lib', 'templates']) mkdirSync(join(codeRoot, sub), { recursive: true });
   for (const file of [
     'set-status.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs',
-    'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs',
+    'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs', 'validate-profile.mjs',
     'session-activity.mjs', 'lib/is-main-module.mjs', 'check-jd-archive.mjs',
     'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/jd-archive-section.mjs', 'lib/ascii-fold.mjs', 'lib/machine-summary-section.mjs', 'templates/states.yml',
     'tracker-aliases.json', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/run-bounded.mjs', 'lib/status-hooks.mjs',

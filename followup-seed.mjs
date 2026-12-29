@@ -77,6 +77,7 @@ import { localToday } from './lib/local-today.mjs';
 import {
   resolveCadenceConfig,
   loadFollowupsEnabled,
+  warnFollowupSettings,
   normalizeStatus,
   parseAppliedDate,
   resolveAppliedDate as resolveCadenceAppliedDate,
@@ -689,6 +690,7 @@ export async function seedFollowup(appNum, options = {}) {
     throw new SeedError('INVALID_DATE', `--date must be a real calendar date in YYYY-MM-DD form: ${options.date}`);
   }
 
+  warnFollowupSettings(options.profilePath);
   if (!loadFollowupsEnabled(options.profilePath)) {
     return { seeded: false, appNum, pin: null, nextDate: null, reason: 'disabled', ...(options.dryRun ? { dryRun: true } : {}) };
   }
@@ -769,6 +771,7 @@ export async function seedFollowup(appNum, options = {}) {
  * @returns {Promise<{seeded: object[], skipped: object[]}>}
  */
 export async function seedBackfill(options = {}) {
+  warnFollowupSettings(options.profilePath);
   if (!loadFollowupsEnabled(options.profilePath)) return { seeded: [], skipped: [], reason: 'disabled' };
   const trackerPath = resolveTrackerPath(options.trackerPath);
   const followupsPath = resolveFollowupsPath(options.followupsPath);

@@ -10204,6 +10204,8 @@ try {
       // ...and followup-cadence resolves user-layer paths via path-resolver.mjs
       // (CAREER_OPS_ROOT), so the fixture carries that too.
       copyFileSync(join(ROOT, 'path-resolver.mjs'), join(e2eTmp, 'path-resolver.mjs'));
+      // ...and the cadence defaults come from validate-profile.mjs.
+      copyFileSync(join(ROOT, 'validate-profile.mjs'), join(e2eTmp, 'validate-profile.mjs'));
       // ...and followup-cadence now resolves "today" as the LOCAL calendar day
       // via lib/local-today.mjs (#3070), so the fixture carries that too.
       mkdirSync(join(e2eTmp, 'lib'), { recursive: true });

@@ -153,7 +153,7 @@ test('generate-pdf does not treat the data root as outside its workspace', () =>
 const CLOSURE = {
   'set-status.mjs': [
     'set-status.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs',
-    'lib/yaml-document.mjs', 'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs', 'templates/states.yml',
+    'lib/yaml-document.mjs', 'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs', 'templates/states.yml', 'validate-profile.mjs',
     // lib/status-hooks.mjs (#5536): the hooks around a status change, and
     // session-activity.mjs (#4532), the advisory in-progress claim it takes
     // before the write.

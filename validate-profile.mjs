@@ -130,6 +130,82 @@ function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { follow
 export const EXAMPLE_PATH = join(CODE_ROOT, 'config', 'profile.example.yml');
 export const DEFAULT_PROFILE_PATH = getProfilePath();
 
+/** The follow-up cadence that applies when the profile sets none, in followup-cadence.mjs's own names. */
+export const DEFAULT_CADENCE = {
+  applied_first: 7,
+  applied_subsequent: 7,
+  applied_max_followups: 2,
+  responded_initial: 1,
+  responded_subsequent: 3,
+  interview_thankyou: 1,
+  interview_followups: true,
+};
+
+/** The number settings under followup_cadence, and the default each one replaces. */
+export const PROFILE_CADENCE_KEYS = {
+  applied_first_days: 'applied_first',
+  applied_subsequent_days: 'applied_subsequent',
+  applied_max_followups: 'applied_max_followups',
+  responded_initial_days: 'responded_initial',
+  responded_subsequent_days: 'responded_subsequent',
+  interview_thankyou_days: 'interview_thankyou',
+};
+
+/** A whole number from 0 up, also as text ("14"), or null for anything else. */
+export function positiveInteger(value) {
+  if (typeof value === 'string') {
+    value = value.trim();
+    if (!/^\+?\d+$/.test(value)) return null;
+    value = Number(value);
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** A setting's value for a message. A list or mapping is named, not printed: a YAML list can hold itself. */
+export function describeSetting(value) {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) return 'a list';
+  return value !== null && typeof value === 'object' ? 'a mapping' : String(value);
+}
+
+/**
+ * The follow-up settings that are in the profile but not used, because the
+ * value cannot be read. followup-cadence.mjs and followup-seed.mjs warn with
+ * these messages, and so does this script. A blank setting is not set. With
+ * follow-ups turned off nothing reads the cadence.
+ *
+ * @param {unknown} profile - The parsed profile.
+ * @returns {{key: string, message: string}[]}
+ */
+export function followupSettingProblems(profile) {
+  const problems = [];
+  const add = (key, value, hint) => problems.push({ key, message: `${key} is ${describeSetting(value)}. ${hint}` });
+  const isBlock = (value) => typeof value === 'object' && !Array.isArray(value);
+
+  const followUps = profile?.follow_ups ?? {};
+  if (!isBlock(followUps)) {
+    add('follow_ups', followUps, 'To turn follow-ups off, set enabled: false under it. As written they stay on.');
+  } else if (followUps.enabled === false) {
+    return [];
+  } else if (followUps.enabled != null && followUps.enabled !== true) {
+    add('follow_ups.enabled', followUps.enabled, 'Write true or false. As written it counts as true, so follow-ups stay on.');
+  }
+
+  const cadence = profile?.followup_cadence ?? {};
+  if (!isBlock(cadence)) {
+    add('followup_cadence', cadence, 'Write each setting on its own line under it, for example applied_first_days: 7. As written it is not used, and every default applies.');
+    return problems;
+  }
+  for (const [key, name] of Object.entries(PROFILE_CADENCE_KEYS)) {
+    if (cadence[key] == null || positiveInteger(cadence[key]) !== null) continue;
+    add(`followup_cadence.${key}`, cadence[key], `Use a whole number from 0 up, without a unit. As written it is not used. The default is ${DEFAULT_CADENCE[name]}.`);
+  }
+  if (cadence.interview_followups != null && typeof cadence.interview_followups !== 'boolean') {
+    add('followup_cadence.interview_followups', cadence.interview_followups, 'Write true or false. As written it counts as true, so interviews stay in the follow-up list.');
+  }
+  return problems;
+}
+
 /**
  * Top-level keys the code reads that config/profile.example.yml does not show.
  *
@@ -226,6 +302,10 @@ function checkKnownValues(parsed, findings, file) {
         message: `${file}: spend_tier is ${shownValue(raw)}. Use economy, standard, or premium. Example: spend_tier: standard`,
       });
     }
+  }
+
+  for (const { key, message } of followupSettingProblems(parsed)) {
+    findings.push({ level: 'error', code: 'bad-value', key, message: `${file}: ${message}` });
   }
 
   if ('language' in parsed) {

@@ -26,6 +26,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
+import { describeSetting } from './validate-profile.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
@@ -417,9 +418,14 @@ export function computePortalStats(portalsYmlContent, scanStats, producingCompan
 export function computePortalRecommendations(portalsContent, scanContent, healthContent, now = Date.now()) {
   let cfg;
   try { cfg = loadYaml(String(portalsContent ?? '')) || {}; } catch { return null; }
-  const positive = (n, fallback) => Number.isInteger(n) && n > 0 ? n : fallback;
-  const days = positive(cfg.portal_prune_quiet_days, 30);
-  const threshold = positive(cfg.portal_health_threshold, 3);
+  const positive = (key, fallback) => {
+    const n = cfg[key];
+    if (Number.isInteger(n) && n > 0) return n;
+    if (n != null) console.warn(`⚠️  portals.yml: ${key} is ${describeSetting(n)}. Use a whole number from 1 up, without a unit or quotes. As written it counts as ${fallback} here.`);
+    return fallback;
+  };
+  const days = positive('portal_prune_quiet_days', 30);
+  const threshold = positive('portal_health_threshold', 3);
   const cutoff = now - days * 86400000;
   const validDate = (s) => /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(s || '') && Number.isFinite(Date.parse(s)) && Date.parse(s) <= now;
   const produced = new Set(scanCompanyNames(scanContent));

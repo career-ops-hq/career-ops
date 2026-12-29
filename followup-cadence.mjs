@@ -15,6 +15,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { DEFAULT_CADENCE, PROFILE_CADENCE_KEYS, followupSettingProblems, positiveInteger } from './validate-profile.mjs';
 import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget, statusDateInCell } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
@@ -55,33 +56,9 @@ export function parseAppliedDaysOverride(raw) {
 const appliedDaysOverride = parseAppliedDaysOverride(appliedDaysRaw);
 
 // --- Cadence config ---
-export const DEFAULT_CADENCE = {
-  applied_first: 7,
-  applied_subsequent: 7,
-  applied_max_followups: 2,
-  responded_initial: 1,
-  responded_subsequent: 3,
-  interview_thankyou: 1,
-  interview_followups: true,
-};
-
-const PROFILE_CADENCE_KEYS = {
-  applied_first_days: 'applied_first',
-  applied_subsequent_days: 'applied_subsequent',
-  applied_max_followups: 'applied_max_followups',
-  responded_initial_days: 'responded_initial',
-  responded_subsequent_days: 'responded_subsequent',
-  interview_thankyou_days: 'interview_thankyou',
-};
-
-function positiveInteger(value) {
-  if (typeof value === 'string') {
-    value = value.trim();
-    if (!/^\+?\d+$/.test(value)) return null;
-    value = Number(value);
-  }
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
+// The defaults, the profile's key names and the number rule are in
+// validate-profile.mjs, so its check and this reader cannot disagree.
+export { DEFAULT_CADENCE };
 
 export function loadProfileCadence(profilePath = PROFILE_FILE) {
   if (!profilePath || !existsSync(profilePath)) return {};
@@ -112,6 +89,31 @@ export function loadFollowupsEnabled(profilePath = PROFILE_FILE) {
     return loadYaml(readFileSync(profilePath, 'utf-8'))?.follow_ups?.enabled !== false;
   } catch {
     return true;
+  }
+}
+
+const warnedSettings = new Set();
+
+/**
+ * Name on stderr each follow-up setting in the profile that is not used, once
+ * per run. Called by what plans follow-ups, not on import: other scripts load
+ * this module for its parsers.
+ */
+export function warnFollowupSettings(profilePath = PROFILE_FILE) {
+  if (!profilePath || !existsSync(profilePath)) return;
+  let text;
+  let lines;
+  try {
+    text = readFileSync(profilePath, 'utf-8');
+    lines = followupSettingProblems(loadYaml(text)).map(({ message }) => message);
+  } catch (err) {
+    // A profile problem is not reported for settings the user never set.
+    if (text !== undefined && !/^(followup_cadence|follow_ups)\b/m.test(text)) return;
+    lines = [`the follow-up settings could not be read, so the defaults apply: ${String(err?.message ?? err).split('\n')[0]}`];
+  }
+  for (const line of lines.map((what) => `⚠️  ${profilePath}: ${what}`)) {
+    if (!warnedSettings.has(line)) console.warn(line);
+    warnedSettings.add(line);
   }
 }
 
@@ -1502,6 +1504,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(1);
   }
 
+  warnFollowupSettings();
   const result = analyze();
 
   // --summary wins when both are given: it is the flag that asks for something
