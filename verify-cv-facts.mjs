@@ -132,13 +132,15 @@ const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS
 const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
 const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
-const TEAM_ADVERBS = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}`;
+const TEAM_ADVERBS = String.raw`(?:(?:also|already|then|even|[a-z]{2,24}ly)\s+){0,2}`;
 const TEAM_PREDICATE = String.raw`(?:${TEAM_ADVERBS}(?:has|have|had)\s+)?${TEAM_ADVERBS}(?:${EXECUTION_VERBS})\b`;
 // A tool may have its own author: "built X using Y, which I implemented".
 // Separate that predicate before removing tool phrases from the work item.
 const TOOL_LINK = String.raw`(?:using|via|without|(?<!\b(?:together|along)\s)with)`;
 const TOOL_BOUNDARY = new RegExp(String.raw`\b${TOOL_LINK}\s+`, 'i');
-const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)(?:['’]ve)?\s+(?:(?:have|had)\s+)?${TEAM_ADVERBS}`;
+// Keep contracted subjects intact in both the clause split and the author check.
+const PERFECT_SUFFIX = String.raw`(?:['’](?:ve|d))?`;
+const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)${PERFECT_SUFFIX}\s+(?:${TEAM_ADVERBS}(?:have|had)\s+)?${TEAM_ADVERBS}`;
 const PREDICATE_BOUNDARY = new RegExp(
   String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
   + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b)`, 'i',
@@ -2067,7 +2069,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   // Both parties can describe their work in one bullet. Keep the subject
   // attached to its own clause whichever order the author uses.
   const subjectBoundary = new RegExp(
-    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`
+    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I${PERFECT_SUFFIX}|${TEAM_SUBJECT})\s)`
     + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${TEAM_PREDICATE})`, 'i',
   );
   const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));

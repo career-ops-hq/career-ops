@@ -367,3 +367,25 @@ test('a tool clause keeps the stated author across coordinated verbs', t => {
   assert.equal(check(claim, source).verdict, 'block');
   assert.equal(check(claim, source.replace('which we', 'which I')).verdict, 'pass');
 });
+
+test('adverb position around a perfect auxiliary does not change authorship', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  for (const phrase of ['also have', 'have also', 'already had', 'had already']) {
+    const source = 'Our team built the dashboard using the billing API, which I ' + phrase + ' implemented.';
+    assert.equal(check(claim, source).verdict, 'pass', phrase);
+    assert.equal(check(claim, source.replace('which I', 'which we')).verdict, 'block', phrase);
+  }
+});
+
+test('a contracted subject starts its own claim after a shared clause', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing service.';
+  const claim = 'Implemented the billing service.';
+  for (const subject of ["I've", 'I’ve', 'I have', "I'd", 'I’d', 'I had']) {
+    const mixed = 'Owned an API, which we built, and ' + subject + ' implemented the billing service.';
+    assert.equal(check(mixed, team).verdict, 'block', subject);
+    assert.equal(check(claim, team + '\n' + mixed).verdict, 'pass', subject);
+    assert.equal(check(claim, team + '\n' + mixed.replace('and I', 'and we')).verdict, 'block', subject);
+  }
+});
