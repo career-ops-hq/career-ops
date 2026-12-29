@@ -96,6 +96,7 @@ export const WIDE_SCAN_DAYS = 7;
  * when the latest run is already the widest.
  *
  * @param {ReturnType<typeof parseScanRuns>} runs
+ * @returns {{timestamp: string, status: string, companies: number, found: number, newAdded: number, errors: number} | null}
  */
 export function widerRecentScan(runs) {
   const last = lastScanRun(runs);
@@ -106,7 +107,7 @@ export function widerRecentScan(runs) {
     if (run.status === "failed" || Date.parse(run.timestamp) < floor || run.companies <= last.companies) continue;
     if (!widest || run.companies > widest.companies || (run.companies === widest.companies && Date.parse(run.timestamp) > Date.parse(widest.timestamp))) widest = run;
   }
-  return widest;
+  return /** @type {ReturnType<typeof widerRecentScan>} */ (widest);
 }
 
 /**
