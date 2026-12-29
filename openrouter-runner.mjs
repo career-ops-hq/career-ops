@@ -38,7 +38,7 @@ import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
-  appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
+  appendToPipeline, appendToScanHistory, saveOrWarn, SCAN_HISTORY_PATH, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
@@ -1109,7 +1109,7 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (admitted.length === 0) return 0;
 
   const added = await appendToPipeline(admitted);
-  await appendToScanHistory(admitted, localToday());
+  await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(admitted, localToday()));
   return added;
 }
 
