@@ -2937,6 +2937,7 @@ async function main() {
       const undoDeadBoard = () => {
         if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
       };
+      let fetched = false;
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2962,6 +2963,7 @@ async function main() {
             }
           }
           const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
+          fetched = true;
           undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
           // A fetch that returns after the watchdog fired (Workday hands back
@@ -3024,6 +3026,10 @@ async function main() {
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
         count('errors');
+        if (fetched) {
+          partlyReadBoards++;
+          count('partlyReadBoards');
+        }
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           count('rateLimited');
@@ -3094,6 +3100,7 @@ async function main() {
       domainGatedBoards -= back('domainGatedBoards');
       domainGatedPostings -= back('domainGatedPostings');
       cappedBoards -= back('cappedBoards');
+      partlyReadBoards -= back('partlyReadBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
       totalRetiringBoards -= back('retiring');

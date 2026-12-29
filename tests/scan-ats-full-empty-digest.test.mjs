@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false, badRow = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -26,9 +26,12 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
+// Fails the board after its fetch returned.
+const bad = [{ get title() { throw new Error('unreadable posting'); } }];
 let calls = 0;
 provider.fetch = async () => {
   if (${retryFails} && calls++) throw new Error('HTTP 500');
+  if (${badRow}) return bad;
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
   })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated} ? 'transient' : undefined });
@@ -250,4 +253,14 @@ test('a board read in part counts as read although it also counts as an error', 
       assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
     }, { offers: 1, truncated: true, retryFails });
   }
+});
+
+test('a board that fails after its fetch returned counts as read', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.equal(summary.unreachableBoards, 1);
+    assert.equal(summary.boardsRead, 1);
+    assert.equal(summary.partlyReadBoards, 1);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board was only partly read\.$/m);
+  }, { badRow: true });
 });
