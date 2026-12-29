@@ -101,7 +101,7 @@ function wholeCadenceNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-export async function GET(req?: Request) {
+export async function GET(req: Request) {
   const file = getProfilePath(careerOpsRoot());
   const overrides: Partial<Record<ProfileCadenceKey, number>> = {};
   let enabled = true;
@@ -142,7 +142,7 @@ export async function GET(req?: Request) {
     }
   }
   // Ask only needs the switch. Avoid spawning the cadence CLI during navigation.
-  if (req && new URL(req.url).searchParams.get("only") === "enabled") {
+  if (new URL(req.url).searchParams.get("only") === "enabled") {
     return Response.json({ enabled });
   }
   const defaults = await readCoreDefaults();

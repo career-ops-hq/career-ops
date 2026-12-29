@@ -153,7 +153,7 @@ test("POST /api/profile refuses to overwrite a malformed override profile", asyn
 
 test("GET /api/followups/cadence reads the override profile", async () => {
   await withProfiles(async () => {
-    const body = await (await readCadence()).json();
+    const body = await (await readCadence(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     assert.equal(body.overrides.applied_first_days, 2);
   });
 });

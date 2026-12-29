@@ -66,7 +66,7 @@ test("an enabled-only read sees the latest toggle without returning cadence defa
 
 test("a stale cadence revision is refused and the first save stays", async () => {
   await withProfile(async (file) => {
-    const loaded = await (await GET()).json();
+    const loaded = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     assert.equal(typeof loaded.revision, "string");
     assert.equal(loaded.revision.length > 0, true);
 
@@ -95,7 +95,7 @@ test("an unreadable profile is an error, not defaults the form can save", async 
   await withProfile(async (file) => {
     rmSync(file);
     mkdirSync(file);
-    const blocked = await GET();
+    const blocked = await GET(new Request("http://fixture.invalid/api/followups/cadence"));
     assert.equal(blocked.status, 500);
     const blockedBody = await blocked.json();
     assert.equal(blockedBody.revision, undefined);
@@ -103,7 +103,7 @@ test("an unreadable profile is an error, not defaults the form can save", async 
 
     rmSync(file, { recursive: true });
     writeFileSync(file, PROFILE);
-    const loaded = await (await GET()).json();
+    const loaded = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     assert.equal(typeof loaded.revision, "string");
     assert.equal(loaded.effective.applied_first_days, 12);
   });
@@ -113,7 +113,7 @@ test("malformed profile YAML is an error, not defaults the form can save", async
   await withProfile(async (file) => {
     const broken = "followup_cadence: [\n";
     writeFileSync(file, broken);
-    const blocked = await GET();
+    const blocked = await GET(new Request("http://fixture.invalid/api/followups/cadence"));
     assert.equal(blocked.status, 500);
     const blockedBody = await blocked.json();
     assert.equal(blockedBody.revision, undefined);
@@ -130,7 +130,7 @@ test("a profile that is a list is an error, not defaults the form can save", asy
   await withProfile(async (file) => {
     const list = "- Denver\n- Remote\n";
     writeFileSync(file, list);
-    const blocked = await GET();
+    const blocked = await GET(new Request("http://fixture.invalid/api/followups/cadence"));
     assert.equal(blocked.status, 409);
     const blockedBody = await blocked.json();
     assert.equal(blockedBody.revision, undefined);
@@ -155,8 +155,8 @@ test("a cadence save without a revision still merges", async () => {
 
 test("two tabs loaded before the profile exists: the second save is refused", async () => {
   await withProfile(async (file) => {
-    const first = await (await GET()).json();
-    const second = await (await GET()).json();
+    const first = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
+    const second = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     assert.equal(typeof first.revision, "string");
     assert.equal(first.revision.length > 0, true);
     assert.equal(second.revision, first.revision);
@@ -173,7 +173,7 @@ test("two tabs loaded before the profile exists: the second save is refused", as
 
 test("a toggle returns the revision the next cadence save needs", async () => {
   await withProfile(async (file) => {
-    const loaded = await (await GET()).json();
+    const loaded = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     const toggled = await POST(post({ enabled: false, revision: loaded.revision }));
     assert.equal(toggled.status, 200);
     const toggledBody = await toggled.json();

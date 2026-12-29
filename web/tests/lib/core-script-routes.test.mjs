@@ -100,7 +100,7 @@ test("all four core-script routes launch with process.execPath and windowsHide",
   const runs = [
     ["doctor", await call(doctor)],
     ["followup-cadence", await call(followups, new Request("http://localhost/api/followups"))],
-    ["followup-cadence", await call(cadence)],
+    ["followup-cadence", await call(cadence, new Request("http://localhost/api/followups/cadence"))],
     ["verify-portals", await call(verify)],
   ];
 
