@@ -31,6 +31,9 @@ import { pathToFileURL } from 'url';
 console.log('\nCAREER_OPS_PROFILE — every reader follows the override (#5026)');
 
 const failOnce = (msg) => { fail(msg); process.exitCode = 1; };
+// Keep the renderer checks runnable without unrelated evaluator SDKs.
+// The default invocation still exercises every reader and assertion.
+const rendererOnly = process.argv.includes('--renderer-only');
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-profile-readers-')));
 const dataRoot = join(scratch, 'data-root');
@@ -187,7 +190,7 @@ const SUBJECTS = [
 ];
 
 try {
-  for (const [group, label, argv] of SUBJECTS) {
+  for (const [group, label, argv] of SUBJECTS.filter(([, label]) => !rendererOnly || label.startsWith('generate-pdf.mjs'))) {
     const named = await touched(argv, { override: true });
     named.paths.length === 1 && named.paths[0] === profileB
       ? pass(`${group}: ${label} reads the profile CAREER_OPS_PROFILE names, and only that one`)
@@ -204,6 +207,7 @@ try {
   // The cases above export the variable, so they cannot see a regression in that
   // loading order. (openrouter-runner.mjs loads the code root's .env, which a test
   // must not write to, so it is covered by the exported-variable case above.)
+  if (!rendererOnly) {
   const bySubject = new Map(SUBJECTS.map(([, label, argv]) => [label, argv]));
   for (const [label, dotEnvDir] of [
     ['scan.mjs (country, re-apply windows)', dataRoot],
@@ -225,9 +229,10 @@ try {
     ? pass('the test preload blocks a request to a non-loopback host')
     : failOnce(`the test preload let a non-loopback request through: ${blocked.out.slice(0, 120)}`);
 
-  // generate-pdf's renderHtmlToPdf: a caller that names its own workspace has said
-  // which profile it means, so the override does not redirect it; a caller that
-  // names none renders in the default workspace, where the override applies.
+  }
+
+  // generate-pdf's renderHtmlToPdf: an explicit artifact workspace must not
+  // redirect candidate settings away from the configured profile.
   // The profile is read before the page opens, so the browser here only has to get
   // that far: it stops at newPage(), which keeps the check independent of whether a
   // Chromium is installed (CI's test job has none).
@@ -241,14 +246,15 @@ try {
       { launchBrowser${workspaceRootArg ? `, workspaceRoot: ${JSON.stringify(workspaceRootArg)}` : ''} });
   `);
   const explicit = await touched(render(explicitRoot), { override: true });
-  explicit.paths.length === 1 && explicit.paths[0] === profileE
-    ? pass('builders: renderHtmlToPdf with an explicit workspaceRoot reads that workspace profile, not the override')
-    : failOnce(`builders: renderHtmlToPdf({workspaceRoot}) touched ${JSON.stringify(explicit.paths.map((p) => p.replace(scratch, '<scratch>')))}; expected only <scratch>/explicit-root/config/profile.yml (exit ${explicit.code})`);
+  explicit.paths.length === 1 && explicit.paths[0] === profileB
+    ? pass('builders: renderHtmlToPdf with an explicit workspaceRoot retains the candidate profile override')
+    : failOnce(`builders: renderHtmlToPdf({workspaceRoot}) touched ${JSON.stringify(explicit.paths.map((p) => p.replace(scratch, '<scratch>')))}; expected only <scratch>/named-profile-B.yml (exit ${explicit.code})`);
   const defaulted = await touched(render(null), { override: true });
   defaulted.paths.length === 1 && defaulted.paths[0] === profileB
     ? pass('builders: renderHtmlToPdf with no workspaceRoot reads the profile CAREER_OPS_PROFILE names')
     : failOnce(`builders: renderHtmlToPdf() touched ${JSON.stringify(defaulted.paths.map((p) => p.replace(scratch, '<scratch>')))}; expected only <scratch>/named-profile-B.yml (exit ${defaulted.code})`);
 
+  if (!rendererOnly) {
   // 4. update-system: the template variants the updater preserves are the ones the
   // profile in force selects. snapshotConfiguredTemplateVariants() takes a data
   // root (tests and apply() both pass one) and an optional profilePath that names
@@ -300,8 +306,10 @@ try {
     ? pass('fallbacks: scripts/export-ats-text.mjs --help says the profile and CV defaults live in the data root')
     : failOnce(`fallbacks: scripts/export-ats-text.mjs --help does not mention the data root for --profile and --cv: ${JSON.stringify(atsHelp.stdout.slice(0, 400))}`);
 
+  }
+
   // 3b. generate-pdf renders in the tracker workspace, which CAREER_OPS_TRACKER can
-  // move off the data root. With no override it reads that workspace's profile; an
+  // move off the data root. With no override it reads the data root's profile; an
   // override that is set wins even when it names the data-root profile itself, so
   // "is an override set" cannot be inferred by comparing paths.
   const pdfRoot = join(scratch, 'pdf-data-root');
@@ -318,13 +326,14 @@ try {
   const pageSize = (css) => (css.match(/size:\s*(A4|Letter)/i) || [])[1];
   const unsetSheet = pageSize(sheetFor(''));
   const namingDataRoot = pageSize(sheetFor(join(pdfRoot, 'config', 'profile.yml')));
-  unsetSheet === 'Letter'
-    ? pass('builders: generate-pdf with no override reads the tracker workspace profile')
-    : failOnce(`builders: generate-pdf with no override used sheet ${unsetSheet}, expected Letter from the tracker workspace profile`);
+  unsetSheet === 'A4'
+    ? pass('builders: generate-pdf with no override reads the data-root profile')
+    : failOnce(`builders: generate-pdf with no override used sheet ${unsetSheet}, expected A4 from the data-root profile`);
   namingDataRoot === 'A4'
     ? pass('builders: generate-pdf honors an override that names the data-root profile itself')
     : failOnce(`builders: generate-pdf ignored CAREER_OPS_PROFILE naming the data-root profile: sheet ${namingDataRoot}, expected A4`);
 
+  if (!rendererOnly) {
   // 4b. apply() is not exported, so, as updater-apply-target-verification.test.mjs
   // does for the properties that only exist in its body, the wiring is asserted on
   // its source: apply() must hand the snapshot BOTH the profile in force
@@ -388,6 +397,7 @@ try {
   /CAREER_OPS_PROFILE/.test(syncOut) && syncOut.includes(missingNamed)
     ? pass('builders: cv-sync-check names CAREER_OPS_PROFILE and its target when that file is missing')
     : failOnce(`builders: cv-sync-check did not name CAREER_OPS_PROFILE and ${missingNamed} for a missing override target: ${JSON.stringify(syncOut.slice(0, 200))}`);
+  }
 } catch (e) {
   failOnce(`profile-path readers suite crashed: ${e.stack || e.message}`);
 } finally {

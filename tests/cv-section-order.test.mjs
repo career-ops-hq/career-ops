@@ -1139,16 +1139,8 @@ export const chromium = {
 }
 
 
-// ── cv.sections is read from the WORKSPACE profile, like every other setting ──
-//    readStyleTokens() resolves config/profile.yml against workspaceRoot. This
-//    read was anchored to __dirname instead, so with CAREER_OPS_TRACKER pointing
-//    at a workspace outside the checkout the two settings came from two
-//    DIFFERENT files of the same name: style tokens from the workspace, section
-//    order from the repo. cv.md is read from workspaceRoot too, so the guard was
-//    judging the workspace's CV against the repo's declared order (CodeRabbit).
-//
-//    The fixture puts the profile ONLY in the external workspace, so an
-//    __dirname-anchored read finds nothing and silently applies no order.
+// cv.sections follows candidate authority even when artifacts live elsewhere.
+// Conflicting tracker-workspace settings must not change the printed order.
 {
   // Under the suite's own data root, not the checkout's output/: that
   // directory is the developer's, and an interrupted run left this fixture in
@@ -1202,18 +1194,16 @@ export const chromium = {
     // reaches it and the spawned generate-pdf dies before parsing argv (#3165).
     linkRepoPackage(sandbox, 'js-yaml');
 
-    // The external workspace: tracker, profile, CV and documents all live here,
-    // and NOT beside the script. This is the shape CAREER_OPS_TRACKER creates.
+    // The external workspace owns artifacts, not candidate settings.
     const ws = join(sandbox, 'ws');
     mkdirSync(join(ws, 'data'), { recursive: true });
     mkdirSync(join(ws, 'config'), { recursive: true });
     writeFileSync(join(ws, 'data', 'applications.md'), '# Applications Tracker\n', 'utf-8');
     writeFileSync(join(ws, 'data', 'pdf-index.tsv'), '', 'utf-8');
-    writeFileSync(
-      join(ws, 'config', 'profile.yml'),
-      'cv:\n  sections:\n    - education\n    - experience\n',
-      'utf-8',
-    );
+    const candidate = join(sandbox, 'candidate');
+    mkdirSync(join(candidate, 'config'), { recursive: true });
+    writeFileSync(join(candidate, 'config', 'profile.yml'), 'cv:\n  sections:\n    - education\n    - experience\n', 'utf-8');
+    writeFileSync(join(ws, 'config', 'profile.yml'), 'cv:\n  sections:\n    - experience\n    - education\n', 'utf-8');
     writeFileSync(join(ws, 'in.html'), FIXTURE, 'utf-8');
 
     const playwrightStub = join(sandbox, 'node_modules', 'playwright');
@@ -1269,7 +1259,7 @@ export const chromium = {
       cwd: sandbox,
       encoding: 'utf-8',
       timeout: 60_000,
-      env: ownRootEnv({ CAREER_OPS_TRACKER: join(ws, 'data', 'applications.md') }),
+      env: ownRootEnv({ CAREER_OPS_ROOT: candidate, CAREER_OPS_PROFILE: '', CAREER_OPS_TRACKER: join(ws, 'data', 'applications.md') }),
     });
     const outPdf = join(ws, 'out', 'in.pdf');
 
@@ -1287,9 +1277,9 @@ export const chromium = {
       } else if (iEdu === -1 || iExp === -1) {
         fail(`could not read both section titles back out (got ${titles.join(' -> ') || 'nothing'})`);
       } else if (iEdu < iExp) {
-        pass('cv.sections is read from the workspace profile when CAREER_OPS_TRACKER moves the workspace off __dirname');
+        pass('cv.sections comes from the data root despite conflicting tracker-workspace settings');
       } else {
-        fail(`the workspace profile was ignored: printed order was ${titles.join(' -> ')}`);
+        fail(`the candidate profile was ignored: printed order was ${titles.join(' -> ')}`);
       }
     }
   } catch (e) {
