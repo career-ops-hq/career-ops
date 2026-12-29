@@ -754,7 +754,7 @@ export function formatInviteNote(signals = {}) {
 // way extractReqNumber (tracker-parse.mjs) reads it in the notes. "no" is a word
 // too, so it counts only with a `.`, `:` or `#` after it.
 // A calendar date after a label is not an id there either.
-const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*(?:id|number|no(?=\s*[.:#])\.?))?[\s:#]*|job\s*(?:id|number|no(?=\s*[.:#])\.?)[:\s#]*)(?!\d{4}-\d{2}-\d{2}\b)((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
+const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*(?:id|number|no(?=\s*[.:#])\.?))?[\s:#]*|job\s*(?:id|number|no(?=\s*[.:#])\.?)[:\s#]*)(?!\d{4}-\d{2}-\d{2}(?!\d))((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
 const REQ_ID_PREFIXED = /\b([A-Z]{1,3}\d{5,10})\b/;
 
 /**

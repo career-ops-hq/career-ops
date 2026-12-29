@@ -113,7 +113,7 @@ for (const text of ['We have no job, no 12345', 'the job no 500 people wanted', 
 }
 
 // A date after a label is not an id, and does not hide the id that follows it.
-for (const [text, expected] of [['Job Number 2026-08-16', null], ['Job Number 2026-08-16; Job ID: 48213', '48213'], ['Job ID: 2026-0816', '2026-0816']]) {
+for (const [text, expected] of [['Job Number 2026-08-16', null], ['Job Number 2026-08-16; Job ID: 48213', '48213'], ['Job Number: 2026-08-16T09:00:00Z; Job ID: 48213', '48213'], ['Job ID: 2026-0816', '2026-0816']]) {
   const extracted = extractReqId(text);
   if (extracted === expected) pass(`"${text}" reads ${expected}`);
   else fail(`"${text}" was read as ${extracted}`);
