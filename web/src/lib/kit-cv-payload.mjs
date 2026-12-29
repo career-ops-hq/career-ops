@@ -136,9 +136,11 @@ function readBlocks(lines, cvMarkdown) {
   return blocks;
 }
 
+// A period spelled out in full ("Septiembre de 2019 hasta Septiembre de 2021")
+// can be longer than 40 characters, and it is still the role's dates.
 const isDateLine = (line, cvMarkdown) => {
   const plain = cvMarkdown.toPlainText(line).trim();
-  return DATES.test(plain) && plain.length <= 40;
+  return (DATES.test(plain) && plain.length <= 40) || isEmploymentPeriod(line, cvMarkdown);
 };
 
 // A whole line that is an employment period, and nothing else: "2020 - 2024",
@@ -148,13 +150,20 @@ const isDateLine = (line, cvMarkdown) => {
 const DATE_POINT = String.raw`(?:\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}|\d{1,2}\/\d{4}\b)`;
 const EMPLOYMENT_PERIOD = new RegExp(`^${DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${DATE_POINT}|present|current|now))?$`, "i");
 // The same line in another language: "2022 - actualidad", "Ene 2022 - Dic 2023",
-// "März 2022 – heute", "01.2019 bis 12.2021". The month can be any word, so
-// there is no list of months per language to keep, but only inside a range
-// that ends in a year or in a word for "present". Prose with a year in it
-// ("2023 recognition from the board") is still not a period.
-const ANY_DATE_POINT = String.raw`(?:[\p{L}\p{M}]{3,12}\.?\s+(?:del?\s+)?|\d{1,2}[./])?(?:19|20)\d{2}`;
-const PRESENT_WORD = String.raw`(?:la\s+)?(?:present|présent|presente|current|now|today|actual(?:idad|mente)?|hoy|heute|aktuell|aujourd['’]hui|atual(?:mente)?|hoje|oggi|attuale|heden|nu|obecnie)`;
-const TRANSLATED_PERIOD = new RegExp(`^${ANY_DATE_POINT}(?:\\s*[-–—]+\\s*|\\s+(?:to|bis|a|à|hasta)\\s+)(?:${ANY_DATE_POINT}|${PRESENT_WORD})$`, "iu");
+// "März 2022 – heute", "01.2019 bis 12.2021", "2019年4月 - 2021年3月". The month
+// can be any word, so there is no list of months per language to keep, but only
+// inside a range that ends in a date or in a word for "present". Prose with a
+// year in it ("2023 recognition from the board") is still not a period.
+const ANY_DATE_POINT = String.raw`(?:[\p{L}\p{M}]{2,12}\.?\s+(?:del?\s+)?)?(?:\d{1,2}[./ ])?(?:19|20)\d{2}(?:[-./]\d{1,2}|\s*[年년](?:\s*\d{1,2}\s*[月월])?)?(?:\s*[гр]\.)?`;
+const RANGE_SEPARATOR = String.raw`(?:\s*(?:[-–—~～〜]+|至|到|から|부터)\s*|\s+(?:to|bis|a|à|hasta|até|al|tot|til|till|do|по|до)\s+)`;
+// The languages of modes/, by script. A language that is missing here still
+// reads when the period ends in a year.
+const PRESENT_WORDS = [
+  "present|current|now|today|présent|aujourd['’]hui|presente|(?:la\\s+)?actualidad|actual(?:mente)?|hoy|atual(?:mente)?|hoje",
+  "heute|aktuell|oggi|attuale|in corso|heden|nu|nuværende|nåværende|nuvarande|i dag|obecnie|sekarang|saat ini|günümüz|halen|nay|hiện tại|hiện nay",
+  "настоящее время|сейчас|зараз|нині|теперішній час|الآن|حتى الآن|الحاضر|वर्तमान|अब तक|至今|迄今|现在|現在|目前|현재",
+].join("|");
+const TRANSLATED_PERIOD = new RegExp(`^${ANY_DATE_POINT}(?:${RANGE_SEPARATOR}(?:${ANY_DATE_POINT}|${PRESENT_WORDS})|\\s*(?:至今|迄今))$`, "iu");
 // Bold lines that head a part of a role, never a role of their own.
 const ROLE_SUBHEADING = /^(?:highlights|key achievements|achievements|responsibilities|key responsibilities|selected work):?$/i;
 const isEmploymentPeriod = (line, cvMarkdown) => {
@@ -197,9 +206,8 @@ function splitRoles(block, cvMarkdown) {
     const bold = boldLineText(line);
     const under = bold && !ROLE_SUBHEADING.test(bold.trim()) && next?.kind === "text" ? block.text[next.index] : null;
     if (under !== null) {
-      const period = isEmploymentPeriod(under, cvMarkdown);
-      if (period && seenRole) open();
-      if (period || isDateLine(under, cvMarkdown)) seenRole = true;
+      if (seenRole && isEmploymentPeriod(under, cvMarkdown)) open();
+      if (isDateLine(under, cvMarkdown)) seenRole = true;
     }
     current.text.push(line);
   });

@@ -453,6 +453,8 @@ for (const [language, periods] of Object.entries({
     ["2022 - actualidad", "2019 - 2021"],
     ["Ene 2022 - Dic 2023", "2019 - 2021"],
     ["Enero de 2022 - la actualidad", "Mar. 2019 - Dic. 2021"],
+    // Over 40 characters: it is kept as the role's dates, not as its context.
+    ["Octubre de 2021 - actualidad", "Septiembre de 2019 hasta Septiembre de 2021"],
   ],
   French: [
     ["2022 - aujourd'hui", "2019 - 2021"],
@@ -464,8 +466,12 @@ for (const [language, periods] of Object.entries({
     ["03.2022 - heute", "01.2019 bis 02.2022"],
   ],
   parenthesized: [["(Mar 2022 - Present)", "(Jan 2019 - Feb 2022)"]],
-  // Not a period this knows, but a year under the first title is enough.
-  Japanese: [["2022年4月 - 現在", "2019 - 2021"]],
+  Japanese: [["2022年4月 - 現在", "2019年4月 - 2021年3月"], ["2022年 〜 現在", "2019年4月〜2021年3月"]],
+  Chinese: [["2021年3月至今", "2019年4月 - 2021年2月"], ["2021年3月 - 至今", "2019年4月至2021年2月"]],
+  Korean: [["2022년 4월 - 현재", "2019년 4월 ~ 2021년 3월"]],
+  Russian: [["Апрель 2022 - настоящее время", "Март 2019 - Декабрь 2021"], ["2022 - по настоящее время", "2019 г. - 2021 г."]],
+  Turkish: [["Nisan 2022 - halen", "Mart 2019 - Şubat 2021"]],
+  Hindi: [["अप्रैल 2022 - वर्तमान", "मई 2019 - मार्च 2021"]],
 })) {
   test(`two roles under one company stay apart with ${language} periods`, () => {
     for (const [first, second] of periods) {
