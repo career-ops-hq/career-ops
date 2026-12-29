@@ -55,6 +55,21 @@ Workable that refuses its feed did answer. If the sweep
 stops early after a run of DNS failures or throttling, it exits 0, says so, and
 keeps its checkpoint for `--resume`.
 
+`batch-evaluate-gemini.mjs` reports its outcome the same way. When a Gemini
+call fails, it retries a timeout (408, or no response), a per-minute rate limit
+(429), a server error (500, 502, 503 or 504) or a network error, up to five
+attempts with backoff. Any other Gemini error fails on the first try. Fetching
+the posting page is not covered by these retries. Then it exits:
+
+| Exit | Meaning |
+|------|---------|
+| 0 | Every offer it started was evaluated, closed, or left for a re-check |
+| 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
+| 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
+
+A scheduler can treat 75 as expected on the free tier and alert on any other
+non-zero exit, so a crash or a run killed by the scheduler is reported too.
+
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
 an absolute path to `node` if in doubt, e.g. `which node`).

@@ -53,7 +53,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
-import { companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
+import { companiesMatchIgnoringCorporateForm, loadCanonicalStates, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -220,9 +220,38 @@ export function loadProfile(profilePath = PROFILE_FILE) {
 }
 
 // --- Tracker parsing ---
+let canonicalStatesCache = null;
+
+/**
+ * Whether a tracker Status cell is the Interview state. The cell is resolved
+ * through templates/states.yml after its bold and date are stripped, so a
+ * legacy dated cell (`Interview 2026-09-10`) and an alias (`Entrevista`,
+ * `Mülakat`) count, as they do in the other tracker readers.
+ *
+ * @param {*} cell - Raw Status cell from applications.md.
+ * @returns {boolean}
+ */
+export function isInterviewStatus(cell) {
+  if (canonicalStatesCache === null) {
+    try {
+      canonicalStatesCache = loadCanonicalStates(join(CAREER_OPS, 'templates', 'states.yml'));
+    } catch (err) {
+      // A missing or malformed states.yml is a broken install. Say so once and
+      // keep checking the rows that still read as Interview without it, as
+      // followup-cadence.mjs and merge-tracker.mjs do; aliases need the file.
+      console.error(`rejection-latency: cannot read canonical states from templates/states.yml (${err.message}); only rows whose Status reads Interview are checked.`);
+      canonicalStatesCache = [];
+    }
+  }
+  if (!canonicalStatesCache.length) {
+    return stripStatusDecoration(String(cell ?? '')).toLowerCase() === 'interview';
+  }
+  return resolveCanonicalStateId(cell ?? '', canonicalStatesCache) === 'interview';
+}
+
 // Reads data/applications.md via the shared header-aware column mapper
 // (tracker-parse.mjs) and returns rows whose current status is `Interview`
-// (case-insensitive, markdown bold stripped) grouped by company key.
+// (see isInterviewStatus) grouped by company key.
 export function parseTrackerInterviewRows(content) {
   if (typeof content !== 'string' || !content.trim()) return new Map();
   const lines = content.replace(/\r\n/g, '\n').split('\n');
@@ -231,8 +260,7 @@ export function parseTrackerInterviewRows(content) {
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const status = String(row.status || '').replace(/\*\*/g, '').trim().toLowerCase();
-    if (status !== 'interview') continue;
+    if (!isInterviewStatus(row.status)) continue;
     // A placeholder employer that names its channel groups under that channel;
     // one that names neither identifies nothing and is reported by
     // placeholderInterviewRows instead of being dropped in silence.
@@ -280,8 +308,7 @@ export function placeholderInterviewRows(content) {
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const status = String(row.status || '').replace(/\*\*/g, '').trim().toLowerCase();
-    if (status !== 'interview') continue;
+    if (!isInterviewStatus(row.status)) continue;
     // Only rows that identify NOTHING. A placeholder employer with a via=
     // channel now groups under that channel, so counting it here would report
     // an exclusion that no longer happens — and would keep telling the user to
