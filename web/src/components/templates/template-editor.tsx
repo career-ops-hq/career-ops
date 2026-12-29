@@ -68,7 +68,9 @@ export function TemplateEditor({ kind, name, title, onClose: closeEditor, onSave
         setSaved(text);
         setPutBack(false);
         // The page may have been left during the save, and then no effect runs any more.
-        if (readDraft(draftKey)?.content === text) writeDraft(draftKey, null);
+        // The same text typed over another version is a later visit's, and not saved.
+        const kept = readDraft(draftKey);
+        if (kept?.base === version && kept.content === text) writeDraft(draftKey, null);
         onSaved();
       }
     } catch {

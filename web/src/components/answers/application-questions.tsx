@@ -6,6 +6,7 @@ import { splitQuestions, wordCapFrom } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { answersBase, answersFromDraft, canDraftAnswers, canSaveAnswers, mergeDraftedAnswers, sameAnswers, unsavedAnswers } from "@/lib/apply/answer-sync.mjs";
 import { answersDraftKey, dropLeft, openDraft, writeDraft } from "@/lib/session-draft.mjs";
+import { latestOnly } from "@/lib/templates-state.mjs";
 import { LeftText, PutBackNote } from "@/components/unsaved-text";
 
 // Application follow-up questions, on the job page.
@@ -81,16 +82,18 @@ export function ApplicationQuestions({ n, file }: { n: string; file: string }) {
   const [start, setStart] = useState<Q[]>([]);
   const [putBack, setPutBack] = useState(false);
   const [left, setLeft] = useState("");
-  const live = useRef(false);
+  // Only the newest load may touch the screen or the draft, and none once the
+  // page was left: the draft may be a newer visit's by then.
+  const guardRef = useRef(latestOnly());
   const draftKey = answersDraftKey(file);
 
   const load = useCallback(async () => {
+    const current = guardRef.current();
     try {
       const r = await fetch(`/api/answers?n=${encodeURIComponent(n)}`);
       const j = await r.json();
       if (!r.ok) throw new Error(String(j?.error || r.status));
-      // The page was left meanwhile, and the draft may be a newer visit's by now.
-      if (!live.current) return;
+      if (!current()) return;
       if (Array.isArray(j.freeText)) {
         setQuestions(j.freeText);
         // Only a saved section is on disk. Block H content is a draft from the
@@ -113,21 +116,20 @@ export function ApplicationQuestions({ n, file }: { n: string; file: string }) {
       setLoadedOk(true);
       setError(null);
     } catch {
+      if (!current()) return;
       // A failed read is not an empty section. Saving is blocked until the
       // saved answers load, or a paste-and-save writes over what was never shown.
       setLoadedOk(false);
       setError("The saved answers could not be loaded. Saving stays blocked until they are.");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [n, draftKey]);
 
   useEffect(() => {
-    live.current = true;
+    const guard = guardRef.current;
     void load();
-    return () => {
-      live.current = false;
-    };
+    return () => guard.stop();
   }, [load]);
 
   const unsaved = !sameAnswers(start, questions) || paste.trim() !== "";

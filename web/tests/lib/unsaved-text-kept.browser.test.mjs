@@ -114,6 +114,31 @@ test("application answers", { skip, timeout: 120_000 }, async (t) => {
   await show(page);
   assert.equal(await left.count(), 0);
 
+  // Retry pressed twice, and the older request fails last: what is typed after it is still kept.
+  let asked = 0;
+  let fail;
+  const late = new Promise((resolve) => { fail = resolve; });
+  await page.route("**/api/answers?*", async (route) => {
+    asked++;
+    if (asked === 3) return route.continue();
+    if (asked === 2) await late;
+    await route.fulfill({ status: 500, json: { error: "Planted failure." } });
+  });
+  await show(page);
+  const retry = panel(page).getByRole("button", { name: "Try loading the saved answers again" });
+  await retry.click();
+  await retry.click();
+  await box(page).waitFor();
+  const failed = page.waitForResponse((response) => response.url().includes("/api/answers?") && response.status() === 500);
+  fail();
+  await (await failed).finished();
+  await box(page).fill("Typed after the late failure.");
+  await leave(page);
+  await page.unroute("**/api/answers?*");
+  await show(page);
+  assert.equal(await box(page).inputValue(), "Typed after the late failure.");
+  await panel(page).getByRole("button", { name: "Discard these changes" }).click();
+
   // The report number now belongs to another job: its page shows none of this.
   fs.renameSync(report, path.join(root, "reports", "011-fixture-delta.md"));
   const tracker = path.join(root, "data", "applications.md");
@@ -163,6 +188,39 @@ test("your own template", { skip, timeout: 120_000 }, async (t) => {
   await page.unroute("**/api/templates/file");
   await show();
   await edit();
+
+  // The reply to an earlier save must not remove the same text typed again over a newer save.
+  let answer;
+  const slow = new Promise((resolve) => { answer = resolve; });
+  let first = true;
+  await page.route("**/api/templates/file", async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    await slow;
+    await route.fulfill({ response });
+  });
+  const stored = await box.inputValue();
+  const again = `${stored}\n<!-- typed twice -->`;
+  await box.fill(again);
+  await gallery.getByRole("button", { name: "Save", exact: true }).click();
+  while (!fs.readFileSync(file, "utf8").includes("typed twice")) await page.waitForTimeout(50);
+  await leave(page);
+  await page.getByRole("complementary").getByRole("link", { name: "Config", exact: true }).click();
+  await edit();
+  await box.fill(`${stored}\n<!-- newer save -->`);
+  await gallery.getByRole("button", { name: "Save", exact: true }).click();
+  await gallery.getByText("Unsaved changes", { exact: true }).waitFor({ state: "detached" });
+  await box.fill(again);
+  const replied = page.waitForResponse((response) => response.request().method() === "PUT");
+  answer();
+  await (await replied).finished();
+  await leave(page);
+  await page.unroute("**/api/templates/file");
+  await show();
+  await edit();
+  assert.match(await box.inputValue(), /typed twice/);
+  await gallery.getByRole("button", { name: "Discard these changes" }).click();
 
   // Changed elsewhere: the file's text is shown, the draft beside it.
   const now = await box.inputValue();

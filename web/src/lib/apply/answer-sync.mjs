@@ -155,6 +155,9 @@ export function unsavedAnswers(content, saved) {
   // The core trims an answer when it writes it.
   const stored = queueByQuestion(saved);
   const before = queueByQuestion(draft.start);
+  // With the same question twice and one removed, there is no telling which
+  // answer was only carried along, so those are all compared with the saved ones.
+  for (const [question, answers] of before) if (answers.length > 1) before.delete(question);
   const missing = draft.questions.filter((item) => {
     const answer = stored.get(questionOf(item))?.shift();
     if (before.get(questionOf(item))?.shift() === answerOf(item)) return false;

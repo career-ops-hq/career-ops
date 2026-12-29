@@ -99,4 +99,7 @@ test("of an answers draft only what the saved answers lack is shown", () => {
   const start = [WHY, { question: "Removed since?", answer: "Old." }];
   assert.equal(unsavedAnswers(packed([...start, blank], "", start), [{ ...WHY, answer: "Saved later." }, filled]), "");
   assert.equal(unsavedAnswers(packed(start, "Pasted?", start), [filled]), "Pasted?");
+  // With the same question twice there is no telling which answer was only carried along.
+  const twice = [{ ...WHY, answer: "First." }, { ...WHY, answer: "Second." }];
+  assert.equal(unsavedAnswers(packed([{ ...WHY, answer: "First." }], "", twice), [{ ...WHY, answer: "Saved later." }]), "Why us?\nFirst.");
 });
