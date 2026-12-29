@@ -205,6 +205,7 @@ const settingsSaves = [
     save: () => saveAppearance(request("appearance", { uiSize: 120 }, "PUT")),
     saved: /"uiSize": 120/,
     backup: false,
+    unresolved: 409,
   },
   {
     name: "the interview prep progress",
@@ -221,7 +222,7 @@ const settingsSaves = [
 
 const readOnlyFolder = { skip: (process.platform === "win32" || process.getuid?.() === 0) && "needs a folder the test cannot write to" };
 
-for (const { name, file, original, save, saved, backup = true } of settingsSaves) {
+for (const { name, file, original, save, saved, backup = true, unresolved = 500 } of settingsSaves) {
   test(`saving ${name} updates the shared file without replacing its link`, async (t) => {
     const { root, shared } = settingsFixture(t);
     const alias = path.join(root, file);
@@ -315,11 +316,25 @@ for (const { name, file, original, save, saved, backup = true } of settingsSaves
     if (!link(t, path.basename(file), alias)) return;
 
     const reply = await save();
-    assert.ok(reply.status >= 400, await reply.clone().text());
+    assert.equal(reply.status, unresolved, await reply.clone().text());
     assert.ok((await reply.json()).error);
     assert.ok(fs.lstatSync(alias).isSymbolicLink());
   });
 }
+
+test("prep progress sent without a version is not saved over a link that leads nowhere", async (t) => {
+  const { folder, root } = fixture(t);
+  const alias = path.join(root, "data", "prep-progress.json");
+  const notAFolder = path.join(folder, "shared");
+  fs.mkdirSync(path.dirname(alias));
+  fs.writeFileSync(notAFolder, "A FILE\n");
+  if (!link(t, path.join(notAFolder, "prep-progress.json"), alias)) return;
+
+  const reply = await savePrepProgress(request("prep-progress", { ticks: { new: true }, tasks: {} }, "PUT"));
+  assert.equal(reply.status, 500, await reply.clone().text());
+  assert.ok(fs.lstatSync(alias).isSymbolicLink(), "the failed save replaced the link");
+  assert.equal(fs.readFileSync(notAFolder, "utf8"), "A FILE\n");
+});
 
 // realpath cannot follow this link while its target is missing, and the lock's own
 // fallback reads "bridge/.." as text: a folder up from the link, not from the target.
