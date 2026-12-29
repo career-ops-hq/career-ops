@@ -205,8 +205,8 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 }
 
 // rePDFDate extracts the trailing YYYY-MM-DD stamp from generated CV
-// filenames (cv-{candidate}-{slug}-{date}.pdf).
-var rePDFDate = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})\.pdf$`)
+// filenames (cv-{candidate}-{slug}-{date}.pdf) and their Canva exports.
+var rePDFDate = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})(?:-canva)?\.pdf$`)
 
 // reOverflowDraft matches the sibling draft generate-pdf.mjs writes when a
 // render runs over its page budget: {name}.overflow.pdf, then .overflow-2.pdf
@@ -255,9 +255,9 @@ func ResolvePDFs(careerOpsPath string, app model.CareerApplication, manifest PDF
 		indexed[entry.PDFPath] = true
 	}
 	report := normalizeReportKey(app.ReportNumber)
-	// Three digits before the company, as inferReportNumber in generate-pdf.mjs
-	// reads them, so a year is not a report. slug is only a-z, 0-9 and hyphens.
-	reNumbered := regexp.MustCompile(`-(\d{3})-(?:.*-)?` + slug + `-`)
+	// The report number before the company, up to 1999: from 2000 on it can't be
+	// told from a year. slug is only a-z, 0-9 and hyphens.
+	reNumbered := regexp.MustCompile(`-(1?\d{3})-(?:.*-)?` + slug + `-`)
 	// Of the standard's variants, -ats is a copy to paste into forms, not the CV
 	// to open.
 	reStandard := regexp.MustCompile(`^(\d{3,})-` + slug + `-cv-.+-\d{4}-\d{2}-\d{2}(?:-canva)?\.pdf$`)
@@ -308,7 +308,8 @@ func matchesCompanySlug(base, slug string) bool {
 // sortPDFsNewestFirst orders candidate paths by the date stamp embedded in
 // the filename (descending), falling back to file mtime when the stamp is
 // missing or equal. A regenerated CV from today therefore outranks last
-// week's, and same-day variants get a stable mtime ordering.
+// week's, and same-day variants get a stable mtime ordering. A Canva export
+// comes after the plain CVs of its day, whatever was written last.
 func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 	dateOf := func(p string) string {
 		if m := rePDFDate.FindStringSubmatch(p); m != nil {
@@ -327,6 +328,10 @@ func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 		di, dj := dateOf(paths[i]), dateOf(paths[j])
 		if di != dj {
 			return di > dj
+		}
+		ci, cj := strings.HasSuffix(paths[i], "-canva.pdf"), strings.HasSuffix(paths[j], "-canva.pdf")
+		if ci != cj {
+			return cj
 		}
 		return mtimeOf(paths[i]) > mtimeOf(paths[j])
 	})

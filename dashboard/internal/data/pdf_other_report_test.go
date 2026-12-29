@@ -16,11 +16,16 @@ func TestResolvePDFsKeepsAnotherReportsCVOut(t *testing.T) {
 		batch012Old = "output/cv-candidate-012-acme-2026-12-10.pdf"
 		standard012 = "output/012-acme-cv-jane-doe-2026-12-20.pdf"
 		canva012    = "output/012-acme-cv-jane-doe-2026-12-20-canva.pdf"
+		oldStd012   = "output/012-acme-cv-jane-doe-2026-12-10.pdf"
 		standard015 = "output/015-acme-cv-jane-doe-2026-12-21.pdf"
 		unnumbered  = "output/cv-jane-doe-acme-2026-12-22.pdf"
 		older       = "output/cv-jane-doe-acme-staff-2026-12-01.pdf"
+		web1015     = "output/cv-jane-doe-1015-acme-2026-12-21.pdf"
+		web1012     = "output/cv-jane-doe-1012-acme-2026-12-20.pdf"
+		batch1015   = "output/cv-candidate-1015-acme-2026-12-21.pdf"
 	)
 	job12 := model.CareerApplication{Number: 3, Company: "Acme", ReportNumber: "012"}
+	job1012 := model.CareerApplication{Number: 3, Company: "Acme", ReportNumber: "1012"}
 	index := func(key, pdf string) string {
 		return key + "\t" + pdf + "\toutput/cv.html\tletter\t2026-12-21\tcv\n"
 	}
@@ -49,7 +54,10 @@ func TestResolvePDFsKeepsAnotherReportsCVOut(t *testing.T) {
 		{"a CV attached to another row", job12, index("tracker:7", unnumbered), []string{unnumbered}, nil},
 		{"a row without a report, even when its tracker number matches", model.CareerApplication{Number: 12, Company: "Acme"}, "", []string{batch012, standard012, older}, []string{older}},
 		{"the Canva export of its own CV", job12, "", []string{canva012, unnumbered}, []string{canva012}},
-		{"the plain CV comes before its Canva export", job12, "", []string{canva012, standard012}, []string{standard012, canva012}},
+		{"the plain CV comes before its Canva export", job12, "", []string{standard012, canva012}, []string{standard012, canva012}},
+		{"a newer Canva export comes before an older plain CV", job12, "", []string{canva012, oldStd012}, []string{canva012, oldStd012}},
+		{"another report's number past 999", job1012, "", []string{batch1015, web1015}, nil},
+		{"own number past 999 beats a newer unnumbered CV", job1012, "", []string{web1012, batch1015, unnumbered}, []string{web1012}},
 		{"a longer company name after the number", job12, "", []string{
 			"output/cv-candidate-015-big-acme-2026-12-21.pdf",
 			"output/cv-candidate-012-big-acme-2026-12-20.pdf",
