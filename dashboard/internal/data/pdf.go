@@ -220,12 +220,17 @@ var reOverflowDraft = regexp.MustCompile(`\.overflow(-\d+)?\.pdf$`)
 // Precedence:
 //  1. Manifest entry for the application's report number, when the file
 //     still exists. This is exact — generate-pdf.mjs recorded the linkage.
-//  2. Filename match: output/cv-*.pdf whose name contains the kebab-cased
+//  2. A CV of the same company with the application's own report number in its
+//     name: output/cv-{candidate}-{NNN}-{company}-….pdf, or the naming standard
+//     output/{NNN}-{company}-cv-{candidate}-{date}.pdf (#6667).
+//  3. Filename match: output/cv-*.pdf whose name contains the kebab-cased
 //     company at hyphen boundaries. This covers every PDF generated before
 //     the manifest existed without matching a longer company's slug.
-//     Multiple matches are all returned (newest first) so the caller can
-//     offer a picker instead of guessing — one company can have several
-//     role-variant CVs from the same day.
+//     Multiple matches are all returned (newest first): one company can have
+//     several role-variant CVs from the same day.
+//
+// 2 and 3 leave out a PDF that the manifest or its own name gives to another
+// report: it was written for a different job at that company.
 func ResolvePDFs(careerOpsPath string, app model.CareerApplication, manifest PDFManifest) []string {
 	if entry, ok := manifest.Lookup(app); ok {
 		if _, err := os.Stat(filepath.Join(careerOpsPath, filepath.FromSlash(entry.PDFPath))); err == nil {
@@ -238,24 +243,56 @@ func ResolvePDFs(careerOpsPath string, app model.CareerApplication, manifest PDF
 		return nil
 	}
 
-	globbed, err := filepath.Glob(filepath.Join(careerOpsPath, "output", "cv-*.pdf"))
+	globbed, err := filepath.Glob(filepath.Join(careerOpsPath, "output", "*.pdf"))
 	if err != nil {
 		return nil
 	}
 
-	var matches []string
+	// Lookup found no file for this application, so a PDF that the manifest
+	// lists under any key is another row's.
+	indexed := make(map[string]bool, len(manifest))
+	for _, entry := range manifest {
+		indexed[entry.PDFPath] = true
+	}
+	report := normalizeReportKey(app.ReportNumber)
+	// Three digits before the company, as inferReportNumber in generate-pdf.mjs
+	// reads them, so a year is not a report. slug is only a-z, 0-9 and hyphens.
+	reNumbered := regexp.MustCompile(`-(\d{3})-(?:.*-)?` + slug + `-`)
+	// Of the standard's variants, -ats is a copy to paste into forms, not the CV
+	// to open.
+	reStandard := regexp.MustCompile(`^(\d{3,})-` + slug + `-cv-.+-\d{4}-\d{2}-\d{2}(?:-canva)?\.pdf$`)
+
+	var own, unnumbered []string
 	for _, p := range globbed {
 		base := strings.ToLower(filepath.Base(p))
 		if reOverflowDraft.MatchString(base) {
 			continue
 		}
-		if matchesCompanySlug(base, slug) {
-			if rel, err := filepath.Rel(careerOpsPath, p); err == nil {
-				matches = append(matches, filepath.ToSlash(rel))
+		number := reStandard.FindStringSubmatch(base)
+		if number == nil {
+			if !strings.HasPrefix(filepath.Base(p), "cv-") || !matchesCompanySlug(base, slug) {
+				continue
 			}
+			number = reNumbered.FindStringSubmatch(base)
+		}
+		rel, err := filepath.Rel(careerOpsPath, p)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		switch {
+		case indexed[rel]:
+		case number == nil:
+			unnumbered = append(unnumbered, rel)
+		case normalizeReportKey(number[1]) == report:
+			own = append(own, rel)
 		}
 	}
 
+	matches := own
+	if len(matches) == 0 {
+		matches = unnumbered
+	}
 	sortPDFsNewestFirst(careerOpsPath, matches)
 	return matches
 }
