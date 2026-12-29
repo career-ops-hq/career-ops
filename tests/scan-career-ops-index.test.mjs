@@ -473,11 +473,12 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   const ownAhead = { ...others, '[["query","Engineer*"]]': { since: '2999-01-01T00:00:00Z', cursor: 'c2', cursor_built_at: BUILT } };
   const replaced = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: ownAhead } });
   assert.deepEqual(replaced.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(replaced.indexRequests) } });
-  // The file holds 200 searches. When it is full, this scan's own is still kept.
-  const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
+  // The file holds 1000 searches, one per keyword the rotation can wait on.
+  // When it is full, this scan's own is still kept.
+  const full = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
   assert.deepEqual(last.savedState.searches['[["query","Engineer*"]]'], { since: firstSince(last.indexRequests) });
-  assert.equal(Object.keys(last.savedState.searches).length, 200);
+  assert.equal(Object.keys(last.savedState.searches).length, 1000);
 });
 
 test('index: a no saved while a scan saves its place stays a no', () => {

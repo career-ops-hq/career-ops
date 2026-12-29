@@ -20,7 +20,7 @@ import {
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   indexStatePath, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
-  indexSearchKey, indexNextStartAt, mergeIndexProgress, nextIndexProgress, planIndexResume,
+  indexActiveSearchKeys, indexContinuesPhrase, indexSearchKey, indexNextStartAt, mergeIndexProgress, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine, locationFilterNamesPlaces,
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
@@ -1445,4 +1445,40 @@ test('the not-searched line says a dry run saves nothing', () => {
   assert.match(line, /the next scan would start at "Keyword25"/);
   assert.match(line, /\(a dry run saves nothing\)/);
   assert.doesNotMatch(indexUnsearchedLine(rotationConfig(30), { othersUseAll: true }), /would start/);
+});
+
+test('every active keyword keeps its place in the state file, and a removed one gives it up', async () => {
+  const config = rotationConfig(216);
+  const plan = buildIndexSearches(config, { firstSeenSince: SINCE });
+  const active = indexActiveSearchKeys(config, { firstSeenSince: SINCE });
+  assert.equal(active.size, 216);
+  const stored = {};
+  for (const key of active) stored[key] = { since: BUILT };
+  const removedKey = JSON.stringify([['query', 'Removed*']]);
+  stored[removedKey] = { since: BUILT };
+  const saved = mergeIndexProgress(plan.searches, plan.searches.map(() => ({ done: true, cursor: null })), BUILT, stored, { active });
+  assert.equal(Object.keys(saved).length, 216, 'no active keyword lost, the removed one gone');
+  assert.ok(!(removedKey in saved));
+  const root = mkdtempSync(join(tmpdir(), 'co-rotation-cap-'));
+  try {
+    await writeIndexState(root, { searches: saved });
+    assert.equal(Object.keys(readIndexState(root).searches).length, 216, 'all of them survive the file');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('after an early stop the not-searched line counts what was never asked about, and names the real next start', () => {
+  const line = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, answered: 1 });
+  assert.match(line, /29 of your 30 title keywords this scan/, 'the 23 never asked about count too');
+  assert.match(line, /the next scan starts at "Keyword02"/);
+  const none = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, answered: 0 });
+  assert.match(none, /30 of your 30 title keywords this scan/);
+  assert.match(none, /the next scan starts at "Keyword01"/);
+});
+
+test('a search left with more to read says whether the next scan or a later one resumes it', () => {
+  assert.equal(indexContinuesPhrase({ continues: true, resumesNext: true }), '; the next scan goes on from where it stopped');
+  assert.equal(indexContinuesPhrase({ continues: true, resumesNext: false }), '; a later scan goes on from where it stopped');
+  assert.equal(indexContinuesPhrase({ continues: false, resumesNext: true }), '', 'nothing saved: no claim');
 });
