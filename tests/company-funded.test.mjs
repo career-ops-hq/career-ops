@@ -346,6 +346,45 @@ try {
     fail(`buildCandidates accepted negative items: ${JSON.stringify(negativeCandidates)}`);
   }
 
+  // The grant/award exclusion ran over the whole body, and \b matches at the
+  // hyphen of "award-winning", so a priced round was dropped over one
+  // adjective or a passing mention of an earlier grant.
+  const grantMentionItems = [
+    ['prnewswire', 'Lumen Health raises $25M Series A', 'Lumen Health, the award-winning clinical documentation platform, today announced a $25 million Series A.'],
+    ['techcrunch', 'Northwind raises $40M Series B', 'Northwind, which received a SBIR grant last year, raised a $40M Series B led by Accel.'],
+    ['techcrunch', 'Orbital raises $30M Series A', 'Orbital raised a $30M Series A led by Sequoia.'],
+  ].map(([source, title, body], idx) => ({
+    source,
+    title,
+    url: `https://example.test/grant-mention-${idx}`,
+    observedDate: { value: '2026-12-14', precision: 'day', date: new Date('2026-12-14T00:00:00Z') },
+    text: `${title} ${body}`,
+    categories: [],
+  }));
+  const grantMentionCandidates = mod.buildCandidates(grantMentionItems, { now: new Date('2026-12-28T00:00:00Z'), months: 3, limit: 10 });
+  const grantMentionCompanies = grantMentionCandidates.map((c) => c.company).sort();
+  if (JSON.stringify(grantMentionCompanies) === JSON.stringify(['Lumen Health', 'Northwind', 'Orbital'])) {
+    pass('buildCandidates keeps priced rounds whose body says award-winning or mentions an earlier grant');
+  } else {
+    fail(`buildCandidates dropped priced rounds over a grant/award mention: ${JSON.stringify(grantMentionCompanies)}`);
+  }
+
+  // Without a priced round in the title, the body still decides: this is a grant.
+  const grantBodyItems = [{
+    source: 'prnewswire',
+    title: 'Acme Robotics secures $2M from the National Science Foundation',
+    url: 'https://example.test/grant-body',
+    observedDate: { value: '2026-12-14', precision: 'day', date: new Date('2026-12-14T00:00:00Z') },
+    text: 'Acme Robotics secures $2M from the National Science Foundation The SBIR grant funds a pilot.',
+    categories: [],
+  }];
+  const grantBodyCandidates = mod.buildCandidates(grantBodyItems, { now: new Date('2026-12-28T00:00:00Z'), months: 3, limit: 10 });
+  if (grantBodyCandidates.length === 0) {
+    pass('buildCandidates still drops a grant described in the body when the title names no round');
+  } else {
+    fail(`buildCandidates accepted a grant item: ${JSON.stringify(grantBodyCandidates)}`);
+  }
+
   // The count form requires a workforce noun on purpose. A company cutting
   // cloud spend while raising is a normal funding lead, and excluding it would
   // trade one false positive for a lost opportunity.
