@@ -86,3 +86,21 @@ test("assignInboxItemKeys keeps a pending duplicate's key stable when a resolved
   const keysAfter = assignInboxItemKeys(afterClear);
   assert.equal(keysAfter[0], keysBefore[1]);
 });
+
+test("parseInbox keeps an item whose text holds an invisible line break", () => {
+  for (const br of ["\u2028", "\u2029"]) {
+    const items = parseInbox([
+      `- [ ] 2026-12-05 06:00 — ask about Globex${br}before Friday`,
+      `- [x] 2026-12-05 06:01 — evaluate Acme → result: scored 4.2${br}applied`,
+      "- [ ] 2026-12-05 06:02 — prepare Initech",
+    ].join("\r\n"));
+    assert.deepEqual(
+      items.map((i) => [i.id, i.done, i.timestamp, i.request, i.result]),
+      [
+        [1, false, "2026-12-05 06:00", `ask about Globex${br}before Friday`, undefined],
+        [2, true, "2026-12-05 06:01", "evaluate Acme", `scored 4.2${br}applied`],
+        [3, false, "2026-12-05 06:02", "prepare Initech", undefined],
+      ],
+    );
+  }
+});

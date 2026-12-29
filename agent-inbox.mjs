@@ -101,8 +101,9 @@ function ensureGitignored() {
 }
 
 function oneLine(s) {
-  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs
-  return String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs.
+  // Pasted text can also hold the invisible line breaks U+2028 and U+2029.
+  return String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
@@ -130,12 +131,15 @@ function ensureFile() {
 
 // Parse the checklist into items, in file order. `num` is the stable 1-based
 // item number used by `list` and `resolve` — it is the position in the FULL
-// list, so resolving an item never renumbers the others.
+// list, so resolving an item never renumbers the others. The text is
+// `[^\r]*`, not `.*`: a dot also stops at U+2028 and U+2029, which pasted text can
+// hold, and the item was lost. web/src/lib/agent-inbox-parse.mjs has to count the
+// same items.
 function parseItems() {
   if (!existsSync(PATH)) return [];
   const items = [];
   readFileSync(PATH, 'utf8').split('\n').forEach((line, i) => {
-    const m = /^- \[([ xX])\]\s*(.*)$/.exec(line.trim());
+    const m = /^- \[([ xX])\]\s*([^\r]*)$/.exec(line.trim());
     if (m) items.push({ num: items.length + 1, line: i, done: m[1].toLowerCase() === 'x', text: m[2] });
   });
   return items;
