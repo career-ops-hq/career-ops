@@ -3412,6 +3412,7 @@ async function main() {
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
         ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
+        ...(partlyReadBoards ? [`> Partial coverage: ${partlyReadBoards} board${partlyReadBoards === 1 ? ' was' : 's were'} only partly read.`] : []),
         ...(searched ? [] : ['> Incomplete search: the sweep stopped early, or a company list or seed portfolio could not be loaded.']),
         '',
         ...offers.map(o => {
@@ -3478,6 +3479,8 @@ async function main() {
       unreachableBoards: totalErrors,
       // Boards that returned data, whole or in part.
       boardsRead,
+      // Boards in unreachableBoards whose results are only part of their postings.
+      partlyReadBoards,
       rateLimitedBoards: totalRateLimitedBoards,
       // A subset of unreachableBoards: boards answering 404 on their way to
       // retirement, and the whole count split by failureCause() label.
