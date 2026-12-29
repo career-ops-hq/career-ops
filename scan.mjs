@@ -101,7 +101,7 @@ import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './prov
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
   INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
-  indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
@@ -7140,9 +7140,11 @@ async function main() {
         // so a list longer than the Map's searches per scan is read in full
         // over consecutive scans instead of its tail never being read (#10440).
         // A position another scan moved is newer than this one's: it stands.
-        ...(current.rotationStartAt === (indexPlan.startAt ?? 0) ? { rotationStartAt: nextStart } : {}),
+        ...indexRotationPatch({ saved: indexState, current, nextStart }),
       }));
-      indexRotationSaved = readIndexState(DATA_ROOT).rotationStartAt === nextStart;
+      const savedRotation = readIndexState(DATA_ROOT);
+      indexRotationSaved = savedRotation.rotationStartAt === nextStart
+        && savedRotation.rotationGeneration > (indexState.rotationGeneration ?? 0);
       indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
         indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {

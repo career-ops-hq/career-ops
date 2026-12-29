@@ -20,7 +20,7 @@ import {
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   indexStatePath, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
-  indexActiveSearchKeys, indexContinuesPhrase, indexSearchKey, indexNextStartAt, mergeIndexProgress, nextIndexProgress, planIndexResume,
+  indexActiveSearchKeys, indexContinuesPhrase, indexRotationPatch, indexSearchKey, indexNextStartAt, mergeIndexProgress, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine, locationFilterNamesPlaces,
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
@@ -783,7 +783,7 @@ test('state file: writes wait for its lock and keep what was saved meanwhile; nu
       writeFileSync(indexStatePath(root), JSON.stringify({ consent: 'no', searches: { [indexSearchKey({ query: 'a*' })]: { since: BUILT } } }));
     });
     await Promise.all(waiting);
-    assert.deepEqual(readIndexState(root), { consent: 'no', consentAt: null, lastBuiltAt: BUILT, rotationStartAt: 0, searches: { ...search('a*'), ...search('b*') } });
+    assert.deepEqual(readIndexState(root), { consent: 'no', consentAt: null, lastBuiltAt: BUILT, rotationStartAt: 0, rotationGeneration: 0, searches: { ...search('a*'), ...search('b*') } });
     assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1489,4 +1489,25 @@ test('the not-searched line reports the start the caller saved, not the one it p
   assert.match(saved, /the next scan starts at "Keyword25"/);
   const retained = indexUnsearchedLine(config, { othersUseAll: true, nextStartAt: 0 });
   assert.match(retained, /the next scan starts at "Keyword01"/, 'a write that failed keeps the saved position');
+});
+
+test('a list that fits the Map keeps no position, whatever the read answered', () => {
+  const plan = buildIndexSearches(rotationConfig(10), { firstSeenSince: SINCE });
+  assert.equal(indexNextStartAt(plan, 3), 0, 'a fitting list starts at the top every scan');
+  assert.equal(indexNextStartAt(plan, 10), 0);
+  const long = buildIndexSearches(rotationConfig(30), { firstSeenSince: SINCE });
+  assert.equal(indexNextStartAt(long, 3), 3, 'a longer list turns as far as the read got');
+});
+
+test('the rotation is only saved over the state this scan read, even when a turn brought it back', () => {
+  const saved = { rotationStartAt: 0, rotationGeneration: 4 };
+  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 0, rotationGeneration: 4 }, nextStart: 24 }),
+    { rotationStartAt: 24, rotationGeneration: 5 });
+  // Two other scans moved it and a full turn put the position back at 0: the
+  // count tells them apart, so this scan does not save over them.
+  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 0, rotationGeneration: 6 }, nextStart: 24 }), {});
+  // A shorter list normalizes the position: the count still matches.
+  assert.deepEqual(indexRotationPatch({ saved: { rotationStartAt: 48, rotationGeneration: 2 }, current: { rotationStartAt: 48, rotationGeneration: 2 }, nextStart: 12 }),
+    { rotationStartAt: 12, rotationGeneration: 3 });
+  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 0, rotationGeneration: 4 }, nextStart: 0 }), {}, 'the top of the list needs no save');
 });
