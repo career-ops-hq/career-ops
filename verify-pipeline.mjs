@@ -385,9 +385,10 @@ if (badScores === 0) ok('All scores valid');
 // --- Check 5: Row format ---
 let badRows = 0;
 for (const line of lines) {
-  if (!line.startsWith('|')) continue;
-  if (isSeparatorRow(line) || isHeaderRow(line)) continue;
-  const parts = line.split('|');
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith('|')) continue;
+  if (isSeparatorRow(trimmed) || isHeaderRow(trimmed)) continue;
+  const parts = splitTrackerCells(trimmed);
   if (parts.length <= MAX_IDX) {
     error(`Row with too few columns (need ${MAX_IDX} data cols): ${line.substring(0, 80)}...`,
       "open applications.md and add the missing cells or remove the stray line; a literal | inside a cell splits it, so replace it with / or -");
@@ -887,7 +888,7 @@ await checkPortalsCoverage();
 // would let the write path and this detector disagree about what counts.
 let controlByteRows = 0;
 for (let i = 0; i < lines.length; i++) {
-  if (!lines[i].startsWith('|')) continue;
+  if (!lines[i].trimStart().startsWith('|')) continue;
   // .match() with a /g regex resets lastIndex; .test() would not, and would
   // then skip every other offending row.
   const found = lines[i].match(CONTROL_CHARS);
