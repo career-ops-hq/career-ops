@@ -1098,7 +1098,7 @@ try {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };
-      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE });
+      if (to === 'Applied') await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, expectRow: keeper });
       if (to === 'Interview') statusHooks.archiveJdOnInterview(keeper, { trackerPath: APPS_FILE });
     }
   }

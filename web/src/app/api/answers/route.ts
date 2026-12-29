@@ -17,6 +17,7 @@ import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/li
 import { MAX_ANSWERS_BODY_BYTES, pastLimit, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
+import { atomicWrite } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,6 +33,7 @@ export const maxDuration = 320;
 //
 // GET  ?n=<report>                          → the questions stored on that report
 // POST {n, questions[], base}               → save questions (no drafting)
+// POST {n, questions:[], base, clear:true}  → deliberately remove saved questions
 // POST {n, questions[], base, draft:true, cliId}
 //                                           → draft the unanswered ones, then save
 //
@@ -141,7 +143,8 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
   const { state } = snapshot;
   const payload = JSON.stringify(snapshot);
   const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
-  fs.writeFileSync(tmp, payload);
+  // 600: on Linux every account shares the temp folder.
+  atomicWrite(tmp, payload, 0o600);
   return new Promise((resolve) => {
     // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
     // console kills every child with 0xC0000142 on Windows; never inherit one.
@@ -187,7 +190,7 @@ export async function GET(req: Request) {
  * report is the only thing written.
  */
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string; base?: unknown }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
+  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; clear?: unknown; cliId?: string; state?: string; base?: unknown }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
@@ -200,11 +203,16 @@ export async function POST(req: Request) {
   const tooMuch = pastLimit(body.questions);
   if (tooMuch) return Response.json({ error: `Nothing was saved: ${tooMuch}.` }, { status: 400 });
   const questions = sanitizeQuestions(body.questions);
-  if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });
+  // Only an explicit, literally empty list can remove the saved questions.
+  // Sanitizing malformed input to [] must never turn it into a deletion.
+  const clear = body.clear === true && (body.draft === undefined || body.draft === false) &&
+    Array.isArray(body.questions) && body.questions.length === 0;
+  if (questions.length === 0 && !clear) return Response.json({ error: "add at least one question" }, { status: 400 });
+  if (body.clear !== undefined && !clear) return Response.json({ error: "clear requires an empty question list without drafting" }, { status: 400 });
   // Optional, so an existing caller keeps working, but an unusable value is a
   // 400 rather than a silently dropped guard.
   const { base } = body;
-  if (base !== undefined && typeof base !== "string") {
+  if ((base !== undefined && typeof base !== "string") || (clear && (typeof base !== "string" || base.length === 0))) {
     return Response.json({ error: "base must be the revision this page loaded" }, { status: 400 });
   }
 
@@ -220,14 +228,25 @@ export async function POST(req: Request) {
     return Response.json({ error }, { status: 409 });
   }
   const core = await loadCore();
-  if (answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
+  const sentRevision = savedRevision(core, questions);
+  if (clear && !stored.identity) {
+    return Response.json({ error: "Update application-answers.mjs in your career-ops checkout before removing questions; this core cannot guard the section at write time." }, { status: 409 });
+  }
+  if (clear ? stored.revision !== base && stored.revision !== sentRevision : answersMovedOn({ current: stored.revision, base, sent: sentRevision })) return Response.json(ANSWERS_CHANGED, { status: 409 });
   // A draft changes the list while the planner runs, so the save is compared
   // with what this check accepted, not with a base the report already left.
   const accepted = base === undefined ? undefined : stored.revision;
   const save = (qs: Question[]) => oneSaveAtATime(file, async () => {
     const sent = savedRevision(core, qs);
     const current = await readStored(file);
-    if (answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
+    if (!mayReplaceSection(current)) return { ok: false as const, conflict: true as const };
+    if (clear && !current.identity) return { ok: false as const, conflict: true as const };
+    // A lost reply or another identical clear can leave the requested result
+    // already stored. Do not rewrite its other groups, state, or history.
+    if (clear && current.present && current.revision === sent) {
+      return { ok: true as const, conflict: false as const, revision: current.revision };
+    }
+    if (clear ? current.revision !== accepted : answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
     const planned = await buildSaveFromCurrent({
       readCurrent: () => current,
       questions: qs,

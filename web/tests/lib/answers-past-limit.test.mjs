@@ -48,6 +48,20 @@ for (const [what, stored] of [
   });
 }
 
+test("removing every question the page shows does not remove the ones it could not show", async () => {
+  const more = list(MAX_QUESTIONS + 5);
+  cliSaved(list(2));
+  const early = await load();
+  cliSaved(more);
+  const before = readFileSync(report, "utf8");
+  for (const { revision } of [await load(), early]) {
+    const res = await save([], { base: revision, clear: true });
+    assert.equal(readFileSync(report, "utf8"), before, `the save answered ${res.status}`);
+    assert.equal(res.status, 409);
+    assert.match(res.error, /more than this page can show/);
+  }
+});
+
 for (const [what, sent] of [
   ["more questions than fit", list(MAX_QUESTIONS + 1)],
   ["an answer longer than fits", [{ question: "Why us?", answer: "a".repeat(MAX_ANSWER_CHARS + 1) }]],
