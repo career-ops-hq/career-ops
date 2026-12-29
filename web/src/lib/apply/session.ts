@@ -183,9 +183,12 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
   }
 }
 
+/** One CV upload: the field it went to and the file that field then showed. */
+type SentCv = { field: string; file: string };
+
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: Set<string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; handoffHosts?: string[] };
 
 // Which question each field id stands for (askedAs), kept as long as the session:
 // the page may still hold the fields of an earlier read. One list per reader.
@@ -616,43 +619,67 @@ async function filesOn(input: Locator): Promise<string[]> {
   );
 }
 
+/** Empty a file input when every file it holds is one of `ours`, and return what
+ *  it held. One step in the page, so a file the user picks meanwhile is never the
+ *  one taken off. */
+async function clearIfOurs(input: Locator, ours: string[]): Promise<string[]> {
+  return input.evaluate(
+    (node, known) => {
+      const el = node as HTMLInputElement;
+      const held = Array.from(el.files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`);
+      if (held.length && held.every((file) => known.includes(file))) {
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      return held;
+    },
+    ours,
+    { timeout: 3000 },
+  );
+}
+
+/** Strike one upload of this file off the list, the one to this field if there is one. */
+function settleUpload(sent: SentCv[], field: string, file: string): void {
+  const here = sent.findIndex((cv) => cv.file === file && cv.field === field);
+  const at = here >= 0 ? here : sent.findIndex((cv) => cv.file === file);
+  if (at >= 0) sent.splice(at, 1);
+}
+
 /** Take a CV this session attached on an earlier try off the form, for a try
  *  that attaches none. Otherwise the app says no CV is attached while the form
- *  still holds one. The file itself is matched, not the field, because
- *  finalizing a drive reassigns field ids, and a file the user chose stays. An
- *  employer's form can also take the upload and swap the input, so when nothing
- *  shows the CV is gone, the user is told to look. */
+ *  still holds one. The file itself is matched, not only the field, because a
+ *  field can get another id, and a file the user chose stays. An employer's form
+ *  can also take the upload and swap the input, or stop listing a field, so
+ *  unless every upload is accounted for, the user is told to look. */
 export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
   const s = SESSIONS.get(id);
-  if (!s?.cvFiles?.size) return [];
-  const ours = s.cvFiles;
+  if (!s?.cvFiles?.length) return [];
+  const ours = s.cvFiles.map((cv) => cv.file);
+  let left = [...s.cvFiles];
   let removed = false;
-  // No résumé field to look at says nothing about the file either, and an upload
-  // that was never read back ("") is not settled by taking off another one.
-  let unsure = !fieldsMeta.some(isResumeField) || ours.has("");
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
     const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
     try {
-      const before = await filesOn(input);
-      if (!before.length) unsure = true;
-      if (!before.some((file) => ours.has(file))) continue;
-      // Clearing takes every file off, so a field with the user's file stays.
-      if (!before.every((file) => ours.has(file))) {
-        unsure = true;
-        continue;
+      const before = await clearIfOurs(input, ours);
+      if (before.length && !before.some((file) => ours.includes(file))) {
+        // The user's own file took the place of the one sent to this field.
+        left = left.filter((cv) => cv.field !== meta.id || !cv.file);
+      } else if (before.every((file) => ours.includes(file)) && !(await filesOn(input)).length) {
+        // Clearing takes every file off, so a field with the user's file stays.
+        for (const file of before) settleUpload(left, meta.id, file);
+        removed ||= before.length > 0;
       }
-      await input.setInputFiles([], { timeout: 3000 });
-      if ((await filesOn(input)).length) unsure = true;
-      else removed = true;
     } catch {
-      unsure = true;
+      /* not read or not cleared: its upload stays on the list */
     }
   }
-  if (unsure) {
+  s.cvFiles = left;
+  // An upload that was never read back ("") is never settled either.
+  if (left.length) {
     return [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }];
   }
-  s.cvFiles = undefined;
   return removed
     ? [{ level: "warn", code: "cv-removed", message: "career-ops took off the CV it added to this form on an earlier try. Attach the right one yourself before you submit." }]
     : [];
@@ -710,6 +737,7 @@ export async function fillSession(
       let ok = false;
       try {
         const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+        const replaced = await filesOn(input).catch(() => []);
         await input.setInputFiles(cvFile);
         ok = true;
         // The label may now become this name (askedAs).
@@ -719,7 +747,13 @@ export async function fillSession(
         // name is not the one sent here.
         const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
         const onForm = (await filesOn(input).catch(() => [])).filter((file) => file.startsWith(`${sent}|`));
-        for (const file of onForm.length ? onForm : [""]) (s.cvFiles ??= new Set()).add(file);
+        // What this field held before is gone, whoever put it there. Settle it
+        // first: once the field's own record is dropped, the same file would
+        // strike off another field's.
+        const earlier = [...(s.cvFiles ?? [])];
+        for (const file of replaced) settleUpload(earlier, meta.id, file);
+        s.cvFiles = earlier.filter((cv) => !replaced.length || cv.field !== meta.id || !cv.file);
+        for (const file of onForm.length ? onForm : [""]) s.cvFiles.push({ field: meta.id, file });
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for

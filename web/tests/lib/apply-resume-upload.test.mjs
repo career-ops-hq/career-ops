@@ -118,9 +118,13 @@ function liveResume({ stuck = false, replaced = false, swappedFor = null } = {})
       if (!next.length && stuck) throw new Error("input is locked");
       live.files = next.length && swappedFor ? [swappedFor] : next;
     },
-    evaluate: async (read) => {
+    evaluate: async (read, arg) => {
       if (replaced || live.unreadable) throw new Error("input was replaced");
-      return read({ files: live.files });
+      return read({
+        get files() { return live.files; },
+        set value(_empty) { if (!stuck) live.files = []; },
+        dispatchEvent: () => true,
+      }, arg);
     },
   };
   const frame = {
@@ -226,6 +230,97 @@ test("an earlier CV is reported when the form no longer lists a resume field", a
   });
 });
 
+/** A form with two resume inputs, each holding what was last set on it. */
+function twoResumes() {
+  const one = liveResume();
+  const two = liveResume();
+  const frame = { ...one.frame, locator: (selector) => (selector.includes('"resume-2"') ? two : one).frame.locator(selector) };
+  return { one: one.live, two: two.live, frame, page: { ...one.page, frames: () => [frame] } };
+}
+const resume2 = { ...resume, id: "resume-2" };
+
+test("a CV on a second resume field that is no longer listed is reported, not forgotten", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(one), namesOn(two)], [[], ["cv.pdf"]]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-removed"]);
+    assert.deepEqual(namesOn(two), []);
+  });
+});
+
+test("the same CV on two resume fields comes off both, also after it was sent twice", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2])), ["cv-removed"]);
+    assert.deepEqual([one.files, two.files], [[], []]);
+  });
+});
+
+test("a CV sent twice to two fields is reported when one is no longer listed", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(one), namesOn(two)], [["cv.pdf"], []]);
+  });
+});
+
+test("sending a CV to one field again does not forget the other field's copy", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(one), namesOn(two)], [[], ["cv.pdf"]]);
+  });
+});
+
+test("a CV is still taken off when its field came back under another id", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    await fillSession(id, {}, [resume2], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume2])), ["cv-removed"]);
+    assert.deepEqual(live.files, []);
+  });
+});
+
+test("a CV sent over the user's own file is the only one left to take off", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    live.files = [{ name: "my-own-choice.pdf", size: 40, lastModified: 2 }];
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+    assert.deepEqual(live.files, []);
+  });
+});
+
+test("a file the user picks while the earlier CV is being taken off is kept", async () => {
+  const { live, frame, page } = liveResume();
+  const chosen = { name: "my-own-choice.pdf", size: 40, lastModified: 2 };
+  const input = frame.locator().first();
+  const evaluate = input.evaluate;
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    let first = true;
+    input.evaluate = async (read, arg) => {
+      const result = await evaluate(read, arg);
+      if (first) live.files = [chosen]; // right after the first look at the input
+      first = false;
+      return result;
+    };
+    await fillSession(id, {}, [resume]);
+    assert.deepEqual(live.files, [chosen]);
+  });
+});
+
 // Browser proof: only local DOM and disposable documents; no ATS or CLI.
 test("a re-rendered resume field never receives its CV through the cover input", async (t) => {
   const { chromium } = await import("playwright-core");
@@ -268,8 +363,14 @@ test("a re-rendered resume field never receives its CV through the cover input",
     await fillSession(id, {}, form.fields);
     assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 1);
     await fillSession(id, {}, form.fields, pdf, "Jane-Doe-Analyst-CV.pdf");
-    await fillSession(id, {}, form.fields);
+    // The form's own code must hear that the file is gone.
+    await page.locator("#resume").evaluate((el) => {
+      window.heard = [];
+      for (const type of ["input", "change"]) document.addEventListener(type, () => window.heard.push(`${type}:${el.files.length}`));
+    });
+    assert.deepEqual(codes(await fillSession(id, {}, form.fields)).filter((code) => code.startsWith("cv-")), ["cv-removed"]);
     assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 0);
+    assert.deepEqual(await page.evaluate(() => window.heard), ["input:0", "change:0"]);
   });
 
   // ATS hydration replaces an input after extraction, losing data-co-field.
