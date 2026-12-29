@@ -82,6 +82,23 @@ for (const reverse of [false, true]) {
   });
 }
 
+for (const reverse of [false, true]) {
+  test(`postings named in the query of a #/jobs/ route retain their own completion, reverse=${reverse}`, () => {
+    const done = 'https://careers.acme.test/#/jobs/detail?id=101';
+    const pending = 'https://careers.acme.test/#/jobs/detail?id=202';
+    const [remaining, processed] = reconcile(reverse ? [pending, done] : [done, pending], done).split('## Processed');
+    assert.deepEqual(remaining.split('\n').filter(line => line.startsWith('- [ ]')), [
+      `- [ ] ${pending} | Acme | Engineer`,
+    ]);
+    assert.ok(processed.includes(`| ${done} |`), processed);
+    assert.ok(!processed.includes(pending), processed);
+  });
+}
+
+test('a view query after a #/jobs/{id} route still matches the bare posting', () => {
+  assert.ok(isMoved(reconcile('https://careers.acme.test/#/jobs/123?tab=a', 'https://careers.acme.test/#/jobs/123')));
+});
+
 test('an existing processed hash posting does not suppress a different completed posting', () => {
   const old = 'https://careers.acme.test/#/position/101';
   const done = 'https://careers.acme.test/#/position/202';

@@ -41,7 +41,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
@@ -2358,18 +2358,21 @@ export async function mergeTracker(options = {}) {
       // missed that row, and the title tiers then appended a second row for the
       // same posting or updated a same-title row from another board.
       //
-      // A key that lost a fragment or is an index page is not a posting on its
-      // own: two hash-routed postings on one board both key to the host root.
+      // A key that lost (part of) a fragment or is an index page is not a posting
+      // on its own: two hash-routed postings on one board can share it.
       // There the role must agree too, or a new evaluation renames and relinks
-      // an existing row, Applied included, to a different job.
+      // an existing row, Applied included, to a different job. The exception is
+      // a `#/job/` route that is the same on both sides: that is one link.
       const addUrl = normalizeUrl(addition.url);
       const addKeyLossy = isLossyPostingKey(addition.url);
+      const addRoute = addUrl ? fragmentRouteKey(new URL(addition.url.trim()).hash) : '';
       let dupReason = null;
       if (addUrl) {
         for (const app of existingApps) {
           const appPostingUrl = postingUrl(app);
           if (normalizeUrl(appPostingUrl) !== addUrl) continue;
-          if ((addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
+          const sameJobRoute = addRoute !== '' && fragmentRouteKey(new URL(appPostingUrl.trim()).hash) === addRoute;
+          if (!sameJobRoute && (addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
           if (declaredEmployerConflict(app, addition)) continue;
