@@ -174,7 +174,7 @@ test('doctor surfaces it as a warning, and does not fail the run', () => {
     writeFileSync(join(dir, 'config', 'profile.yml'), 'langauge:\n  output: ja\n');
     const r = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir], {
       cwd: dir, encoding: 'utf-8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' },
+      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
     });
     const all = `${r.stdout}${r.stderr}`;
     assert.match(all, /config\/profile\.yml: 1 issue/, `doctor did not report the typo:\n${all.slice(0, 600)}`);
@@ -194,7 +194,7 @@ test('a clean profile adds no doctor noise', () => {
       'language:\n  output: ja\npage_format: a4\nstyle:\n  accent_color: "#2563eb"\n');
     const r = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir], {
       cwd: dir, encoding: 'utf-8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' },
+      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
     });
     assert.doesNotMatch(`${r.stdout}${r.stderr}`, /profile\.yml: \d+ issue/, 'a correct profile was warned about');
   } finally {

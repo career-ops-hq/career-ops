@@ -44,7 +44,7 @@ import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { readRememberedCli } from './lib/agent-cli.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
 import { SCORE_MAX, SCORE_MIN } from './lib/score-action.mjs';
-import { entryLabels, pipelineEntries, pipelineSection, setEntryChecked } from './lib/pipeline-md.mjs';
+import { entryLabels, pipelineEntries, pipelineSection, setEntryChecked, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -193,7 +193,7 @@ export function parsePendingEntries(text) {
     .map(({ index, line, cells }) => ({
       index,
       raw: line,
-      url: cells[0],
+      url: unescapeMarkdownField(cells[0]),
       company: cells[1] ?? '',
       title: cells[2] ?? '',
     }));
@@ -280,12 +280,14 @@ export function pendingSection(lines) {
 }
 
 /**
- * The row --url asks for: the first unranked entry whose URL cell is exactly
+ * The row --url asks for: the first unranked entry whose URL is exactly
  * `url`, so one posting never widens to another. A URL listed twice is one row
  * in the dashboard Inbox, which shows the first, so only the first is ranked.
+ * A URL copied out of pipeline.md, with scan.mjs's escapes, finds its row too.
  */
 export function selectByUrl(entries, url) {
-  const hit = entries.find(e => e.url === url);
+  const hit = entries.find(e => e.url === url)
+    ?? entries.find(e => e.url === unescapeMarkdownField(url));
   return hit ? [hit] : [];
 }
 
