@@ -52,7 +52,8 @@ Simplify, a spreadsheet) to data/applications.md. Dry run by default.
                 dates such as 05.11.2026 are day/month/year)
   -h, --help    Show this help and exit
 
-The file needs a company column and a role column. Recognized headers:
+The file is UTF-8, with commas or semicolons between the cells. It needs a
+company column and a role column. Recognized headers:
 ${Object.entries(COLUMN_ALIASES).map(([f, a]) => `  ${f.padEnd(9)} ${a.join(', ')}`).join('\n')}`;
 
 // Header names other trackers use, per tracker field. Earlier names win when a
@@ -125,6 +126,39 @@ export function mapColumns(header) {
   return { columns, ignored: header.filter((h, i) => !used.has(i) && headerKey(h)) };
 }
 
+const headerRow = (rows) => rows.find((cells) => cells.some((c) => c.trim())) ?? [];
+
+/**
+ * Read the rows of a CSV export. Excel separates the cells with the list
+ * separator of the computer's region, a semicolon wherever the decimal sign is
+ * a comma (German, French, Spanish ...). A file is read with semicolons only
+ * when commas do not give it a company and a role column.
+ * @param {Buffer} bytes
+ * @returns {string[][]}
+ */
+export function readCsvRows(bytes) {
+  let text;
+  try {
+    // UTF-16 with no byte order mark can be valid UTF-8, with a NUL beside every letter.
+    if (bytes.subarray(0, 1024).includes(0)) throw new TypeError('UTF-16');
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // Excel's plain "CSV" is in the computer's legacy code page, which the file
+    // does not name. Read as UTF-8, "Müller" went into the tracker as "M\uFFFDller".
+    throw new Error('The file is not UTF-8, so accented letters and some punctuation cannot be read. In Excel, save it as "CSV UTF-8" and run again.');
+  }
+  const importable = (rows) => {
+    const { columns } = mapColumns(headerRow(rows));
+    return columns.company != null && columns.role != null;
+  };
+  const byComma = parseCsv(text);
+  if (importable(byComma)) return byComma;
+  const bySemicolon = parseCsv(text, ';');
+  if (importable(bySemicolon)) return bySemicolon;
+  // Neither can be imported. The wider header is the one to name in the refusal.
+  return headerRow(bySemicolon).length > headerRow(byComma).length ? bySemicolon : byComma;
+}
+
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
 function isoDate(y, m, d) {
@@ -140,11 +174,13 @@ const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ T,].*)?$/;
 const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/i;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
+// A date column can carry a time ("July 3, 2026 9:15 AM"). The day is all the tracker keeps.
+const TIME_AFTER_YEAR = /(\d{4}),?\s+(?:at\s+)?\d{1,2}(?::\d{2}|\s*[ap]\.?m\b).*$/i;
 
 /**
  * Read a date the way trackers and spreadsheets export it.
  * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
- *   "Jul 3rd, 2026", "Friday, July 3, 2026".
+ *   "Jul 3rd, 2026", "Friday, July 3, 2026", "July 3, 2026 9:15 AM".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
  */
@@ -155,7 +191,7 @@ export function readSourceDate(raw, dayFirst) {
   m = SLASH_DATE.exec(s);
   if (m) return dayFirst ? isoDate(m[3], +m[2], +m[1]) : isoDate(m[3], +m[1], +m[2]);
   const weekday = WEEKDAY_PREFIX.exec(s);
-  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1');
+  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1').replace(TIME_AFTER_YEAR, '$1');
   let iso = null;
   m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
   if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
@@ -464,7 +500,7 @@ if (isMainModule(import.meta.url)) {
 
   let plan;
   try {
-    plan = planImport(parseCsv(readFileSync(file, 'utf-8')), {
+    plan = planImport(readCsvRows(readFileSync(file)), {
       states: loadCanonicalStates(STATES_FILE),
       trackerRows: tracker.rows,
       today: localToday(),

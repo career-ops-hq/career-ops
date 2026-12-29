@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
 import { boundedOutput, oneLine } from "@/lib/run-log-format.mjs";
@@ -75,7 +76,11 @@ ${steps}
 ${boundedOutput(b.output)}
 `;
   try {
-    fs.writeFileSync(path.join(dir, `${safeId}.md`), md);
+    // atomicWrite renames a new file into place. Follow a link first, and refuse a
+    // read-only note, so that neither is replaced.
+    const note = resolveUserFileWriteTarget(path.join(dir, `${safeId}.md`));
+    if (fs.existsSync(note)) fs.accessSync(note, fs.constants.W_OK);
+    atomicWrite(note, md);
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });

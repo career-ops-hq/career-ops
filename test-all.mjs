@@ -252,6 +252,15 @@ function stripCommentLines(src) {
 //                   into the counters. Importing them is what loses the
 //                   result, so this cannot be fixed in finish(); it has to
 //                   happen where the suite is invoked.
+//                   Only an import at the start of a line, before the first
+//                   backtick, is taken as the suite's own.
+//   'unclear-runner'  Any other `from 'node:test'` in the file may be the
+//                   suite's own import, text for a child process or a comment.
+//                   Guessing hides failures either way: fail() does not change
+//                   the exit code under `node --test`, and an imported
+//                   node:test suite loses its result as above. So it is
+//                   refused, read off the raw source: what stripCommentLines()
+//                   drops could be the import.
 //   'calls-finish'  finish() prints the global summary and exits — inside a
 //                   discovered suite it forges the verdict line and
 //                   decapitates every suite sorting after it, sailing past the
@@ -264,13 +273,16 @@ function stripCommentLines(src) {
 // be flagged. The order is the order the checks have always run in.
 function discoveredSuiteKind(src) {
   if (/\bprocess\.exit\s*\(/.test(stripCommentLines(src))) return 'calls-exit';
-  if (/from ['"]node:test['"]/.test(src)) return 'node-test';
+  const beforeBacktick = stripCommentLines(src).split('`')[0];
+  if (/^import\b[^'"]*\bfrom ['"]node:test['"]/m.test(beforeBacktick)) return 'node-test';
+  if (/from ['"]node:test['"]/.test(src)) return 'unclear-runner';
   if (/\bfinish\s*\(\s*\)/.test(stripCommentLines(src))) return 'calls-finish';
   return 'pass-fail';
 }
 
 const SUITE_REFUSALS = {
   'calls-exit': (rel) => `${rel} calls process.exit() — discovered suites must use pass/fail from tests/helpers.mjs and never exit`,
+  'unclear-runner': (rel) => `${rel} names node:test where the runner cannot tell whose import it is — start a line with the suite's own import, above any backtick; in a comment or in text for a child process, write import('node:test')`,
   'calls-finish': (rel) => `${rel} calls finish() — only test-all.mjs may print the global summary; discovered suites use pass/fail and return`,
 };
 
@@ -5365,6 +5377,9 @@ if (
 console.log('\n9. Local parser contract');
 
 const scanScript = readFile('scan.mjs');
+// The do-not-apply list's two names and the two flag spellings live in one
+// helper since #8638, so the wiring guards below follow the call there.
+const blocklistPathScript = readFile('lib/blocklist-path.mjs');
 if (
   scanScript.includes('typeof entry.name !== \'string\'') &&
   scanScript.includes('entry.name.trim()') &&
@@ -5713,7 +5728,9 @@ try {
 // Blacklist wiring: skips are counted and reported (never silent), persisted to
 // scan-runs.tsv by header name, and --include-blacklisted bypasses the filter.
 if (
-  scanScript.includes("args.includes('--include-blacklisted')") &&
+  (scanScript.includes("args.includes('--include-blacklisted')") || scanScript.includes('includeBlocklisted(args)')) &&
+  blocklistPathScript.includes("'--include-blacklisted'") &&
+  blocklistPathScript.includes("'--include-blocklisted'") &&
   scanScript.includes('findBlacklistEntry(blacklist') &&
   scanScript.includes('totalFilteredBlacklist') &&
   scanScript.includes('skipped (blacklist)') &&
@@ -5731,14 +5748,17 @@ if (
   const ofertaGate = readFile('modes/oferta.md');
   const autoGate = readFile('modes/auto-pipeline.md');
   const applyGate = readFile('modes/apply.md');
+  // Both names since #8638: a gate that names only the legacy file does not run
+  // for a user who renamed the list, which is the gap this guard exists for.
+  const gateNames = (src) => src.includes('data/blacklist.md') && src.includes('data/blocklist.md');
   if (
-    ofertaGate.includes('## Blacklist gate') && ofertaGate.includes('data/blacklist.md') &&
-    autoGate.includes('Blacklist gate') && autoGate.includes('data/blacklist.md') &&
-    applyGate.includes('Blacklist check') && applyGate.includes('data/blacklist.md')
+    ofertaGate.includes('## Blacklist gate') && gateNames(ofertaGate) &&
+    autoGate.includes('Blacklist gate') && gateNames(autoGate) &&
+    applyGate.includes('Blacklist check') && gateNames(applyGate)
   ) {
-    pass('modes gate on data/blacklist.md before evaluation and form filling (#1742)');
+    pass('modes gate on the do-not-apply list (blocklist.md or blacklist.md) before evaluation and form filling (#1742, #8638)');
   } else {
-    fail('modes missing the data/blacklist.md gate (oferta/auto-pipeline/apply)');
+    fail('modes missing the do-not-apply list gate (oferta/auto-pipeline/apply), or naming only one of its files');
   }
 }
 
@@ -7379,13 +7399,13 @@ for (const f of cliWrappers) {
   }
 }
 if (!fileExists('GEMINI.md')) {
-  fail('Missing legacy Gemini context guard: GEMINI.md');
+  fail('Missing Gemini CLI context file: GEMINI.md');
 } else {
   const geminiContext = readFile('GEMINI.md');
   if (/^@(?:\.\/)?AGENTS\.md/m.test(geminiContext)) {
     fail('GEMINI.md imports AGENTS.md and duplicates Antigravity context');
   } else {
-    pass('GEMINI.md is a no-op context guard for Antigravity');
+    pass('GEMINI.md does not import AGENTS.md');
   }
 }
 
@@ -11063,21 +11083,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11089,14 +11099,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11108,26 +11115,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
@@ -15192,6 +15195,7 @@ const baseTex = (sectionTitle) => `\\documentclass{article}
 \\resumeSubheading
 \\resumeItem
 \\resumeProjectHeading
+\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}
 \\end{document}
 `;
 
@@ -15258,7 +15262,7 @@ try {
   }
   // Same required commands/placeholders as the base template — it must stay
   // a drop-in variant, not a divergent structure.
-  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
+  const requiredTokens = ['\\resumeSubheading', '\\resumeItem', '\\resumeProjectHeading', '\\resumeAwardHeading', '{{NAME}}', '{{EDUCATION}}', '{{EXPERIENCE}}', '{{PROJECTS}}', '{{AWARDS}}', '{{SKILLS}}'];
   const missingTokens = requiredTokens.filter((t) => !cjkTemplateSrc.includes(t));
   if (cjkTemplateSrc && missingTokens.length === 0) {
     pass('cv-template.cjk.tex keeps the same required commands/placeholders as the base template');
@@ -15276,10 +15280,12 @@ try {
     .replace(/\{\{LINKEDIN_DISPLAY\}\}/g, 'linkedin.com/in/test')
     .replace(/\{\{GITHUB_URL\}\}/g, 'https://github.com/test')
     .replace(/\{\{GITHUB_DISPLAY\}\}/g, 'github.com/test')
+    .replace(/\{\{PORTFOLIO_BLOCK\}\}/g, ' ~ \\href{https://zhangwei.example.com}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{zhangwei.example.com}}')
+    .replace(/\{\{SUMMARY\}\}/g, '五年前端工程师，专注于交互性能与设计系统')
     .replace(/\{\{EDUCATION\}\}/g, '    \\resumeSubheading\n      {示例大学}{Toronto, ON}\n      {计算机科学硕士学位}{2023 - 2025}')
     .replace(/\{\{EXPERIENCE\}\}/g, '    \\resumeSubheading\n      {示例公司}{2022 - Present}\n      {软件工程师}{Remote}\n      \\resumeItemListStart\n            \\resumeItem{设计并交付了多个内部工具}\n      \\resumeItemListEnd')
     .replace(/\{\{PROJECTS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{示例项目}}{2024}\n      \\resumeItemListStart\n            \\resumeItem{构建了一个交互式数据分析平台}\n      \\resumeItemListEnd')
-    .replace(/\{\{AWARDS\}\}/g, '    \\resumeProjectHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
+    .replace(/\{\{AWARDS\}\}/g, '    \\resumeAwardHeading\n      {\\textbf{优秀毕业生奖}}{2024}')
     .replace(/\{\{SKILLS\}\}/g, '        \\textbf{语言}{: 中文，英语} \\\\');
 
   // A CJK-filled cv-template.cjk.tex, resolved to tectonic, must NOT be
@@ -19794,7 +19800,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');
