@@ -74,6 +74,16 @@ try {
       { role: 'Senior Engineer', company: 'Acme' },
       'recruiter-led "is hiring ... at {Company}" preserves explicit company',
     ],
+    [
+      'Our client is hiring a Work at Home Advisor @ Acme',
+      { role: 'Work at Home Advisor', company: 'Acme' },
+      'recruiter-led "is hiring ... @ {Company}" prefers spaced "@" over earlier "at"',
+    ],
+    [
+      'Acme is hiring: a Vice President',
+      { role: 'Vice President', company: 'Acme' },
+      'LinkedIn "is hiring: a" strips both colon and article',
+    ],
   ];
 
   for (const [subject, expected, label] of cases) {
