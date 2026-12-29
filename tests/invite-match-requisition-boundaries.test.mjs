@@ -1,5 +1,5 @@
 import { pass, fail } from './helpers.mjs';
-import { extractReqId, matchInvite } from '../invite-match.mjs';
+import { analyzeInvite, extractReqId, matchInvite } from '../invite-match.mjs';
 import { extractReqNumber } from '../tracker-parse.mjs';
 
 const reqId = extractReqId('Req ID: JR1234');
@@ -91,6 +91,32 @@ for (const [text, id, otherId] of [
   const candidates = matchInvite({ company: 'Acme', reqId: extracted }, [row(1, 'Responded', `Job ID ${otherId}`), row(2, 'Applied', `Job ID ${id}`)]);
   if (extracted === id && candidates[0].appNumber === 2) pass(`the whole ${id} is read and ranks its own row first`);
   else fail(`${text} was read as ${extracted}: ${JSON.stringify(candidates)}`);
+}
+
+// "Number" and "No." name the id as "ID" does. The email gave no id, so the row
+// further along the pipeline ranked first instead of the one that carries it.
+for (const text of [
+  'Requisition Number: 48213', 'Requisition No. 48213', 'Req No: 48213', 'Req. No. 48213',
+  'Job Number: 48213', 'Job number 48213', 'Job No. 48213', 'Job Requisition Number 48213',
+]) {
+  const { signals, candidates } = analyzeInvite(`Thank you for applying to Acme.\n${text}\nWe would like to invite you to interview.`,
+    [row(1, 'Responded', 'req 51177'), row(2, 'Applied', 'req 48213')], { clarificationDraft: false });
+  if (signals.reqId === '48213' && candidates[0].appNumber === 2) pass(`"${text}" finds the row that carries the id`);
+  else fail(`"${text}" was read as ${signals.reqId}: ${JSON.stringify(candidates)}`);
+}
+
+// "no" is a word, and a number that is no id stays out.
+for (const text of ['We have no job, no 12345', 'the job no 500 people wanted', 'Required: no 12345', 'your job, number 12345']) {
+  const extracted = extractReqId(text);
+  if (extracted === null) pass(`"${text}" names no id`);
+  else fail(`"${text}" was read as ${extracted}`);
+}
+
+// A date after a label is not an id, and does not hide the id that follows it.
+for (const [text, expected] of [['Job Number 2026-08-16', null], ['Job Number 2026-08-16; Job ID: 48213', '48213'], ['Job ID: 2026-0816', '2026-0816']]) {
+  const extracted = extractReqId(text);
+  if (extracted === expected) pass(`"${text}" reads ${expected}`);
+  else fail(`"${text}" was read as ${extracted}`);
 }
 
 // What follows the id is not part of it.
