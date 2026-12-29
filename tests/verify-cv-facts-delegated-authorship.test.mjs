@@ -442,7 +442,11 @@ test('a condition on an artifact does not qualify the work that created it', t =
   const { check } = sourceDir(t);
   const team = 'Our team built the billing API.';
   const claim = 'Implemented the billing API.';
-  for (const detail of [', which notifies users only if required', ' that notifies users if asked']) {
+  for (const detail of [
+    ', which notifies users only if required', ' that notifies users if asked',
+    ', which can notify users only if required', ' that notified users if asked',
+    ', which automatically notifies users only if required', ' that can notify users if asked',
+  ]) {
     const personal = 'I implemented the billing API' + detail + '.';
     assert.equal(check(claim, team + ' ' + personal).verdict, 'pass', personal);
     assert.equal(check(personal, team).verdict, 'block', personal);

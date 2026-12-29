@@ -2019,8 +2019,8 @@ function executionPredicates(statement) {
       }
       // Update the next subject even when this claim is conditional.
       // A condition inside "which sends alerts only if required" describes the artifact.
-      // Require an antecedent and a likely verb. "Into that billing API" names the object.
-      const workItem = object.split(/(?<=\S)(?<!\b(?:into|for|on|to|from|with|of|in))\s+(?:which|that)\s+(?=[a-z]+s\b)/i, 1)[0];
+      // Require an antecedent, not a particular verb tense. "Into that API" names the object.
+      const workItem = object.split(/(?<=\S)(?<!\b(?:into|for|on|to|from|with|of|in))\s+(?:which|that)\s+/i, 1)[0];
       if (!asserted || /\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(workItem)) return null;
       // Compare the artifact on both sides, not the tool used or excluded.
       object = object.split(TOOL_BOUNDARY, 1)[0];
