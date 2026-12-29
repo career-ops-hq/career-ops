@@ -57,8 +57,8 @@ node plugins.mjs new my-plugin     # scaffolds plugins.local/my-plugin/
 
 A plugin is a directory with a `manifest.json` (validated before any code is
 imported), an `index.mjs` (default-exports your hooks), and optionally a
-`skill.md` + `_helpers`. Hooks: **provider / ingest / search / notify / export**
-— there is no auto-submit hook. Producers **return** `Job[]`; the engine writes
+`skill.md` + `_helpers`. Hooks: **provider / ingest / search / enrich / notify /
+export** — there is no auto-submit hook. Producers **return** `Job[]`; the engine writes
 them. Before it does, an `ingest` or `search` result already in the tracker,
 the pipeline or `data/scan-history.tsv` (compared by normalized URL) is dropped.
 A plugin whose manifest sets `"jobPostings": true` also gets the scanner's
@@ -79,6 +79,16 @@ share — or `null` when it does not know. Compare two ids only when their
 of its own (a cursor, a saved posting), build its path from `ctx.dataRoot`, the
 absolute path of the user's data root; a bare relative path lands in whichever
 directory the command was run from.
+
+`enrich(url, ctx)` returns an object of facts about one posting, or `null` when
+nothing is known. `node plugins.mjs run <id> enrich "<url>"` prints it and writes
+nothing to the pipeline. An older career-ops skips a plugin that lists `enrich`,
+with all its hooks, so say in your release notes which version it needs.
+
+`ingest` has 15 seconds. If a full run needs longer, set `"ingestTimeoutMs"`
+in the manifest, a whole number from 15000 to 120000. Stop and save before your
+limit: at the limit the command exits, and unsaved work is lost. An older
+career-ops ignores the field and still stops `ingest` at 15 seconds.
 
 See `plugins/README.md` for the full contract + the honest trust model (plain
 ESM has no hard sandbox — bundled plugins are code-reviewed; your own are your

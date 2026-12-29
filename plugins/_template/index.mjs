@@ -7,8 +7,9 @@
 //    `allowedHosts` is applied + SSRF-guarded). Do NOT import node:http/net or
 //    call global fetch — community plugins are rejected for that.
 //  - Producers (provider/ingest/search) RETURN Job[] = { title, url, company, location };
-//    the engine writes them to the pipeline. Consumers (export/notify) push to
-//    the user's own store. There is no auto-submit hook.
+//    the engine writes them to the pipeline. enrich RETURNS facts about
+//    one posting URL, or null. Consumers (export/notify) push to the user's own
+//    store. There is no auto-submit hook.
 //  - Keys come from ctx.env (declare them in manifest.requiredEnv); non-secret
 //    settings come from ctx.settings (the user's config/plugins.yml block).
 

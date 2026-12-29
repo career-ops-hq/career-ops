@@ -37,11 +37,12 @@ plugins/<id>/
   "id": "wellfound",                 // must equal the directory name; [a-z0-9-]
   "apiVersion": 1,
   "description": "One mission-framed line.",
-  "hooks": ["provider"],             // any of: provider, ingest, search, notify, export
+  "hooks": ["provider"],             // any of: provider, ingest, search, enrich, notify, export
   "requiredEnv": ["WELLFOUND_TOKEN"],// env VAR NAMES only — values go in .env
   "allowedHosts": ["api.wellfound.com"], // required when requiredEnv is non-empty
   "humanInTheLoop": true,            // must be true
-  "jobPostings": true                // optional: ingest/search results are job postings
+  "jobPostings": true,               // optional: ingest/search results are job postings
+  "ingestTimeoutMs": 60000           // optional: longer ingest, 15000 to 120000
 }
 ```
 
@@ -52,6 +53,11 @@ are recorded in `data/scan-history.tsv`. Leave it out when your results are
 something else, such as interview events: those are only de-duplicated against
 the tracker, the pipeline and scan history.
 
+`ingest` gets 15 seconds. `ingestTimeoutMs` gives it more, up to 120000 (two
+minutes); with a value outside that range the plugin does not load. Stop and save
+before your limit: at the limit the command exits, and unsaved work is lost. An
+older career-ops ignores the field and still stops `ingest` at 15 seconds.
+
 ### Hooks (`index.mjs` default export)
 
 | Hook | Signature | Does |
@@ -59,18 +65,22 @@ the tracker, the pipeline and scan history.
 | `provider` | `{ id, detect?, fetch(entry, ctx) → Job[] }` | A keyed/auth-gated job source. Same shape as `providers/_types.js`. Runs via `scan` on a `provider: <id>` entry in `portals.yml`. |
 | `ingest` | `(ctx) → Job[]` | Pull postings from a service (email, a board). |
 | `search` | `(query, ctx) → Job[]` | Postings for a query string. |
+| `enrich` | `(url, ctx) → object \| null` | Facts about one posting, such as a drive time. `null` means nothing is known; throw on a failure. |
 | `export` | `(snapshot, ctx) → {pushed}` | Push a **read-only** tracker snapshot to your own external store. |
 | `notify` | `(payload, ctx) → void` | Send an outbound notification. |
 
 Producers (`provider`/`ingest`/`search`) **return** `Job[]`
 (`{title, url, company, location}`); the engine — never the plugin — writes them
 to `data/pipeline.md` through the canonical writer, so a plugin can't break the
-data formats the web reads. Non-provider hooks run explicitly:
+data formats the web reads. What `enrich` returns is printed on one line
+(`<id> enrich: {…}`) and never reaches the pipeline. An older career-ops skips a plugin that lists
+`enrich`, with all its hooks. Non-provider hooks run explicitly:
 
 ```bash
 node plugins.mjs list
 node plugins.mjs run gmail                       # ingest
 node plugins.mjs run notion search "platform"    # search
+node plugins.mjs run <id> enrich "<url>"         # enrich
 node plugins.mjs run notion export [--dry-run]   # export
 ```
 

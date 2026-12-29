@@ -35,7 +35,7 @@ import { readLock, readLockForUpdate, writeLockEntry, diffPlugin, describeDrift,
 import { loadRegistry } from './_registry.mjs';
 
 /** The complete, closed set of hook kinds. Anything else (apply/submit/…) is rejected. */
-export const HOOK_KINDS = ['provider', 'ingest', 'search', 'notify', 'export'];
+export const HOOK_KINDS = ['provider', 'ingest', 'search', 'enrich', 'notify', 'export'];
 
 /**
  * Env var names a plugin may NOT declare in requiredEnv/optionalEnv: core-owned
@@ -55,6 +55,7 @@ export const RESERVED_ENV = new Set([
 
 export const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const DEFAULT_HOOK_TIMEOUT_MS = 15_000;
+const MAX_INGEST_TIMEOUT_MS = 120_000; // the ceiling plugins.mjs gives export
 const DEFAULT_GUARDED_TIMEOUT_MS = 10_000;
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_REDIRECTS = 5;
@@ -246,6 +247,7 @@ export function warnConfigLeftInCodeRoot(root, dataRoot) {
  * @property {string[]} allowedHosts
  * @property {string} entry
  * @property {boolean} humanInTheLoop
+ * @property {number} [ingestTimeoutMs]
  * @property {string} [name]
  * @property {string} [version]
  * @property {string} [homepage]
@@ -321,6 +323,13 @@ export function validateManifest(m, dir, dirName) {
   // tracker/pipeline/scan-history dedup applies (#5478).
   if (m.jobPostings !== undefined && typeof m.jobPostings !== 'boolean') { warnSkip(label, 'jobPostings must be true or false'); return null; }
 
+  // Optional: a longer ingest timeout. Out of range is refused, not clamped: a
+  // plugin that plans for more time than it gets is stopped before it saves.
+  if (m.hooks.includes('ingest') && m.ingestTimeoutMs !== undefined && !(Number.isInteger(m.ingestTimeoutMs) && m.ingestTimeoutMs >= DEFAULT_HOOK_TIMEOUT_MS && m.ingestTimeoutMs <= MAX_INGEST_TIMEOUT_MS)) {
+    warnSkip(label, `ingestTimeoutMs must be a whole number from ${DEFAULT_HOOK_TIMEOUT_MS} to ${MAX_INGEST_TIMEOUT_MS}`);
+    return null;
+  }
+
   const entry = typeof m.entry === 'string' && m.entry.trim() ? m.entry : 'index.mjs';
   if (!entry.endsWith('.mjs')) { warnSkip(label, `entry "${entry}" must be a .mjs file`); return null; }
   const entryAbs = path.resolve(dir, entry);
@@ -352,6 +361,7 @@ export function validateManifest(m, dir, dirName) {
     skill,
     humanInTheLoop: true,
     jobPostings: m.jobPostings === true,
+    ingestTimeoutMs: m.ingestTimeoutMs,
     name: typeof m.name === 'string' ? m.name : undefined,
     version: typeof m.version === 'string' ? m.version : undefined,
     homepage: typeof m.homepage === 'string' ? m.homepage : undefined,
@@ -844,24 +854,28 @@ export async function loadDotenvOnce(root = null) {
  * batch; a sync-hang or a process.exit can. Bundled plugins are reviewed to
  * avoid both, exactly like providers/.
  *
+ * Each hook gets 15 s, or for ingest the manifest's `ingestTimeoutMs`. A valid
+ * `timeoutMs` from the caller wins over both.
+ *
  * @param {string} kind
- * @param {*} payload   For provider this is unused; for ingest none; search a query; export a snapshot; notify a payload.
+ * @param {*} payload   For provider this is unused; for ingest none; search a query; enrich a posting URL; export a snapshot; notify a payload.
  * @param {{ root: string, dataRoot?: string, dryRun?: boolean, timeoutMs?: number, pluginId?: string, admitJobs?: (jobs: object[]) => object[] }} opts
  * @returns {Promise<Array<{ id: string, ok: boolean, result?: any, error?: string }>>}
  */
-export async function runHook(kind, payload, { root, dataRoot = root, dryRun = false, timeoutMs = DEFAULT_HOOK_TIMEOUT_MS, pluginId = null, admitJobs = null }) {
+export async function runHook(kind, payload, { root, dataRoot = root, dryRun = false, timeoutMs, pluginId = null, admitJobs = null }) {
   await loadDotenvOnce(dataRoot);
   const loaded = await loadPlugins(kind, { root, dataRoot, dryRun, pluginId });
   const results = [];
-  for (const { id, hook, ctx } of loaded) {
+  for (const { id, manifest, hook, ctx } of loaded) {
     const hookCtx = admitJobs ? { ...ctx, admitJobs } : ctx;
     const invoke = kind === 'search'
       ? Promise.resolve().then(() => hook(payload, hookCtx))
-      : kind === 'export' || kind === 'notify'
+      : kind === 'enrich' || kind === 'export' || kind === 'notify'
         ? Promise.resolve().then(() => hook(payload, hookCtx))
         : Promise.resolve().then(() => hook(hookCtx)); // ingest
     let timer;
-    const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : DEFAULT_HOOK_TIMEOUT_MS;
+    const ownTimeoutMs = (kind === 'ingest' && manifest.ingestTimeoutMs) || DEFAULT_HOOK_TIMEOUT_MS;
+    const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : ownTimeoutMs;
     const timeout = new Promise((_, rej) => {
       timer = setTimeout(() => rej(new Error(`timed out after ${safeTimeoutMs}ms`)), safeTimeoutMs);
     });
