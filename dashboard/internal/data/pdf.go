@@ -28,15 +28,22 @@ type PDFManifestEntry struct {
 // report number are not indexed (the glob path covers them).
 type PDFManifest map[string]PDFManifestEntry
 
-// isSafeRepoRelativePath returns true iff p is a non-empty, non-absolute path
-// with no ".." traversal components. Used to reject crafted TSV rows before
-// they reach dashboard open/regenerate flows.
-func isSafeRepoRelativePath(p string) bool {
-	p = filepath.Clean(filepath.FromSlash(strings.TrimSpace(p)))
+// IsSafeRepoRelativePath returns true iff p is a non-empty, non-absolute path
+// with no ".." traversal components. Used to reject crafted TSV rows and
+// report-supplied paths before they reach dashboard open/regenerate flows.
+func IsSafeRepoRelativePath(p string) bool {
+	raw := strings.TrimSpace(p)
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") || strings.ContainsRune(raw, '\x00') {
+		return false
+	}
+	if len(raw) >= 2 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' {
+		return false
+	}
+	p = filepath.Clean(filepath.FromSlash(raw))
 	if p == "." || p == "" {
 		return false
 	}
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" {
 		return false
 	}
 	if p == ".." || strings.HasPrefix(p, ".."+string(filepath.Separator)) {
@@ -129,12 +136,12 @@ func LoadPDFEntriesByPath(careerOpsPath string) map[string]PDFManifestEntry {
 			ReportNumber: strings.TrimSpace(fields[0]),
 			PDFPath:      strings.TrimSpace(fields[1]),
 		}
-		if entry.PDFPath == "" || !isSafeRepoRelativePath(entry.PDFPath) {
+		if entry.PDFPath == "" || !IsSafeRepoRelativePath(entry.PDFPath) {
 			continue
 		}
 		if len(fields) > 2 {
 			entry.HTMLPath = strings.TrimSpace(fields[2])
-			if entry.HTMLPath != "" && !isSafeRepoRelativePath(entry.HTMLPath) {
+			if entry.HTMLPath != "" && !IsSafeRepoRelativePath(entry.HTMLPath) {
 				entry.HTMLPath = ""
 			}
 		}
@@ -179,7 +186,7 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 		}
 		if len(fields) > 2 {
 			entry.HTMLPath = strings.TrimSpace(fields[2])
-			if entry.HTMLPath != "" && !isSafeRepoRelativePath(entry.HTMLPath) {
+			if entry.HTMLPath != "" && !IsSafeRepoRelativePath(entry.HTMLPath) {
 				entry.HTMLPath = ""
 			}
 		}
@@ -189,7 +196,7 @@ func LoadPDFManifest(careerOpsPath string) PDFManifest {
 		if len(fields) > 4 {
 			entry.Date = strings.TrimSpace(fields[4])
 		}
-		if entry.ReportNumber == "" || entry.PDFPath == "" || !isSafeRepoRelativePath(entry.PDFPath) {
+		if entry.ReportNumber == "" || entry.PDFPath == "" || !IsSafeRepoRelativePath(entry.PDFPath) {
 			continue
 		}
 		manifest[normalizeReportKey(entry.ReportNumber)] = entry

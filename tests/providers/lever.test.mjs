@@ -209,7 +209,7 @@ try {
     pass('lever.fetch() maps an empty posting object to empty-string fields without crashing');
   else fail(`lever.fetch() row 2 = ${JSON.stringify(fetched[2])}`);
 
-  // description = intro + labeled lists + additional, in page order. The
+  // description = intro + labeled lists + pay section + additional, in page order. The
   // content filters only see what lands here, and on a real board the
   // requirements in `lists` are most of the posting.
   const full = leverModule.leverDescription({
@@ -233,6 +233,24 @@ try {
   if (htmlOnly === 'On-chain lending & vaults')
     pass('leverDescription falls back to the description HTML when descriptionPlain is empty');
   else fail(`leverDescription html fallback => ${JSON.stringify(htmlOnly)}`);
+
+  // The pay section is free text, and some boards put the requirements in it,
+  // so the content filters have to see it. Page order: lists, pay, additional.
+  const withPay = leverModule.leverDescription({
+    descriptionPlain: 'Intro.',
+    lists: [{ text: 'Tasks', content: '<li>Write tests</li>' }],
+    salaryDescriptionPlain: 'Your Profile\nFluent German',
+    additionalPlain: 'Why join us?',
+  });
+  const payAt = (needle) => withPay.indexOf(needle);
+  if (payAt('Write tests') > 0 && payAt('Fluent German') > payAt('Write tests') && payAt('Why join us?') > payAt('Fluent German'))
+    pass('leverDescription puts salaryDescriptionPlain between the lists and additionalPlain');
+  else fail(`leverDescription pay section => ${JSON.stringify(withPay)}`);
+
+  const payHtml = leverModule.leverDescription({ descriptionPlain: 'Intro.', salaryDescription: '<div>EUR 400-440 per day</div>' });
+  if (payHtml === 'Intro.\n\nEUR 400-440 per day')
+    pass('leverDescription falls back to the salaryDescription HTML when salaryDescriptionPlain is empty');
+  else fail(`leverDescription pay html => ${JSON.stringify(payHtml)}`);
 
   const [viaFetch] = await lever.fetch(
     { name: 'Acme', careers_url: 'https://jobs.lever.co/acme' },
@@ -465,6 +483,29 @@ try {
     pass('lever.fetch() leaves salary off for an interval naming an inherited Object property');
   } else {
     fail(`lever.fetch() inherited-name salaries = ${JSON.stringify([salaryRows[11]?.salary, salaryRows[12]?.salary])}`);
+  }
+
+  // A { min: 0, max: 0 } salaryRange is a placeholder seen on public Lever
+  // boards (62 postings in a 576-board sample, 2026-11-24). Mapped as salary
+  // { min: 0, max: 0 }, it failed any salary_filter min and so dropped the
+  // job. A 0 floor under a real maximum is a real range and stays.
+  const zeroRows = await lever.fetch(
+    { name: 'Acme', careers_url: 'https://jobs.lever.co/acme' },
+    { fetchJson: async () => [
+      { text: 'Zero placeholder', hostedUrl: 'https://jobs.lever.co/acme/z1', salaryRange: { currency: 'CAD', interval: 'per-month-salary', min: 0, max: 0 } },
+      { text: 'Zero min only', hostedUrl: 'https://jobs.lever.co/acme/z2', salaryRange: { currency: 'USD', interval: 'per-year-salary', min: 0 } },
+      { text: 'Up to', hostedUrl: 'https://jobs.lever.co/acme/z3', salaryRange: { currency: 'USD', interval: 'per-year-salary', min: 0, max: 150000 } },
+    ] },
+  );
+  if (zeroRows.length === 3 && zeroRows[0].salary === undefined && zeroRows[1].salary === undefined) {
+    pass('lever.fetch() keeps a posting whose salaryRange has no bound above 0, with salary off');
+  } else {
+    fail(`lever.fetch() zero-range rows = ${JSON.stringify(zeroRows.map(r => [r.title, r.salary]))}`);
+  }
+  if (salaryEq(zeroRows[2]?.salary, { min: 0, max: 150000, currency: 'USD' })) {
+    pass('lever.fetch() keeps a 0 floor under a real maximum');
+  } else {
+    fail(`lever.fetch() up-to salary = ${JSON.stringify(zeroRows[2]?.salary)}`);
   }
 
   // locations and country (#6910)

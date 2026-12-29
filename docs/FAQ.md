@@ -10,7 +10,7 @@ Windows does not create symlinks by default, so Git checks out the CLI skill ent
 
 ## 2. What is the difference between `scan` and `scan:full`?
 
-`npm run scan` is the standard portal scanner — it reads the companies you have configured in `portals.yml`, hits their ATS APIs (Greenhouse, Ashby, Lever, PrevueAPS) directly, and consumes zero LLM tokens. Use it for your regular daily or weekly discovery run. `npm run scan:full` inverts the direction: instead of scanning only your curated list, it walks public ATS company directories. Pass `--history-seeds` when you also want it to derive board seeds from posting URLs already present in your local tracker and `data/scan-history.tsv`; those history files remain local and are read-only inputs. Fresh postings are still filtered through your `title_filter` / `location_filter`, so you catch roles from companies you haven't manually added to `portals.yml`. Run `scan:full` when you want broader discovery beyond your tracked list.
+`npm run scan` is the standard portal scanner — it reads the companies you have configured in `portals.yml`, reads each company's board through its provider ([docs/SUPPORTED_JOB_BOARDS.md](SUPPORTED_JOB_BOARDS.md) lists them), and consumes zero LLM tokens. Use it for your regular daily or weekly discovery run. `npm run scan:full` inverts the direction: instead of scanning only your curated list, it walks public ATS company directories. Pass `--history-seeds` when you also want it to derive board seeds from posting URLs already present in your local tracker and `data/scan-history.tsv`; those history files remain local and are read-only inputs. Fresh postings are still filtered through your `title_filter` / `location_filter`, so you catch roles from companies you haven't manually added to `portals.yml`. Run `scan:full` when you want broader discovery beyond your tracked list.
 
 ## 3. How do I avoid hitting token or rate limits during a batch run?
 
@@ -42,11 +42,11 @@ it means the job description text of two listings from **different companies** i
 2. Choose ONE channel to apply through. Applying direct is usually safer; applying via an agency can be useful if the agency has a relationship with the hiring manager.
 3. If the two listings turn out to be genuinely different roles that happen to share boilerplate text (e.g. a generic engineering role template), the warning is a false positive — you can ignore it and apply to both.
 
-**Technical note:** the scanner computes a 64-bit SimHash fingerprint of each JD body and stores it in the 8th column of `data/scan-history.tsv` (`jd_fingerprint`). Fingerprints are computed locally from text already returned by the ATS API — no extra network request is made. Postings without a usable description never receive a fingerprint and are never flagged. See [docs/SCRIPTS.md](SCRIPTS.md#cross-listing-detection) for the full column reference.
+**Technical note:** the scanner computes a 64-bit SimHash fingerprint of each JD body and stores it in the 8th column of `data/scan-history.tsv` (`fingerprint`). Fingerprints are computed locally from text already returned by the ATS API — no extra network request is made. Postings without a usable description never receive a fingerprint and are never flagged. See [docs/SCRIPTS.md](SCRIPTS.md#cross-listing-detection) for the full column reference.
 
 ## 6. Can I use my own CV template?
 
-Yes. Set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to the kebab-case name of a template file in `templates/` — a value of `modern` resolves to `templates/cv-template.modern.html` (cover letters use `templates/cover-letter-template.<name>.html`). Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
+Yes. Save your template under your data root as `data/templates/cv-template.<name>.html` (cover letters: `data/templates/cover-letter-template.<name>.html`), then set `cv.template` (and/or `cover_letter.template`) in `config/profile.yml` to that kebab-case `<name>`. Start from a copy of a shipped template in `templates/`, but keep the copy in `data/templates/`: `templates/` is system layer and belongs to updates (see `DATA_CONTRACT.md`). A name in `data/templates/` wins over a shipped template of the same name; the shipped ones (`modern`, `compact` and the rest) resolve from `templates/`. Leave the field unset and career-ops falls back to the built-in default template (`templates/cv-template.html`). You can also pick a template per generation just by asking (e.g. "use the modern template"). See the commented `cv.template` / `cover_letter.template` fields in `config/profile.example.yml` for the full reference.
 
 ## Can every CV be one page?
 
@@ -71,7 +71,7 @@ The checker classifies each numeric claim as `existing`, `supportedByResume`, `d
 
 ## How do I stop a company from showing up in scans?
 
-Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example rows, and add one table row per company:
+Copy `templates/blacklist.example.md` to `data/blacklist.md` (or `data/blocklist.md`, which is read first when both exist), delete its example rows, and add one table row per company:
 
 ```markdown
 | Company | Since | Scope | Reason |
@@ -81,7 +81,7 @@ Copy `templates/blacklist.example.md` to `data/blacklist.md`, delete its example
 
 The scanner reads only table rows, so a plain list of names, one per line, filters nothing. `Scope` is `company` (match the company name, ignoring case and punctuation) or `domain` (put a hostname such as `ibm.com` in the Company column to match postings on `jobs.ibm.com`).
 
-If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` if you want to audit matching postings.
+If a listed company is encountered, the scan reports that it was skipped (never silently). You can bypass the filter with `--include-blacklisted` (or `--include-blocklisted`) if you want to audit matching postings.
 
 See the Company blacklist section in `docs/SCRIPTS.md` for the full behavior and supported workflow.
 
@@ -91,7 +91,7 @@ From `templates/states.yml`: `Discarded` is "discarded by candidate or offer clo
 
 ## Is there only one CV template?
 
-No. `templates/` has `cv-template.html`, `cv-template.tex` (LaTeX/Overleaf), `cv-template.zh-minimal.html`, `resume-template.html`, `cover-letter-template.html`, plus `templates/sections/`. See also "Can I use my own CV template?" above.
+No. `templates/` has `cv-template.html` (the default) and `cv-template.{compact,executive,jake,leadership,modern,zh-minimal}.html`, which `cv.template` picks by name; `cv-template.tex` and `cv-template.cjk.tex` for the LaTeX/Overleaf path; `resume-template.html`; `cover-letter-template.html`; plus `templates/sections/`. See also "Can I use my own CV template?" above.
 
 ## Why does Chrome open during some scans but not others?
 
@@ -99,7 +99,7 @@ Chromium only launches with `--verify`. A normal scan reads public ATS APIs and 
 
 ## Why does every company in a scan fail with `fetch failed`, or every posting come back `uncertain`?
 
-Usually a DNS filter. Sandboxed agent environments, and some corporate or home DNS filters, answer `0.0.0.0` or `::` for any host outside their allowlist. career-ops refuses to connect to a non-public address, so a scan lists each filtered company under `Network errors` as `fetch failed`, and with `--verify` a posting whose own host is filtered reads `uncertain` (`dns_sinkhole`) and is kept (see [liveness](SCRIPTS.md#liveness)). To check, resolve a board host: if `node -e "require('dns').lookup('boards-api.greenhouse.io', console.log)"` prints `0.0.0.0` or `::`, the lookup is being filtered. Run the scan from a normal shell, or allow the board hosts in your sandbox or filter.
+Usually a DNS filter. Sandboxed agent environments, and some corporate or home DNS filters, answer `0.0.0.0` or `::` for any host outside their allowlist (NordVPN's Threat Protection answers from `192.0.0.0/24` instead). career-ops refuses to connect to a non-public address, so a scan lists each filtered company under `Network errors` as `fetch failed`, and with `--verify` a posting whose own host is filtered reads `uncertain` (`dns_sinkhole`) and is kept (see [liveness](SCRIPTS.md#liveness)). To check, resolve a board host: if `node -e "require('dns').lookup('boards-api.greenhouse.io', console.log)"` prints `0.0.0.0` or `::`, the lookup is being filtered. Run the scan from a normal shell, or allow the board hosts in your sandbox or filter.
 
 ## Can I run career-ops in Docker / self-hosted?
 

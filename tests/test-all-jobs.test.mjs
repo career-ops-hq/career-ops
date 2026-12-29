@@ -56,6 +56,16 @@ try {
   check('a test-runner suite still reports as one line with its count',
     parallel.verdicts.includes('✅ tests/order/d-runner.test.mjs — node:test suite passed (2 tests)'), JSON.stringify(parallel.verdicts));
   check('a parallel run says how many suites ran and how many at a time', /5 discovered suites in \d+s, 4 at a time/.test(parallel.timing), parallel.timing || parallel.stdout);
+  {
+    // Order by time is not checked: on a slow runner process startup swamps
+    // the fixtures' differences. That every suite is named with seconds is.
+    const slowest = (parallel.stdout.match(/⏱ {2}slowest: (.*)/u) ?? [])[1] ?? '';
+    const named = slowest.split(', ').map((s) => s.replace(/ \d+s$/u, '').replace(/\\/g, '/'));
+    check('a parallel run names its slowest suites with their seconds (#7713)',
+      slowest.split(', ').every((s) => / \d+s$/u.test(s))
+        && JSON.stringify([...named].sort()) === JSON.stringify(['a-slow', 'b-fast', 'c-mid', 'd-runner', 'e-fast'].map((n) => `tests/order/${n}.test.mjs`)),
+      slowest || parallel.stdout);
+  }
   check('--jobs 1 is the in-process loop: no parallel timing line', serial.timing === '', serial.timing);
 
   // ── how N is chosen ───────────────────────────────────────────────────────
@@ -139,6 +149,25 @@ try {
   }
   check('the suites after a broken one still ran, in order',
     bad.verdicts.indexOf('✅ a: only') < bad.verdicts.findIndex((l) => l.includes('i-dies')) && has(/^✅ g: sync$/), JSON.stringify(bad.verdicts));
+
+  // ── whose-import/: a test-runner import the runner may misread ───────────
+  // Text for a child process sent a pass/fail suite to node's test runner,
+  // where its failure counted as a pass. A suite's own import that is missed
+  // loses its result too, so what cannot be told apart is refused. In c, the
+  // comment stripper loses track of the nested backticks and drops the import.
+  const fails = (name) => [helpers(1), `fail('${name}: a real failure');`];
+  suite('whose-import/a-child-text.test.mjs', [...fails('a'), 'const script = `', RUNNER_IMPORT, '`;']);
+  suite('whose-import/b-own-indented.test.mjs', [`  ${RUNNER_IMPORT}`, "test('b fails', () => { throw new Error('b'); });"]);
+  suite('whose-import/c-own-stripped.test.mjs', ['const script = `', '${`', '/* text', '`}', '`;', RUNNER_IMPORT, '/* a comment */', "test('c fails', () => { throw new Error('c'); });"]);
+  suite('whose-import/d-own.test.mjs', ['// `node --test` runs this one', 'import {', '  test,', RUNNER_IMPORT.replace('import { test ', ''), "test('d', () => {});"]);
+  for (const jobs of ['1', '4']) {
+    const r = runner(['--only', 'whose-import/', '--jobs', jobs]);
+    const d = r.verdicts.pop();
+    check(`--jobs ${jobs}: a test-runner import that may not be the suite's own is refused, not guessed`,
+      r.status === 1 && r.verdicts.length === 3 && r.verdicts.every((line) => /^❌ .*[abc]-.*\.test\.mjs names node:test/.test(line)), r.all);
+    check(`--jobs ${jobs}: a multi-line import under a comment is the suite's own`,
+      d === '✅ tests/whose-import/d-own.test.mjs — node:test suite passed (1 tests)', r.all);
+  }
 
   // ── same/: the failures a serial run survives, compared line for line ─────
   //

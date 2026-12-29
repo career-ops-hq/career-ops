@@ -4,12 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { assembleDedupContext } from "@/lib/core/discover";
 import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
+import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -50,7 +52,7 @@ Follow modes/discover.md exactly. You are running headless for the web:
 export async function POST(req: Request) {
   const body = await readJsonObject<{ query?: string; cliId?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const query = (body.query || "").trim();
+  const query = typeof body.query === "string" ? body.query.trim() : "";
   const requestedCliId = body.cliId;
   if (!query || !requestedCliId) return Response.json({ error: "query and cliId required" }, { status: 400 });
 
@@ -119,6 +121,13 @@ export async function POST(req: Request) {
     ? path.join(childCwd, "final-response.txt")
     : undefined;
 
+  // Claude runs in the data root (childCwd above); a split-root install also
+  // grants it the code root (#8433), with its .env files denied. Codex keeps its
+  // empty temporary cwd.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), childCwd) : undefined,
+  );
   const buildArgs = (p: string) => isClaude
     ? [
         "-p",
@@ -135,9 +144,10 @@ export async function POST(req: Request) {
         // the capability record forbids, and cli-fencing refuses to certify that (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : isCodex
       ? [
@@ -242,16 +252,11 @@ export async function POST(req: Request) {
     }
   };
 
+  // On POSIX the launcher's own kill reaches the whole process group. A direct
+  // signal to the group would hide the stop from the launcher, which would then
+  // close the output of this run while a descendant is still writing the answer
+  // (spawn-cli.mjs).
   const signalChild = (signal: NodeJS.Signals): boolean => {
-    if (useCodexProcessGroup && child.pid) {
-      try {
-        process.kill(-child.pid, signal);
-        return true;
-      } catch {
-        /* group may already be gone; fall back to the direct child */
-      }
-    }
-
     try {
       return child.kill(signal);
     } catch {
@@ -321,7 +326,10 @@ export async function POST(req: Request) {
 `);
       if (substitution) safeEnqueue(`⚠️ ${substitution}\n\n`);
 
-      child.stdout.on("data", (d: Buffer) => {
+      const kimiStderr = cliId === "kimi" ? createKimiStderrFilter() : null;
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (d: string) => {
         if (closed) return;
 
         // Codex's authoritative response is read from codexResultFile after
@@ -349,7 +357,7 @@ export async function POST(req: Request) {
           }
         }
       });
-      child.stderr.on("data", (d: Buffer) => {
+      child.stderr.on("data", (d: string) => {
         const s = d.toString();
 
         if (isCodex) {
@@ -360,6 +368,11 @@ export async function POST(req: Request) {
           return;
         }
 
+        if (kimiStderr) {
+          const errors = kimiStderr.push(s);
+          if (errors) safeEnqueue(`\n[${spec.name}] ${errors}\n`);
+          return;
+        }
         if (/error|not found|denied|fatal/i.test(s)) {
           safeEnqueue(`\n[${spec.name}] ${s.trim()}\n`);
         }
@@ -374,6 +387,8 @@ export async function POST(req: Request) {
 
       child.on("close", (code) => {
         clearTerminationTimers();
+        const kimiTail = kimiStderr?.flush();
+        if (kimiTail) safeEnqueue(`\n[${spec.name}] ${kimiTail}\n`);
         // The worker is gone, so its spilled prompt is no longer needed.
         spill?.cleanup?.();
 

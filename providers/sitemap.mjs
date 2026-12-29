@@ -61,10 +61,12 @@
 
 import { robotsAllows } from '../robots-check.mjs';
 import { titleFromSlug } from './eploy.mjs';
+import { currentAbortSignal } from './_connection-scope.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { abortableSleep, fetchTextWithRetry } from './_http.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 // Slug-to-title logic is eploy's; re-exported so callers of this module keep one import.
 export { titleFromSlug };
@@ -94,8 +96,11 @@ export function paceRequests(ctx, paceMs) {
   return {
     ...ctx,
     async fetchText(url, opts) {
+      const signal = currentAbortSignal();
       const waitMs = last + paceMs - Date.now();
-      if (waitMs > 0) await sleep(waitMs, ctx);
+      if (waitMs > 0) await abortableSleep(waitMs, ctx, signal);
+      // The abort ends the wait early, so the gap has not passed: do not send.
+      signal?.throwIfAborted();
       try {
         return await ctx.fetchText(url, opts);
       } finally {
@@ -352,19 +357,6 @@ function locationFromAddress(address) {
   return [...new Set([
     text(address.addressLocality), text(address.addressRegion), country,
   ].filter(Boolean))].join(', ');
-}
-
-/** @param {any} value */
-function isJobPosting(value) {
-  const type = value?.['@type'];
-  return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
-}
-
-/** @param {any} value @returns {any[]} */
-function flattenJsonLd(value) {
-  if (Array.isArray(value)) return value.flatMap(flattenJsonLd);
-  if (!value || typeof value !== 'object') return [];
-  return [value, ...flattenJsonLd(value['@graph'])];
 }
 
 /**

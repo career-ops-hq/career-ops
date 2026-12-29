@@ -56,6 +56,11 @@ check(
 const applyStep = apply.match(/## Step 5e — Fixed-term contract disclosure[\s\S]*?(?=\n\*\*Applying to several roles)/)?.[0] ?? '';
 check('apply has a fixed-term preflight step', Boolean(applyStep), 'missing Step 5e');
 check(
+  'apply reads only the JD on an unsaved draft',
+  /On the \*\*Draft without saving\*\* path \(Step 5\), read only the visible JD text/.test(applyStep),
+  'Step 5e reads the set-aside report\'s Block G on the Draft without saving path'
+);
+check(
   'apply warns before drafting and then continues',
   /Before drafting answers/i.test(applyStep)
     && /Warn once and continue immediately/i.test(applyStep)

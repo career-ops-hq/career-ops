@@ -4,7 +4,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { pass, fail, run, NODE } from './helpers.mjs';
+import { pass, fail, run, runRejects, formatRunFailure, NODE } from './helpers.mjs';
 
 console.log('\nvalidate-portals — location_filter.strict');
 
@@ -38,11 +38,10 @@ try {
     fail('validate-portals should accept a boolean location_filter.strict');
   }
 
-  const stringResult = run(NODE, ['validate-portals.mjs', '--file', stringPath]);
-  if (stringResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', stringPath], { stdout: 'location_filter.strict: must be a boolean when set' })) {
     pass('validate-portals rejects a non-boolean location_filter.strict');
   } else {
-    fail('validate-portals should reject location_filter.strict: "yes"');
+    fail(`validate-portals should reject location_filter.strict: "yes"${formatRunFailure()}`);
   }
 
   const absentResult = run(NODE, ['validate-portals.mjs', '--file', absentPath]);

@@ -12,6 +12,12 @@
 // .cursor-plugin/plugin.json, relative paths without "..", resolved from the
 // plugin folder, and skills with a name and a description.
 //
+// The skill's "Skill installed without career-ops" branch points to the
+// install instructions at https://career-ops.org/docs and runs nothing: the
+// Claude directory rejected the npx install command as RUNTIME_FETCH_EXEC, and
+// this directory may flag it the same way (tests/helpers/directory-install-branch.mjs).
+// That branch is the one place the copy may differ from .agents/skills/career-ops/.
+//
 // Cursor reviews every update by hand. The copies must not drift from their
 // sources, and every version in the folder must move with the release:
 // release-please bumps plugin.json and the lines marked x-release-please-version,
@@ -22,6 +28,7 @@ import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listTree } from '../lib/walk-tree.mjs';
+import { CANON_SKILL, DOCS_URL, assertFetchExecPatternsWork, assertInstallBranchPointsToDocs, assertNoFetchExec, splitInstallBranch } from './helpers/directory-install-branch.mjs';
 import {load as loadYaml } from 'js-yaml';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -97,9 +104,10 @@ test('the logo exists and is a square PNG', () => {
   assert.equal(width, height, 'the logo must be square');
 });
 
-test('the skill and the license are byte-identical copies of the canonical ones', () => {
-  assert.equal(read('cursor-directory/skills/career-ops/SKILL.md'), read('.agents/skills/career-ops/SKILL.md'),
-    'cursor-directory/skills/career-ops/SKILL.md diverged: copy .agents/skills/career-ops/SKILL.md over it');
+test('the skill matches the canonical one outside the install branch, and the license is a byte-identical copy', () => {
+  const skill = 'cursor-directory/skills/career-ops/SKILL.md';
+  assert.equal(splitInstallBranch(read(skill), skill).rest, splitInstallBranch(read(CANON_SKILL), CANON_SKILL).rest,
+    `${skill} diverged outside its install branch: copy ${CANON_SKILL} over it and put this folder's install branch back`);
   assert.equal(read('cursor-directory/LICENSE'), read('LICENSE'), 'cursor-directory/LICENSE diverged: copy LICENSE over it');
 });
 
@@ -152,20 +160,14 @@ test('only the skill: no hooks, MCP servers, rules, agents or commands', () => {
   }
 });
 
-test('every package launcher is pinned to an exact version, and career-ops to this release', () => {
-  const launcher = /\b(?:npx|bunx|uvx|pnpm dlx|yarn dlx|pipx run)\s+(?:-{1,2}[\w-]+(?:=\S+)?\s+)*([^\s`'"]+)/g;
-  let careerOps = 0;
-  for (const { path, rel } of files) {
-    if (rel.endsWith('.png')) continue;
-    for (const [, pkg] of readFileSync(path, 'utf8').matchAll(launcher)) {
-      assert.match(pkg, /^(?:@[\w.-]+\/)?[\w.-]+(?:@|==)\d+\.\d+\.\d+$/, `${rel}: "${pkg}" is not pinned to an exact version`);
-      if (pkg.startsWith('@santifer/career-ops@')) {
-        careerOps++;
-        assert.equal(pkg, `@santifer/career-ops@${version}`, `${rel}: the init command must pin the current release`);
-      }
-    }
-  }
-  assert.ok(careerOps >= 3, 'the skill (twice) and the README name the pinned init command');
+test('the install branch points to the install docs, runs nothing and keeps the plugin alternative', () => {
+  assertInstallBranchPointsToDocs(read('cursor-directory/skills/career-ops/SKILL.md'), 'cursor-directory/skills/career-ops/SKILL.md');
+  assert.match(read('cursor-directory/README.md'), DOCS_URL, 'the README must say the skill points to https://career-ops.org/docs');
+});
+
+test('no file in the plugin shows or runs a download-and-execute command', () => {
+  assertFetchExecPatternsWork();
+  assertNoFetchExec(files);
 });
 
 test('every line that carries the release version is marked for release-please', () => {
@@ -187,7 +189,7 @@ test('the README says what the plugin runs, sends and fetches, for Cursor', () =
   const prose = readme.replace(/```[\s\S]*?```/g, '').replaceAll('<!-- x-release-please-version -->', '');
   assert.ok(prose.split(/\s+/).filter(Boolean).length >= 40, 'the README is under 40 words outside code blocks');
   assert.match(readme, /^## What it runs, sends and fetches$/m, 'the disclosure section is gone from the README');
-  for (const fact of ['npm registry', 'GitHub API', 'npm install', 'Chromium', 'portals.yml', 'the model you use in Cursor', 'https://career-ops.org/privacy']) {
+  for (const fact of ['npm registry', 'GitHub API', 'Node packages', 'Chromium', 'portals.yml', 'the model you use in Cursor', 'https://career-ops.org/privacy']) {
     assert.ok(readme.includes(fact), `README no longer mentions ${fact}`);
   }
   assert.doesNotMatch(readme, /\/plugin (?:install|marketplace)|ChatGPT|Codex|Claude/, 'instructions for other platforms do not belong in the Cursor README');

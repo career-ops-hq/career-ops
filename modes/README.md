@@ -21,6 +21,7 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `capture.md` | `capture` | Record a posting in the inbox without evaluating it |
 | `scan.md` | `scan` | Portal scanner (job discovery) |
 | `discover.md` | `discover` | Resolve company names to scannable ATS boards for `portals.yml` |
+| `cv-ingest.md` | (web onboarding) | Convert a pasted or uploaded CV into a proposed `cv.md` (proposer only, never writes); read headless by the web's CV import |
 | `triage.md` | `triage` | Fast first-pass quick score before full evaluation |
 | `batch.md` | `batch` | Mass processing with headless workers |
 | `apply.md` | `apply` | Live application assistant (form filling; never submits) |
@@ -51,6 +52,7 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `upskill.md` | `upskill` | Skill-gap analysis across the evaluated pipeline |
 | `training.md` | `training` | Training & course evaluation |
 | `project.md` | `project` | Portfolio project evaluation |
+| `ideas.md` | `ideas` | Project & certification ideas from a JD's skill gaps |
 | `add.md` | `add` | Add a project, paper, or role to the CV (confirm-before-write) |
 | `expand.md` | `expand` | Discover competencies missing from the CV (confirm-before-write) |
 | `agent-inbox.md` | `agent-inbox` (alias `inbox`) | Queue requests for the next session |
@@ -66,6 +68,14 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `_custom.template.md` | Seed for your `modes/_custom.md` (house rules, procedural preferences) |
 | `_brief.template.md` | Seed for your `modes/_brief.md` (compact context for `triage`) |
 | `_writing.md` | Shared writing guidance (Voice DNA, writing style, ATS rules) loaded by modes that write candidate-facing prose |
+| `_community-asks.md` | The one-time star and manifesto asks, and the Hired Wall offer at a hire |
+| `_files.md` | The main scripts and data files with what each does, and the `jds/` capture filenames |
+| `_headless.md` | Headless command per CLI, headless worker permissions, report-number reservation for fan-outs |
+| `_markets.md` | The market mode sets and how a `language.modes_dir` list works |
+| `_onboarding.md` | First-run setup steps, read when `doctor.mjs --json` reports `onboardingNeeded` and no `dataRootError` (AGENTS.md → First Run) |
+| `_tracker-tsv.md` | Tracker-addition TSV format, read before writing a TSV to `batch/tracker-additions/` |
+
+AGENTS.md is loaded into every session and stays under 40,000 characters, so reference only one workflow needs lives in these `_`-prefixed files and AGENTS.md points to them.
 
 Your copies (`_profile.md`, `_custom.md`, `_brief.md`) are user-layer files: gitignored
 and never touched by `update-system.mjs` (see
@@ -80,7 +90,7 @@ and never touched by `update-system.mjs` (see
 | `oferta-signals/` | Block G posting-legitimacy signal checks that `oferta.md` reads on demand, not routable modes |
 | `pdf/` | Opt-in passes inside the `pdf` flow, not routable modes — `hm-audit.md` is the hiring-manager read of a tailored CV, run between the fact gate and PDF render when `--hm-audit` is passed |
 | `regional/` | Market calibration modes — `eu-swe.md` (routed as `eu-swe`) calibrates applications for European SWE roles (advisory only) |
-| `ar/ at/ da/ de/ es/ fr/ hi/ id/ in/ it/ ja/ ko/ nb/ nl/ pl/ pt/ ru/ sg/ tr/ ua/ vi/ zh/ zh-TW/` | Language and market modes: the core modes translated or adapted for a market (`sg/` is English for Singapore, `at/` English for Austria, `in/` English for India), with market-specific vocabulary; each has its own README |
+| `ar/ at/ da/ de/ es/ fr/ hi/ id/ in/ it/ ja/ ko/ nb/ nl/ pl/ pt/ ru/ sg/ sv/ tr/ ua/ vi/ zh/ zh-TW/` | Language and market modes: the core modes translated or adapted for a market (`sg/` is English for Singapore, `at/` English for Austria, `in/` English for India), with market-specific vocabulary; each has its own README |
 
 ## Conventions
 

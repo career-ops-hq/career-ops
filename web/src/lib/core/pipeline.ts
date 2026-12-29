@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { careerOpsRoot, portalsConfigPath, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import type { DiscoveredOffer } from "./scan";
 import { pipelineWriterResult } from "./pipeline-writer-result.mjs";
@@ -36,7 +36,8 @@ function toCorePostedAt(value: unknown): number | undefined {
   return ms;
 }
 
-export type AddResult = { added: number; error?: string };
+/** `historyError`: the pipeline write went through, the scan-history one did not. */
+export type AddResult = { added: number; error?: string; historyError?: string };
 
 export function addOffersToPipeline(offers: DiscoveredOffer[]): Promise<AddResult> {
   const clean = offers
@@ -67,8 +68,6 @@ export function addOffersToPipeline(offers: DiscoveredOffer[]): Promise<AddResul
 import { appendToPipeline, appendToScanHistory } from ${JSON.stringify(scanUrl)};
 import { localToday } from ${JSON.stringify(localTodayUrl)};
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { getCareerOpsRoot } from ${JSON.stringify(new URL("path-resolver.mjs", scanUrl).href)};
 import { loadYaml } from ${JSON.stringify(new URL("lib/yaml-document.mjs", scanUrl).href)};
 import { buildWorkplacePolicy, workplacePolicyFromConfig } from ${JSON.stringify(new URL("providers/_country.mjs", scanUrl).href)};
 let input = "";
@@ -78,7 +77,7 @@ process.stdin.on("end", async () => {
   try {
     const requested = JSON.parse(input);
     let config = {};
-    try { config = loadYaml(readFileSync(path.join(getCareerOpsRoot(), "portals.yml"), "utf8")); }
+    try { config = loadYaml(readFileSync(${JSON.stringify(portalsConfigPath(careerOpsRoot()))}, "utf8")); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
     const policy = buildWorkplacePolicy(workplacePolicyFromConfig(config));
     const offers = requested.filter(o => policy(o.location, o.title, o).eligible);
@@ -90,9 +89,14 @@ process.stdin.on("end", async () => {
     // add would otherwise stamp scan-history.tsv's first_seen a day ahead,
     // opening scan.mjs's recheck/cooldown gate a day late for this row (#3070).
     const date = localToday();
-    await appendToPipeline(offers);
-    await appendToScanHistory(offers, date, "added");
-    process.stdout.write(JSON.stringify({ added: offers.length }));
+    // The rows that landed (#7740): the core's dedup may write fewer than sent.
+    const added = await appendToPipeline(offers);
+    // Those rows are saved now. A history write that fails is reported beside
+    // the count, as linkedin-import.mjs does, not as an add that failed.
+    let historyError;
+    try { await appendToScanHistory(offers, date, "added"); }
+    catch (e) { historyError = String((e && e.message) || e); }
+    process.stdout.write(JSON.stringify({ added, historyError }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ added: 0, error: String((e && e.message) || e) }));
   }

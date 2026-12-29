@@ -3,7 +3,7 @@ import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { parseKind, userTemplatesDir } from "@/lib/template-gallery.mjs";
-import { assertVersionUnchanged, checkTemplateEdit, readUserTemplate } from "@/lib/template-edit.mjs";
+import { assertVersionUnchanged, checkTemplateEdit, MAX_TEMPLATE_BYTES, readUserTemplate } from "@/lib/template-edit.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { failure, text } from "../manage";
 
@@ -31,8 +31,12 @@ export async function GET(req: Request) {
   }
 }
 
+// A template is up to MAX_TEMPLATE_BYTES of HTML, whose quotes and newlines
+// JSON escapes into two bytes each.
+const MAX_BODY_BYTES = 4 * MAX_TEMPLATE_BYTES + 64 * 1024;
+
 export async function PUT(req: Request) {
-  const body = await readJsonObject(req);
+  const body = await readJsonObject(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
   const kind = parseKind(body.kind ?? "cv");
   if (!kind) return NextResponse.json({ error: "kind must be cv or cover" }, { status: 400 });

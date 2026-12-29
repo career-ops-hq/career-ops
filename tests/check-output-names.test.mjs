@@ -9,7 +9,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// First: it pins a sandbox data root, and generate-pdf.mjs creates output/ in
+// the data root when it loads.
+import './helpers.mjs';
 import { checkOutputNames } from '../check-output-names.mjs';
+import { writeUploadCopy } from '../generate-pdf.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -86,7 +90,7 @@ test('flags slug mismatch, unknown report and unparseable names', () => {
   });
 });
 
-test('output/diagnostics/ is allowed; any other subdirectory is reported', () => {
+test('output/diagnostics/ is allowed; an unknown subdirectory is reported', () => {
   withTree([], (out, rep) => {
     mkdirSync(join(out, 'diagnostics'));
     writeFileSync(join(out, 'diagnostics', '024-zep-company-history.json'), '{}');
@@ -98,6 +102,33 @@ test('output/diagnostics/ is allowed; any other subdirectory is reported', () =>
     assert.deepEqual(readdirSync(out).sort(), ['diagnostics', 'scratch']);
     assert.deepEqual(readdirSync(join(out, 'diagnostics')), ['024-zep-company-history.json']);
   });
+});
+
+// #7582 added the upload copies two days after #7003 added this audit, so once
+// a copy existed the audit reported a folder career-ops had written itself.
+// The real writer makes the folder here, so renaming it there fails this test.
+test('the folder generate-pdf.mjs writes upload copies to is allowed; a near-miss is reported', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-check-names-'));
+  try {
+    const out = join(dir, 'output');
+    const rep = join(dir, 'reports');
+    mkdirSync(out);
+    mkdirSync(rep);
+    writeFileSync(join(rep, '024-acme-2026-11-07.md'), '# r\n');
+    const pdf = join(out, '024-acme-cv-jane-doe-2026-11-07.pdf');
+    writeFileSync(pdf, 'x');
+    await writeUploadCopy(pdf, { fullName: 'Jane Doe', role: 'Engineer', workspaceRoot: dir });
+    assert.deepEqual(readdirSync(out).sort(), ['024-acme-cv-jane-doe-2026-11-07.pdf', 'upload']);
+    assert.deepEqual(checkOutputNames(out, rep), { checked: 1, findings: [] });
+
+    mkdirSync(join(out, 'upload-024'));
+    assert.deepEqual(
+      checkOutputNames(out, rep).findings.map((f) => [f.file, f.code]),
+      [['upload-024', 'unexpected-subdir']],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('github-evidence scan outputs are the one exempt name; near-misses are flagged', () => {
@@ -146,5 +177,38 @@ test('CLI exits 0 even when there are findings', () => {
     });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /1 of 1 report-numbered artifact/);
+  });
+});
+
+test('report-shaped directories cannot satisfy or shadow real reports', () => {
+  const valid = '024-zep-cv-dana-quinn-2026-11-07.pdf';
+  const orphan = '099-acme-cv-dana-quinn-2026-11-07.pdf';
+  withTree([valid, orphan], (out, rep) => {
+    mkdirSync(join(rep, '024-acme-2026-11-07.md'));
+    mkdirSync(join(rep, '099-acme-2026-11-07.md'));
+
+    const result = checkOutputNames(out, rep);
+    assert.equal(result.checked, 2);
+    assert.deepEqual(result.findings.map(({ file, code }) => [file, code]), [
+      [orphan, 'unknown-report'],
+    ]);
+  });
+});
+
+test('an artifact with report number zero is malformed', () => {
+  const file = '000-acme-cv-dana-quinn-2026-11-07.pdf';
+  withTree([file], (out, rep) => {
+    const result = checkOutputNames(out, rep);
+    assert.equal(result.checked, 1);
+    assert.deepEqual(result.findings.map(({ code }) => code), ['not-standard']);
+  });
+});
+
+test('an impossible report date cannot hide a missing report', () => {
+  const artifact = '099-acme-cv-dana-quinn-2026-11-07.pdf';
+  withTree([artifact], (out, reports) => {
+    writeFileSync(join(reports, '099-acme-2026-02-30.md'), '# Report');
+    const result = checkOutputNames(out, reports);
+    assert.deepEqual(result.findings.map(({ code }) => code), ['unknown-report']);
   });
 });

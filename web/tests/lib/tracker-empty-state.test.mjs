@@ -41,3 +41,14 @@ test("a search miss without a score floor only clears the search", () => {
     actions: [{ id: "clear-search", label: "Clear search" }],
   });
 });
+
+test("a search that only a hidden closed row matches offers to show it in All", () => {
+  const state = trackerEmptyState({ tabLabel: "Applied", query: "northwind", minScore: null, matchesInAll: 0, hiddenMatches: 2 });
+  assert.deepEqual(state, { kind: "hidden-elsewhere", count: 2 });
+  assert.deepEqual(trackerEmptyPresentation(state, { tabLabel: "Applied", query: "northwind", minScore: null }), {
+    heading: "No matches for “northwind” in Applied",
+    actions: [{ id: "show-hidden", label: "Show 2 hidden in All" }, { id: "clear-search", label: "Clear search" }],
+  });
+  assert.deepEqual(trackerEmptyState({ tabLabel: "Applied", query: "northwind", minScore: null, matchesInAll: 3, hiddenMatches: 2 }), { kind: "elsewhere", count: 3 });
+  assert.deepEqual(trackerEmptyState({ tabLabel: "Applied", query: "zzz", minScore: null, matchesInAll: 0, hiddenMatches: 0 }), { kind: "no-match" });
+});

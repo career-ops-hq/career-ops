@@ -87,6 +87,7 @@ function runScript(script, args, sandbox) {
     CAREER_OPS_TRACKER: sandbox.tracker,
     CAREER_OPS_ADDITIONS: sandbox.additions,
     CAREER_OPS_BATCH_STATE: sandbox.batchState,
+    CAREER_OPS_PDF_INDEX: '',
     CAREER_OPS_TRACKER_LOCK: sandbox.lock,
     // The derived SQLite index defaults to sitting beside the tracker it was
     // built from — pin it into the sandbox so a test run can never create one

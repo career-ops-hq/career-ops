@@ -15,8 +15,10 @@ import { join } from 'node:path';
 import {
   appendToPipeline,
   appendToScanHistory,
+  collectSeenUrls,
   formatPipelineOffer,
   formatScanHistoryRow,
+  isOfferSeen,
   safePostingUrl,
 } from '../scan.mjs';
 
@@ -102,6 +104,46 @@ test('appendToPipeline drops a hostile URL and still writes the valid offers', a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('appendToPipeline reports the rows it wrote, so a refused offer is not counted as added', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pipeline-url-count-'));
+  try {
+    const pipelinePath = join(dir, 'pipeline.md');
+    const scanHistoryPath = join(dir, 'scan-history.tsv');
+    const options = { pipelinePath, scanHistoryPath, historyPolicy: {} };
+
+    const written = await appendToPipeline([
+      { url: 'https://boards.example/jobs/11', company: 'Acme', title: 'Dev' },
+      { url: 'https://boards.example/jobs/12', company: 'Globex', title: 'SRE' },
+    ], options);
+    assert.equal(written, 2, 'both postings landed');
+    assert.equal(await appendToPipeline([{ url: 'javascript:alert(1)', company: 'Hostile', title: 'Dev' }], options), 0);
+    assert.equal(await appendToPipeline([], options), 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a scanner-authored local: reference stays out of the pipeline, and the write reports it', async () => {
+  // local:jds/... is how the deep-JD spec points at a captured description, and
+  // the pipeline mode reads that prefix. It is not a posting this write boundary
+  // may carry: the value would be board-controlled text telling the agent to
+  // read a local path. So the offer is refused here and the scan summary reports
+  // the drop instead of claiming the run saved it (#7740).
+  assert.equal(safePostingUrl('local:jds/acme-1.md'), '');
+  assert.equal(formatPipelineOffer({ url: 'local:jds/acme-1.md', company: 'Acme', title: 'Dev' }), '');
+
+  const dir = mkdtempSync(join(tmpdir(), 'pipeline-local-jd-'));
+  try {
+    const written = await appendToPipeline(
+      [{ url: 'local:jds/acme-1.md', company: 'Acme', title: 'Dev' }],
+      { pipelinePath: join(dir, 'pipeline.md'), scanHistoryPath: join(dir, 'scan-history.tsv'), historyPolicy: {} },
+    );
+    assert.equal(written, 0, 'nothing was written, so the caller can report the drop');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('appendToScanHistory records only a safe URL, and an all-rejected batch leaves the file untouched', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'scan-history-url-safety-'));
   try {
@@ -128,4 +170,39 @@ test('appendToScanHistory records only a safe URL, and an all-rejected batch lea
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The writer changes these URLs on the way in: `[`, `]` and `\` are escaped
+// (read back unescaped) and `|` is stored as `%7C` (keyed alike). Either way
+// the row has to key as the URL the board listed: a second scan otherwise
+// appends it again, once the recheck window releases its scan-history row.
+const WRITER_ALTERED_URLS = [
+  'https://careers.example.com/jobs/Senior-PM-[Remote]-4471',
+  'https://careers.example.com/jobs/ops|support-4472',
+  'https://careers.example.com/jobs/a\\b-4473',
+];
+
+for (const url of WRITER_ALTERED_URLS) {
+  test(`appendToPipeline does not append a URL the writer escaped or encoded a second time: ${url}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pipeline-url-escape-'));
+    try {
+      const options = { pipelinePath: join(dir, 'pipeline.md'), scanHistoryPath: join(dir, 'scan-history.tsv'), historyPolicy: {} };
+      const offer = { url, company: 'Acme', title: 'Product Manager' };
+      assert.equal(await appendToPipeline([offer], options), 1, 'first append writes the row');
+      assert.equal(await appendToPipeline([offer], options), 0, 'second append finds it');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test(`a pending row the scanner wrote marks its posting seen: ${url}`, () => {
+    const pipelineText = ['## Pending', formatPipelineOffer({ url, company: 'Acme', title: 'Product Manager' })].join('\n');
+    const { seen } = collectSeenUrls({ pipelineText }, {});
+    assert.equal(isOfferSeen({ url }, seen), true);
+  });
+}
+
+test('a URL that already carries %7C in its path keys like one with a raw `|`', () => {
+  const { seen } = collectSeenUrls({ pipelineText: '## Pending\n- [ ] https://careers.example.com/jobs/ops%7Csupport-4474 | Acme | PM' }, {});
+  assert.equal(isOfferSeen({ url: 'https://careers.example.com/jobs/ops|support-4474' }, seen), true);
 });

@@ -136,10 +136,10 @@ test("stats canonicalizes dimensions and computes pay distribution", () => {
   const metrics = computeStatsMetrics([
     app("Applied", "4.5/5", "2026-09-18", { archetype: "AI Platform / LLMOps", workMode: "Remote", location: "münchen", payMax: 180000, paySource: "POSTED" }),
     app("Applied", "3.8/5", "2026-09-18", { archetype: "Data Engineer / Analytics Engineer", workMode: "Hybrid", location: "Munich", payMax: 120000, paySource: "est", role: "Junior Data Engineer" }),
-    app("Applied", "2.9/5", "2026-09-18", { archetype: "Agentic / Automation", workMode: "Remote", location: "Berlin", payMax: 90000, paySource: "POSTED", role: "Staff Automation Engineer" }),
-  ]);
+    app("Applied", "2.9/5", "2026-09-18", { archetype: "Data Engineer", workMode: "Remote", location: "Berlin", payMax: 90000, paySource: "POSTED", role: "Staff Automation Engineer" }),
+  ], ["AI Platform / LLMOps Engineer", "Data Engineer"]);
 
-  assert.equal(metrics.archetypes[0].label, "Agentic & Automation");
+  assert.deepEqual(metrics.archetypes.map((row) => [row.label, row.count]), [["Data Engineer", 2], ["AI Platform / LLMOps Engineer", 1]]);
   assert.equal(metrics.workModes[0].label, "Remote");
   assert.equal(metrics.locations[0].label, "Munich");
   assert.equal(metrics.pay.count, 3);
@@ -149,9 +149,7 @@ test("stats canonicalizes dimensions and computes pay distribution", () => {
   assert.equal(metrics.seniorityMix.find((row) => row.label === "Staff / Principal").count, 1);
 });
 
-test("canonicalization and seniority helpers retain TUI vocabulary", () => {
-  assert.equal(canonicalizeArchetype("Applied AI Engineer"), "AI & ML Engineering");
-  assert.equal(canonicalizeArchetype(""), "Unclassified");
+test("location and seniority helpers retain TUI vocabulary", () => {
   assert.equal(canonicalizeLocation("münchen"), "Munich");
   assert.equal(canonicalizeLocation("Kuala lumpur, malaysia"), "Kuala Lumpur");
   assert.equal(canonicalizeLocation("**Blank.** The pasted JD's workplace type carries no value."), "");
@@ -170,7 +168,7 @@ test("stats caps locations, preserves work-mode counts and salary boundaries", (
     payMax: [99999, 100000, 140000, 140001, 180000, 180001, 220000, 220001, 0][index],
     paySource: "est",
   }));
-  const metrics = computeStatsMetrics(apps);
+  const metrics = computeStatsMetrics(apps, []);
   assert.equal(metrics.locations.length, 8);
   assert.equal(metrics.workModes.find((row) => row.label === "Hybrid").count, 5);
   assert.deepEqual(metrics.payHistogram.map((row) => row.count), [1, 2, 2, 2, 1]);
@@ -182,17 +180,17 @@ test("strategic insights are deterministic with complete and missing data", () =
     app("Applied", "4.5/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 120000 }),
     app("Applied", "4.0/5", "2026-09-18", { archetype: "AI Engineer", workMode: "Hybrid", payMax: 100000 }),
     app("Applied", "3.5/5", "2026-09-18", { archetype: "Data Engineer", workMode: "Remote", payMax: 90000 }),
-  ]);
+  ], ["AI Engineer", "Data Engineer"]);
   const insights = generateInsights(full);
-  assert.match(insights[0], /AI & ML Engineering/);
+  assert.match(insights[0], /Primary archetype is AI Engineer/);
   assert.match(insights[1], /Hybrid/);
   assert.match(insights[2], /median top pay/);
-  assert.deepEqual(generateInsights(computeStatsMetrics([])), []);
+  assert.deepEqual(generateInsights(computeStatsMetrics([], [])), []);
 });
 
 test("empty progress and Search stats metrics are stable", () => {
   const progress = computeProgressMetrics([]);
-  const stats = computeStatsMetrics([]);
+  const stats = computeStatsMetrics([], []);
   assert.equal(progress.tracked, 0);
   assert.equal(progress.avgScore, 0);
   assert.deepEqual(progress.weeklyActivity, []);
@@ -200,21 +198,46 @@ test("empty progress and Search stats metrics are stable", () => {
   assert.equal(stats.pay.count, 0);
 });
 
-test("archetype IT operations bucket matches admin as a word", () => {
-  assert.equal(canonicalizeArchetype("Badminton Coach"), "Other / Cross-Functional");
-  assert.equal(canonicalizeArchetype("Sys Admin"), "IT & Technical Operations");
-  assert.equal(canonicalizeArchetype("Database Administrator"), "Data & Analytics");
-  assert.equal(canonicalizeArchetype("Systems Administrator"), "IT & Technical Operations");
+// The groups come from the user's profile, not from a list in the code: a
+// profile with different archetypes groups the same reports differently.
+test("archetypes group under the profile's archetype the report names first", () => {
+  const profile = ["AI Platform / LLMOps Engineer", "Technical AI PM", "Data Engineer", "AI PM"];
+  assert.equal(canonicalizeArchetype("Technical AI PM", profile), "Technical AI PM");
+  assert.equal(canonicalizeArchetype("technical ai pm", profile), "Technical AI PM");
+  // A hybrid goes to the archetype it names first.
+  assert.equal(canonicalizeArchetype("Technical AI PM (primary) + AI Platform / LLMOps Engineer", profile), "Technical AI PM");
+  assert.equal(canonicalizeArchetype("AI Platform / LLMOps Engineer + Technical AI PM", profile), "AI Platform / LLMOps Engineer");
+  // A shorter form of a profile archetype.
+  assert.equal(canonicalizeArchetype("AI Platform / LLMOps", profile), "AI Platform / LLMOps Engineer");
+  assert.equal(canonicalizeArchetype("Senior Data Engineers", profile), "Data Engineer");
+  // Word boundaries: "Data Engineer" is not inside "Metadata Engineer".
+  assert.equal(canonicalizeArchetype("Metadata Engineering Lead", profile), "Other");
+  assert.equal(canonicalizeArchetype("Clinical Research Nurse", profile), "Other");
+  assert.equal(canonicalizeArchetype("None", profile), "Unclassified");
+  assert.equal(canonicalizeArchetype("Unknown", profile), "Unclassified");
+  assert.equal(canonicalizeArchetype("  ", profile), "Unclassified");
 });
 
-test("archetype buckets match ai and pm as words, not inside other words", () => {
-  assert.equal(canonicalizeArchetype("Supply Chain Product Manager"), "Product & Program Mgmt");
-  assert.equal(canonicalizeArchetype("GenAI Product Manager"), "Technical AI PM");
-  assert.equal(canonicalizeArchetype("Software Development"), "Other / Cross-Functional");
-  assert.equal(canonicalizeArchetype("Domain Expert"), "Other / Cross-Functional");
-  assert.equal(canonicalizeArchetype("AI PM"), "Technical AI PM");
-  assert.equal(canonicalizeArchetype("AI Product Manager"), "Technical AI PM");
-  assert.equal(canonicalizeArchetype("Senior PM, Payments"), "Product & Program Mgmt");
+test("another user's profile groups by its own archetypes", () => {
+  const profile = ["Design Verification Engineer", "Physical Design"];
+  assert.equal(canonicalizeArchetype("Design Verification Engineer", profile), "Design Verification Engineer");
+  assert.equal(canonicalizeArchetype("Physical Design (primary) + Design Verification Engineer", profile), "Physical Design");
+  assert.equal(canonicalizeArchetype("Technical AI PM", profile), "Other");
+  const metrics = computeStatsMetrics([
+    app("Applied", "4.0/5", "2026-09-18", { archetype: "Design Verification Engineer" }),
+    app("Applied", "4.0/5", "2026-09-18", { archetype: "Physical Design" }),
+    app("Applied", "4.0/5", "2026-09-18", { archetype: "Senior Data Engineer" }),
+  ], profile);
+  assert.deepEqual(metrics.archetypes.map((row) => row.label).sort(), ["Design Verification Engineer", "Other", "Physical Design"]);
+});
+
+test("with no archetypes in the profile, the report's own label is the group", () => {
+  assert.equal(canonicalizeArchetype(" Clinical Research Nurse ", []), "Clinical Research Nurse");
+  assert.equal(canonicalizeArchetype("None", []), "Unclassified");
+});
+
+test("stats refuse to group without the profile's archetypes", () => {
+  assert.throws(() => computeStatsMetrics([]), TypeError);
 });
 
 test("executive in a title is not an executive level on its own", () => {

@@ -12,10 +12,28 @@
 2. 投稿を分類する：
    - **active posting evidence:** title/role + 実際の job description または application/apply path
    - **closed posting evidence:** expired/closed/"no longer accepting applications"、読み込み中やアクセス不能ではないと確認した上で JD がなく nav/footer だけ、generic careers/search page への hard redirect、404/410
-3. 投稿が closed に見える場合は、**Block A の前で stop**：候補者に link が dead であると伝える。entry が `data/pipeline.md` 由来なら、`- [x] ~~Company | Role~~ -- 求人非アクティブ` として mark する。評価、report、CV は生成しない。
+3. 投稿が closed に見える場合は、**Block A の前で stop**：候補者に link が dead であると伝える。entry が pipeline の受信箱（`data/pipeline.md`, or the lane file that `modes/pipeline.md` resolves as `{INBOX}`）由来なら、そのファイルで `- [x] ~~URL | Company | Role~~ -- 求人非アクティブ` として mark する。評価、report、CV は生成しない。
 4. 候補者が JD テキストだけを貼った場合（URL なし）、liveness は確認できない。その limitation を note して進む。確認する link がないため。
 
 この gate が解決するまで Block A に進まない。ここで取得した snapshot は Block G の freshness signals に再利用する。
+
+## Block A 前の gate
+
+`modes/oferta.md` の以下のセクションを、そこに書かれたとおりに適用する。どれも Block A の前。そこで止まる gate はここでも止まる。
+
+- **Unattended runs**：質問も待機もしない。候補者に尋ねるはずの gate は、代わりにその段落が示す `needs_confirmation` 行で終える。
+- **Blacklist gate**：`data/blacklist.md` があれば、会社と求人 URL を照合する。一致したら止まり、候補者自身が記録した判断を示して、それでも評価するか尋ねる。Blacklist は score を一切変えない。
+- **Dealbreaker gate**：JD を候補者自身の hard rule（`config/profile.yml` → `dealbreakers` と `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）と照合する。Hit には hard rule と、それを破る事実を明記した JD の一文の両方が要る。推測した事実は hit ではなく、給与の記載がないことは下限違反にならない。Interactive session では止まり、rule と JD の一文を引用して「これはあなたの rule に反します：{rule}。それでも評価しますか？」と尋ねる。Headless run では尋ねず、`modes/oferta.md` のとおり SKIP 行と `needs_confirmation` 行（英語のまま）を書く。
+- **Agency confirmation gate**：JD が agency や recruiter の仲介を示す場合（「弊社クライアント」、agency のドメイン、雇用主の名前がない）、どの agency 経由の求人か尋ね、明確な回答を待ってから tracker、report、CV に書き込む。`modes/_shared.md` → **Agency confirmation handoff** に従う。
+
+## GitHub evidence freshness
+
+Gate の後、Block A の前に `node evidence-freshness.mjs` を一度だけ実行する（`modes/oferta.md` → **GitHub evidence freshness**）。読み取り専用で opt-in：`config/profile.yml` に `evidence_freshness.enabled: true` がなければ `disabled` を出力し、何も呼び出さない。Batch worker は実行せず、runner の結果を読む（`batch/batch-prompt.md` → Step 1.7）。
+
+- **`"stale": true`** → script が英語で出力する `notice` を `language.output` に翻訳して回答の 1 行目にし、続けて「`expand` を実行してから再評価しますか？」に相当する文を `language.output` で添え、待たずに評価を続ける。Unattended run では質問しない。
+- **それ以外の結果** → 何も言わずに続ける。
+- ここから `expand` や `github-evidence.mjs` を絶対に実行せず、このチェックを理由に score、block、decision を絶対に変えない。
+- Report に記録する：Machine Summary の `evidence_freshness` フィールド、そして stale のときだけ header 行 `**GitHub evidence:**`（翻訳した `notice`）。Script を実行できない場合は `not_evaluated` と記録して続ける。
 
 ## Step 0 -- Archetype Detection
 
@@ -300,6 +318,7 @@ Full evaluation を `reports/{###}-{company-slug}-{YYYY-MM-DD}.md` に保存す�
 **決定:** {応募する | 検討する | 先に調べる | 見送る}
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **PDF:** {path or pending}
+**GitHub evidence:** {チェックの `notice` を `language.output` に翻訳；stale のときだけこの行}
 
 {`## 判定 (lead)` の一文をそのまま写す}
 

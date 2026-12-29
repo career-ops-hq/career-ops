@@ -11,7 +11,7 @@
 import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -31,6 +31,25 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // the plain list and one detail per kept posting stay small at any size.
 const DETAIL_DELAY_MS = 200; // ADDING_A_PROVIDER.md: 150-250 ms between sequential requests
 
+// #8328 measured boards-api.greenhouse.io answering 403 as well as 429 under
+// load. Treat that host-specific throttle shape as retryable for board-list
+// calls only; a 403 stays permanent everywhere else.
+const BOARD_LIST_RETRY_POLICY = {
+  isRetryable: (err) => isRetryableError(err) || (err?.status === 403 && !isCloudflareChallenge(err)),
+};
+
+async function fetchBoardListJson(ctx, url, opts) {
+  try {
+    return await fetchJsonWithRetry(ctx, url, opts, BOARD_LIST_RETRY_POLICY);
+  } catch (err) {
+    if ((err?.status === 429 || err?.status === 403) && !isCloudflareChallenge(err)
+      && err !== null && (typeof err === 'object' || typeof err === 'function')) {
+      err.rateLimited = true;
+    }
+    throw err;
+  }
+}
+
 /** @param {any} entry */
 function parseDetailConfig(entry) {
   const cfg = entry?.greenhouse || {};
@@ -42,10 +61,12 @@ function parseDetailConfig(entry) {
 
 const LEGACY_BOARD_HOSTS = new Set(['boards.greenhouse.io', 'boards.eu.greenhouse.io']);
 const JOB_BOARD_HOSTS = new Set(['job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io']);
+const BOARD_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 
 const ALLOWED_GREENHOUSE_HOSTS = new Set([
   'boards-api.greenhouse.io',
   'boards.greenhouse.io',
+  'boards.eu.greenhouse.io',
   'job-boards.greenhouse.io',
   'job-boards.eu.greenhouse.io',
 ]);
@@ -58,7 +79,9 @@ function assertGreenhouseUrl(url) {
   } catch {
     throw new Error(`greenhouse: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`greenhouse: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`greenhouse: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_GREENHOUSE_HOSTS.has(parsed.hostname))
     throw new Error(`greenhouse: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_GREENHOUSE_HOSTS].join(', ')}`);
   return url;
@@ -66,11 +89,12 @@ function assertGreenhouseUrl(url) {
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveApiUrl(entry) {
-  if (entry.api) {
-    assertGreenhouseUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertGreenhouseUrl(api);
+    return api;
   }
-  const url = entry.careers_url || '';
+  const url = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
   // job-boards[.eu].greenhouse.io/<slug>, and the legacy boards[.eu] host that
   // still 301s there with the same slug. Both are read from the PARSED url,
   // never a regex over the raw string. That one found
@@ -86,29 +110,27 @@ function resolveApiUrl(entry) {
     const parsed = new URL(url);
     const boardHost = (JOB_BOARD_HOSTS.has(parsed.hostname) && (parsed.protocol === 'https:' || parsed.protocol === 'http:'))
       || (LEGACY_BOARD_HOSTS.has(parsed.hostname) && parsed.protocol === 'https:');
-    if (boardHost) slug = parsed.pathname.split('/').find(Boolean) ?? null;
+    if (boardHost) {
+      slug = parsed.pathname.split('/').find(Boolean) ?? null;
+      // Embed boards carry the token in ?for= (e.g. /embed/job_board?for=stripe).
+      // The path segment is literally "embed", which resolves to a nonexistent
+      // board and 404s — the token is the only usable slug.
+      if (!slug || slug.toLowerCase() === 'embed') {
+        slug = parsed.searchParams.get('for')?.trim() || null;
+      }
+    }
   } catch {
     // unparseable url: no board to read
   }
-  // Embed boards carry the token in ?for= (e.g. /embed/job_board?for=stripe).
-  // The path segment is literally "embed", which resolves to a nonexistent
-  // board and 404s — the token is the only usable slug.
-  if (!slug || slug === 'embed') {
-    try {
-      // Only a Greenhouse URL names a board in ?for=: on any other site the param
-      // is unrelated (example.com/jobs?for=stripe) and must not select a board.
-      slug = new URL(assertGreenhouseUrl(url)).searchParams.get('for');
-    } catch {
-      // unparseable, non-HTTPS or non-Greenhouse URL: no board to read
-    }
+  if (!slug || slug.toLowerCase() === 'embed' || slug === '.' || slug.includes('..') || !BOARD_SLUG_RE.test(slug)) {
+    return null;
   }
-  if (!slug || slug === 'embed') return null;
   return `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`;
 }
 
 // NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0.
 function toEpochMs(value) {
-  if (!value) return undefined;
+  if (typeof value !== 'string') return undefined;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
@@ -119,8 +141,13 @@ function toEpochMs(value) {
 // it would read as "no open roles" on every scan (ADDING_A_PROVIDER.md,
 // "Defensive parsing").
 /** @param {any} json @param {{ name: string }} entry @returns {any[]} */
-function boardJobs(json, entry) {
-  if (json && Array.isArray(json.jobs)) return json.jobs;
+function usableBoardJobs(json, entry) {
+  if (json && Array.isArray(json.jobs)) {
+    return json.jobs.filter(/** @param {any} job */ job => (
+      typeof job?.title === 'string' && job.title.trim() !== ''
+      && typeof job.absolute_url === 'string' && job.absolute_url.trim() !== ''
+    ));
+  }
   const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
   throw new Error(`greenhouse: unexpected response for ${entry.name} — expected jobs[], got: [${got}]`);
 }
@@ -270,11 +297,9 @@ export default {
     // expensive request.
     const listUrl = new URL(apiUrl);
     listUrl.searchParams.delete('content');
-    const json = /** @type {any} */ (await ctx.fetchJson(assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
-    const jobs = boardJobs(json, entry);
-    return jobs
-      .filter(/** @param {any} j */ j => j.absolute_url)
-      .map(/** @param {any} j */ j => ({ title: j.title || '', url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
+    const json = /** @type {any} */ (await fetchBoardListJson(ctx, assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
+    return usableBoardJobs(json, entry)
+      .map(/** @param {any} j */ j => ({ title: j.title, url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
   },
 
   async fetch(entry, ctx) {
@@ -296,7 +321,7 @@ export default {
     let json;
     let bodiesInline = true;
     try {
-      json = await ctx.fetchJson(listHref, { redirect: 'error' });
+      json = await fetchBoardListJson(ctx, listHref, { redirect: 'error' });
     } catch (err) {
       // A board with thousands of postings (SpaceX, Anduril) exceeds the body cap
       // once every posting body is embedded. Fall back to titles, URLs and dates:
@@ -305,24 +330,42 @@ export default {
       if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
       const bare = new URL(apiUrl);
       bare.searchParams.delete('content');
-      json = await ctx.fetchJson(assertGreenhouseUrl(bare.href), { redirect: 'error' });
+      json = await fetchBoardListJson(ctx, assertGreenhouseUrl(bare.href), { redirect: 'error' });
       bodiesInline = false;
     }
-    const jobs = boardJobs(json, entry);
-    const usable = jobs.filter(/** @param {any} j */ j => j.absolute_url);
+    const usable = usableBoardJobs(json, entry);
     const boardSlug = new URL(apiUrl).pathname.match(/^\/v1\/boards\/([^/]+)\/jobs\/?$/)?.[1] || '';
+    const { fetchDetails, detailLimit } = parseDetailConfig(entry);
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
+    // One posting's own record. Built on the list URL's own path, so a board
+    // slug that arrived percent-encoded stays encoded once rather than twice.
+    // Ids already requested this call, failures included, so a posting whose
+    // body read failed is not asked for again for its city.
+    const detailTried = new Set();
+    /** @param {unknown} id */
+    const fetchPostingDetail = async (id) => {
+      detailTried.add(id);
+      const detailRef = new URL(apiUrl);
+      detailRef.search = '';
+      detailRef.pathname = `${detailRef.pathname.replace(/\/+$/, '')}/${encodeURIComponent(String(id))}`;
+      return /** @type {any} */ (await fetchJsonWithRetry(ctx, assertGreenhouseUrl(detailRef.href), { redirect: 'error' }));
+    };
 
     if (!bodiesInline) {
-      const { fetchDetails, detailLimit } = parseDetailConfig(entry);
-      const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-      const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
       if (!fetchDetails || probing || !titleWanted || !boardSlug) {
         // No opt-in, a probe, or no title filter to narrow the reads to: the
         // board stays readable, but description-based filters (content_filter,
         // visa, country eligibility) cannot judge these postings. Say so.
-        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
+        // Suggest the opt-in only where it would change something: without a
+        // title filter (the full ATS scan, or a portal entry with no title
+        // filter) fetchDetails has no postings to narrow the reads to.
+        const hint = !fetchDetails && titleWanted && boardSlug
+          ? ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'
+          : '';
+        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${hint}`);
       } else {
-        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title || ''));
+        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
         let attempted = 0;
         let filled = 0;
@@ -331,29 +374,50 @@ export default {
           if (attempted > 0) await sleep(DETAIL_DELAY_MS, ctx);
           attempted++;
           try {
-            // Built on the list URL's own path, so a board slug that arrived
-            // percent-encoded stays encoded once rather than twice.
-            const detailRef = new URL(apiUrl);
-            detailRef.search = '';
-            detailRef.pathname = `${detailRef.pathname.replace(/\/+$/, '')}/${encodeURIComponent(String(j.id))}`;
-            const detailUrl = assertGreenhouseUrl(detailRef.href);
-            const detail = /** @type {any} */ (await fetchJsonWithRetry(ctx, detailUrl, { redirect: 'error' }));
+            const detail = await fetchPostingDetail(j.id);
             if (detail && typeof detail.content === 'string') { j.content = detail.content; filled++; }
+            // The detail response carries the posting's offices[], so a
+            // posting read here needs no /offices lookup for its city.
+            if (detail && Array.isArray(detail.offices)) j.offices = detail.offices;
           } catch {
             // One posting's body is enrichment: after the retries, keep the
             // posting without it rather than lose it, and never the board.
           }
         }
-        console.error(`ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
+        providerInfo(ctx, `ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
       }
     }
 
     // /offices is only needed when bodiesInline is false (oversized-board
     // fallback without content=true), because the content=true payload already
-    // embeds offices[] per job (#6911). Even then, only pay for /offices when
-    // this board actually hides its cities there.
+    // embeds offices[] per job (#6911). Even then, a city is only worth finding
+    // for a posting this scan keeps: one the title filter passes (when the scan
+    // supplies ctx.titleWanted) whose detail read above did not already bring
+    // its offices[].
+    const cityless = bodiesInline ? [] : usable.filter(/** @param {any} j */ j => isWorkModelOnly(j.location?.name)
+      && !Array.isArray(j.offices)
+      && (!titleWanted || titleWanted(j.title)));
+    // A few of them: read each posting's own record, which carries offices[],
+    // rather than /offices, which repeats the whole board once per office. On
+    // Anduril's 2,600-job board /offices answers 502 after three minutes, so
+    // asking for it cost every scan a 60 s wait for one remote posting's city
+    // (#8466).
+    if (titleWanted && !probing && boardSlug && cityless.length > 0 && cityless.length <= detailLimit) {
+      let attempted = 0;
+      for (const j of cityless) {
+        if (j.id == null || detailTried.has(j.id)) continue;
+        if (attempted > 0) await sleep(DETAIL_DELAY_MS, ctx);
+        attempted++;
+        try {
+          const detail = await fetchPostingDetail(j.id);
+          if (detail && Array.isArray(detail.offices)) j.offices = detail.offices;
+        } catch {
+          // Left without offices[], so /offices below still gets its turn.
+        }
+      }
+    }
     let officeMap = null;
-    if (!bodiesInline && usable.some(/** @param {any} j */ j => isWorkModelOnly(j.location?.name))) {
+    if (cityless.some(/** @param {any} j */ j => !Array.isArray(j.offices))) {
       const officesUrl = officesUrlFor(apiUrl);
       if (officesUrl) {
         try {
@@ -382,7 +446,7 @@ export default {
       // Sorted, not in /offices traversal order or payload order. The set
       // deduplicates and sorts so re-ordered offices cannot rewrite the
       // location string or the dedupe key (scan.mjs `normalizeLocationForDedup`).
-      const offices = bodiesInline ? j.offices : officeMap?.get(j.id);
+      const offices = bodiesInline || Array.isArray(j.offices) ? j.offices : officeMap?.get(j.id);
       const officeList = extractSortedOfficeNames(offices);
       if (workModel && officeList.length > 0) {
         location = [location, ...officeList].join(' · ');
@@ -394,7 +458,7 @@ export default {
       const locations = [...new Set(places)];
       const description = contentToText(j.content);
       return {
-        title: j.title || '',
+        title: j.title,
         url: j.absolute_url,
         company: entry.name,
         listingIdentity: boardSlug && (typeof j.id === 'string' || (typeof j.id === 'number' && Number.isSafeInteger(j.id)))
@@ -415,7 +479,6 @@ export default {
         ...departmentTeamFields(sourceLabels(Array.isArray(j.departments) ? j.departments.map(d => d?.name) : undefined)),
       };
     });
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     if (!bodiesInline && !probing) {
       const withBody = mapped.filter((job) => job.description).length;
       if (withBody < mapped.length) {

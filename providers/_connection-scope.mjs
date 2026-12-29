@@ -30,6 +30,7 @@
 // work with the default pool. CAREER_OPS_CONNECTION_SCOPE=0 opts out.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createDirectConnect } from './_tls-connect.mjs';
 
 const storage = new AsyncLocalStorage();
 
@@ -67,23 +68,49 @@ export function currentConnectionScope() {
  *
  * @template T
  * @param {() => Promise<T>} fn
- * @param {{ agentOptions?: object }} [options]
+ * @param {{ agentOptions?: object, signal?: AbortSignal, paceMeter?: PaceMeter }} [options]
  * @returns {Promise<T>}
  */
-export async function withConnectionScope(fn, { agentOptions, signal } = {}) {
+export async function withConnectionScope(fn, { agentOptions, signal, paceMeter } = {}) {
   // The board-level abort signal (a sweep's per-company watchdog) rides in the
   // same store, so every scoped request can fold it into its own timeout and a
   // timed-out board stops issuing work instead of running on in the background
   // (#5570). It is carried even when the pool itself is skipped, so cancellation
-  // never depends on undici being present.
+  // never depends on undici being present. The pace meter rides the same way.
   if (process.env.CAREER_OPS_CONNECTION_SCOPE === '0') {
-    return signal ? storage.run({ signal }, fn) : fn();
+    return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
   }
   const undici = await loadUndici();
-  if (!undici) return signal ? storage.run({ signal }, fn) : fn();
-  const agent = new undici.Agent(agentOptions);
+  if (!undici) return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
+  const resolvedAgentOptions = typeof agentOptions?.connect === 'function'
+    ? agentOptions
+    : (() => {
+      const connectObj = agentOptions?.connect && typeof agentOptions.connect === 'object'
+        ? agentOptions.connect
+        : undefined;
+      const { socketPath: connectSocketPath, ...restConnect } = connectObj ?? {};
+      const socketPath = connectSocketPath !== undefined
+        ? connectSocketPath
+        : agentOptions?.socketPath;
+      return {
+        ...agentOptions,
+        connect: createDirectConnect({
+          ...agentOptions?.tls,
+          ...(socketPath !== undefined ? { path: socketPath } : undefined),
+          ...(agentOptions?.connectTimeout !== undefined ? { timeout: agentOptions.connectTimeout } : undefined),
+          ...(typeof agentOptions?.autoSelectFamily === 'boolean'
+            ? {
+              autoSelectFamily: agentOptions.autoSelectFamily,
+              autoSelectFamilyAttemptTimeout: agentOptions.autoSelectFamilyAttemptTimeout,
+            }
+            : undefined),
+          ...restConnect,
+        }),
+      };
+    })();
+  const agent = new undici.Agent(resolvedAgentOptions);
   try {
-    return await storage.run({ agent, fetch: undici.fetch, signal }, fn);
+    return await storage.run({ agent, fetch: undici.fetch, signal, paceMeter }, fn);
   } finally {
     await agent.destroy().catch(() => {});
   }
@@ -97,10 +124,11 @@ export async function withConnectionScope(fn, { agentOptions, signal } = {}) {
  * @template T
  * @param {AbortSignal} signal
  * @param {() => T} fn
+ * @param {PaceMeter} [paceMeter]
  * @returns {T}
  */
-export function withAbortScope(signal, fn) {
-  return storage.run({ signal }, fn);
+export function withAbortScope(signal, fn, paceMeter) {
+  return storage.run({ signal, paceMeter }, fn);
 }
 
 /**
@@ -109,6 +137,54 @@ export function withAbortScope(signal, fn) {
  */
 export function currentAbortSignal() {
   return storage.getStore()?.signal ?? null;
+}
+
+/**
+ * @typedef {{ waitedMs: number, active: number, activeSince: number }} PaceMeter
+ * Wall-clock time the unit of work has spent waiting for a host-pacing slot
+ * (providers/_host-pacing.mjs). A sweep's board watchdog adds it to its
+ * deadline, so time spent in the pacer queue never uses up the board's budget.
+ * `waitedMs` holds finished waits; `active` counts waits in progress, which
+ * started at `activeSince`. Overlapping waits of one board count once.
+ */
+
+/** @returns {PaceMeter} */
+export function createPaceMeter() {
+  return { waitedMs: 0, active: 0, activeSince: 0 };
+}
+
+/**
+ * Run `wait` and record its wall-clock time on `meter`.
+ *
+ * @template T
+ * @param {PaceMeter|null} meter
+ * @param {() => Promise<T>} wait
+ * @returns {Promise<T>}
+ */
+export async function meterWait(meter, wait) {
+  if (!meter) return wait();
+  if (meter.active++ === 0) meter.activeSince = Date.now();
+  try {
+    return await wait();
+  } finally {
+    if (--meter.active === 0) meter.waitedMs += Date.now() - meter.activeSince;
+  }
+}
+
+/**
+ * Milliseconds waited so far, including a wait still in progress.
+ * @param {PaceMeter} meter
+ */
+export function paceMeterWaitedMs(meter) {
+  return meter.waitedMs + (meter.active > 0 ? Date.now() - meter.activeSince : 0);
+}
+
+/**
+ * The pace meter of the unit of work currently running, if any.
+ * @returns {PaceMeter | null}
+ */
+export function currentPaceMeter() {
+  return storage.getStore()?.paceMeter ?? null;
 }
 
 /** Test hook: forget the cached import result. */

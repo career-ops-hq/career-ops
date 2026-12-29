@@ -17,6 +17,13 @@ try {
   else fail('radancy.resolveListUrl() should keep the search-jobs URL');
   if (radListUrl({ careers_url: 'https://careers.munichre.com/de/some-page' }) === 'https://careers.munichre.com/de/search-jobs') pass('radancy.resolveListUrl() defaults to /{lang}/search-jobs');
   else fail(`radancy.resolveListUrl() default wrong: ${radListUrl({ careers_url: 'https://careers.munichre.com/de/some-page' })}`);
+  // An `http:` entry is upgraded, not fetched in the clear: this list page is
+  // what the whole board is read from, and every sibling adapter treats its
+  // board URL as https (softgarden, rheinmetall).
+  if (radListUrl({ careers_url: 'http://careers.munichre.com/de/some-page' }) === 'https://careers.munichre.com/de/search-jobs') pass('radancy.resolveListUrl() upgrades an http: board URL to https');
+  else fail(`radancy.resolveListUrl() should upgrade http: to https, got ${radListUrl({ careers_url: 'http://careers.munichre.com/de/some-page' })}`);
+  if (radListUrl({ api: 'http://careers.munichre.com/en/search-jobs' }) === 'https://careers.munichre.com/en/search-jobs') pass('radancy.resolveListUrl() upgrades an http: explicit search-jobs URL to https');
+  else fail(`radancy.resolveListUrl() should upgrade the explicit http: search-jobs URL, got ${radListUrl({ api: 'http://careers.munichre.com/en/search-jobs' })}`);
 
   // detect — never auto-claims (branded hosts, wire explicitly).
   if (radancy.detect({ careers_url: 'https://careers.munichre.com/en/search-jobs' }) === null) pass('radancy.detect() returns null (explicit wiring only)');
@@ -61,6 +68,8 @@ try {
   else fail(`radancy.fetch() natural HTML end was marked: ${JSON.stringify(radJobs.truncated)}`);
   if (radSeen[0]?.endsWith('?p=1') && radSeen[1]?.endsWith('?p=2')) pass('radancy.fetch() pages via ?p=N (1-based)');
   else fail(`radancy.fetch() paged wrong: ${JSON.stringify(radSeen)}`);
+  if (radJobs[0]?.requisitionId === undefined && radJobs[1]?.requisitionId === undefined) pass('radancy.fetch() omits requisitionId when markup has no requisition number');
+  else fail(`radancy.fetch() unexpectedly attached requisitionId: ${JSON.stringify(radJobs[0])}`);
 
   // fetch — a mid-scan failure preserves jobs already collected, never
   // discards earlier pages.
@@ -275,6 +284,8 @@ try {
   else fail(`radancy.parseLegacyResults() UHG url = ${JSON.stringify(uhgRows[0]?.url)}`);
   if (uhgRows[1]?.title === 'Principal Architect, Interoperability & Integration') pass('radancy.parseLegacyResults() decodes entities in legacy titles');
   else fail(`radancy.parseLegacyResults() UHG title[1] = ${JSON.stringify(uhgRows[1]?.title)}`);
+  if (uhgRows[0]?.requisitionId === '1062355' && uhgRows[1]?.requisitionId === '1062360') pass('radancy.parseLegacyResults() extracts requisitionId from span.job-id when present');
+  else fail(`radancy.parseLegacyResults() UHG requisitionId = ${JSON.stringify(uhgRows.map(r => r.requisitionId))}`);
 
   // Barclays: the location element is a sibling <div>, not a <span> inside the anchor.
   const bcRows = parseLegacyResults(LEGACY_BARCLAYS, 'https://search.jobs.barclays');
@@ -284,6 +295,36 @@ try {
   else fail(`radancy.parseLegacyResults() Barclays locations = ${JSON.stringify(bcRows.map(r => r.location))}`);
   if (parseModernResults(LEGACY_BARCLAYS, 'https://x').length === 0) pass('radancy.parseModernResults() does not claim the Barclays card layout');
   else fail('radancy.parseModernResults() wrongly matched Barclays markup');
+
+  // A posting link the page hands back as an ABSOLUTE `http:` URL keeps its own
+  // scheme through `new URL(href, origin)`, so upgrading the board origin alone
+  // never reaches it. Both parsers must still return an https: posting URL.
+  const LEGACY_ABS_HTTP = `
+<ul><li>
+  <a href="http://careers.unitedhealthgroup.com/job/acton/patient-service-representative/34088/98479156752" data-job-id="98479156752" class="brand-facet">
+    <div><h2>Patient Service Representative</h2><span class="job-location 1">Acton, Massachusetts</span></div>
+  </a>
+  <button type="button" class="js-save-job-btn" data-job-id="98479156752"></button>
+</li></ul>`;
+  const absLegacy = parseLegacyResults(LEGACY_ABS_HTTP, 'https://careers.unitedhealthgroup.com');
+  if (absLegacy.length === 1 && absLegacy[0]?.url === 'https://careers.unitedhealthgroup.com/job/acton/patient-service-representative/34088/98479156752') pass('radancy.parseLegacyResults() upgrades an absolute http: posting link to https');
+  else fail(`radancy.parseLegacyResults() absolute http: link = ${JSON.stringify(absLegacy.map((r) => r.url))}`);
+
+  const MODERN_ABS_HTTP = '<html><li class="search-results-list__item job-list-01-list__item"><div class="search-results-list__content">'
+    + '<h5 class="search-results-list__job-title"><a class="search-results-list__job-link job-card-brand-hover--x" href="http://careers.munichre.com/en/job/city/40548453568-slug/3193/40548453568" data-job-id="40548453568" id="job-40548453568">Innendienst f&#252;r Versicherungsagentur</a></h5>'
+    + '<ul class="search-results-list__job-info-list"><li class="search-results-list__job-info job-list-01-list__job-info--location"><i class="icon"></i> <span>Bingen am Rhein, Germany</span> </li></ul></div></li></html>';
+  const absModern = parseModernResults(MODERN_ABS_HTTP, 'https://careers.munichre.com');
+  if (absModern.length === 1 && absModern[0]?.url === 'https://careers.munichre.com/en/job/city/40548453568-slug/3193/40548453568') pass('radancy.parseModernResults() upgrades an absolute http: posting link to https');
+  else fail(`radancy.parseModernResults() absolute http: link = ${JSON.stringify(absModern.map((r) => r.url))}`);
+
+  // A link that is not a posting at all is not an https posting URL either, so
+  // the row is skipped rather than carried into the tracker and the report.
+  const MODERN_NON_HTTP = '<html><li class="search-results-list__item"><div class="search-results-list__content">'
+    + '<h5 class="search-results-list__job-title"><a class="search-results-list__job-link" href="javascript:alert(1)" data-job-id="88">Not a posting</a></h5>'
+    + '<ul class="search-results-list__job-info-list"><li class="search-results-list__job-info job-list-01-list__job-info--location"><i class="icon"></i> <span>Berlin, Germany</span> </li></ul></div></li></html>';
+  const nonHttpModern = parseModernResults(MODERN_NON_HTTP, 'https://careers.munichre.com');
+  if (nonHttpModern.length === 0) pass('radancy.parseModernResults() skips a non-http(s) posting link');
+  else fail(`radancy.parseModernResults() should skip a javascript: link, got ${JSON.stringify(nonHttpModern.map((r) => r.url))}`);
 
   // ExampleCo list rows whose title is a class-named <span> inside the anchor
   // (not a heading) and whose location is a <span class="job-location">: the
@@ -458,6 +499,8 @@ try {
   const fragJobs = await radancy.fetch({ name: 'Optum', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, fragCtx);
   if (fragJobs.length === 2 && fragJobs[0].company === 'Optum' && fragJobs[0].title === 'Patient Service Representative') pass('radancy.fetch() uses the JSON fragment transport and stamps company');
   else fail(`radancy.fetch() fragment jobs = ${JSON.stringify(fragJobs)}`);
+  if (fragJobs[0]?.requisitionId === '1062355' && fragJobs[1]?.requisitionId === '1062360') pass('radancy.fetch() attaches requisitionId on the JSON fragment transport');
+  else fail(`radancy.fetch() fragment requisitionId = ${JSON.stringify(fragJobs.map(j => j.requisitionId))}`);
   if (fragCalls.length && fragCalls.every((u) => u.includes('/search-jobs/results'))) pass('radancy.fetch() never requests the heavy ?p=N page when the fragment works');
   else fail(`radancy.fetch() fragment calls = ${JSON.stringify(fragCalls)}`);
 
@@ -467,6 +510,12 @@ try {
   const noJsonJobs = await radancy.fetch({ name: 'Munich Re', api: 'https://careers.munichre.com/en/search-jobs' }, noJsonCtx);
   if (noJsonJobs.length === 2) pass('radancy.fetch() works when ctx has no fetchJson (HTML transport)');
   else fail(`radancy.fetch() without fetchJson returned ${noJsonJobs.length}`);
+
+  let uhgHtmlCalls = 0;
+  const uhgHtmlCtx = { sleep: async () => {}, fetchText: async () => (uhgHtmlCalls++ === 0 ? LEGACY_UHG : '<html></html>') };
+  const uhgHtmlJobs = await radancy.fetch({ name: 'Optum', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, uhgHtmlCtx);
+  if (uhgHtmlJobs.length === 2 && uhgHtmlJobs[0]?.requisitionId === '1062355' && uhgHtmlJobs[1]?.requisitionId === '1062360') pass('radancy.fetch() attaches requisitionId on the HTML transport when span.job-id is present');
+  else fail(`radancy.fetch() HTML requisitionId = ${JSON.stringify(uhgHtmlJobs.map(j => j.requisitionId))}`);
 
   // Fragment endpoint throwing → fall back to the HTML walk.
   let fbText = 0;

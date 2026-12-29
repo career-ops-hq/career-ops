@@ -1,0 +1,17 @@
+{
+  "name": "career-ops-plugin-recruiter-signal",
+  "id": "recruiter-signal",
+  "repo": "https://github.com/cgenicq-spec/career-ops-plugin-recruiter-signal",
+  "author": "cgenicq-spec",
+  "hooks": [
+    "export"
+  ],
+  "description": "Recruiter signal: which search firms and agencies post roles in your niche, from your own scan history, with the mandates they told you about. Local, no LLM, no network.",
+  "requiredEnv": [],
+  "allowedHosts": [],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "b76173456cfd2c6cab624f3bcd094b0949820d0e",
+  "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/8043"
+}

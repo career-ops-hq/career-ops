@@ -33,7 +33,12 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    "src/lib/bind-host.mjs",
+    "src/lib/claude-invocation.mjs",
+    "src/lib/cli-fencing.mjs",
+    "src/lib/core/dir-lock.mjs",
+    "src/lib/origin-guard.mjs"
   ],
   "exclude": [
     "node_modules"

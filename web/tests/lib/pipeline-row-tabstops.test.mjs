@@ -32,5 +32,5 @@ test("pipeline-view skips # and role report links in the tab order", () => {
 });
 
 test("pipeline tabs expose aria-pressed for the active tab", () => {
-  assert.match(src, /aria-pressed=\{visibleTab === t\}/);
+  assert.match(src, /aria-pressed=\{visibleTab === (?:t|tabKey)\}/);
 });
