@@ -405,7 +405,10 @@ function latinHeadingKind(line, item) {
   // A digit only inside a parenthetical is allowed for a heading that names
   // its section; "Ability to travel (50%+)" is a bullet, not a heading.
   // "Qualifications souhaitées" holds an English required word: the French one decides.
-  const known = PREFERRED_HEADING.test(bare) || europeanHeadingKind(bare) === 'preferred' ? 'preferred'
+  // As a list item ("- Qualifications en finance souhaitées") it is a bullet, not a section.
+  const european = europeanHeadingKind(bare);
+  const europeanItem = european === 'preferred' && item && !/:$/.test(bare);
+  const known = PREFERRED_HEADING.test(bare) || (european === 'preferred' && !europeanItem) ? 'preferred'
     // "Additional Qualifications" may be required or preferred: unclear.
     : REQUIRED_HEADING.test(bare) && !/^additional\b/i.test(bare) ? 'required' : null;
   if (hasFigure(line) && !known) return null;
@@ -414,7 +417,8 @@ function latinHeadingKind(line, item) {
   // Qualifications turned the bars after it into a confident drop. A colon
   // makes a list item a heading, but "Experience in fintech:" introduces the
   // items after it, not a section.
-  const kind = known ?? europeanHeadingKind(bare);
+  if (!known && europeanItem) return null;
+  const kind = known ?? european;
   if (kind === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
   return kind ?? 'other';
 }
@@ -754,12 +758,17 @@ export function parseYearsRequirement(jd) {
   let noExperience = false;
   /** @type {YearsMention[]} */
   let previous = [];
+  // The bars of the sentence right before: "Licence\nOu diplôme équivalent" is an
+  // alternative to the licence, not to a bar stated further up.
+  /** @type {YearsMention[]} */
+  let justBefore = [];
   for (const { text: line, item } of lines) {
     if (NO_EXPERIENCE_RE.test(line)) noExperience = true;
     // "Ou diplôme équivalent" is as short as a title, but goes on with the line before.
     const heading = opensEuropeanAlternative(line) ? null : headingKind(line, item);
     if (heading) {
       section = heading === 'other' ? 'unclear' : heading;
+      justBefore = [];
       continue;
     }
     for (const sentence of sentences(line)) {
@@ -769,10 +778,11 @@ export function parseYearsRequirement(jd) {
         // equivalent combination ...").
         for (const m of found.length ? found : previous) m.alternative = true;
       } else if (!found.length && opensEuropeanAlternative(sentence)) {
-        for (const m of previous) m.alternative = true;
+        for (const m of justBefore) m.alternative = true;
       }
       mentions.push(...found);
       if (found.length) previous = found;
+      justBefore = found;
     }
   }
 
