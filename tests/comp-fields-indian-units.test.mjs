@@ -285,6 +285,41 @@ test('the period beside the amount beats a later payroll word', () => {
   assert.equal(parseCompText('$60,000 plus monthly bonus').min, 720000);
 });
 
+// santifer on #8957: the same rule in the other spellings. "pa" and "p.a." are
+// the year shorthand the money reader folds into the figure, so the clause
+// periodAfter sees starts after it and only the bonus's "monthly" was left.
+test('pa and p.a. beside the amount beat a later monthly bonus', () => {
+  for (const text of [
+    'GBP 60,000 pa plus monthly bonus',
+    'GBP 60,000 p.a. plus monthly bonus',
+    'GBP 60,000 per year plus monthly bonus',
+    'GBP 60,000 per annum plus monthly bonus',
+  ]) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.statedPeriod], [60000, 60000, 'GBP', 'year'], text);
+  }
+});
+
+// The lakh path decides its own period from the clause, and it looked for a
+// month anywhere in it, so the bonus beat the "per year" written next to the
+// figure: 7,200,000 a year instead of 600,000.
+test('a lakh with a year beside it is annual even when a monthly bonus follows', () => {
+  for (const text of [
+    'INR 6 lakh per year plus monthly bonus',
+    'INR 6 lakh per annum plus monthly bonus',
+    'INR 6 lakh p.a. plus monthly bonus',
+    'INR 6 lakh pa plus monthly bonus',
+    'INR 6 lakh a year plus monthly bonus',
+  ]) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.statedPeriod], [600000, 600000, 'INR', 'year'], text);
+  }
+  // The month beside the figure still wins over nothing, and a lakh with no
+  // period of its own stays annual.
+  assert.equal(parseCompText('INR 6 lakh per month plus annual bonus').min, 7200000);
+  assert.equal(parseCompText('INR 6 lakh plus monthly bonus').min, 7200000);
+});
+
 // santifer on #8957: only LPA is annual by itself. A lakh or crore figure that
 // states a month is monthly pay, and the rewrite no longer stamps "per year" over
 // it.
