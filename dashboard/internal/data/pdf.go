@@ -309,7 +309,7 @@ func matchesCompanySlug(base, slug string) bool {
 // the filename (descending), falling back to file mtime when the stamp is
 // missing or equal. A regenerated CV from today therefore outranks last
 // week's, and same-day variants get a stable mtime ordering. A Canva export
-// comes after the plain CVs of its day, whatever was written last.
+// comes after the plain CVs with the same stamp, whatever was written last.
 func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 	dateOf := func(p string) string {
 		if m := rePDFDate.FindStringSubmatch(p); m != nil {
@@ -330,7 +330,7 @@ func sortPDFsNewestFirst(careerOpsPath string, paths []string) {
 			return di > dj
 		}
 		ci, cj := strings.HasSuffix(paths[i], "-canva.pdf"), strings.HasSuffix(paths[j], "-canva.pdf")
-		if ci != cj {
+		if di != "" && ci != cj {
 			return cj
 		}
 		return mtimeOf(paths[i]) > mtimeOf(paths[j])

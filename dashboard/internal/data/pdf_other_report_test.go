@@ -1,8 +1,11 @@
 package data
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
 )
@@ -92,5 +95,31 @@ func TestResolvePDFsKeepsAnotherReportsCVOut(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Without a date in the name, the file written last comes first, a Canva
+// export included.
+func TestResolvePDFsSortsUndatedCanvaExportByMtime(t *testing.T) {
+	const (
+		plain = "output/cv-jane-doe-acme-staff.pdf"
+		canva = "output/cv-jane-doe-acme-staff-canva.pdf"
+	)
+	t.Setenv("CAREER_OPS_TRACKER", "")
+	t.Setenv("CAREER_OPS_PDF_INDEX", "")
+	written := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for _, want := range [][]string{{canva, plain}, {plain, canva}} {
+		root := t.TempDir()
+		for i, f := range want {
+			writeFixture(t, root, f, "pdf")
+			at := written.AddDate(0, 0, -i)
+			if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(f)), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app := model.CareerApplication{Company: "Acme", ReportNumber: "012"}
+		if got := ResolvePDFs(root, app, LoadPDFManifest(root)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
 	}
 }
