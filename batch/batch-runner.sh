@@ -2289,6 +2289,14 @@ process_offer() {
           [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
           ;;
+        16|18|92)
+          # The transfer broke off (18; 16 and 92 over HTTP/2). As for a
+          # 5xx below, a failure that browser-extract named keeps its own outcome.
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch broke off (curl exit $curl_status) — retryable"
+          fi
+          ;;
       esac
       # 429 and 5xx: the site is rate limiting or failing, which says nothing
       # about the posting. Any other HTTP error stays terminal. A failure that

@@ -120,6 +120,18 @@ if (!bash || !detect || !act) {
       if (/^skip=1 retryable=1 /.test(r.out) && r.out.includes(`HTTP ${http} — retryable`)) pass(`skip after HTTP ${http} stays retryable`);
       else fail(`skip + HTTP ${http}: ${r.out}`);
     }
+    // The transfer broke off: 18, or 16 and 92 over HTTP/2. 63 (page too large) is no such case.
+    for (const curl of [16, 18, 92]) {
+      const r = run({ action: 'skip', curl });
+      if (/^skip=1 retryable=1 /.test(r.out) && r.out.includes(`broke off (curl exit ${curl}) — retryable`)) pass(`skip after a transfer that broke off (curl exit ${curl}) stays retryable`);
+      else fail(`skip + curl ${curl}: ${r.out}`);
+    }
+    const tooLarge = run({ action: 'skip', curl: 63 });
+    if (/^skip=1 retryable=0 .*needs-playwright/.test(tooLarge.out)) pass('skip after a page over the size limit (curl exit 63) is terminal');
+    else fail(`skip + curl 63: ${tooLarge.out}`);
+    const webCut = run({ action: 'webfetch', curl: 18 });
+    if (/^skip=0 retryable=0/.test(webCut.out)) pass('webfetch after a transfer that broke off: the worker still runs');
+    else fail(`webfetch + curl 18: ${webCut.out}`);
     const webHttp = run({ action: 'webfetch', curl: 22, http: '503' });
     if (/^skip=0 retryable=0/.test(webHttp.out)) pass('webfetch after HTTP 503: the worker still runs');
     else fail(`webfetch + HTTP 503: ${webHttp.out}`);
@@ -163,13 +175,19 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
     }
-    // The same after a 503: a verdict from the browser is about the posting, a
-    // page it could not read a JD from is not.
+    // The same after a 503 or a transfer that broke off: a verdict from the browser
+    // is about the posting, a page it could not read a JD from is not.
     for (const mode of ['signin', 'unavailable']) {
       const r = run({ action: 'browser-extract', mode, curl: 22, http: '503' });
       if (/^skip=1 retryable=0 /.test(r.out)) pass(`browser-extract: ${mode} stays terminal after HTTP 503`);
       else fail(`browser-extract ${mode} + HTTP 503: ${r.out}`);
+      const cut = run({ action: 'browser-extract', mode, curl: 18 });
+      if (/^skip=1 retryable=0 /.test(cut.out)) pass(`browser-extract: ${mode} stays terminal after a transfer that broke off`);
+      else fail(`browser-extract ${mode} + curl 18: ${cut.out}`);
     }
+    const thinCut = run({ action: 'browser-extract', mode: 'short', curl: 18 });
+    if (/^skip=1 retryable=1 .*broke off/.test(thinCut.out)) pass('browser-extract: a near-empty page after a transfer that broke off stays retryable');
+    else fail(`browser-extract short + curl 18: ${thinCut.out}`);
     const thin503 = run({ action: 'browser-extract', mode: 'short', curl: 22, http: '503' });
     if (/^skip=1 retryable=1 .*HTTP 503/.test(thin503.out)) pass('browser-extract: a near-empty page after HTTP 503 stays retryable');
     else fail(`browser-extract short + HTTP 503: ${thin503.out}`);
