@@ -19,6 +19,10 @@ test('coverage leaves explicit metrics intact', () => {
   assert.deepEqual([...metricClaims('Paid $24/7 support seats.')], ['$24']);
   assert.deepEqual([...metricClaims('Paid USD  24/7 support seats.')], ['$24']);
   assert.deepEqual([...metricClaims('Paid USD\n24/7 support seats.')], ['$24']);
+  const amount = 'Paid EUR 25,24/7 on–call seats.';
+  assert.equal(auditClaims(amount, 'Paid EUR 25').invented.length, 1);
+  assert.deepEqual(auditClaims(amount, 'Paid EUR 25,24').invented, []);
+  assert.deepEqual([...sourceMetricClaims('Support,24/7 on-call')], []);
   assert.deepEqual([...metricClaims('Provided support 24/7 for customers.')], []);
 });
 
