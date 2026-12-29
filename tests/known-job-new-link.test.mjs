@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -179,6 +179,16 @@ function runCommand(t, name, body, { files = {}, args = [] } = {}) {
   writeFileSync(preload, `globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };\n${body}\n`);
   return { dir, result: run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, command.args[0]), ...command.args.slice(1), ...args]) };
 }
+
+test('a known job listed twice, with and without a slash at the end, gets no history row', (t) => {
+  const url = 'https://topdev.vn/viec-lam/engineer-acme-81';
+  const { dir, result } = runCommand(t, 'scan-topdev', `const API = () => ({});
+const ROWS = ${JSON.stringify([url, `${url}/`].map((href) => ({ title: 'Data Engineer', href, company: 'Acme', location: 'Hanoi', texts: [] })))};
+${FAKE_BROWSER}`);
+  assert.deepEqual(added(dir), [], result.stdout);
+  assert.match(result.stdout, /^Same role known: +2$/m);
+  assert.ok(!existsSync(join(dir, 'data/scan-history.tsv')) || !read(dir, 'data/scan-history.tsv').includes(url), 'no history row');
+});
 
 // The name each source writes when it read no employer is not a company: two
 // such postings with one title are two employers' jobs.
