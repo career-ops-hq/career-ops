@@ -497,9 +497,16 @@ const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?$/;
 // `**4.2/5**` and `4.2 (strong fit)` (coderabbit on #10434).
 // The emphasis markers come off first, so `*4.2/5*` (italic), `**4.2/5**` (bold)
 // and `***4.2/5***` (both) all count (coderabbit on #10426, #10433 and #10434).
-const isScoreCell = (value) => SCORE_SHAPE_RE.test(
-  foldScoreText(String(value ?? '')).replace(/[*_]/g, '').trim(),
-);
+// A bare four-digit year is a year, not a score: a pasted header fills its score
+// column with `2026`, and reading that as a score kept the header and the example
+// rows under it (coderabbit on #10426). A score out of five is never written
+// that way, and `4.2`, `4.2/5` and `0/5` still count.
+const YEAR_ONLY_RE = /^(?:19|20|21)\d{2}$/;
+const isScoreCell = (value) => {
+  const text = foldScoreText(String(value ?? '')).replace(/[*_]/g, '').trim();
+  if (YEAR_ONLY_RE.test(text)) return false;
+  return SCORE_SHAPE_RE.test(text);
+};
 
 // The column names a header carries, without the numeric alternatives: used to
 // tell a header's own link (`[Report](docs.md)`) from a report link.

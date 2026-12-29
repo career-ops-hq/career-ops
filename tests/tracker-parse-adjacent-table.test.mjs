@@ -458,3 +458,22 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   if (wordStatusRows.length === 1) pass('no date column: a word in the Status column does not save a header');
   else fail(`no date column: rows=${JSON.stringify(wordStatusRows)}, want 1 (a header saved by its status cell)`);
 }
+
+// A bare year is a year, not a score: `| 2024 | Salary | Bonus | 2026 | Apr |
+// ... |` is a pasted header whose score-column cell happens to be a four-digit
+// year, and the score shortcut kept the header alive with the example row under
+// it (coderabbit on #10426).
+{
+  const lines = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](reports/1.md) | fit |',
+    '| 2024 | Salary | Bonus | 2026 | Apr | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2025 | Gamma | Eng | 4/5 | Evaluated | ❌ | [2025](reports/2025.md) | fit |',
+  ];
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (rows.length === 1) pass('no date column: a bare year in the score column does not make a row');
+  else fail(`no date column: bare year score: rows=${rows.length}, want 1`);
+}
