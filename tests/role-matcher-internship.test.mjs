@@ -25,6 +25,17 @@ test('Internship and Intern are the same level', () => {
   assert.equal(senioritiesAgree('Mechanical Engineer Internship', 'Mechanical Engineer Intern'), true);
 });
 
+test('a job that runs internships is not an internship', () => {
+  assert.deepEqual(both('Internship Program Director', 'Program Director Intern'), [false, false]);
+  assert.deepEqual(both('Internship Program Coordinator', 'Program Coordinator Internship'), [false, false]);
+  // The same posting with and without the word is one opening.
+  assert.deepEqual(both('Program Manager, Internship Programs', 'Program Manager, Programs'), [true, true]);
+  assert.deepEqual(both('University Relations Internship Coordinator', 'University Relations Coordinator'), [true, true]);
+  // Named after the level, the other job is not what is being hired.
+  assert.deepEqual(both('Product Design Internship, Director of Product Office', 'Product Design, Director of Product Office'), [false, false]);
+  assert.deepEqual(both('Growth Marketing Manager Internship', 'Growth Marketing Manager Intern'), [true, true]);
+});
+
 test('Jnr is Junior', () => {
   assert.deepEqual(both('Jnr Data Engineer', 'Data Engineer'), [false, false]);
   assert.deepEqual(both('Jnr Data Engineer', 'Senior Data Engineer'), [false, false]);

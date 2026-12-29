@@ -228,9 +228,16 @@ const SENIORITY_ALIASES = new Map([
   ['internship', 'intern'],
 ]);
 
+// "Internship Program Director", "Internship Coordinator" and "Program Manager,
+// Internship Programs" run internships, they are not one, so the word states no
+// level there. Matched before punctuation goes: "Summer Internship, Director of
+// Product" is still an internship.
+const INTERNSHIP_AS_SUBJECT_RE = /\binternship(?=\s+program(?:me)?s\b|\s+(?:program(?:me)?\s+)?(?:administrator|advis[eo]r|coordinator|director|manager|recruiter|supervisor)\b)/gu;
+
 function statedSeniorities(title) {
   return new Set(
     normalizeTitle(title)
+      .replace(INTERNSHIP_AS_SUBJECT_RE, ' ')
       .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .split(/\s+/)
       .map(w => SENIORITY_ALIASES.get(w) ?? w)
