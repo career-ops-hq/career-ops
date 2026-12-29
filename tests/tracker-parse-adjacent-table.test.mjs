@@ -318,7 +318,7 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     ];
     const scoredRows = trackerRowLines(scored, { allowTabs: true, allowIndentation: true })
       .filter((line) => !line.includes('---'));
-    if (scoredRows.length === 2) pass(`no date column: a year-shaped row with a ${name} score stays a row`);
+    if (scoredRows.length === 2) pass(`no date column: a year-shaped row with ${name} score keeps it a row`);
     else fail(`no date column: ${name} score: rows=${JSON.stringify(scoredRows)}, want 2`);
   }
 
@@ -378,4 +378,34 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (bareRows.length === 1) pass('no date column: a header with a bare number in the score column ends the tracker');
   else fail(`no date column: rows=${JSON.stringify(bareRows)}, want 1 (bare number read as a score)`);
+
+  // Every score format the tracker accepts counts, including a fullwidth one and
+  // one with a note after it (coderabbit on #10426, #10433 and #10434).
+  for (const [name, score] of [['fullwidth', '４.２/５'], ['with a note', '4.2 (strong fit)']]) {
+    const scored = [
+      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|',
+      `| 2024 | Beta | Eng | ${score} | Evaluated | ❌ | [2024](x) | fit |`,
+      '|---|---|---|---|---|---|---|---|',
+      '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
+    ];
+    const rows = trackerRowLines(scored, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    if (rows.length === 2) pass(`no date column: a year-shaped row with ${name} score keeps it a row`);
+    else fail(`no date column: ${name} score: rows=${JSON.stringify(rows)}, want 2`);
+  }
+
+  // A row with no score at all but a status and a report link is still a row
+  // (coderabbit on #10434).
+  const unscored = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2024 | Beta | Eng | — | Evaluated | ❌ | [2024](y) | fit |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](z) | fit |',
+  ];
+  const unscoredRows = trackerRowLines(unscored, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (unscoredRows.length === 2) pass('no date column: an unscored year-shaped row with a status and a link stays a row');
+  else fail(`no date column: rows=${JSON.stringify(unscoredRows)}, want 2 (a real row read as a year header)`);
 }
