@@ -189,11 +189,29 @@ const CALL_SITES = [
     // stands in for the write. parseArgs() rejects an unrecognized flag
     // before --help is honoured, so the probe still fails the day the script
     // drops one of these flags.
-    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled'],
+    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled', '--expect-section', 'a'.repeat(64)],
+    probe: 'flags-only',
+  },
+  {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['resolve', '1', '--expect=item', '--result=done'],
+    probe: 'flags-only',
+  },
+  {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['delete', '1', '--expect-exact=item', '--expect-stamp=none'],
     probe: 'flags-only',
   },
   {
     source: 'web/src/lib/core/pipeline.ts',
+    script: null,
+    args: [],
+    probe: 'none',
+  },
+  {
+    source: 'web/src/lib/core/pipeline-add-url.ts',
     script: null,
     args: [],
     probe: 'none',
