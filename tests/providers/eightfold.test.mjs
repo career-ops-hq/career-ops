@@ -323,7 +323,7 @@ try {
   const TENANT = { name: 'Microsoft', careers_url: 'https://microsoft.eightfold.ai/careers' };
   const recording = (respond) => {
     const calls = [];
-    return { calls, ctx: { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no fetchText'); }, fetchJson: async (url, opts) => { const c = { url, opts, n: calls.length }; calls.push(c); return respond(c); } } };
+    return { calls, ctx: { transport: 'http', info: () => {}, sleep: async () => {}, fetchText: async () => { throw new Error('no fetchText'); }, fetchJson: async (url, opts) => { const c = { url, opts, n: calls.length }; calls.push(c); return respond(c); } } };
   };
 
   // v2 403 -> one PCSX probe on the same host -> paging continues on PCSX.
@@ -565,6 +565,52 @@ try {
     Array.isArray(jobs) && jobs.length === 10 && patience <= 5 * 60 * 1000
       ? pass('eightfold bills inner and walk-level 429 waits to one 5-minute budget and keeps the pages read')
       : fail(`429 budget: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${patience}ms waited`);
+  }
+  {
+    // A board waiting to retry says so, so it does not look like a hung scan,
+    // and `rate_limit_budget_ms` limits the waiting (#10305).
+    // Retry-After 16 is waited out inside one request, 60 by the walk.
+    const run = async (retryAfter, block, failure = null) => {
+      const waits = [];
+      const lines = [];
+      const jobs = await ef.fetch({ ...TENANT, ...(block && { eightfold: block }) }, {
+        transport: 'http',
+        info: (line) => { lines.push(line); },
+        sleep: async (ms) => { if (ms >= 5000) waits.push(ms); },
+        fetchText: async () => { throw new Error('no fetchText'); },
+        fetchJson: async (url) => {
+          if (Number(new URL(url).searchParams.get('start') || 0) === 0) return pageOf(url);
+          throw failure ?? Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter });
+        },
+      });
+      return { waits, lines, jobs };
+    };
+    const inner = await run('16', { rate_limit_budget_ms: 40_000 });
+    inner.waits.length === 2 && inner.lines.length === 2
+      && /waiting 16s to retry after HTTP 429 \(24s of retry budget left\)/.test(inner.lines[0])
+      && /\(8s of retry budget left\)/.test(inner.lines[1])
+      ? pass('eightfold announces the waits inside one request, with the budget left (#10305)')
+      : fail(`inner wait lines: waits=${inner.waits.join(',')} lines=${JSON.stringify(inner.lines)}`);
+    const walk = await run('60', { rate_limit_budget_ms: 60_000 });
+    walk.waits.length === 1 && walk.lines.length === 1
+      && walk.lines[0].includes(TENANT.name) && /waiting 60s .*\(0s of retry budget left\)/.test(walk.lines[0])
+      && walk.jobs.length === 10 && walk.jobs.eightfoldTruncated === true
+      ? pass('eightfold announces a walk-level wait, and stops at rate_limit_budget_ms with the pages it read (#10305)')
+      : fail(`walk wait lines: waits=${walk.waits.join(',')} lines=${JSON.stringify(walk.lines)} jobs=${walk.jobs.length}`);
+    // Short waits add up to a line instead of printing one each.
+    const short = await run('4', { rate_limit_budget_ms: 20_000 });
+    short.lines.length === 1 && /\(8s of retry budget left\)/.test(short.lines[0])
+      ? pass('eightfold announces short waits once they add up to 10 seconds (#10305)')
+      : fail(`short wait lines: ${JSON.stringify(short.lines)}`);
+    const dropped = await run('', undefined, Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }));
+    dropped.lines.length > 0 && dropped.lines.every((l) => l.includes('a network error (ECONNRESET)'))
+      ? pass('eightfold names the error behind a wait that has no HTTP status (#10305)')
+      : fail(`dropped connection lines: ${JSON.stringify(dropped.lines)}`);
+    const none = await run('60', { rate_limit_budget_ms: 0 });
+    const byDefault = await run('60');
+    none.waits.length === 0 && none.lines.length === 0 && byDefault.waits.length === 5
+      ? pass('eightfold rate_limit_budget_ms: 0 waits for nothing, and the default stays 5 minutes (#10305)')
+      : fail(`budget: zero waited ${none.waits.length} times, default ${byDefault.waits.length}`);
   }
   {
     // A board whose watchdog fired must not sit out a walk-level wait.
@@ -1349,6 +1395,9 @@ try {
         // must not start the full walk the block is there to avoid.
         { eightfold: { queries: null } },
         { eightfold: { queries: ['ok'], location: null } },
+        { eightfold: { rate_limit_budget_ms: '60000' } },
+        { eightfold: { rate_limit_budget_ms: -1 } },
+        { eightfold: { rate_limit_budget_ms: null } },
       ];
       let touched = false;
       const throwing = [];
@@ -1356,7 +1405,7 @@ try {
         try {
           await ef.fetch({ ...TENANT, ...extra }, { transport: 'http', sleep: async () => {}, fetchJson: async () => { touched = true; return {}; } });
         } catch (e) {
-          if (/eightfold\.(queries|location)|eightfold: block/.test(e.message)) throwing.push(extra);
+          if (/eightfold\.(queries|location|rate_limit_budget_ms)|eightfold: block/.test(e.message)) throwing.push(extra);
         }
       }
       throwing.length === bad.length && !touched

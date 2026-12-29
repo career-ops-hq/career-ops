@@ -2129,6 +2129,10 @@ search_queries:
 #   # eightfold:
 #   #   queries: ["data engineer", "product designer"]
 #   #   location: "United States"   # optional, sent with every query
+#   #   rate_limit_budget_ms: 60000 # optional, works without queries too: the
+#   #                               # most time one read of the board may spend
+#   #                               # waiting out failed requests (default
+#   #                               # 300000 = 5 min).
 #   enabled: true
 #
 # - name: Example Eploy Co

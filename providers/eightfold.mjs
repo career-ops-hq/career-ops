@@ -71,7 +71,7 @@
 // bug — the same request succeeds from a residential IP. A browser-like
 // User-Agent is sent to reduce (not eliminate) the friction.
 
-import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, parseRetryAfterMs, providerInfo, sleep } from './_http.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
@@ -105,7 +105,8 @@ const PCSX_INTER_PAGE_DELAY_MS = 400;
 // signal that the board ended. The walk honors Retry-After as the minimum
 // wait, otherwise backs off exponentially with jitter up to this cap, halves
 // its request rate for the rest of the walk, and asks for the same page
-// again — giving up only when this per-board patience budget is spent. The
+// again — giving up only when this per-board patience budget is spent
+// (`eightfold.rate_limit_budget_ms` on the entry overrides it). The
 // per-request retries inside fetchJsonWithRetry have their own bounded policy,
 // so the budget is billed from the walk-level waits; pages already read are
 // kept either way, as before.
@@ -116,7 +117,9 @@ const TRANSIENT_BACKOFF_CAP_MS = 60 * 1000;
 const MAX_RATE_FACTOR = 8;
 const PCSX_RETRY_POLICY = { retries: 5, baseDelayMs: 2_000, maxDelayMs: 32_000 };
 // The keys an `eightfold:` block may carry (#7792).
-const SEARCH_KEYS = ['queries', 'location'];
+const BLOCK_KEYS = ['queries', 'location', 'rate_limit_budget_ms'];
+// Retry waits are announced each time they add up to this much.
+const ANNOUNCE_WAIT_MS = 10 * 1000;
 
 /**
  * The entry's opt-in branded API host (`eightfold_host`), lowercased, or null
@@ -148,9 +151,9 @@ export function resolveSearch(entry) {
   if (typeof cfg !== 'object' || Array.isArray(cfg)) {
     throw new Error(`eightfold: the eightfold: block on ${entry?.name} must be a mapping, e.g. eightfold: { queries: ["data engineer"] }`);
   }
-  const unknown = Object.keys(cfg).filter((k) => !SEARCH_KEYS.includes(k));
+  const unknown = Object.keys(cfg).filter((k) => !BLOCK_KEYS.includes(k));
   if (unknown.length > 0) {
-    throw new Error(`eightfold: the eightfold: block on ${entry?.name} has unknown key(s) ${unknown.join(', ')} — only eightfold.queries and eightfold.location are read`);
+    throw new Error(`eightfold: the eightfold: block on ${entry?.name} has unknown key(s) ${unknown.join(', ')} — only eightfold.queries, eightfold.location and eightfold.rate_limit_budget_ms are read`);
   }
   // Only an omitted key takes the default: an explicit `queries: null` (a
   // YAML key left blank) would otherwise start the full walk this block is
@@ -177,6 +180,23 @@ export function resolveSearch(entry) {
     throw new Error(`eightfold: eightfold.location on ${entry?.name} must be one string, e.g. "United States"`);
   }
   return { queries, location: loc && loc.trim() ? loc.trim() : null };
+}
+
+/**
+ * How long one fetch of a board may spend waiting out failed requests, in total:
+ * `eightfold.rate_limit_budget_ms`, or RATE_LIMIT_BUDGET_MS when it is omitted.
+ * 0 waits for nothing. Anything but a whole number of milliseconds throws.
+ *
+ * @param {any} entry
+ * @returns {number}
+ */
+function resolveRetryBudgetMs(entry) {
+  const raw = entry?.eightfold?.rate_limit_budget_ms;
+  if (raw === undefined) return RATE_LIMIT_BUDGET_MS;
+  if (!Number.isInteger(raw) || raw < 0) {
+    throw new Error(`eightfold: eightfold.rate_limit_budget_ms on ${entry?.name} must be a whole number of milliseconds, 0 or more`);
+  }
+  return raw;
 }
 
 /**
@@ -551,7 +571,19 @@ export default {
     const slowDown = () => { rateFactor = Math.min(MAX_RATE_FACTOR, rateFactor * 2); };
     // One budget for the whole board: the walk-level waits below and the
     // Retry-After / backoff waits inside fetchJsonWithRetry are both billed to it.
-    const retryBudget = { spentMs: 0, maxMs: RATE_LIMIT_BUDGET_MS };
+    const retryBudget = { spentMs: 0, maxMs: resolveRetryBudgetMs(entry) };
+    // Say that a wait has started: boards run one at a time, so a silent wait
+    // reads as a hung scan (#10305). Short waits add up until they are worth a
+    // line. Called once the wait is on the budget.
+    let silentMs = 0;
+    const announceWait = (/** @type {any} */ err, /** @type {number} */ waitMs) => {
+      silentMs += waitMs;
+      if (silentMs < ANNOUNCE_WAIT_MS) return;
+      silentMs = 0;
+      const why = err?.status ? `HTTP ${err.status}` : `a network error (${err?.cause?.code ?? err?.code ?? err?.message})`;
+      const leftMs = retryBudget.maxMs - retryBudget.spentMs;
+      providerInfo(ctx, `ℹ️  eightfold: ${entry.name} waiting ${Math.round(waitMs / 1000)}s to retry after ${why} (${Math.round(leftMs / 1000)}s of retry budget left)`);
+    };
     let transientAttempt = 0;
     // Errors thrown by an HTTP request (not by body validation): only these
     // are worth waiting out and asking again.
@@ -623,6 +655,7 @@ export default {
               {
                 ...policy,
                 retryBudget,
+                onRetry: ({ err, delayMs }) => announceWait(err, delayMs),
                 isRetryable: (/** @type {any} */ e) => {
                   // A 429 that fetchJsonWithRetry recovers from never reaches the
                   // walk's catch, so every one is counted here: each still means
@@ -734,6 +767,7 @@ export default {
             if (retryBudget.spentMs + waitMs <= retryBudget.maxMs) {
               retryBudget.spentMs += waitMs;
               transientAttempt += 1;
+              announceWait(err, waitMs);
               await abortableSleep(waitMs, ctx, currentAbortSignal());
               if (currentAbortSignal()?.aborted) throw err;
               page -= 1; // retry the same page

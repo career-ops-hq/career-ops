@@ -1033,9 +1033,11 @@ export function isRetryableError(err) {
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
  * `deadlineAt` (epoch ms), when set, stops retrying once a backoff would end
  * past it; the rethrown error carries `deadlineExceeded: true`.
+ * `onRetry`, when set, is told about each backoff just before it starts.
  *
  * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number, deadlineAt?: number,
- *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
+ *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number },
+ *   onRetry?: (retry: { err: any, delayMs: number }) => void }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
 async function withRetry(request, ctx, policy = {}) {
@@ -1095,6 +1097,7 @@ async function withRetry(request, ctx, policy = {}) {
         }
         retryBudget.spentMs += delayMs;
       }
+      policy.onRetry?.({ err, delayMs });
       // Interruptible: if the board's watchdog fires during the backoff, stop
       // waiting and give up rather than sleeping out the delay and then issuing
       // a doomed attempt (#5570).
