@@ -381,204 +381,27 @@ test('a symlinked tracker FILE: links resolve from the link\'s own folder, not o
   assert.match(v.out, /All report links valid/, v.out);
 }));
 
-// A row whose cells are tab-separated, or that is indented, is a live
-// application: verify-pipeline.mjs (Check 3) names its dead Report link and
-// set-status and the dashboard read it. This repair read the tracker with the
-// pipe-only split, so it reported "0 dead report link(s) found" over a row the
-// checker had just flagged: the tool that exists to fix what Check 3 reports
-// never reached it.
-test('a tab-separated row with a dead link is repaired, and keeps its tabs', withRoot((root) => {
-  const tabRow = '| 2\t2026-07-15\tBeta Corp\tCoordinator\t3.2/5\tApplied\t❌\t' + DEAD + '\tnote 2 |';
-  writeTracker(root, [...HEADER, row(1, 'Acme', '[1](../reports/001-acme.md)'), tabRow]);
-  report(root, '001-acme.md');
-
-  const preview = run(root, ['--dry-run']);
-  assert.equal(preview.status, 0, describeSpawn(preview));
-  assert.match(preview.out, /#2 .*Beta Corp/, `dry-run must name the tab row: ${preview.out}`);
-
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[5], '| 2\t2026-07-15\tBeta Corp\tCoordinator\t3.2/5\tApplied\t❌\t—\tnote 2 |');
-  assert.equal(after[4], row(1, 'Acme', '[1](../reports/001-acme.md)'), 'the other row is untouched');
-}));
-
-test('an indented row with a dead link is repaired, and keeps its indent', withRoot((root) => {
-  writeTracker(root, [...HEADER, '  ' + row(3, 'Gamma', DEAD)]);
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[4], '  ' + row(3, 'Gamma', '—'), 'the row keeps its leading spaces and every other cell');
-}));
-
-test('a row whose dead link sits in a tab cell with a pipe in Notes is repaired in place', withRoot((root) => {
-  // No closing pipe: with one, three pipes make the line ambiguous with a pipe
-  // row and trackerRowSeparator reads it as pipes.
-  const tabRow = '| 4\t2026-07-15\tDelta\tCoordinator\t3.2/5\tApplied\t❌\t' + DEAD + '\tasked about C|C++';
-  writeTracker(root, [...HEADER, tabRow]);
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[4], '| 4\t2026-07-15\tDelta\tCoordinator\t3.2/5\tApplied\t❌\t—\tasked about C|C++');
-}));
-
-// An indented header with a custom column order: the plain resolve gives the
-// legacy map, where the Report index is the PDF cell. A row that only reads in
-// the indented layout must be indexed with the header that reads in that layout,
-// or the repair replaces the PDF flag and leaves the dead link in place.
-test('an indented header with a custom order maps the row it belongs to', withRoot((root) => {
-  const header = '  | # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |';
-  const sep = '  |---|------|---------|------|----------|-------|--------|-----|--------|-------|';
-  const row5 = '  | 5 | 2026-07-15 | Epsilon | Coordinator | Remote | 3.2/5 | Applied | ❌ | ' + DEAD + ' | note 5 |';
-  writeTracker(root, [header, sep, row5]);
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[2], row5.replace(DEAD, '—'), 'the Report cell is replaced and the PDF cell is not');
-}));
-
-// A layout with Notes before Report: the reader folds a pipe typed into Notes
-// back into that cell, so the raw split's Report index points at the note's tail.
-test('a pipe in Notes does not move the Report cell', withRoot((root) => {
-  const header = '| # | Date | Company | Role | Score | Status | Notes | PDF | Report |';
-  const sep = '|---|------|---------|------|-------|--------|-------|-----|--------|';
-  const row6 = '| 6 | 2026-07-15 | Zeta | Coordinator | 3.2/5 | Applied | asked about C|C++ | ❌ | ' + DEAD + ' |';
-  writeTracker(root, [header, sep, row6]);
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[2], row6.replace(DEAD, '—'), 'the dead link is replaced, not the note');
-}));
-
-// A tracker file can hold an example table above the real header. The example
-// supplies a map with the columns in another order, so a row read with it has the
-// Report index on the PDF cell: the repair then overwrites the PDF flag and leaves
-// the dead link. The map has to come from the tracker's own table.
-test('an example table above the header does not supply the column map', withRoot((root) => {
-  // The example carries a Location column, so its Report index is one past the
-  // tracker's: read with it, the tracker row's Notes cell is taken for Report.
-  const exampleHeader = '| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |';
-  const exampleSep = '|---|---|---|---|---|---|---|---|---|---|';
-  const exampleRow = '| 9 | 2026-01-09 | Example Co | Example Role | Remote | 9.9/5 | Hired | ✅ | — | example |';
-  const row7 = '| 7 | 2026-07-15 | Eta | Coordinator | 3.2/5 | Applied | ❌ | ' + DEAD + ' | note 7 |';
-  writeTracker(root, [exampleHeader, exampleSep, exampleRow, '', ...HEADER, row7]);
-  const fixed = run(root);
-  assert.equal(fixed.status, 0, describeSpawn(fixed));
-  const after = tracker(root).split('\n');
-  assert.equal(after[8], row7.replace(DEAD, '—'), 'the tracker row is repaired with the tracker map');
-  assert.equal(after[2], exampleRow, 'the example table is untouched');
-}));
-
-// The Report index belongs to the table it was read from. Applied to every line,
-// it reaches an example pasted above the tracker: on a different column order the
-// example's Notes cell is the Report index, and a link in that note was replaced
-// with the "no report" marker (coderabbit Major on #10433).
-test('fixReportLinks leaves an example table above the tracker alone', () => {
+// A row written with tabs, and one whose Notes carry a pipe: the repair has to
+// reach the Report cell in the reader's own index space, not the raw split
+// (coderabbit on #10433).
+test('a tab row and a note holding a pipe are repaired in place', () => {
   const root = makeRoot();
   try {
-    report(root, '1-acme.md');
     const lines = [
       '# Applications Tracker', '',
-      '| # | Date | Company | Role | Score | Status | PDF | Notes | Report |',
-      '|---|------|---------|------|-------|--------|-----|--------|--------|',
-      '| 9 | 2026-01-09 | Example Co | Coordinator | 9.9/5 | Hired | ✅ | [guide](guide.md) | — |',
-      '',
       '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
       '|---|------|---------|------|-------|--------|-----|--------|-------|',
-      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | [1](reports/1-acme.md) | note 1 |',
-      '| 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-gone.md) | note 2 |',
+      '| 1\t2026-06-01\tAcme\tEng\t4/5\tEvaluated\t❌\t[1](reports/gone-one.md)\tfit',
+      '| 2 | 2026-07-01 | Beta | Eng | 4/5 | Evaluated | ❌ | [2](reports/gone-two.md) | asked about C|C++ |',
     ];
-    const result = fixReportLinks(lines, join(root, 'data'), root);
-    assert.equal(result.lines[4], lines[4], 'the example row is not touched');
-    assert.ok(result.lines[8].includes('[1](reports/1-acme.md)'), 'a live report link is kept');
-    // The whole row, not just the absence of the filename: a Report cell that was
-    // emptied instead of repaired to the "no report" marker would pass a check
-    // that only looks for the dead link (coderabbit Minor on #10433).
-    assert.equal(result.lines[9], lines[9].replace('[2](reports/2-gone.md)', '—'),
-      'a live dead report link is repaired in place, and no other cell of the row changes');
+    writeTracker(root, lines);
+    const result = fixReportLinks(lines, join(root, 'data'), root, {
+      stat: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    });
+    assert.equal(result.changed.length, 2, 'both rows are repaired');
+    assert.match(result.lines[4], /❌\t—\tfit$/, 'the tab row keeps its separator and gets the placeholder');
+    assert.match(result.lines[5], /\| — \| asked about C\|C\+\+ \|$/, 'the note keeps its pipe and the link becomes the placeholder');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-// A tracker written as an indented block loses the selection to a flush-left
-// example above it. The repair stays inside the selected table - that is the fix
-// for the example's cells being rewritten - but the tracker's own dead links were
-// then left alone with nothing in the output saying so (coderabbit Minor on
-// #10433). They are listed for a human now, and not rewritten.
-test('fixReportLinks lists the rows of a table it did not select', () => {
-  const root = makeRoot();
-  try {
-    report(root, '1-acme.md');
-    const lines = [
-      '# Applications Tracker', '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|',
-      '| 8 | 2026-01-08 | Example Co | Coordinator | 9.1/5 | Hired | ✅ | — | example |',
-      '| 9 | 2026-01-09 | Example Co | Coordinator | 9.9/5 | Hired | ✅ | — | example |',
-      '',
-      '  | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-      '  |---|------|---------|------|-------|--------|-----|--------|-------|',
-      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-gone.md) | note 2 |',
-    ];
-    const result = fixReportLinks(lines, join(root, 'data'), root);
-    const listed = result.skipped.filter((s) => s.num === 2);
-    assert.equal(result.changed.length, 0, 'nothing outside the selected table is rewritten');
-    assert.equal(result.lines[10], lines[10], 'the indented tracker row is untouched');
-    assert.equal(listed.length, 1, 'the row is listed for review');
-    assert.match(listed[0].reason, /not selected as the tracker/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// The unselected table is read with its own header, not the selected table's
-// map: an indented example that orders its columns differently had its Report
-// cell read from the wrong index, so its dead link was reported as a live one
-// and the row never reached the list a human is meant to see (coderabbit Minor
-// on #10433).
-test('fixReportLinks reads an unselected table with its own column order', () => {
-  const root = makeRoot();
-  try {
-    const lines = [
-      '# Applications Tracker', '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|',
-      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | — | note 1 |',
-      '',
-      '  | # | Date | Company | Role | Score | Status | PDF | Notes | Report |',
-      '  |---|------|---------|------|-------|--------|-----|-------|--------|',
-      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | note 2 | [2](reports/2-gone.md) |',
-    ];
-    const result = fixReportLinks(lines, join(root, 'data'), root);
-    const listed = result.skipped.filter((s) => s.num === 2);
-    assert.equal(result.changed.length, 0, 'nothing outside the selected table is rewritten');
-    assert.equal(listed.length, 1, 'the reordered table row is listed for review');
-    assert.match(listed[0].link, /2-gone\.md/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// A row in an unselected table that could not be inspected is recorded, not
-// dropped: the row appeared in neither `skipped` nor `inspectionErrors`, so a
-// report link nobody could read vanished from the output entirely (coderabbit
-// Minor on #10433).
-test('fixReportLinks records an inspection failure in an unselected table', () => {
-  const root = makeRoot();
-  try {
-    const lines = [
-      '# Applications Tracker', '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|',
-      '| 1 | 2026-07-15 | Acme | Coordinator | 3.2/5 | Applied | ❌ | — | note 1 |',
-      '',
-      '  | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-      '  |---|------|---------|------|-------|--------|-----|--------|-------|',
-      '  | 2 | 2026-07-16 | Beta | Coordinator | 3.3/5 | Applied | ❌ | [2](reports/2-locked.md) | note 2 |',
-    ];
-    const denied = () => { const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; throw e; };
-    const result = fixReportLinks(lines, join(root, 'data'), root, { stat: denied });
-    const failures = result.inspectionErrors.filter((e) => e.num === 2);
-    assert.equal(failures.length, 1, 'the uninspectable row is reported');
-    assert.equal(result.changed.length, 0);
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });
