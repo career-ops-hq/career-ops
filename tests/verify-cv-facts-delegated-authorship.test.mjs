@@ -421,3 +421,19 @@ test('a contrast ends a hypothetical without changing the author', t => {
   const plural = 'We would have built the dashboard, but implemented the billing API instead.';
   assert.equal(check(claim, team + '\n' + plural).verdict, 'block');
 });
+
+test('a contrast can state completed work with a modifier or retain a condition', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the billing API.';
+  const team = 'Our team built the billing API.';
+  for (const start of ['I would have built the dashboard if asked', 'Our team built the platform, which I’d have developed']) {
+    for (const modifier of ['', 'actually ']) {
+      const work = start + ', but ' + modifier + 'implemented the billing API';
+      assert.equal(check(claim, team + '\n' + work + ' instead.').verdict, 'pass', work);
+      assert.equal(check(work + ' instead.', team).verdict, 'block', work);
+      for (const condition of [' only if assigned', ' if asked']) {
+        assert.equal(check(claim, team + '\n' + work + condition + '.').verdict, 'block', work + condition);
+      }
+    }
+  }
+});

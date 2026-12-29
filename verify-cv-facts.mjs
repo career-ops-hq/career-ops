@@ -144,7 +144,7 @@ const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)${PERFECT_SUFFIX}\s+(?
 // "I'd implemented" states a fact. "I'd have implemented" does not.
 const CONDITIONAL_WORK_RE = new RegExp(String.raw`\b(I|we)(?:['’]d|\s+would)\s+${TEAM_ADVERBS}have\s+${TEAM_ADVERBS}$`, 'i');
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`((?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
+  String.raw`((?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)${TEAM_ADVERBS}(?=${EXECUTION_CLAIM_VERB}\b)`
   + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b))`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
@@ -2009,6 +2009,8 @@ function executionPredicates(statement) {
         hypothetical = Boolean(conditional);
       } else if (team && before.trim()) personal = false;
       if (!personal || hypothetical) return null;
+      // A fresh predicate can carry its own condition after the work item.
+      if (/\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(object)) return null;
       if (team) {
         // A later "while we tested and implemented" has its own subject.
         const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
