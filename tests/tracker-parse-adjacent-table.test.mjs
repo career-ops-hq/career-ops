@@ -273,4 +273,35 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (sparseRows.length === 2) pass('no date column: a sparse row whose cells start with month names stays a row');
   else fail(`no date column: rows=${JSON.stringify(sparseRows)}, want 2 (MarshMcLennan/Junior read as a header)`);
+
+  // A year-shaped row number with a score of its own is a row: a tracker that
+  // has run that long keeps its rows, stray separator or not (coderabbit on
+  // #10426 and #10433).
+  const yearRows = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1950 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1950](x) | fit |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1951 | Globex | Eng | 4/5 | Evaluated | ❌ | [1951](y) | fit |',
+    '| 1952 | Initech | Eng | 4/5 | Evaluated | ❌ | [1952](z) | fit |',
+  ];
+  const yearKept = trackerRowLines(yearRows, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (yearKept.length === 3) pass('no date column: a year-numbered row with a score stays a row');
+  else fail(`no date column: rows=${JSON.stringify(yearKept)}, want 3 (a year-shaped row number read as a header)`);
+
+  // And the header shape that is not in the year range: every cell a label.
+  const labelRow = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 1000 | Jan | Feb | Mar | Apr | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1001 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [1001](z) | fit |',
+  ];
+  const labelRows = trackerRowLines(labelRow, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  const labelTable = resolveTrackerTable(labelRow, { allowTabs: true, allowIndentation: true });
+  if (labelTable?.endIdx === 3 && labelRows.length === 1) pass('no date column: a header of labels outside the year range ends the tracker');
+  else fail(`no date column: endIdx=${labelTable?.endIdx} rows=${JSON.stringify(labelRows)}, want 3 and 1 row`);
 }
