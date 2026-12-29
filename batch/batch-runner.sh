@@ -2068,11 +2068,11 @@ process_offer() {
           ${_egress_pin:+--resolve "$_egress_pin"} \
           -- "$current_url" 2>/dev/null || curl_status=$?
         redirect_location=""
+        # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
         if [[ "$curl_status" -eq 47 ]]; then
-          redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+          redirect_location="$(LC_ALL=C awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")" || redirect_location=""
         elif [[ "$curl_status" -eq 22 ]]; then
           # The last status line: a proxy's CONNECT reply or a 103 can come before it.
-          # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
           jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
