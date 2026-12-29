@@ -41,7 +41,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity, plainTypography } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1434,6 +1434,17 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   };
   const rows = trackerRows ?? loadTracker();
   const candidates = matchInvite(signals, rows);
+  // Most name patterns know only the plain apostrophe, hyphen and space, so they
+  // miss a company with a typographic one. Read the mail in plain characters only
+  // when the text as written finds no application and names no company, or a phrase
+  // such as "the role": a name it does give is the better one ("an interview with
+  // Acme’s hiring team").
+  // Everything is read again, not only the name: a refusal can hold such a
+  // character too ("decided not to move forward" with a no-break space).
+  const plain = plainTypography(text);
+  if (plain !== text && !candidates.length && (!company || /^\p{Ll}+\s/u.test(company))) {
+    return analyzeInvite(plain, rows, options);
+  }
   const phrases = classifyEmail(text);
   const { matchedPhrases, phraseStrength } = phrases;
   // Evidence pass (#6167): a calendar invite, a booking link or a proposed time
@@ -1739,6 +1750,9 @@ if (isMainModule(import.meta.url)) {
 
     const trackerRows = loadTracker();
     const result = analyzeInvite(text, trackerRows, { clarificationDraft: !noClarificationDraft });
+    // The date --apply writes is read from the text again. Take it from the plain
+    // text when that is the one the company was found in.
+    if (result.signals.company !== extractCompany(text)) text = plainTypography(text);
 
     if (applyMode) {
       if (result.classification !== 'rejection' && result.classification !== 'invite') {
