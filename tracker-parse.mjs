@@ -465,7 +465,17 @@ export function trackerRowLines(lines, options = {}) {
 // dated `15/07/2026` whose row was followed by a stray separator read that row as
 // the next table's header and stopped resolving altogether (maintainer review on
 // #10433).
-const DATE_EVIDENCE_RE = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\b\d{4}\b/;
+// A bare year is not a date: `2026` in a header cell said the line was dated, so
+// a pasted table's header counted as a row (maintainer review on #10426). The
+// named forms are dates and were missing, so `Jul 15, 2026` read as a header.
+const MONTH_NAME = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+const DATE_EVIDENCE_RE = new RegExp(
+  '\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}'
+  + '|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}'
+  + `|\\b${MONTH_NAME}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`
+  + `|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_NAME},?\\s+\\d{4}\\b`,
+  'i',
+);
 
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
 // than the header of a table pasted under it. A row carries a plain integer in
@@ -482,6 +492,11 @@ function isApplicationRow(line, map, options = {}) {
   if (map.date != null) {
     const date = String(layout.cells[map.date] ?? '').trim();
     if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
+  } else if (/^\d{4}$/.test(num)) {
+    // No date column to ask, so a four-digit cell that reads as a year is the
+    // only evidence left: a header starting with one is a header, not an
+    // application numbered 2026 (maintainer review on #10426).
+    return false;
   }
   return true;
 }
@@ -594,7 +609,7 @@ export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // left while the trailing empty cell keeps the count plausible - so require
   // the full width rather than mere coverage of the highest mapped index.
   // Hand-edited rows without the trailing pipe are one part narrower but
-  // still complete (rebuildTrackerRow supports them).
+  // still complete.
   const width = Math.max(...Object.values(colmap)) + (closed ? 2 : 1);
   if (parts.length < width) return null;
   // A pipe typed into a free-text cell splits it into extra cells, and every
@@ -691,15 +706,6 @@ export function replaceTrackerCell(line, colmap, index, value, options = {}) {
  * @param {string} line - The row being replaced, for its separator and closing pipe.
  * @returns {string}
  */
-export function rebuildTrackerRow(cells, line) {
-  const closed = typeof line === 'string' && line.trimEnd().endsWith('|');
-  const separator = typeof line === 'string' && trackerRowSeparator(line) === '\t' ? '\t' : '|';
-  const body = cells.slice(1);
-  // A closed row's last part is the padding after its closing pipe, not a cell.
-  // An unclosed row has no such part: its empty last cell is data.
-  if (closed && body.length > 0 && body[body.length - 1] === '') body.pop();
-  return '| ' + body.join(separator === '|' ? ' | ' : separator) + (closed ? ' |' : '');
-}
 
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
   const layout = trackerRowCells(line, colmap, options);
