@@ -402,6 +402,9 @@ test('a newer batch attempt frees the row for scoring, not only its chip', () =>
   assert.equal(browserHoldStands({ ...held, needsReview: false }, undefined), false);
   const triage = readFileSync(new URL('../../src/components/inbox/inbox-triage.tsx', import.meta.url), 'utf8');
   assert.match(triage, /needsReview: browserHoldStands\(/, 'the row and its Save button read the same hold');
+  // The row's URL is normalized and the scoring states keep the inbox spelling.
+  assert.match(triage, /batchStates = new PostingUrlMap\(Object\.entries\(scoreStates\)\)/);
+  assert.match(triage, /needsReview: browserHoldStands\([^\n]*, batchStates\.get\(url\)\)/);
 });
 
 test('the inbox re-reads scoring state on a timer and on return, only while visible', (t) => {

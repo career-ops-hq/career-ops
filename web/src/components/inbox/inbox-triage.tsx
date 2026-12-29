@@ -192,8 +192,9 @@ export function InboxTriage({
       if (!ex || j.startedAt > ex.startedAt) best.set(j.input, j);
     }
     const m = new PostingUrlMap() as Map<string, RowScore>;
+    const batchStates = new PostingUrlMap(Object.entries(scoreStates)) as Map<string, (typeof scoreStates)[string]>;
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: browserHoldStands({ needsReview: evaluationNeedsReview(j), startedAt: j.startedAt }, scoreStates[url]), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: browserHoldStands({ needsReview: evaluationNeedsReview(j), startedAt: j.startedAt }, batchStates.get(url)), startedAt: j.startedAt, question: evaluationGateForJob(j)?.message, ...browserFailure(j) });
     }
     return m;
   }, [jobs, scoreStates]);
