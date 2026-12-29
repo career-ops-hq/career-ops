@@ -708,7 +708,8 @@ function cmdEnable(args) {
   const m = resolved.manifest;
   const id = m.id;
   const lock = readLock(DATA_ROOT, ROOT);
-  const entry = lock.plugins?.[id];
+  const bundled = pluginSource(m, ROOT) === 'bundled';
+  const entry = bundled ? lock.bundledPlugins?.[id] : lock.plugins?.[id];
   const source = classifySource(m, ROOT, entry);
   if (!confirm) {
     console.log(capabilityCard(m, source));
@@ -716,13 +717,17 @@ function cmdEnable(args) {
     console.log(`\n  This grants the capabilities above. To confirm, run:\n    node plugins.mjs enable ${id} --confirm\n`);
     return;
   }
+  const identity = statSync(m.dir);
   const tree = hashPluginTree(m.dir);
   writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
     repo: entry?.repo || null, sha: entry?.sha || null,
     version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files,
     consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() },
-  }, ROOT);
+  }, ROOT, { bundled, expected: entry, validate: () => {
+    const current = statSync(m.dir);
+    return current.dev === identity.dev && current.ino === identity.ino && current.birthtimeMs === identity.birthtimeMs;
+  } });
   setEnabled(id, true);
   console.log(`✅ Enabled ${id}.${m.requiredEnv.length ? ' Add its keys to .env: ' + m.requiredEnv.join(', ') : ''}`);
 }
@@ -732,9 +737,15 @@ function cmdTrust(args) {
   if (!resolved.manifest) { console.error(resolved.message); process.exit(1); }
   const m = resolved.manifest;
   const id = m.id;
+  const identity = statSync(m.dir);
+  const bundled = pluginSource(m, ROOT) === 'bundled';
+  const lock = readLock(DATA_ROOT, ROOT);
+  const entry = bundled ? lock.bundledPlugins?.[id] : lock.plugins?.[id];
   const tree = hashPluginTree(m.dir);
-  const entry = readLock(DATA_ROOT, ROOT).plugins?.[id] || {};
-  writeLockEntry(DATA_ROOT, id, { ...entry, source: classifySource(m, ROOT, entry) === 'bundled' ? 'bundled' : 'local', version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files, consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() } }, ROOT);
+  writeLockEntry(DATA_ROOT, id, { ...entry, source: bundled ? 'bundled' : 'local', version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files, consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() } }, ROOT, { bundled, expected: entry, validate: () => {
+    const current = statSync(m.dir);
+    return current.dev === identity.dev && current.ino === identity.ino && current.birthtimeMs === identity.birthtimeMs;
+  } });
   console.log(`✓ Re-pinned ${id} to its current files — it will load again.`);
 }
 

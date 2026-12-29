@@ -16,6 +16,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 
 const LOCK_VERSION = 1;
 
@@ -202,6 +204,9 @@ export function readLockForUpdate(dataRoot, root = dataRoot) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !parsed.plugins || typeof parsed.plugins !== 'object' || Array.isArray(parsed.plugins)) {
     throw new Error(`plugins.lock at ${file} has no plugins map, so it was left unchanged.`);
   }
+  if (Object.hasOwn(parsed, 'bundledPlugins') && (!parsed.bundledPlugins || typeof parsed.bundledPlugins !== 'object' || Array.isArray(parsed.bundledPlugins))) {
+    throw new Error(`plugins.lock at ${file} has an invalid bundledPlugins map, so it was left unchanged.`);
+  }
   return parsed;
 }
 
@@ -224,23 +229,33 @@ function saveLock(dataRoot, lock) {
 }
 
 /** Merge a single entry into plugins.lock (never clobber other plugins' entries). */
-export function writeLockEntry(dataRoot, id, entry, root = dataRoot) {
-  const lock = readLockForUpdate(dataRoot, root);
-  lock.lockfileVersion = LOCK_VERSION;
-  Object.defineProperty(lock.plugins, id, {
-    value: entry,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-  saveLock(dataRoot, lock);
+export function writeLockEntry(dataRoot, id, entry, root = dataRoot, options = {}) {
+  const guard = tryAcquireDirLockSync(lockPath(dataRoot) + '.write-lock', { staleMs: 30_000, createParent: true });
+  if (!guard) throw new Error('plugins.lock is busy; retry the operation.');
+  try {
+    const lock = readLockForUpdate(dataRoot, root);
+    const entries = options.bundled ? (lock.bundledPlugins ??= {}) : lock.plugins;
+    if (Object.hasOwn(options, 'expected') && !isDeepStrictEqual(entries[id], options.expected)) {
+      throw Object.assign(new Error('Plugin installation changed; stale re-pin refused.'), { code: 'STALE_PLUGIN' });
+    }
+    if (options.validate && !options.validate()) throw Object.assign(new Error('Plugin directory changed; stale re-pin refused.'), { code: 'STALE_PLUGIN' });
+    lock.lockfileVersion = LOCK_VERSION;
+    Object.defineProperty(entries, id, {
+      value: entry, enumerable: true, writable: true, configurable: true,
+    });
+    saveLock(dataRoot, lock);
+  } finally { guard.release(); }
 }
 
 export function removeLockEntry(dataRoot, id, root = dataRoot) {
-  const lock = readLockForUpdate(dataRoot, root);
-  if (!Object.hasOwn(lock.plugins, id)) return;
-  delete lock.plugins[id];
-  saveLock(dataRoot, lock);
+  const guard = tryAcquireDirLockSync(lockPath(dataRoot) + '.write-lock', { staleMs: 30_000, createParent: true });
+  if (!guard) throw new Error('plugins.lock is busy; retry the operation.');
+  try {
+    const lock = readLockForUpdate(dataRoot, root);
+    if (!Object.hasOwn(lock.plugins, id)) return;
+    delete lock.plugins[id];
+    saveLock(dataRoot, lock);
+  } finally { guard.release(); }
 }
 
 /**

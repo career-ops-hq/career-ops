@@ -775,7 +775,14 @@ export function lockGate(manifest, root, dataRoot = root, io = {}) {
     warnSkip(manifest.id, `plugins.lock is damaged, so this plugin will not load until it is repaired — ${err.message}`);
     return { load: false };
   }
-  const entry = lock.plugins?.[manifest.id];
+  const bundled = source === 'bundled';
+  const storedEntry = bundled ? lock.bundledPlugins?.[manifest.id] : lock.plugins?.[manifest.id];
+  // Legacy bundled pins are usable only when they carry no local provenance.
+  const legacy = lock.plugins?.[manifest.id];
+  const entry = storedEntry ?? (bundled && legacy?.source === 'bundled' && !legacy.repo && !legacy.sha ? legacy : undefined);
+  let identity;
+  try { identity = statSync(manifest.dir); }
+  catch { return { load: false }; }
   let d;
   try { d = diffPlugin(manifest, entry); }
   catch (err) { warnSkip(manifest.id, `integrity check failed — ${err.message}`); return { load: false }; }
@@ -784,18 +791,36 @@ export function lockGate(manifest, root, dataRoot = root, io = {}) {
     try {
       const tree = hashPluginTree(manifest.dir);
       writeLockEntry(dataRoot, manifest.id, {
+        // Retain installation provenance (repo/sha); a re-pin is not a new
+        // registry approval. Source still comes from the filesystem below.
+        ...entry,
         source, version: manifest.version || '0.0.0',
         integrity: tree.integrity, files: tree.files, consent: consentSurface(manifest),
-      }, root);
-    } catch { /* best-effort; never block load on a write failure */ }
+      }, root, {
+        bundled, expected: storedEntry,
+        validate: () => {
+          const current = statSync(manifest.dir);
+          return current.dev === identity.dev && current.ino === identity.ino && current.birthtimeMs === identity.birthtimeMs;
+        },
+      });
+      return true;
+    } catch (err) {
+      if (err.code === 'STALE_PLUGIN') return false;
+      // Ordinary persistence failures remain best-effort, but a vanished or
+      // replaced installation must never inherit the earlier load decision.
+      try {
+        const current = statSync(manifest.dir);
+        return current.dev === identity.dev && current.ino === identity.ino && current.birthtimeMs === identity.birthtimeMs;
+      } catch { return false; }
+    }
   };
 
   switch (d.status) {
-    case 'unpinned': repin(); return { load: true };            // grandfathered hand-enable → pin so future tampering is caught
+    case 'unpinned': return { load: repin() };                  // grandfathered hand-enable → pin so future tampering is caught
     case 'match': return { load: true };
-    case 'legit-update': repin(); return { load: true };        // version bumped → honest update, re-pin quietly
+    case 'legit-update': return { load: repin() };              // version bumped → honest update, re-pin quietly
     case 'drift-nobump':
-      if (source === 'bundled') { repin(); return { load: true }; } // reviewed-by-construction (branch-protected checkout) → re-pin
+      if (source === 'bundled') return { load: repin() }; // reviewed-by-construction (branch-protected checkout) → re-pin
       warnSkip(manifest.id, `files changed since you trusted it without a version bump — possible tampering (${describeDrift(d)}). Review, then \`node plugins.mjs trust ${manifest.id}\``);
       return { load: false };
     case 'surface-widened':
