@@ -236,22 +236,41 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   if (longRows.length === 3) pass('no date column: #1000 stays an application row');
   else fail(`no date column: rows=${JSON.stringify(longRows)}, want 3 (a four-digit application number read as a header)`);
 
-  // The other half of the same rule: a pasted header whose cells are labels -
-  // months, quarters, a repeated year - is still a header. `Mar` and `Apr` are
-  // not a score and a status, and reading them as one let the example table
-  // below the header count as applications (coderabbit on #10432, #10433 and
-  // #10434).
-  const labelled = [
+  // The other half of the same rule: a header whose number cell is a year is a
+  // header whatever its other cells say. `Jan`/`Feb`, `Salary`/`Bonus` and
+  // `Year 2026` are all labels, and no list of them can be complete, so the year
+  // is what decides (coderabbit on #10426, #10432, #10433 and #10434).
+  for (const [name, header] of [
+    ['month labels', '| 2026 | Jan | Feb | Mar | Apr | May | Jun | Jul |'],
+    ['arbitrary labels', '| 2026 | Salary | Bonus | | | | | |'],
+    ['a year label', '| 2026 | Year 2026 | | | | | | |'],
+  ]) {
+    const pasted = [
+      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|',
+      '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+      header,
+      '|---|---|---|---|---|---|---|---|',
+      '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+    ];
+    const pastedRows = trackerRowLines(pasted, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    const pastedTable = resolveTrackerTable(pasted, { allowTabs: true, allowIndentation: true });
+    if (pastedTable?.endIdx === 3 && pastedRows.length === 1) pass(`no date column: a header of ${name} ends the tracker`);
+    else fail(`no date column: ${name}: endIdx=${pastedTable?.endIdx} rows=${JSON.stringify(pastedRows)}, want 3 and 1 row`);
+  }
+
+  // And the row the label check would have swallowed: a sparse real row whose
+  // company and role begin with month names.
+  const sparse = [
     '| # | Company | Role | Score | Status | PDF | Report | Notes |',
     '|---|---|---|---|---|---|---|---|',
-    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
-    '| 2026 | Jan | Feb | Mar | Apr | May | Jun | Jul |',
+    '| 1000 | MarshMcLennan | Junior | — | — | ❌ | — | — |',
     '|---|---|---|---|---|---|---|---|',
-    '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+    '| 1001 | Initech | Eng | 4/5 | Evaluated | ❌ | [1001](z) | fit |',
   ];
-  const labelledRows = trackerRowLines(labelled, { allowTabs: true, allowIndentation: true })
+  const sparseRows = trackerRowLines(sparse, { allowTabs: true, allowIndentation: true })
     .filter((line) => !line.includes('---'));
-  const labelledTable = resolveTrackerTable(labelled, { allowTabs: true, allowIndentation: true });
-  if (labelledTable?.endIdx === 3 && labelledRows.length === 1) pass('no date column: a month-label header ends the tracker');
-  else fail(`no date column: endIdx=${labelledTable?.endIdx} rows=${JSON.stringify(labelledRows)}, want 3 and 1 row (a label header read as an application)`);
+  if (sparseRows.length === 2) pass('no date column: a sparse row whose cells start with month names stays a row');
+  else fail(`no date column: rows=${JSON.stringify(sparseRows)}, want 2 (MarshMcLennan/Junior read as a header)`);
 }
