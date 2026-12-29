@@ -144,10 +144,12 @@ test("a sweep where every board failed is a failed run, not a success with zero 
     const run = (summary) => executeJob(temp, { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" }, {
       spawnFn: () => ({ status: 0, stdout: JSON.stringify(summary), stderr: "" }),
     });
-    const failed = run({ companiesScanned: 3, unreachableBoards: 3, postingsKept: 0 });
+    const failed = run({ companiesScanned: 3, unreachableBoards: 3, boardsRead: 0, postingsKept: 0 });
     assert.equal(failed.state, "failed");
     assert.match(failed.message, /Every board failed \(3 of 3\)/);
-    assert.equal(run({ companiesScanned: 3, unreachableBoards: 2, postingsKept: 0 }).state, "success");
+    assert.equal(run({ companiesScanned: 3, unreachableBoards: 2, boardsRead: 1, postingsKept: 0 }).state, "success");
+    // A board read in part is an error and a read board at once.
+    assert.equal(run({ companiesScanned: 1, unreachableBoards: 1, boardsRead: 1, postingsKept: 2 }).state, "success");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

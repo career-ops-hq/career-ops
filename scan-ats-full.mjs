@@ -2402,6 +2402,8 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
+  // Boards counted in totalErrors whose first pass had already read them.
+  let partlyReadBoards = cc.partlyReadBoards || 0;
   let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   // Unreachable boards by failureCause() label, and how many of them answered
@@ -2613,7 +2615,7 @@ async function main() {
 
 
   const snapshotCounters = () => ({
-    totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
+    totalCompaniesScanned, totalErrors, partlyReadBoards, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     unreachableByCause, totalRetiringBoards,
     droppedNoDate, droppedContent,
     droppedEmploymentType: employmentTypeGate.dropped,
@@ -3126,6 +3128,7 @@ async function main() {
       log(`\n  ↻ retrying ${truncated.length} truncated board(s) sequentially...`);
       for (const entry of truncated) {
         let retrySignal;
+        const errorsBefore = errors;
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
@@ -3173,6 +3176,8 @@ async function main() {
           const partial = deferred.get(entry)?.jobs;
           if (partial && !retrySignal?.aborted) await processJobs(partial, name, source.provider, entry.name);
         }
+        // Only a board the first pass read is retried.
+        if (errors > errorsBefore) partlyReadBoards++;
         pendingRetries.delete(entry);
         deferred.delete(entry);
       }
@@ -3390,7 +3395,8 @@ async function main() {
   // "0 jobs" would read as a finished search.
   const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
   // A sweep that read no board found nothing out: a digest must not report zero matches.
-  const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: Math.max(0, totalCompaniesScanned - totalErrors) });
+  const boardsRead = Math.max(0, totalCompaniesScanned - totalErrors) + partlyReadBoards;
+  const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: boardsRead });
   if (opts.mdOut && !opts.dryRun && !nothingRead && (offers.length || searched)) {
     try {
       mkdirSync(opts.mdOut, { recursive: true });
@@ -3470,6 +3476,8 @@ async function main() {
       postingsDroppedEmploymentType: employmentTypeGate.dropped,
       postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,
+      // Boards that returned data, whole or in part.
+      boardsRead,
       rateLimitedBoards: totalRateLimitedBoards,
       // A subset of unreachableBoards: boards answering 404 on their way to
       // retirement, and the whole count split by failureCause() label.

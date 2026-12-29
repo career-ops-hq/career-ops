@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0 } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -26,10 +26,12 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
 provider.fetchListing = undefined;
+let calls = 0;
 provider.fetch = async () => {
+  if (${retryFails} && calls++) throw new Error('HTTP 500');
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
-  })), { icimsTruncated: ${capped} });
+  })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated} ? 'transient' : undefined });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
@@ -231,6 +233,18 @@ test('a sweep where every board failed writes no digest', () => {
   withSweep(({ sweep, out }) => {
     const summary = sweep([], {});
     assert.equal(summary.unreachableBoards, 1);
+    assert.equal(summary.boardsRead, 0);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   }, { fail: true });
+});
+
+test('a board read in part counts as read although it also counts as an error', () => {
+  for (const retryFails of [false, true]) {
+    withSweep(({ sweep, out }) => {
+      const summary = sweep();
+      assert.equal(summary.unreachableBoards, 1);
+      assert.equal(summary.boardsRead, 1);
+      assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 1 jobs \|/m);
+    }, { offers: 1, truncated: true, retryFails });
+  }
 });
