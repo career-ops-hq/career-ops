@@ -25,7 +25,7 @@ test('every market set keeps its own rules, whatever has to go', () => {
   for (const market of MARKETS) {
     const { compressed, removed } = trim(shared(market));
     for (const heading of removed) {
-      assert.match(heading, /\bATS\b|Writing Style|Voice DNA|Spend Tier|Company Type and Compensation/i, `${market} lost "${heading}"`);
+      assert.match(heading, /\bATS\b|Writing Style|Voice DNA|Spend Tier|Company Type and (Compensation|Posted Pay)/i, `${market} lost "${heading}"`);
     }
     // What stays is the market's text, word for word.
     for (const section of read(`modes/${market}/_shared.md`).split(/^(?=## )/m)) {
@@ -44,6 +44,11 @@ test('a translated writing section still goes first', () => {
   // Known by the English name in parentheses, then by "ATS".
   const { removed } = trim(shared('zh'));
   assert.deepEqual(removed.slice(0, 2), ['写作风格校准 (Writing Style Calibration)', '专业写作与 ATS 兼容性']);
+});
+
+test('a translated copy of the taxonomy under its earlier English name is still trimmable', () => {
+  const { removed } = trim(shared('tr'));
+  assert.ok(removed.some((heading) => heading.includes('(Company Type and Compensation Reliability)')), removed.join(', '));
 });
 
 test('the second market keeps its file label when the section before it goes', () => {
