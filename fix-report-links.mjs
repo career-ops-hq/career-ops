@@ -71,7 +71,26 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   // every line stays a candidate and the legacy map reads what it always read.
   const table = headerColumns ? resolveTrackerTable(lines, PARSE_OPTIONS) : null;
   const rowStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
-  const rowEnd = table && table.endIdx > rowStart ? table.endIdx : lines.length;
+  let rowEnd = table && table.endIdx > rowStart ? table.endIdx : lines.length;
+  // A blank line inside the tracker does not end it. Stopping at the gap left
+  // every row below it unrepaired while the checker still reported their dead
+  // links, and those rows then surfaced again as "left alone, please check by
+  // hand" rows of a table that was never selected. The scan carries on across
+  // blank lines and stops at the next header (a line followed by a separator),
+  // at a line that is not a row, or at the end of the file.
+  if (table) {
+    let scan = rowEnd;
+    while (scan < lines.length) {
+      const line = lines[scan];
+      if (line.trim() === '') { scan++; continue; }
+      const next = lines[scan + 1];
+      if (next !== undefined
+          && isSeparatorRow(splitTrackerCells(next).join('|').trimStart())) break;
+      if (!line.trimStart().startsWith('|') && !line.includes('\t')) break;
+      scan++;
+    }
+    rowEnd = scan;
+  }
 
   const out = lines.slice();
   const changed = [];
