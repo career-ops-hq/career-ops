@@ -29,18 +29,23 @@ for (const [label, text, ...says] of [
   ['a misspelt list that only starts like seniority_boost', 'title_filter:\n  seniority_boosts: [Senior]', 'title_filter.seniority_boosts', 'did you mean'],
   ['a list under title_filter', 'title_filter:\n  - Platform', 'title_filter must', 'leaves out no job'],
   ['a list under location_filter', 'location_filter:\n  - Berlin', 'location_filter must', 'leaves out no job'],
-  ['strict as text', 'location_filter:\n  allow: [Berlin]\n  strict: yes', 'location_filter.strict'],
+  ['strict as text', 'location_filter:\n  allow: [Berlin]\n  strict: yes', 'location_filter.strict', 'counts as false'],
+  ['remote_title_fallback as text', 'location_filter:\n  allow: [Berlin]\n  remote_title_fallback: no', 'location_filter.remote_title_fallback', 'counts as true'],
   ['one workplace type without a list', 'workplace_filter:\n  allow: remote', 'workplace_filter.allow must', 'for example [remote]'],
   ['an unknown workplace type', 'workplace_filter:\n  allow: [remotee]', 'workplace_filter.allow[0]', 'remotee'],
+  ['include_unknown as text', 'workplace_filter:\n  allow: [remote]\n  include_unknown: no', 'workplace_filter.include_unknown', 'counts as true'],
   ['a list under content_filter', 'content_filter:\n  - Python', 'content_filter must', 'leaves out no job'],
   ['content_filter with an enabled key it does not read', 'content_filter:\n  enabled: false\n  positive: [5]', 'content_filter.positive[0]'],
+  ['title keyword rules as a list', 'content_filter:\n  by_title_keyword:\n    - Nurse', 'content_filter.by_title_keyword', 'no title keyword has a rule'],
   ['visa_filter.enabled: no', 'visa_filter:\n  enabled: no', 'visa_filter.enabled', 'leaves the filter on'],
   ['visa_filter.require_mention: yes', 'visa_filter:\n  require_mention: yes', 'visa_filter.require_mention', 'counts as false'],
   ['one word for visa_filter', 'visa_filter: off', 'visa_filter must', 'the filter is on'],
   ['a misspelt experience action', 'experience_filter:\n  years: 3\n  action: dropp', 'experience_filter.action', 'counts as label'],
+  ['stretch years with a unit', 'experience_filter:\n  years: 3\n  stretch_years: 2 years', 'experience_filter.stretch_years', 'above 60 is used as it is', 'counts as 1'],
+  ['a concurrency out of range', 'experience_filter:\n  years: 3\n  concurrency: 99', 'experience_filter.concurrency', 'counts as 4'],
   ['companies without the dash', 'tracked_companies:\n  name: Acme', 'tracked_companies must', 'no company is scanned'],
   ['boards without the dash', 'job_boards:\n  name: Acme', 'job_boards must', 'no board is scanned'],
-  ['languages as a block', 'preferred_languages:\n  first: en', 'preferred_languages must'],
+  ['languages as a block', 'preferred_languages:\n  first: en', 'preferred_languages must', 'no language is preferred'],
 ]) {
   const lines = await ignoredFilterValues(loadYaml(text));
   check(`${label} is named`, lines.length === 1 && lines[0].startsWith(says[0]) && says.every((part) => lines[0].includes(part)), lines);
@@ -67,6 +72,24 @@ for (const [label, text] of [
 
 const odd = await ignoredFilterValues(loadYaml('workplace_filter:\n  allow: [{toString: x}]'));
 check('a value the check itself fails on is a warning, not a crash', odd.length === 1 && odd[0].startsWith('the filters could not be checked'), odd);
+
+// "Counts as" is what the scan's own filters do with the value.
+const scanCode = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+const { resolveExperienceFilter } = await import(pathToFileURL(join(ROOT, 'jd-years.mjs')).href);
+const keepsBerlin = (more) => scanCode.buildLocationFilter({ allow: ['Berlin'], ...more });
+check('strict as text keeps a job without a location', keepsBerlin({ strict: 'yes' })('', '', 'Engineer') === true
+  && keepsBerlin({ strict: true })('', '', 'Engineer') === false);
+check('remote_title_fallback as text keeps a remote title', keepsBerlin({ remote_title_fallback: 'no' })('Paris', '', 'Engineer (Remote)') === true
+  && keepsBerlin({ remote_title_fallback: false })('Paris', '', 'Engineer (Remote)') === false);
+check('include_unknown as text keeps a job without a type', scanCode.buildWorkplaceFilter({ allow: ['remote'], include_unknown: 'no' })('') === true
+  && scanCode.buildWorkplaceFilter({ allow: ['remote'], include_unknown: false })('') === false);
+check('title keyword rules as a list leave the rule for every title', scanCode.buildContentFilter({ positive: ['python'], by_title_keyword: ['Nurse'] })('No such word', ['Nurse']) === false
+  && scanCode.buildContentFilter({ positive: ['python'], by_title_keyword: { Nurse: {} } })('No such word', ['Nurse']) === true);
+check('languages as a block prefer none', scanCode.resolvePreferredLanguages({ preferred_languages: { first: 'en' } }).length === 0);
+const defaults = resolveExperienceFilter({ years: 3, stretch_years: '2 years', concurrency: 99 });
+const stretch = (value) => resolveExperienceFilter({ years: 3, stretch_years: value }).stretchYears;
+check('stretch years below 0 count as 1, above 60 as they are', stretch(-1) === 1 && stretch(99) === 99);
+check('stretch years with a unit count as 1, and a concurrency out of range as 4', defaults.stretchYears === 1 && defaults.concurrency === 4, defaults);
 
 // The real command, against a made-up board.
 const tmp = mkdtempSync(join(tmpdir(), 'ignored-filter-'));
