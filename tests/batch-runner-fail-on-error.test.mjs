@@ -40,9 +40,9 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
       + (breakMarks === 'removed' ? 'rm -rf "$TMPDIR"/batch-failed.*\n' : '')
       + (breakRecovery ? 'touch "$STUB_DIR/batch/batch-state-recovery.d"\n' : '');
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${workerProbe}${marker}exit ${claudeExit}\n`, { mode: 0o755 });
-    writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
-    writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\nPATH="$REAL_PATH" exec date "$@"\n', { mode: 0o755 });
-    const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, TMPDIR: join(dir, 'tmp') };
+    writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\ncommand -p mv "$@"\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\ncommand -p date "$@"\n', { mode: 0o755 });
+    const env = { ...process.env, STUB_DIR: dir, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, TMPDIR: join(dir, 'tmp') };
     mkdirSync(env.TMPDIR);
     const res = spawnSync(getBash(), [copy, '--parallel', '1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
     return { status: res.status, out: res.stdout + res.stderr, overlap: existsSync(join(dir, 'overlap')) };
