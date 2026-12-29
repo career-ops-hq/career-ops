@@ -241,3 +241,17 @@ test('teammate attribution still blocks a direct claim beside the issue CV', t =
   assert.ok(authorship(result).some(claim => claim.value.includes('customer portal')), JSON.stringify(result));
   assert.deepEqual(authorship(check(ISSUE_HTML, source)), []);
 });
+
+test('a perfect tense auxiliary keeps the team as the author in either document', t => {
+  const { check } = sourceDir(t);
+  const personal = 'Built the payments dashboard.';
+  const team = 'Our team built the payments dashboard.';
+  for (const subject of ['Our team has', 'My teammates have', 'Our engineering team had also']) {
+    const shared = `${subject} built the payments dashboard.`;
+    const escalated = check(personal, shared);
+    assert.equal(escalated.verdict, 'block', shared);
+    assert.equal(authorship(escalated).length, 1, shared);
+    assert.deepEqual(authorship(check(shared, team)), [], shared);
+  }
+  assert.deepEqual(authorship(check(personal, 'I have built the payments dashboard.')), []);
+});

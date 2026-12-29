@@ -132,7 +132,7 @@ const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS
 const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
 const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
-const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const TEAM_PREDICATE = String.raw`(?:(?:has|have|had)\s+)?(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
 const PREDICATE_BOUNDARY = new RegExp(
   String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
 );
