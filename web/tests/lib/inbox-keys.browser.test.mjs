@@ -135,6 +135,9 @@ test("a needs-review row follows the newest attempt, and unreadable ledgers keep
     const row = page.locator("li").filter({ hasText: "Fixture Alpha" });
     const review = row.getByRole("link", { name: "Needs review", exact: true });
     await row.getByText(held ? "Held for review." : status === "failed" ? "Scoring failed." : "Not scored yet").waitFor();
+    // The server renders that text too. The sidebar's worker link appears only
+    // once the stored job is restored, which is what can bring the review back.
+    await page.locator('a[href="/jobs/review-fixture"]').first().waitFor({ state: "attached" });
     assert.equal(await review.count(), held ? 1 : 0);
     return row.innerText();
   };
