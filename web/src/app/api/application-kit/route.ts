@@ -320,12 +320,13 @@ function firstSaveDay(additions: { date: string }[], today: string) {
 
 /**
  * Whether the tracker has a row for this company that was evaluated after a day.
- * The names are compared as merge-tracker does, which also takes "Acme Inc" for "Acme".
+ * Names and dates are compared as merge-tracker does. It also takes "Acme Inc" for "Acme".
  */
 async function evaluatedAfter(root: string, company: string, day: string) {
   const { normalizeCompany, companiesMatchIgnoringCorporateForm } =
     await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
-  return (await readTrackerRows(root)).some((row) => isRealISODate(row.date) && row.date > day
+  // By form only, also as there: it orders 2026-02-30 too.
+  return (await readTrackerRows(root)).some((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date) && row.date > day
     && (normalizeCompany(row.company) === normalizeCompany(company)
       || companiesMatchIgnoringCorporateForm(row.company, company)));
 }
