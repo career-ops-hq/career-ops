@@ -23,8 +23,9 @@ export type ExtractedForm = {
 
 /** A question on the page. `name` is its control's name (an upload without one goes
  *  by its id), `site` the site that asks it, and `tag` the field id the control still
- *  has from an earlier read. */
-export type Question = { type: string; label: string; name: string; tag: string; site: string };
+ *  has from an earlier read. `listInLabel`: a search list inside its label, so what the
+ *  list shows is part of the words. */
+export type Question = { type: string; label: string; name: string; tag: string; site: string; listInLabel?: boolean };
 /** `lost`: its control asks something else now, or it could be either of two. Its
  *  answer goes nowhere from then on, also when the same words turn up elsewhere
  *  (a slower read that began before this keeps its own list, where it is not lost).
@@ -388,7 +389,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
     const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
       const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
-      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin, listInLabel: el?.getAttribute("role") === "combobox" && !!el.closest("label") };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
   }, read);

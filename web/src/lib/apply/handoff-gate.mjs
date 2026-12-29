@@ -9,6 +9,7 @@
  *
  * Plain .mjs so node --test can import it without Playwright.
  */
+import { askingElse } from "./asked-as.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
 
 const EEO_OR_STATUS =
@@ -152,6 +153,7 @@ const FILL_ISSUE = {
   "submit-held": "This form kept trying to submit itself, or could not be checked, so career-ops is still blocking it. If its window is open, the submit button there may not work. Open the posting in your own browser and fill it in there.",
   "submit-unblockable": "career-ops could not block this page from submitting itself, so it stopped there. Open the posting in your own browser and fill it in there.",
   "page-moved": "The form's page changed after career-ops started filling it, so the application may already have been sent. Check the real page before you submit anything.",
+  "box-changed": "The form changed while it was being filled. These answers were left out, or may now be in the box of another question, so check the whole form:",
   "fill-ended": "This fill stopped because another one was running on the same form, or the form was being opened for you.",
 };
 
@@ -283,6 +285,12 @@ function fieldLabel(field) {
   return String(field?.label || "").replace(/\s+/g, " ").trim();
 }
 
+/** These fields as questions of the controls with their DOM ids, for askingElse. An id that
+ *  several share is none. */
+const byNativeId = (fields) => [...uniqueIndex(fields, (field) => field?.nativeId || "").values()].map((field) => ({
+  id: field.nativeId, tag: field.nativeId, type: field.type, name: field.nativeName || field.nativeId, label: fieldLabel(field), site: "", listInLabel: !!field.combobox,
+}));
+
 /**
  * Names that belong to exactly one control. A shared name is not an identity.
  *
@@ -376,7 +384,7 @@ function suppliedLabel(item, source) {
  * Map drive answers onto the fields extracted after the agent moved the page.
  * A positional id is reused only when it still points at the same control.
  * A shared label needs a DOM id that still matches. Otherwise the answer
- * follows the control's DOM id, or a label that appears once. A shared label
+ * follows the control's DOM id while that asks the same question, or a label that appears once. A shared label
  * with no DOM id stays unmatched, so it cannot land on a different question. A blank value stays blank. Each supplied answer that
  * is not placed is listed in `dropped`, by label, so the drive can keep the
  * banner off instead of treating it as checked.
@@ -412,6 +420,8 @@ export function answersForRefreshedFields(before, after, labeled = []) {
   const afterByNativeId = uniqueIndex(next, (field) => field?.nativeId || "");
   const afterByNativeName = uniqueIndex(next, (field) => field?.nativeName || "");
   const afterByLabel = uniqueIndex(next, (field) => fieldLabel(field));
+  const supplied = Object.fromEntries(items.filter((item) => item?.value != null).map((item) => [beforeById.get(item.id)?.nativeId, String(item.value)]));
+  const elsewhere = askingElse(byNativeId(prior), byNativeId(next), supplied);
   /** @type {{ id: string, value: string, label: string }[]} */
   const picks = [];
   /** @type {string[]} */
@@ -421,7 +431,10 @@ export function answersForRefreshedFields(before, after, labeled = []) {
     const source = item.id ? beforeById.get(item.id) : undefined;
     const label = fieldLabel(source) || fieldLabel(item);
     let target;
-    if (source?.nativeId) target = afterByNativeId.get(source.nativeId);
+    if (source?.nativeId) {
+      // The page may have given that control to another question.
+      if (!elsewhere.has(source.nativeId)) target = afterByNativeId.get(source.nativeId);
+    }
     if (!target && source?.nativeName && label) {
       const named = afterByNativeName.get(source.nativeName);
       if (named && fieldLabel(named) === label) target = named;

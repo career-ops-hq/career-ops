@@ -253,6 +253,32 @@ test("same-label controls that swap follow their DOM id", () => {
   assert.deepEqual(mapped.dropped, []);
 });
 
+test("an answer does not follow a DOM id that the page gave to another question", () => {
+  const before = [{ id: "co1", label: "Skills", nativeId: "i1" }, { id: "co2", label: "City", nativeId: "i2" }];
+  const skills = [{ id: "co1", label: "Skills", value: "Java" }];
+  const swapped = [{ id: "co2", label: "City", nativeId: "i1" }, { id: "co1", label: "Skills", nativeId: "i2" }];
+  assert.deepEqual(answersForRefreshedFields(before, swapped, skills), { answers: { co1: "Java" }, dropped: [] });
+  const next = [{ id: "co3", label: "Languages", nativeId: "i1" }];
+  assert.deepEqual(answersForRefreshedFields(before, next, skills), { answers: {}, dropped: ["Skills"] });
+  const cities = [{ id: "co1", label: "City", nativeId: "i1" }, { id: "co2", label: "Email", nativeId: "i2" }];
+  const moved = [{ id: "co3", label: "City of birth", nativeId: "i1" }, { id: "co1", label: "City", nativeId: "i2" }];
+  assert.deepEqual(answersForRefreshedFields(cities, moved, [{ id: "co1", label: "City", value: "Oslo" }]), { answers: { co1: "Oslo" }, dropped: [] });
+  const drawnAgain = [{ id: "co3", label: "City of birth", nativeId: "i1" }, { id: "co4", label: "Languages", nativeId: "i2" }];
+  assert.deepEqual(answersForRefreshedFields(cities, drawnAgain, [{ id: "co1", label: "City", value: "Oslo" }]), { answers: {}, dropped: ["City"] });
+  const country = (id, label) => [{ id, label, type: "select", combobox: true, nativeId: "c1" }];
+  assert.deepEqual(answersForRefreshedFields(country("co1", "Country Select..."), country("co3", "Country Norway"), [{ id: "co1", label: "Country Select...", value: "Norway" }]), { answers: { co3: "Norway" }, dropped: [] });
+  // A DOM id that two controls share says nothing about the others.
+  const phones = ["Home phone", "Work phone"].map((label, i) => ({ id: `co${i}`, label, nativeId: "p" }));
+  const count = (id, label) => [...phones, { id, label, nativeId: "s" }];
+  assert.deepEqual(answersForRefreshedFields(count("co2", "Skills 0/200"), count("co3", "Skills 4/200"), [{ id: "co2", label: "Skills 0/200", value: "Java" }]), { answers: { co3: "Java" }, dropped: [] });
+  // The words can change a little by the answer itself, or the reader lost them.
+  const visa = (id, label) => [{ id, label, type: "select", nativeId: "v1", nativeName: "visa" }];
+  assert.deepEqual(answersForRefreshedFields(visa("co1", "Do you need a visa?"), visa("co3", "visa"), [{ id: "co1", label: "Do you need a visa?", value: "Yes" }]), { answers: { co3: "Yes" }, dropped: [] });
+  for (const label of ["Skills Please list at least two", "Skills *"]) {
+    assert.deepEqual(answersForRefreshedFields(before, [{ id: "co3", label, nativeId: "i1" }], skills), { answers: { co3: "Java" }, dropped: [] }, label);
+  }
+});
+
 test("same-label controls keep their answers when the DOM id is unchanged", () => {
   const fields = [
     { id: "co0", label: "Phone", nativeId: "home" },

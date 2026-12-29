@@ -1041,6 +1041,27 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  add("a page that never answers and comes up right before a look at the questions does not keep the fill waiting", async () => {
+    const form = await open(`<label>Full name <input name="name"></label><label>City <input name="city" onfocus="location.href = '/frozen'"></label>${NOTICE()}
+      <script>if (location.pathname === "/frozen") setTimeout(() => { ${FREEZE} }, 0);</script>`);
+    // The look goes out once the new page is there, as it can on a busy machine.
+    const evaluate = form.frame.evaluate.bind(form.frame);
+    let looks = 0;
+    form.frame.evaluate = async (fn, arg) => {
+      if (arg === "" && ++looks === 2) {
+        while (!form.frame.url().endsWith("/frozen")) await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return evaluate(fn, arg);
+    };
+    const result = await Promise.race([form.post(), new Promise((resolve) => setTimeout(resolve, 60_000, "still waiting"))]);
+    assert.notEqual(result, "still waiting");
+    assert.ok(looks >= 2);
+    assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
+    assert.equal(result.handedOff, false);
+    await form.close();
+  });
+
   add("a second fill takes the page from the first, which stops and does not unblock it", async () => {
     const form = await open(NAME + CITY + NOTICE("setTimeout(() => this.form.requestSubmit(), 1200)"));
     const first = form.post();
