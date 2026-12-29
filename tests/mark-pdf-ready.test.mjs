@@ -623,3 +623,42 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
     rmSync(sb.dir, { recursive: true, force: true });
   }
 }
+
+// ── N. An indented example above the tracker does not supply the columns ──
+{
+  // The example's PDF label sits at the position where the tracker keeps its
+  // Notes, so a reader that takes the first header it finds writes the tick
+  // into the note and the note is lost (maintainer review on #10426).
+  const TRACKER_WITH_EXAMPLE = `# Applications Tracker
+
+   | # | Date | Company | Role | Score | Status | Notes | Report | PDF |
+   |---|---|---|---|---|---|---|---|---|
+   | 1 | 2026-05-01 | Sample Co | Demo Role | 3/5 | Example | a note | — | n/a |
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|-------|--------|-----|--------|-------|
+| 1 | 2026-06-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | strong infra fit |
+`;
+  const sb = makeSandbox(TRACKER_WITH_EXAMPLE);
+  try {
+    const r = runMarkPdfReady(['1'], sb);
+    const content = readTracker(sb);
+    if (r.code === 0 && /\| 1 \| 2026-06-01 \| Acme \| Backend Engineer \| 4\.2\/5 \| Evaluated \| ✅ \|/.test(content)) {
+      pass('indented example above the tracker: the tracker\'s own PDF cell is the one marked');
+    } else {
+      fail(`indented example above the tracker: code=${r.code}; the PDF cell was not marked\n${content}${r.stdout}${r.stderr}`);
+    }
+    if (content.includes('| strong infra fit |')) {
+      pass('indented example above the tracker: the note survives');
+    } else {
+      fail(`indented example above the tracker: the note was overwritten\n${content}`);
+    }
+    if (content.includes('| 1 | 2026-05-01 | Sample Co | Demo Role | 3/5 | Example | a note | — | n/a |')) {
+      pass('indented example above the tracker: the example is untouched');
+    } else {
+      fail(`indented example above the tracker: the example row was modified\n${content}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}

@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import {
-  extractTrackerReportLinks, resolveColumns, parseTrackerRow, replaceTrackerCell,
+  extractTrackerReportLinks, resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell,
 } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -289,7 +289,10 @@ export async function syncTrackerPdfFlags(options = {}) {
     // dashboard read with: a row whose cells are tab-separated or that is indented
     // is a live application, and skipping it left its rendered PDF unflagged.
     const parseOptions = { allowTabs: true, allowIndentation: true };
-    const colmap = resolveColumns(lines, parseOptions);
+    // The tracker's own table decides the columns; an indented example above
+    // it would otherwise supply them (maintainer review on #10426).
+    const table = resolveTrackerTable(lines, parseOptions);
+    const colmap = table?.map ?? resolveColumns(lines, parseOptions);
     // A tracker with no PDF column has nothing to flag. Without this the loop
     // below wrote to cells[undefined], the rebuild dropped it, and the run still
     // reported the row as updated.

@@ -37,7 +37,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import {
-  extractTrackerReportNumbers, resolveColumns, parseTrackerRow, replaceTrackerCell,
+  extractTrackerReportNumbers, resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell,
 } from './tracker-parse.mjs';
 import {
   resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
@@ -130,7 +130,12 @@ const lines = content.split('\n');
 // them, so a rendered PDF was reported as "No tracker row links report #N" and
 // its flag stayed ❌. The write below keeps whichever layout the row already uses.
 const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
-const colmap = resolveColumns(lines, PARSE_OPTIONS);
+// The tracker's own table decides the columns. resolveColumns reads the first
+// header it finds, so an indented example above the tracker put its Notes where
+// the tracker has PDF and the tick went into the note, which was then lost
+// (maintainer review on #10426). With no table to resolve, the old reader stands.
+const table = resolveTrackerTable(lines, PARSE_OPTIONS);
+const colmap = table?.map ?? resolveColumns(lines, PARSE_OPTIONS);
 if (colmap.pdf == null) {
   failWith(EXIT_USAGE, 'no-pdf-column', 'Tracker has no PDF column — cannot mark a PDF ready');
 }
