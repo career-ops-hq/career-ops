@@ -513,20 +513,22 @@ const HEADER_LABEL_RE = new RegExp(
 //     #10433).
 function readsAsPastedHeader(cells, map, num) {
   const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
+  // Every cell after the number a label: a pasted header fills its row with
+  // them, so this comes before the score shortcut - `| 2024 | Jan | Feb | 2026 |
+  // ... |` has a bare number in the score column and would otherwise pass as a
+  // row (coderabbit on #10432).
+  const allLabels = Object.values(map)
+    .filter((index) => index !== map.num)
+    .every((index) => HEADER_LABEL_RE.test(String(cells[index] ?? '').trim()));
+  if (allLabels) return true;
   // A score-shaped cell makes it a row, whatever its number says. The shape is
   // what counts, not the number: `parseScore` digs a number out of any text, so
   // `Salary 2026` read as a score of 2026 and a header carrying it counted as an
   // application, while a real `0/5` read as no score at all (coderabbit on
   // #10426, #10433 and #10434).
   if (SCORE_SHAPE_RE.test(cell('score'))) return false;
-  if (/^(?:19|20|21)\d{2}$/.test(num)) return true;
-  // Every cell after the number has to be a label, placeholders included in the
-  // test: `| 1000 | March | — | — | — | ❌ | — | — |` is a sparse row, not a
-  // header, and dropping the placeholders first made it read as one (coderabbit
-  // on #10432, #10433 and #10434).
-  return Object.values(map)
-    .filter((index) => index !== map.num)
-    .every((index) => HEADER_LABEL_RE.test(String(cells[index] ?? '').trim()));
+  // A number in the year range is a year.
+  return /^(?:19|20|21)\d{2}$/.test(num);
 }
 
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
