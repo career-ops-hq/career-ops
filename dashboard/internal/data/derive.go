@@ -54,7 +54,7 @@ var (
 	// The labels boards print for a remote job without the word "remote":
 	// Workday's "Work from Home, United States", "WFH", "Telecommute".
 	// Matched on the lowercased role, notes and location.
-	reRemoteSynonym = regexp.MustCompile(`\b(?:work[- ]from[- ]home|wfh|telecommut(?:e|ing))\b`)
+	reRemoteSynonym = regexp.MustCompile(`\b(?:work[-\s]+from[-\s]+home|wfh|telecommut(?:e|ing))\b`)
 	// International cities, checked only when no US "City, ST" matches, so
 	// European/other non-US roles still surface a Location. Cities only (not bare
 	// country names) to avoid prose false-positives like "Portugal eligible" or

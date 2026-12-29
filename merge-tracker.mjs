@@ -34,7 +34,7 @@ import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, c
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, sharedPostingId, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -87,8 +87,8 @@ Options:
 const MERGE_TRACKER_KNOWN_FLAGS = ['--dry-run', '--verify', '--migrate', '--migrate-via', '--migrate-urls', '--backfill-urls', '--allow-headerless', '--help', '-h'];
 
 // applications.md is gitignored. A rewrite that changes bytes keeps the
-// previous file beside it, so a bad merge can be put back. An unchanged
-// rewrite leaves any existing backup where it is.
+// previous file beside it as applications.md.pre-merge.bak, so a bad merge can
+// be put back. An unchanged rewrite leaves any existing backup where it is.
 // Callers rebuild the file from lines split on '\n' and join with '\n'. On a
 // file that uses CRLF the rewritten rows lose their CR and the file ends up
 // mixed, so a row the old file did not hold takes the file's own ending: CRLF
@@ -141,17 +141,11 @@ function canonicalizeLegacyTrackerRows(lines) {
 }
 
 function writeTrackerReplacing(file, nextText) {
-  let backedUp = false;
   nextText = matchTrackerEol(file, nextText);
-  if (existsSync(file)) {
-    const prev = readFileSync(file, 'utf-8');
-    if (prev !== nextText) {
-      backupFileAtomically(file);
-      backedUp = true;
-    }
+  if (existsSync(file) && readFileSync(file, 'utf-8') !== nextText) {
+    backupFileAtomically(file, '.pre-merge.bak');
   }
   writeFileAtomic(file, nextText);
-  return backedUp;
 }
 
 function fileIdentity(file) {
@@ -980,6 +974,19 @@ export async function mergeTracker(options = {}) {
   }
 
   /**
+   * Notes without the file names they reference. extractReqNumber() takes the
+   * first req-like token, and a name such as `acme-job-1234.md`, in a JD
+   * reference or in the Report link buildRow() adds on a layout with no Report
+   * column, reads as one.
+   *
+   * @param {string} notes
+   * @returns {string}
+   */
+  function withoutFileNames(notes) {
+    return withoutReportLinks(String(notes ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, ''));
+  }
+
+  /**
    * The Notes clause for an aggregator URL that an update kept out of the URL
    * column (#6621), or '' when the row already records it.
    *
@@ -1757,7 +1764,7 @@ export async function mergeTracker(options = {}) {
    */
   function createMissingTracker() {
     const pending = existsSync(ADDITIONS_DIR)
-      ? readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv')).length
+      ? readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._')).length
       : 0;
     if (pending === 0) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
@@ -1939,14 +1946,11 @@ export async function mergeTracker(options = {}) {
     // touched; any prose or second table further down the file is left alone.
     // Returns the number of rows whose position changed.
     function sortTrackerRowsInPlace(lines) {
-      let sepIdx = -1;
-      for (let i = 0; i < lines.length; i++) {
-        if (SEPARATOR_ROW_RE.test(lines[i])) { sepIdx = i; break; }
-      }
-      if (sepIdx < 0) return 0;
-      let end = sepIdx + 1;
+      const start = mergeInsertIndex(lines);
+      if (start < 0) return 0;
+      let end = start;
       while (end < lines.length && lines[end].startsWith('|')) end++;
-      const block = lines.slice(sepIdx + 1, end);
+      const block = lines.slice(start, end);
       if (block.length < 2) return 0;
       // Bare parseInt, deliberately — the same reading of the `#` cell that
       // parseAppLine and the usedNumbers pass use. It accepts a numeric prefix, so
@@ -1975,7 +1979,7 @@ export async function mergeTracker(options = {}) {
       const sorted = decorated.map(d => d.line);
       let moved = 0;
       for (let i = 0; i < sorted.length; i++) if (sorted[i] !== block[i]) moved++;
-      lines.splice(sepIdx + 1, block.length, ...sorted);
+      lines.splice(start, block.length, ...sorted);
       return moved;
     }
 
@@ -2142,6 +2146,7 @@ export async function mergeTracker(options = {}) {
     let updated = 0;
     let skipped = 0;
     let missingReports = 0;
+    let sharedIdRows = 0;
     let unwrittenNotes = 0;
     // set-status.mjs refuses --note on a tracker with no Notes column, because a
     // note is all that command writes. A merge carries a whole evaluation, so it
@@ -2170,7 +2175,9 @@ export async function mergeTracker(options = {}) {
       return 0;
     }
 
-    const tsvFiles = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv'));
+    // On a disk without extended attributes (exFAT), macOS keeps them in a
+    // `._<name>` file beside each file. That is metadata, not an addition.
+    const tsvFiles = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._'));
     if (tsvFiles.length === 0) {
       console.log('✅ No pending additions to merge.');
       // Nothing to merge, but an existing tracker left unsorted by earlier versions
@@ -2845,12 +2852,8 @@ export async function mergeTracker(options = {}) {
           const fillUrl = COLMAP.url != null && provenMatch
             && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
             && urlRoundTrips && !isAggregatorUrl(addition.url);
-          // The req reader takes the first req-like token in Notes, and a file
-          // name such as `acme-job-1234.md`, in a JD reference or in the Report
-          // link buildRow() adds on a layout with no Report column, reads as one.
-          // Both sides are read without those names, and the req number is
-          // written where the row reads it back (see below).
-          const withoutFileNames = (text) => withoutReportLinks(String(text ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, ''));
+          // Both sides are read without file names (withoutFileNames above), and
+          // the req number is written where the row reads it back (see below).
           let reqClause = '';
           let jdClause = '';
           if (provenMatch) {
@@ -3101,6 +3104,27 @@ export async function mergeTracker(options = {}) {
         usedNumbers.add(entryNum);
         if (entryNum > maxNum) maxNum = entryNum;
 
+        // Two employer URLs that differ keep two rows (urlDiffers above), even
+        // when both rows carry one job ID: an ATS board and the company's own
+        // careers site can publish the same opening. An ID is not proof enough
+        // to merge an application away, so the row is added and the pair named.
+        const incoming = { url: postingUrl(addition), notes: withoutFileNames(addition.notes) };
+        for (const app of existingApps) {
+          if (!companiesMatch(app.company, addition.company)
+              && !companiesMatchIgnoringCorporateForm(app.company, addition.company)) continue;
+          if (!roleFuzzyMatch(addition.role, app.role)) continue;
+          const existing = { url: postingUrl(app), notes: withoutFileNames(app.notes) };
+          const id = sharedPostingId(incoming, existing);
+          if (!id) continue;
+          const bothUrls = normalizeUrl(incoming.url) && normalizeUrl(existing.url);
+          console.warn(
+            `⚠️  ${file}: #${entryNum} may be the same opening as #${app.num} (${app.company}, ${app.role}): `
+            + `both carry job ID ${id}, but ${bothUrls ? 'their URLs differ' : 'at least one has no URL to compare'}. Added as a new row; check the two before you apply.`,
+          );
+          sharedIdRows++;
+          break;
+        }
+
         const pdf = reportNum && pdfIndex.has(String(reportNum)) ? '✅' : addition.pdf;
         warnNoteUnwritten(file, addition, addition.notes);
         const newLine = buildRow({
@@ -3168,23 +3192,16 @@ export async function mergeTracker(options = {}) {
       appLines.splice(insertIdx, 0, ...newLines);
     }
 
-    // Write back. keptEarlierBackup tells the PDF sync below not to replace
-    // a backup this write just saved, but only while the locked tracker still
-    // matches postMergeText. Another merge can replace both between the
-    // unlock here and the sync's own lock.
-    let keptEarlierBackup = false;
-    let postMergeText = null;
+    // Write back.
     if (!DRY_RUN) {
       const moved = sortTrackerRowsInPlace(appLines);
       if (moved > 0) console.log(`\n🔢 Sorted tracker by # ascending (${moved} row(s) repositioned).`);
-      // The text written, so the PDF sync compares like with like.
-      postMergeText = matchTrackerEol(APPS_FILE, appLines.join('\n'));
-      keptEarlierBackup = writeTrackerReplacing(APPS_FILE, postMergeText);
+      writeTrackerReplacing(APPS_FILE, appLines.join('\n'));
 
       // Move processed files to merged/ — but only the ones actually applied.
       // Archiving a TSV whose row never reached the tracker is what turns a bug
-      // into permanent data loss. The .bak beside the tracker is the previous
-      // file, so it does not contain that row either.
+      // into permanent data loss. The .pre-merge.bak beside the tracker is the
+      // previous file, so it does not contain that row either.
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
       const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
       const rewrittenAdditions = [];
@@ -3240,6 +3257,7 @@ export async function mergeTracker(options = {}) {
     }
 
     console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);
+    if (sharedIdRows > 0) console.log(`⚠️  ${sharedIdRows} new row(s) share a job ID with an existing row (see warnings above)`);
     if (missingReports > 0) console.log(`⚠️  ${missingReports} row(s) link to a report that is not on disk (see warnings above)`);
     if (unwrittenNotes > 0) console.log(`⚠️  ${unwrittenNotes} note(s) not written: this tracker has no Notes column (see warnings above)`);
     if (refusedAdditions.length > 0 && !DRY_RUN) {
@@ -3264,8 +3282,6 @@ export async function mergeTracker(options = {}) {
           lockDir: TRACKER_LOCK_DIR,
           lock: options.lock,
           logger: console,
-          keepExistingBackup: keptEarlierBackup,
-          expectedText: postMergeText,
         });
         if (code !== 0) console.warn(`⚠️  Failed to sync PDF flags: sync-pdf-flags exited with ${code}`);
       } catch (e) {
