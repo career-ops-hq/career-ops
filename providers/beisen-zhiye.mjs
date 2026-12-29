@@ -34,7 +34,7 @@
 //     careers_url: https://exampleco.zhiye.com/social
 //     max_pages: 20
 
-import { fetchJsonWithRetry, isCloudflareChallenge, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep } from './_http.mjs';
 import { coerceId, identityId } from './_ids.mjs';
 import { resolvePageBound } from './_page-bound.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -56,11 +56,24 @@ const CHANNELS = { 1: 'social', 2: 'campus', 3: 'intern' };
 // Beisen names the display field LocId but returns location names in LocNames.
 const LOCATION_FIELDS = ['LocId'];
 const MAX_LOCATION_DETAILS = 30;
+const LOCATION_DETAIL_RETRIES = 2;
 const LOCATION_DETAIL_DELAY_MS = 1000;
 
 /** @param {unknown} value */
 function textField(value) {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Parse a string or number field into a number without calling `ToPrimitive`
+ * on arbitrary objects (such as `{ toString: null }`).
+ * @param {unknown} value
+ * @returns {number}
+ */
+function numericCode(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim()) return Number(value);
+  return NaN;
 }
 
 /**
@@ -169,7 +182,7 @@ function locationsOf(row) {
 function postingUrl(origin, row, legacyId) {
   const guid = textField(row?.Id);
   if (GUID_RE.test(guid)) {
-    const channel = CHANNELS[Number(row.CategoryId)] ?? 'social';
+    const channel = CHANNELS[numericCode(row.CategoryId)] ?? 'social';
     return `${origin}/${channel}/detail?jobAdId=${guid}`;
   }
   return legacyId ? `${origin}/zpdetail/${legacyId}` : '';
@@ -185,9 +198,14 @@ function postingUrl(origin, row, legacyId) {
  * @returns {{ jobs: Job[], rawCount: number, rawRows: any[], total: number | undefined }}
  */
 export function parseBeisenPage(json, { origin, tenant, companyName, now = Date.now() }) {
-  if (!json || typeof json !== 'object' || Number(json.Code) !== 200 || !Array.isArray(json.Data)) {
+  if (!json || typeof json !== 'object' || numericCode(json.Code) !== 200 || !Array.isArray(json.Data)) {
+    const codeLabel = json && typeof json === 'object'
+      ? (typeof json.Code === 'number' || typeof json.Code === 'string'
+        ? json.Code
+        : json.Code === undefined ? 'missing' : typeof json.Code)
+      : '';
     const got = json && typeof json === 'object'
-      ? `Code=${json.Code ?? 'missing'}, keys=[${Object.keys(json).join(', ')}]`
+      ? `Code=${codeLabel}, keys=[${Object.keys(json).join(', ')}]`
       : typeof json;
     throw new Error(`${ID}: unexpected response — expected Code=200 and Data[], got: ${got}`);
   }
@@ -238,8 +256,10 @@ export function parseBeisenPage(json, { origin, tenant, companyName, now = Date.
 
 /**
  * Backfill missing locations for postings that pass `ctx.titleWanted`, capped
- * at 30 detail calls spaced 1 s apart. Skipped during probes or after list
- * transport/access failures, and circuit-breaks on 401/403/429 or Cloudflare.
+ * at 30 total detail attempts spaced 1 s apart (bounded retries on transient
+ * failures count toward the same cap). Skipped during probes or after list
+ * transport/access failures, and circuit-breaks immediately on 401/403/429
+ * or Cloudflare challenges.
  *
  * @param {any} jobs
  * @param {any} ctx
@@ -251,8 +271,17 @@ async function fillMissingLocations(jobs, ctx, origin, probing) {
   if (['rate-limited', 'access-limited', 'login-required', 'fetch-error'].includes(jobs.truncated?.reason)) return;
 
   let requests = 0;
+  const detailCtx = {
+    sleep: typeof ctx.sleep === 'function' ? (ms) => ctx.sleep(ms) : undefined,
+    fetchJson: (requestUrl, opts) => {
+      requests++;
+      return ctx.fetchJson(requestUrl, opts);
+    },
+  };
+
   for (const job of jobs) {
-    if (requests >= MAX_LOCATION_DETAILS) break;
+    const remaining = MAX_LOCATION_DETAILS - requests;
+    if (remaining <= 0) break;
     if (job.location || !ctx.titleWanted(job.title)) continue;
 
     const posting = new URL(job.url);
@@ -269,13 +298,20 @@ async function fillMissingLocations(jobs, ctx, origin, probing) {
     }).toString();
 
     await sleep(LOCATION_DETAIL_DELAY_MS, ctx);
-    requests++;
     try {
-      const json = /** @type {any} */ (await ctx.fetchJson(url.href, {
-        redirect: 'error',
-        headers: { Accept: 'application/json' },
-      }));
-      const code = Number(json?.Code);
+      const json = /** @type {any} */ (await fetchJsonWithRetry(
+        detailCtx,
+        url.href,
+        {
+          redirect: 'error',
+          headers: { Accept: 'application/json' },
+        },
+        {
+          retries: Math.min(LOCATION_DETAIL_RETRIES, remaining - 1),
+          isRetryable: (error) => error?.status !== 429 && isRetryableError(error),
+        },
+      ));
+      const code = numericCode(json?.Code);
       if ([401, 403, 429].includes(code)) break;
       if (code !== 200 || textField(json?.Data?.Id).toLowerCase() !== jobAdId.toLowerCase()) continue;
       const locations = locationsOf(json.Data);

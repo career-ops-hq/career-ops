@@ -355,7 +355,7 @@ test('missing-location backfill filters by titleWanted, caps at 30 with 1s spaci
       assert.equal(detail.searchParams.get('category'), '2');
       assert.equal(detail.searchParams.get('displayFields'), '["LocId"]');
       assert.equal(opts.redirect, 'error');
-      if (id === 3) throw new Error('Unavailable');
+      if (id === 3) throw Object.assign(new Error('HTTP 404'), { status: 404 });
       if (id === 4) return { Code: 200, Data: { Id: guid(999), LocNames: ['Shanghai'] } };
       const LocNames = id === 5 ? ['Xian', 'Xian'] : [];
       return { Code: 200, Data: { Id: guid(id), LocNames } };
@@ -413,4 +413,102 @@ test('missing-location backfill circuit-breaks on HTTP 401/403/429, API Code 429
     assert.equal(jobs[1].location, '');
     assert.equal(jobs[2].location, '');
   }
+});
+
+test('malformed CategoryId objects fall back to social without aborting page parsing', async () => {
+  const { ctx } = ctxWith(() => ({
+    Code: 200,
+    Count: 4,
+    Data: [
+      listRow(1, { CategoryId: { toString: null } }),
+      listRow(2, { CategoryId: Object.create(null) }),
+      listRow(3, { CategoryId: '3' }),
+      listRow(4, { CategoryId: 2 }),
+    ],
+  }));
+
+  const jobs = await beisen.fetch(ENTRY, ctx);
+  assert.equal(jobs.length, 4);
+  assert.deepEqual(jobs.map((j) => j.url), [
+    `https://exampleco.zhiye.com/social/detail?jobAdId=${guid(1)}`,
+    `https://exampleco.zhiye.com/social/detail?jobAdId=${guid(2)}`,
+    `https://exampleco.zhiye.com/intern/detail?jobAdId=${guid(3)}`,
+    `https://exampleco.zhiye.com/campus/detail?jobAdId=${guid(4)}`,
+  ]);
+
+  await assert.rejects(
+    () => beisen.fetch(ENTRY, ctxWith(() => ({ Code: { toString: null }, Data: [] })).ctx),
+    /beisen-zhiye: unexpected response/,
+  );
+});
+
+test('missing-location backfill retries transient 503 failures within the 30-request cap and retains listings when retries exhaust', async () => {
+  // Transient 503 recovers on retry; persistent 503 exhausts bounded retries,
+  // retains the listing, and continues to later postings.
+  const attemptsById = new Map();
+  const recovery = ctxWith(
+    (url) => {
+      if (url.endsWith('/GetJobAdPageList')) {
+        return {
+          Code: 200,
+          Count: 3,
+          Data: [
+            listRow(1, { JobAdName: 'Data Engineer', LocNames: [] }),
+            listRow(2, { JobAdName: 'Data Engineer', LocNames: [] }),
+            listRow(3, { JobAdName: 'Data Engineer', LocNames: [] }),
+          ],
+        };
+      }
+      const id = Number(new URL(url).searchParams.get('jobAdId').slice(-12));
+      const count = (attemptsById.get(id) ?? 0) + 1;
+      attemptsById.set(id, count);
+      if (id === 1 && count === 1) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      if (id === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return { Code: 200, Data: { Id: guid(id), LocNames: [id === 1 ? 'Shanghai' : 'Beijing'] } };
+    },
+    { titleWanted: () => true },
+  );
+
+  const recoveredJobs = await beisen.fetch(ENTRY, recovery.ctx);
+  assert.equal(recoveredJobs.length, 3);
+  assert.deepEqual(recoveredJobs.map((j) => j.location), ['Shanghai', '', 'Beijing']);
+  assert.deepEqual(recoveredJobs[0].locations, ['Shanghai']);
+  assert.equal(attemptsById.get(1), 2);
+  assert.equal(attemptsById.get(2), 3);
+  assert.equal(attemptsById.get(3), 1);
+
+  // Every retry attempt counts toward the 30-request cap, including at the cap boundary.
+  const capAttempts = new Map();
+  const capped = ctxWith(
+    (url) => {
+      if (url.endsWith('/GetJobAdPageList')) {
+        return {
+          Code: 200,
+          Count: 30,
+          Data: Array.from({ length: 30 }, (_, i) => listRow(i + 1, {
+            JobAdName: 'Data Engineer',
+            LocNames: [],
+          })),
+        };
+      }
+      const id = Number(new URL(url).searchParams.get('jobAdId').slice(-12));
+      const count = (capAttempts.get(id) ?? 0) + 1;
+      capAttempts.set(id, count);
+      if (id === 1 && count === 1) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      if (id === 28) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return { Code: 200, Data: { Id: guid(id), LocNames: [`City ${id}`] } };
+    },
+    { titleWanted: () => true },
+  );
+
+  const cappedJobs = await beisen.fetch(ENTRY, capped.ctx);
+  const detailCalls = capped.calls.filter((c) => c.url.includes('/GetJobAdInfo'));
+  assert.equal(detailCalls.length, 30, 'retries must count toward the 30-request cap');
+  assert.equal(cappedJobs.length, 30);
+  assert.equal(cappedJobs[0].location, 'City 1');
+  assert.equal(capAttempts.get(1), 2);
+  assert.equal(capAttempts.get(28), 2, 'only 2 attempts remain at the 30-request cap');
+  assert.equal(cappedJobs[27].location, '', 'exhausted listing is retained with empty location');
+  assert.equal(capAttempts.has(29), false);
+  assert.equal(capAttempts.has(30), false);
 });
