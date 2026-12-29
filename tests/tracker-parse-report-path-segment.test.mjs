@@ -27,6 +27,9 @@ function rowsFor(cell) {
 for (const [name, cell] of [
   ['a docs path containing reports/', '[Report](docs/annual-reports/guide.md)'],
   ['a nested docs path', '[Report](docs/reports/guide.md)'],
+  // Emphasis comes off the label, not the destination: `re_ports/` only looks
+  // like a report path once the underscore is gone.
+  ['a destination that only reads as reports/ after emphasis is stripped', '[Report](re_ports/x.md)'],
 ]) {
   const rows = rowsFor(cell);
   if (rows.length === 1) pass(`a header with ${name} ends the tracker`);

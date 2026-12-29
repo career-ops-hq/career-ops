@@ -565,11 +565,12 @@ function readsAsPastedHeader(cells, map, num) {
   // header can carry a link of its own - `[Report](docs.md)` - and that is still a
   // header (coderabbit on #10432).
   const linkIsRowEvidence = ['report', 'url'].some((key) => {
-    // Emphasis comes off first: a bolded link is still a link, and a header does
-    // not carry one that points into reports/ (coderabbit on #10433).
-    const value = cell(key).replace(/[*_]/g, '');
+    // Emphasis comes off the label, never the destination: stripping underscores
+    // from the whole cell turned `[Report](re_ports/x.md)` into a report path and
+    // made a header row evidence (coderabbit on #10432).
+    const value = cell(key);
     const link = value.match(/\[([^\]]*)\]\(\s*([^)\s]*)/);
-    if (!link) return /(?:https?:)?\/\//.test(value);
+    if (!link) return /(?:https?:)?\/\//.test(value.replace(/[*_]/g, ''));
     // A report file is row evidence whatever its label says - a user may write
     // `[Report](reports/009-x.md)`. A header's own link (`[Report](docs.md)`) is
     // not, which is what the label test is for. The path has to start at the
@@ -577,7 +578,7 @@ function readsAsPastedHeader(cells, map, num) {
     // `docs/reports/guide.md`, so a pasted header carrying either kept the table
     // alive and the example rows under it were read as applications.
     if (/^(?:\.\/|(?:\.\.\/)+)?reports\//i.test(link[2])) return true;
-    return !HEADER_WORD_RE.test(link[1].trim());
+    return !HEADER_WORD_RE.test(link[1].replace(/[*_]/g, '').trim());
   });
   if (linkIsRowEvidence) return false;
   // A number in the year range is a year.
