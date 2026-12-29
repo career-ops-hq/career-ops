@@ -143,6 +143,10 @@ export default {
     const queuedKeys = queuedPostingKeys(ctx);
     const seenUrls = new Set();
     const jobs = [];
+    let cleanUrlCount = 0;
+    let admittedCount = 0;
+    let rejectedByAdmission = 0;
+    let fallbackTitleRejected = 0;
 
     for (const m of messages) {
       if (processedIds.has(m.id)) continue;
@@ -194,6 +198,13 @@ export default {
       // The CLI deliberately drops known/filtered leads. Only admitted leads
       // need a durable pipeline entry; older hosts retry every clean URL.
       const admitted = ctx.admitJobs ? ctx.admitJobs(candidates) : candidates;
+      cleanUrlCount += cleanUrls.length;
+      admittedCount += admitted.length;
+      const dropped = candidates.length - admitted.length;
+      if (dropped > 0) {
+        rejectedByAdmission += dropped;
+        if (!seed) fallbackTitleRejected += dropped;
+      }
       const pending = admitted.filter(job => !queuedKeys.has(postingKey(job.url)));
       for (const job of pending) {
         if (seenUrls.has(job.url)) continue;
@@ -201,6 +212,13 @@ export default {
         jobs.push(job);
       }
       if (pending.length === 0) processedIds.add(m.id);
+    }
+
+    if (rejectedByAdmission > 0) {
+      const fallbackNote = fallbackTitleRejected > 0
+        ? ` (${fallbackTitleRejected} used fallback title "Job lead (email)" because the subject had no parsed role)`
+        : '';
+      ctx.log(`gmail: found ${cleanUrlCount} clean URL(s), admitted ${admittedCount}, filtered out ${rejectedByAdmission}${fallbackNote}`);
     }
 
     if (!ctx?.dryRun) saveProcessedIds(processedIds, ctx);
