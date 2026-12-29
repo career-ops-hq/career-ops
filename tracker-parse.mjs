@@ -409,11 +409,20 @@ function resolveTrackerHeaderTable(lines, options = {}) {
     // #10426 and #10434). Within the same indentation class the table with more
     // rows wins, and the later one wins a tie, because an example sits above the
     // real header and never below it.
+    //
+    // A tab-separated table never displaces a pipe one either. The tracker is
+    // written with pipes; a complete TSV table pasted above it is an example, and
+    // on row count alone it won - three example rows beat two live ones, and
+    // dedup then merged inside the example while the live duplicates went
+    // unprocessed (coderabbit Major on #10432). Layout ranks below row count
+    // only when there is no pipe table to prefer: a tracker written in tabs with
+    // nothing else in the file is still the tracker.
     const indented = line !== line.trimStart();
+    const rank = (indented ? 2 : 0) + (line.includes('\t') ? 1 : 0);
     const better = !best
-      || (best.indented === indented ? rows >= best.rows : !indented);
+      || (best.rank === rank ? rows >= best.rows : rank < best.rank);
     if (better) {
-      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx, indented };
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx, indented, rank };
     }
   }
   return best;
