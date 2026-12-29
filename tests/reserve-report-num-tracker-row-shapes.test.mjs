@@ -87,7 +87,8 @@ function mergeNewJobAtBeta(dir, num) {
     + `${num}\t2026-12-12\tBeta\tEngineer\tEvaluated\t4.0/5\t❌\t[${id}](${report})\tnew job\n`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
   const result = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], {
-    cwd: ROOT, encoding: 'utf-8', env: { ...env, CAREER_OPS_ROOT: dir }, timeout: 60_000,
+    cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
+    env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_BATCH_STATE: join(dir, 'batch', 'batch-state.tsv') },
   });
   assert.equal(result.status, 0, describeSpawn(result, '\n'));
   const tracker = readFileSync(join(dir, 'data/applications.md'), 'utf-8');
