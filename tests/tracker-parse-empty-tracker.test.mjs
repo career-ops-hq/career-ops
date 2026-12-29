@@ -15,7 +15,7 @@ const SEP = '|---|------|---------|------|-------|--------|-----|--------|------
 const EXAMPLE = '| 9 | 2026-01-09 | ExampleCo | Coordinator | 9.9/5 | Hired | ✅ | — | example |';
 
 {
-  const lines = ['# Applications Tracker', '', HEADER, SEP, '', `  ${EXAMPLE}`, ''];
+  const lines = ['# Applications Tracker', '', HEADER, SEP, '', `  ${HEADER}`, `  ${SEP}`, `  ${EXAMPLE}`, ''];
   const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
   const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
   if (table && table.headerIdx === 2 && rows.length === 0) {
