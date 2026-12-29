@@ -69,6 +69,7 @@ test('"das absagen" calls the interview off, "das Absagen" only names it', () =>
   assert.equal(dateFor(`${einladung} Leider müssen wir das absagen.`), null);
   assert.equal(dateFor(`${einladung} Leider müssen wir das verschieben.`), null);
   assert.equal(dateFor(`${einladung} Falls Sie schon gebucht haben, wir mussten das leider absagen.`), null);
+  assert.equal(dateFor(`${einladung} Falls Sie schon gebucht haben, WURDE IHR TERMIN VERSCHOBEN.`), null);
   assert.equal(dateFor(`${einladung} Das Absagen ist über den Link möglich.`), iso);
 });
 
@@ -78,6 +79,7 @@ test('a step already taken is no condition, a deadline ahead is one', () => {
   assert.equal(dateFor(`${invitation} If you've already booked travel, your interview is now cancelled.`), null);
   assert.equal(dateFor(`${invitation} If you have not heard by email, your interview is cancelled.`), null);
   assert.equal(dateFor(`${invitation} If you have not heard from us by tomorrow, your interview is cancelled.`), iso);
+  assert.equal(dateFor(`${invitation} If you already booked travel, your interview is cancelled if you do not confirm by Friday.`), iso);
   assert.equal(dateFor(`${invitation} If you already booked, no other interview will be cancelled.`), iso);
 });
 
