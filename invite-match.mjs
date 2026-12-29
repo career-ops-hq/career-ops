@@ -651,14 +651,14 @@ const DEFINITE_CALL_OFF = new RegExp([
   String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
   String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
 ].join('|'), 'i');
-const DEFINITE_CALL_OFF_GERMAN = new RegExp(String.raw`\b(?:[Ww]urden?|[Hh]aben|[Mm]ussten?)\b[^,]{0,120}?\b${GERMAN_CALL_OFF_TERM}\b`);
+const DEFINITE_CALL_OFF_GERMAN = new RegExp(String.raw`\b(?:[Ww]urden?|[Hh]aben|[Mm]ussten?|WURDEN?|HABEN|MUSSTEN?)\b[^,]{0,120}?\b${GERMAN_CALL_OFF_TERM}\b`);
 // "If you have not heard, your interview is cancelled" tells the news, whatever the reader
 // knows. "If you have not heard from us by tomorrow, ..." sets a deadline instead.
 const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b(?![^,]*\b(?:by(?!\s+(?:now|e-?mail|phone)\b)|before|until|till|within)\b)/i;
 // "If you already booked, your interview is cancelled": the reader's step is behind them,
-// so "is cancelled" is the state of things.
+// so "is cancelled" is the state of things, unless a condition of its own follows.
 const PAST_STEP_CONDITION = /^if\s+you(?:\s+have|['’]ve)?\s+already\b/i;
-const IS_CALLED_OFF = new RegExp(String.raw`\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`, 'i');
+const IS_CALLED_OFF = new RegExp(String.raw`\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b(?!\s+(?:if|unless)\b)`, 'i');
 const withoutCallOffCondition = (condition) => {
   const comma = condition.indexOf(',');
   const mainClause = comma === -1 ? '' : condition.slice(comma);
