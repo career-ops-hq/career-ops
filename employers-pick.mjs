@@ -324,7 +324,10 @@ export async function run(args, deps = {}) {
 
   const { loadProviders, resolveProvider } = await import('./providers/_registry.mjs');
   const providers = await loadProviders(deps.providersDir ?? join(HERE, 'providers'));
-  const blacklist = loadBlacklist(blacklistPath);
+  let blacklist;
+  try { blacklist = loadBlacklist(blacklistPath); } catch (e) {
+    return { code: 1, stdout: '', stderr: `Error: ${/** @type {Error} */ (e).message}\n` };
+  }
 
   /** @returns {{result?: ReturnType<typeof plan>, error?: string, written: boolean, refused: boolean, backup: string|null, pending: string}} */
   const step = () => {

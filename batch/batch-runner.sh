@@ -1887,7 +1887,14 @@ blacklist_hold_line() {
     const [, project, file, url, notes] = process.argv;
     const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
     const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
-    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    let list;
+    try {
+      list = loadBlacklist(file);
+    } catch (err) {
+      console.error(`    ❌ ${err.message}`);
+      process.exit(1);
+    }
+    const entry = findBlacklistEntry(list, companyOfNotes(notes).trim(), url);
     if (entry) {
       const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
       const since = entry.since ? ` (since ${one(entry.since)})` : "";
@@ -1920,14 +1927,15 @@ process_offer() {
   # gets. A domain rule matches the URL; a company rule matches the company in
   # the notes. The worker checks the JD's company again (batch-prompt.md Step
   # 1.4). No file means no gate; a check that cannot run leaves the offer
-  # pending.
+  # pending. loadBlacklist decides which of the two it is: `-f` is also false
+  # for a list in a folder that cannot be opened and for a broken link.
   local blacklist_hold=""
   local blacklist_file
   if ! blacklist_file=$(blacklist_path); then
     echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
-  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
+  if [[ -n "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi

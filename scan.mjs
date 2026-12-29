@@ -4923,12 +4923,28 @@ export function findBlacklistEntry(blacklist, company, url) {
  * Load data/blacklist.md if the user opted in. Absent file = empty Map = no
  * filtering anywhere — the scan stays byte-identical to a pre-#1742 run.
  *
+ * Only a path with nothing at it is an absent file. existsSync also answers
+ * false for a list in a folder that cannot be opened and for a link whose target
+ * is gone, and every listed company then came through without a word.
+ *
  * @param {string} [filePath] - Override for tests.
  * @returns {Map<string, {company: string, since: string, scope: string, reason: string}>}
+ * @throws {Error} When there is a list and it cannot be read.
  */
 export function loadBlacklist(filePath = BLACKLIST_PATH) {
-  if (!existsSync(filePath)) return new Map();
-  return parseBlacklist(readFileSync(filePath, 'utf-8'));
+  let text;
+  try {
+    text = readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    // Node's message goes on to name the path, which the error below does.
+    let reason = err.message.split(',')[0];
+    if (err.code === 'ENOENT') {
+      if (!lstatSync(filePath, { throwIfNoEntry: false })) return new Map();
+      reason = 'it is a link to a file that does not exist';
+    }
+    throw new Error(`your do-not-apply list ${filePath} cannot be read: ${reason}`, { cause: err });
+  }
+  return parseBlacklist(text);
 }
 
 /**

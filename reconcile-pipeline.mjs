@@ -140,7 +140,12 @@ if (REFILTER) {
     console.error(`❌ --refilter needs portals.yml, not found at ${PORTALS_PATH}. Nothing was changed.`);
     process.exit(1);
   }
-  refilter = loadPendingRefilter(PORTALS_PATH);
+  try {
+    refilter = loadPendingRefilter(PORTALS_PATH);
+  } catch (err) {
+    console.error(`❌ --refilter cannot run: ${err.message}. Nothing was changed.`);
+    process.exit(1);
+  }
 }
 // A live --refilter logs what it drops, as every other discard does.
 const DISCARD_LOG = join(CAREER_OPS, 'data', 'discard.log');
