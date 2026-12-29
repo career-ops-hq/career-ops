@@ -47,3 +47,23 @@ test('rows below a blank line inside the tracker are repaired too', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a repaired tab row is not also listed as left alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-fix-links-tab-'));
+  try {
+    mkdirSync(join(root, 'reports'), { recursive: true });
+    const lines = [
+      ...HEADER,
+      row(1, '[40](reports/040-dead.md)'),
+      '| 2\t2026-07-15\tBeta Corp\tCoordinator\t3.2/5\tApplied\t❌\t[41](reports/041-dead.md)\tnote 2 |',
+      '',
+    ];
+    const { changed, skipped } = fixReportLinks(lines, root, root);
+
+    assert.deepEqual(changed.map(c => c.num), [1, 2], 'both rows must be repaired');
+    assert.deepEqual(skipped.filter(s => s.num === 2), [],
+      `a repaired row must not also be listed as left alone: ${JSON.stringify(skipped)}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

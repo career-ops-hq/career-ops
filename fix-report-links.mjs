@@ -169,6 +169,11 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
       const otherMap = detectColumns(lines.slice(other.headerIdx, other.end), PARSE_OPTIONS)
         ?? headerColumns ?? COLS;
       for (let i = other.start; i < other.end; i++) {
+        // A row of the tracker itself is never "another table's row", even when
+        // the bounds of that table reach over it: a repaired row was also
+        // listed as left alone, so the same link appeared twice with opposite
+        // meanings.
+        if (i >= rowStart && i < rowEnd) continue;
         const line = lines[i];
         if (!line.trimStart().startsWith('|')) continue;
         if (line === line.trimStart() && !line.includes('\t')) continue;
