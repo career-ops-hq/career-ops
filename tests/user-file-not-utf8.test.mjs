@@ -5,14 +5,14 @@
 // as UTF-8, no line of such a file matches anything, so a tracker full of jobs
 // counted as 0 entries, and a command that adds a line put UTF-8 behind the
 // UTF-16 text, or wrote the whole file again with its first bytes changed.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, symlinkSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { pass, fail, rmSync, ownRootEnv, ROOT, NODE } from './helpers.mjs';
 import { appendLedgerRows, readUserText, replaceUserFile, writeFileAtomic } from '../tracker-utils.mjs';
 import { appendContact } from '../contact-extract.mjs';
-import { appendToPipeline, appendToScanHistory, loadDedupSnapshot, loadSeenUrls } from '../scan.mjs';
+import { appendToPipeline, appendToScanHistory, atomicWriteFile, loadDedupSnapshot, loadSeenUrls } from '../scan.mjs';
 
 console.log('\na user file saved as UTF-16 is named and left alone');
 
@@ -87,6 +87,28 @@ try {
   }
   check(!readdirSync(tmp).some((name) => name.endsWith('.tmp')), 'no temporary file is left behind', readdirSync(tmp).join(', '));
 
+  // A link that a user file is reached through can lead to a file with any name.
+  for (const target of ['store.txt', 'store']) {
+    const file = join(tmp, target);
+    const link = join(tmp, `link-to-${target}.md`);
+    const bytes = utf16le('# Notes\n');
+    writeFileSync(file, bytes);
+    try { symlinkSync(file, link); } catch (e) {
+      // Windows needs a permission to make links. The file itself is checked below.
+      if (e.code !== 'EPERM') throw e;
+    }
+    const path = existsSync(link) ? link : file;
+    for (const [name, write] of Object.entries({
+      replaceUserFile: () => replaceUserFile(path, 'new\n'),
+      atomicWriteFile: () => atomicWriteFile(path, 'new\n'),
+      'writeFileAtomic on the resolved path': () => writeFileAtomic(realpathSync(path), 'new\n'),
+    })) {
+      let error = null;
+      try { write(); } catch (e) { error = e; }
+      check(error?.code === 'NOT_UTF8' && readFileSync(file).equals(bytes), `${name} leaves a UTF-16 "${target}" behind a link as it was`, error?.message ?? 'no error');
+    }
+  }
+
   // ── 2. What is written as before ──
   {
     const file = join(tmp, 'fine.md');
@@ -109,6 +131,10 @@ try {
     writeFileSync(state, utf16le('{}'));
     writeFileAtomic(state, '{}\n');
     check(readFileSync(state, 'utf8') === '{}\n', 'a state file is still rebuilt');
+    const backup = join(tmp, 'applications.md.pre-delete.bak');
+    writeFileSync(backup, utf16le('old'));
+    writeFileAtomic(backup, 'new\n');
+    check(readFileSync(backup, 'utf8') === 'new\n', 'an older backup is still replaced');
   }
 
   // ── 3. The commands ──
@@ -145,6 +171,8 @@ try {
     check(status === 0 && readFileSync(join(root, 'list.md'), 'utf8').includes('Globex') && readFileSync(join(root, 'list.md.pre-export.bak')).equals(old),
       'tracker.mjs export replaces an earlier UTF-16 export and keeps its copy', `exit ${status}, ${out.slice(0, 300)}`);
   }
+  // Read as empty, it let a job the user is still following up on be closed.
+  refused('close-stale.mjs --confirm', 'data/follow-ups.md', ['close-stale.mjs', '--confirm']);
   refused('attach-pdf.mjs', 'data/pdf-index.tsv', ['attach-pdf.mjs', '1', 'cv.pdf']);
   refused('agent-inbox.mjs add', 'data/agent-inbox.md', ['agent-inbox.mjs', 'add', 'new item']);
   refused('assessment-log.mjs add', 'data/assessments.tsv',
@@ -163,13 +191,25 @@ try {
       'set-status.mjs saves the status and leaves a UTF-16 follow-ups.md alone', `exit ${status}, ${out.slice(0, 400)}`);
   }
 
+  {
+    // The snapshot of a source saved as UTF-16 without a mark looks like UTF-16 too.
+    const root = workspace('data/applications.md', TRACKER);
+    const source = join(root, 'documents/cv/master.md');
+    mkdirSync(dirname(source), { recursive: true });
+    const exits = [utf16le('# Jane Doe\n').subarray(2), Buffer.from('# Jane Doe\n')].map((bytes) => {
+      writeFileSync(source, bytes);
+      return cli(root, ['intake.mjs', '--commit', 'cv/master.md']);
+    });
+    check(exits.every(({ status }) => status === 0), 'intake.mjs records a source again after it was saved as UTF-8', exits.map(({ status, out }) => `exit ${status}, ${out.slice(0, 200)}`).join(' / '));
+  }
+
   // ── 4. An index an older version made from the UTF-16 tracker holds no rows ──
   {
     const root = workspace('data/applications.md', TRACKER);
     cli(root, ['tracker.mjs', 'query']);
     writeFileSync(join(root, 'data/applications.md'), utf16le(TRACKER));
     const { status, out } = cli(root, ['tracker.mjs', 'query']);
-    check(status !== 0 && /saved as UTF-16/.test(out), 'tracker.mjs query does not answer from an earlier index', `exit ${status}, ${out.slice(0, 300)}`);
+    check(status !== 0 && /saved as UTF-16/.test(out) && !out.includes('index stale'), 'tracker.mjs query does not answer from an earlier index', `exit ${status}, ${out.slice(0, 300)}`);
   }
 
   // ── 5. The scanner and the contact list ──
@@ -215,6 +255,17 @@ try {
     try { await appendToPipeline([offer], { ...paths, historyPolicy: {} }); } catch (e) { error = e; }
     check(error?.code === 'NOT_UTF8' && readFileSync(paths.pipelinePath, 'utf8') === texts.pipelinePath,
       'appendToPipeline queues nothing while the history cannot be read', error?.message ?? 'no error');
+  }
+
+  {
+    // A row an older version added behind the UTF-16 text matched, so the offer
+    // counted as queued, and --index-held-add took it off the held list.
+    const file = join(tmp, 'mixed.md');
+    const bytes = Buffer.concat([utf16le('# Pipeline\n'), Buffer.from(`\n- [ ] ${offer.url} | Globex | Engineer\n`)]);
+    writeFileSync(file, bytes);
+    let error = null;
+    try { await appendToPipeline([offer], { pipelinePath: file, scanHistoryPath: join(tmp, 'none.tsv'), historyPolicy: {} }); } catch (e) { error = e; }
+    check(error?.code === 'NOT_UTF8' && readFileSync(file).equals(bytes), 'appendToPipeline does not call a job queued from a UTF-16 pipeline', error?.message ?? 'no error');
   }
 
   // ── 6. --force replaces the whole file, after a copy: any encoding will do ──

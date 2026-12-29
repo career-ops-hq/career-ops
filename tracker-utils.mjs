@@ -825,9 +825,10 @@ export async function openTrackerTransaction(appsFile, options = {}) {
   };
 }
 
-// Files a person may open in an editor and save again. State files (.json) are
-// left out: those are rebuilt when they cannot be read.
-const USER_TEXT_FILE = /\.(?:md|tsv|ya?ml)$/i;
+// State and backups: career-ops writes these itself, so it may replace them in
+// any encoding. Every other file is checked, whatever its name: a link such as
+// follow-ups.md can lead to a file with another ending, or with none.
+const OWN_FILE = /\.(?:json|bak)$/i;
 
 /**
  * Stop at a file saved as UTF-16: Notepad's "UTF-16" (once "Unicode") and what
@@ -873,7 +874,7 @@ export function readUserText(path, bytes = readFileSync(path)) {
  * @returns {void}
  */
 export function assertUserFileReadable(path) {
-  if (!USER_TEXT_FILE.test(path)) return;
+  if (OWN_FILE.test(path)) return;
   const first = Buffer.alloc(2);
   let read = 0;
   try {
@@ -901,7 +902,8 @@ export function assertUserFileReadable(path) {
  * wider permissions than it had.
  *
  * Text never replaces a user file saved as UTF-16 (see assertUserFileReadable).
- * A Buffer does: its caller kept the file's own bytes, or a copy of the file.
+ * A Buffer does: its caller kept the file's own bytes or a copy of the file, or
+ * the file is one that career-ops makes itself.
  *
  * @param {string} path - Final file path to replace.
  * @param {string|Uint8Array} content - Complete file content to write.

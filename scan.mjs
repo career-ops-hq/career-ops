@@ -4733,6 +4733,8 @@ export async function appendToPipeline(offers, {
   // The row count comes back through the lock so the caller can tell a saved
   // offer from one this write boundary refused (#7740).
   return await withPipelineLock(pipelinePath, async () => {
+    // Before the read: an offer found in it is reported as queued already.
+    [pipelinePath, scanHistoryPath].forEach(assertUserFileReadable);
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -4742,7 +4744,6 @@ export async function appendToPipeline(offers, {
     // EISDIR, and that throw used to land here, before the pipeline write,
     // so a failed history update discarded the jobs about to be saved.
     let historyRows = [];
-    assertUserFileReadable(scanHistoryPath);
     try {
       historyRows = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true }).historyRows;
     } catch (err) {

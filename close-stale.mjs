@@ -66,7 +66,7 @@
  * Paths follow CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / CAREER_OPS_TRACKER.
  */
 
-import { readFileSync, existsSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -376,7 +376,7 @@ function ledgerSize(path) {
  */
 function readIfExists(path) {
   try {
-    return readFileSync(path, 'utf-8');
+    return readUserText(path);
   } catch (err) {
     if (err.code === 'ENOENT') return '';
     // Thrown, not fail(): the caller holds the tracker lock and must release it.
