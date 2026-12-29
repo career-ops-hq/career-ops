@@ -1077,6 +1077,21 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
     assert.equal(unfinished.resumable, true);
     assert.equal(completionOutput({ job }, unfinished).status, "stopped");
 
+    // Between two sources the checkpoint names no current one.
+    for (const [progress, resumable] of [
+      [{ completedSources: ["greenhouse"] }, true],
+      [{ completedSources: [], parked: { greenhouse: { name: "greenhouse", resumeAt: 40, datasetLen: 100 } } }, true],
+      [{ completedSources: [] }, false],
+    ]) {
+      writeCheckpoint(temp, { version: 1, ats: ["greenhouse", "lever", "ashby", "workday"], limit: 150, current: null, ...progress });
+      const between = executeJob(temp, job, {
+        spawnFn: () => ({ status: 0, signal: null, stdout: "", stderr: "", error: timedOut }),
+      });
+      assert.equal(between.resumable, resumable, JSON.stringify(progress));
+      if (resumable) assert.equal(completionOutput({ job }, between).status, "stopped");
+      else assert.throws(() => completionOutput({ job }, between), /Sweep stopped before it finished/);
+    }
+
     for (const mismatch of [
       { ats: ["lever"] },
       { ats: ["lever", "greenhouse", "ashby", "workday"] },

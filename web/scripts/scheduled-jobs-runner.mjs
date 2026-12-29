@@ -230,6 +230,14 @@ function hasResumableCheckpointShape(root) {
   return checkpointCurrentResumable(checkpoint.current);
 }
 
+// Between two sources the scanner saves `current: null`. The next run still
+// continues: it skips the finished sources, or retries the parked ones.
+function checkpointHasProgress(checkpoint) {
+  return Boolean(checkpoint?.current)
+    || (Array.isArray(checkpoint?.completedSources) && checkpoint.completedSources.length > 0)
+    || Object.keys(checkpoint?.parked ?? {}).length > 0;
+}
+
 function parseFullScanResult(stdout) {
   try {
     const result = JSON.parse(stdout);
@@ -396,7 +404,7 @@ export function executeJob(root, job, options = {}) {
             const checkpoint = readFullCheckpoint(root);
             const partial = checkpoint?.partialSave;
             const thisRun = partial?.runId === scanRunId;
-            const available = Boolean(checkpoint?.current)
+            const available = checkpointHasProgress(checkpoint)
               && validCheckpoint(checkpoint)
               && checkpointCompatible(checkpoint, {
                 ats: command.args[command.args.indexOf("--ats") + 1].split(","),
