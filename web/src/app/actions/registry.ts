@@ -125,7 +125,7 @@ function scanTargetsOutcome(ctx: ActionCtx, filled: { titles: boolean; locations
   const roles = seeds.roles.join(", ");
   if (!seeds.location) return tx(ctx, "Scans now look for: {roles}.", { roles });
   return filled.locations
-    ? tx(ctx, "Scans now look for: {roles}, in {location}.", { roles, location: seeds.location.join(", ") })
+    ? tx(ctx, "Scans now look for: {roles}. Location: {location}.", { roles, location: seeds.location.join(", ") })
     : tx(ctx, "Scans now look for: {roles}. The scan locations you already had were not changed.", { roles });
 }
 
@@ -387,8 +387,8 @@ const ACTIONS: Record<string, ActionDef> = {
       const bits = [p.roles?.length ? `roles: ${p.roles.join(", ")}` : "", p.location ? `in ${p.location}` : "", p.compMin && p.compMax ? `comp ${p.compMin}–${p.compMax}` : ""].filter(Boolean).join(" · ");
       const seeds = p.roles?.length && ctx.fillPortals ? { roles: p.roles, location: p.location ? [p.location] : undefined } : null;
       const condition = !seeds ? "" : seeds.location
-        ? tx(ctx, "If you have no scan targets of your own yet, scans will look for these roles in this location. Scan targets you already have stay as they are.")
-        : tx(ctx, "If you have no scan targets of your own yet, scans will look for these roles. Scan targets you already have stay as they are.");
+        ? tx(ctx, "If you have no job titles of your own set for scans yet, scans will look for these roles in this location. Titles and locations you already have stay as they are.")
+        : tx(ctx, "If you have no job titles of your own set for scans yet, scans will look for these roles. Titles and locations you already have stay as they are.");
       return {
         status: "confirm",
         summary: [tx(ctx, "Save your profile?") + (bits ? ` (${bits})` : ""), condition].filter(Boolean).join(" "),

@@ -648,9 +648,11 @@ export function AssistantConsole() {
         ),
       fillPortals: (roles, location) =>
         requestAssistantWrite("/api/portals", { roles, location, onlyIfUnset: true }).then((reply) =>
-          reply.failure === null
-            ? { failure: null, filled: reply.data.filled }
-            : { failure: t("Your scan targets were NOT saved: {failure}.", { failure: reply.failure }) },
+          reply.failure !== null
+            ? { failure: t("Your scan targets were NOT saved: {failure}.", { failure: reply.failure }) }
+            : reply.data.filled
+              ? { failure: null, filled: reply.data.filled }
+              : { failure: t("The write could not be confirmed.") },
         ),
       writePersonalization: (patch) =>
         postAssistantWrite("/api/personalization", patch).then((failure) => {

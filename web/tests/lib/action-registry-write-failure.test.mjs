@@ -40,11 +40,11 @@ test("the profile card says what happens to scan targets before the click", () =
   const summary = (args) => dispatch("setProfile", args, ctx).summary;
   assert.equal(
     summary({ roles: ["Engineer"], location: "Berlin" }),
-    "Save your profile? (roles: Engineer · in Berlin) If you have no scan targets of your own yet, scans will look for these roles in this location. Scan targets you already have stay as they are.",
+    "Save your profile? (roles: Engineer · in Berlin) If you have no job titles of your own set for scans yet, scans will look for these roles in this location. Titles and locations you already have stay as they are.",
   );
   assert.equal(
     summary({ roles: ["Engineer"] }),
-    "Save your profile? (roles: Engineer) If you have no scan targets of your own yet, scans will look for these roles. Scan targets you already have stay as they are.",
+    "Save your profile? (roles: Engineer) If you have no job titles of your own set for scans yet, scans will look for these roles. Titles and locations you already have stay as they are.",
   );
   // No roles, so scan targets are not written and there is nothing to say.
   assert.equal(summary({ location: "Berlin" }), "Save your profile? (in Berlin)");
@@ -54,7 +54,7 @@ test("the profile card says what happened to scan targets after the click", asyn
   const saved = "Profile saved — your matches will sharpen.";
   for (const [fill, args, expected] of [
     [TARGETS_KEPT, { roles: ["Engineer"], location: "Berlin" }, `${saved} The scan targets you already had were not changed.`],
-    [TARGETS_FILLED, { roles: ["Engineer", "Analyst"], location: "Berlin" }, `${saved} Scans now look for: Engineer, Analyst, in Berlin.`],
+    [TARGETS_FILLED, { roles: ["Engineer", "Analyst"], location: "Berlin" }, `${saved} Scans now look for: Engineer, Analyst. Location: Berlin.`],
     [{ failure: null, filled: { titles: true, locations: false } }, { roles: ["Engineer"], location: "Berlin" }, `${saved} Scans now look for: Engineer. The scan locations you already had were not changed.`],
     [{ failure: null, filled: { titles: true, locations: false } }, { roles: ["Engineer"] }, `${saved} Scans now look for: Engineer.`],
     [TARGETS_FILLED, { location: "Berlin" }, saved],
