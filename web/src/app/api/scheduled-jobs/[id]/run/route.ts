@@ -8,17 +8,18 @@ import { stderrCause } from "@/lib/scheduled-scan-error.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { runNowTimeoutMs } from "@/lib/scheduled-pipeline.mjs";
+import { MAX_ATTEMPTS, scanTimeoutMs } from "@/lib/scheduled-scan-timeout.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const SCAN_BUDGET_MS = 76 * 60 * 1_000;
+const RUNNER_OVERHEAD_MS = 60_000;
 const KILL_GRACE_MS = 5_000;
 const MAX_OUTPUT = 512 * 1024;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-function runJob(runner: string, id: string, timeoutMs: number) {
+function runJob(runner: string, id: string, attemptTimeoutMs: number, timeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -37,7 +38,7 @@ function runJob(runner: string, id: string, timeoutMs: number) {
 
     let child;
     try {
-      child = spawn(process.execPath, [runner, "--job", id], {
+      child = spawn(process.execPath, [runner, "--job", id, "--scan-timeout-minutes", String(attemptTimeoutMs / 60_000)], {
         cwd: resolveCodeRoot(process.cwd(), process.env),
         env: process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -87,8 +88,15 @@ export async function POST(_req: Request, { params }: RouteContext) {
     return NextResponse.json({ error: "Scheduled job runner is not installed." }, { status: 404 });
   }
 
+  // Fixed now: each attempt's limit, and a budget that covers every attempt.
+  const attemptTimeoutMs = scanTimeoutMs(job, process.env);
+  const scanBudgetMs = attemptTimeoutMs * MAX_ATTEMPTS + RUNNER_OVERHEAD_MS;
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  const result = await runJob(runner, id, runNowTimeoutMs(SCAN_BUDGET_MS, job, codeRoot, careerOpsRoot()));
+  // A stored job names its engine; it or a shared scan lock can add a lock wait and follow-up steps.
+  const timeoutMs = job.engine || process.env.CAREER_OPS_SCAN_LOCK_FILE?.trim()
+    ? runNowTimeoutMs(scanBudgetMs, job, codeRoot, careerOpsRoot())
+    : scanBudgetMs;
+  const result = await runJob(runner, id, attemptTimeoutMs, timeoutMs);
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
   }
