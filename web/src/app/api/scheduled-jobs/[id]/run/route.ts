@@ -92,10 +92,8 @@ export async function POST(_req: Request, { params }: RouteContext) {
   const attemptTimeoutMs = scanTimeoutMs(job, process.env);
   const scanBudgetMs = attemptTimeoutMs * MAX_ATTEMPTS + RUNNER_OVERHEAD_MS;
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  // A stored job names its engine; it or a shared scan lock can add a lock wait and follow-up steps.
-  const timeoutMs = job.engine || process.env.CAREER_OPS_SCAN_LOCK_FILE?.trim()
-    ? runNowTimeoutMs(scanBudgetMs, job, codeRoot, careerOpsRoot())
-    : scanBudgetMs;
+  // Plus the scan lock wait and the follow-up steps, when there are any.
+  const timeoutMs = runNowTimeoutMs(scanBudgetMs, job, codeRoot, careerOpsRoot());
   const result = await runJob(runner, id, attemptTimeoutMs, timeoutMs);
   if (result.timedOut) {
     return NextResponse.json({ error: "Scheduled scan timed out." }, { status: 504 });
