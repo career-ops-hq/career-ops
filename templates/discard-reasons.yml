@@ -51,3 +51,15 @@ reasons:
   - id: posting_closed
     label: Posting closed
     when: The posting is closed, filled, removed, or no longer accepting applications. Not a fit judgment; use with the Discarded status.
+
+  - id: role_mismatch
+    label: Role mismatch
+    when: The job function is not one the candidate targets, whatever the level or stack (for example product marketing, enablement or new-business sales).
+
+  - id: industry_mismatch
+    label: Industry mismatch
+    when: The role needs background in an industry or customer segment the candidate lacks, or serves one they do not want to work in.
+
+  - id: product_fit
+    label: Product or company fit
+    when: The product or company is not one the candidate wants to work on. Use industry_mismatch when the objection is the market it serves.
