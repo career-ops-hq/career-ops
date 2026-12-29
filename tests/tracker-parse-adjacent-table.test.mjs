@@ -235,4 +235,23 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (longRows.length === 3) pass('no date column: #1000 stays an application row');
   else fail(`no date column: rows=${JSON.stringify(longRows)}, want 3 (a four-digit application number read as a header)`);
+
+  // The other half of the same rule: a pasted header whose cells are labels -
+  // months, quarters, a repeated year - is still a header. `Mar` and `Apr` are
+  // not a score and a status, and reading them as one let the example table
+  // below the header count as applications (coderabbit on #10432, #10433 and
+  // #10434).
+  const labelled = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2026 | Jan | Feb | Mar | Apr | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+  ];
+  const labelledRows = trackerRowLines(labelled, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  const labelledTable = resolveTrackerTable(labelled, { allowTabs: true, allowIndentation: true });
+  if (labelledTable?.endIdx === 3 && labelledRows.length === 1) pass('no date column: a month-label header ends the tracker');
+  else fail(`no date column: endIdx=${labelledTable?.endIdx} rows=${JSON.stringify(labelledRows)}, want 3 and 1 row (a label header read as an application)`);
 }
