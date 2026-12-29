@@ -23,6 +23,10 @@ const { POST: saveCadence } = await import("../../src/app/api/followups/cadence/
 const { POST: savePageFormat } = await import("../../src/app/api/page-format/route.ts");
 const { POST: savePortals } = await import("../../src/app/api/portals/route.ts");
 const { POST: savePersonalization } = await import("../../src/app/api/personalization/route.ts");
+const { POST: saveFact } = await import("../../src/app/api/memory/route.ts");
+const { PUT: saveAppearance } = await import("../../src/app/api/appearance/route.ts");
+const { PUT: savePrepProgress } = await import("../../src/app/api/prep-progress/route.ts");
+const { normalizeProgress } = await import("../../src/lib/prep.mjs");
 const { resolveUserFileWriteTarget } = await import("../../src/lib/core/safe-write.ts");
 
 function fixture(t) {
@@ -56,9 +60,9 @@ function link(t, target, alias) {
   }
 }
 
-function request(route, body) {
+function request(route, body, method = "POST") {
   return new Request(`http://fixture.invalid/api/${route}`, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -186,9 +190,38 @@ const settingsSaves = [
     save: () => savePersonalization(request("personalization", { targetRoles: [{ archetype: "New Role", axes: "Research", buys: "Clarity" }] })),
     saved: /New Role/,
   },
+  {
+    name: "a remembered fact",
+    file: "modes/_profile.md",
+    original: "# Shared profile\n\n## My own notes\n\nKept.\n",
+    save: () => saveFact(request("memory", { fact: "prefers remote work" })),
+    saved: /^- prefers remote work$/m,
+    backup: false,
+  },
+  {
+    name: "the appearance settings",
+    file: "config/ui-appearance.json",
+    original: '{ "uiSize": 90 }\n',
+    save: () => saveAppearance(request("appearance", { uiSize: 120 }, "PUT")),
+    saved: /"uiSize": 120/,
+    backup: false,
+  },
+  {
+    name: "the interview prep progress",
+    file: "data/prep-progress.json",
+    original: '{ "ticks": { "old": true }, "tasks": {} }\n',
+    // The page sends the version it loaded, and the save compares it with the file.
+    save: (loaded = "{}") => savePrepProgress(request("prep-progress", {
+      ticks: { new: true }, tasks: {}, revision: sha256(JSON.stringify(normalizeProgress(JSON.parse(loaded)))),
+    }, "PUT")),
+    saved: /"new": true/,
+    backup: false,
+  },
 ];
 
-for (const { name, file, original, save, saved } of settingsSaves) {
+const readOnlyFolder = { skip: (process.platform === "win32" || process.getuid?.() === 0) && "needs a folder the test cannot write to" };
+
+for (const { name, file, original, save, saved, backup = true } of settingsSaves) {
   test(`saving ${name} updates the shared file without replacing its link`, async (t) => {
     const { root, shared } = settingsFixture(t);
     const alias = path.join(root, file);
@@ -198,12 +231,14 @@ for (const { name, file, original, save, saved } of settingsSaves) {
     fs.writeFileSync(target, original);
     if (!link(t, target, alias)) return;
 
-    const reply = await save();
+    const reply = await save(original);
     assert.equal(reply.status, 200, await reply.clone().text());
     assert.ok(fs.lstatSync(alias).isSymbolicLink(), `save replaced the link at ${file}`);
     assert.match(fs.readFileSync(target, "utf8"), saved);
-    const backups = fs.readdirSync(shared).filter((entry) => entry.startsWith(`${path.basename(file)}.bak-`));
-    assert.equal(backups.length, 1);
+    const backups = fs.readdirSync(shared).filter((entry) => entry !== path.basename(file));
+    assert.equal(backups.length, backup ? 1 : 0);
+    if (!backup) return;
+    assert.ok(backups[0].startsWith(`${path.basename(file)}.bak-`));
     assert.equal(fs.readFileSync(path.join(shared, backups[0]), "utf8"), original);
   });
 
@@ -245,11 +280,44 @@ for (const { name, file, original, save, saved } of settingsSaves) {
       }
       return content;
     });
-    const reply = await save();
+    const reply = await save(original);
     assert.ok(moved);
     assert.equal(reply.status, 200, await reply.clone().text());
     assert.equal(read(other, "utf8"), "ANOTHER FILE\n");
     assert.match(read(target, "utf8"), saved);
+  });
+
+  test(`${name} cannot be saved to a read-only folder, and the save says so`, readOnlyFolder, async (t) => {
+    const { root, shared } = settingsFixture(t);
+    const alias = path.join(root, file);
+    const target = path.join(shared, path.basename(file));
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.mkdirSync(shared);
+    fs.writeFileSync(target, original);
+    if (!link(t, target, alias)) return;
+    fs.chmodSync(shared, 0o500);
+    let reply;
+    try {
+      reply = await save(original);
+    } finally {
+      fs.chmodSync(shared, 0o700); // or the folder could not be removed afterwards
+    }
+    assert.equal(reply.status, 500, await reply.clone().text());
+    assert.ok((await reply.json()).error);
+    assert.ok(fs.lstatSync(alias).isSymbolicLink(), `the failed save replaced the link at ${file}`);
+    assert.equal(fs.readFileSync(target, "utf8"), original);
+  });
+
+  test(`${name} cannot be saved through a link to itself, and the save says so`, async (t) => {
+    const { root } = settingsFixture(t);
+    const alias = path.join(root, file);
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    if (!link(t, path.basename(file), alias)) return;
+
+    const reply = await save();
+    assert.ok(reply.status >= 400, await reply.clone().text());
+    assert.ok((await reply.json()).error);
+    assert.ok(fs.lstatSync(alias).isSymbolicLink());
   });
 }
 
