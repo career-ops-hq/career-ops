@@ -47,6 +47,19 @@ test('a trailing euro symbol keeps space-grouped ranges intact', () => {
   assert.deepEqual(range('1 200 - 1 500 € par mois'), [14400, 18000, 'EUR', 'year']);
 });
 
+test('a trailing zł keeps space-grouped ranges intact', () => {
+  assert.deepEqual(range('18 000 – 24 000 zł / month'), [216000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('18 000 - 24 000 zł brutto miesięcznie'), [216000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('UoP 18 000 - 24 000 zł / month, B2B 22 000 - 29 000 zł / month'), [216000, 348000, 'PLN', 'year']);
+  // A number before an hourly range is not its first digit group.
+  assert.deepEqual(range('Level 5 120 - 160 zł/h'), [120, 160, 'PLN', 'hour']);
+  assert.deepEqual(range('Level 5 500 - 1000 zł/day'), [130000, 260000, 'PLN', 'year']);
+  assert.deepEqual(range('Level 5 500 - 1 000 zł/day'), [130000, 260000, 'PLN', 'year']);
+  // One figure stays one figure, and a sign on each bound still reads as before.
+  assert.deepEqual(range('24 000 zł / month'), [288000, 288000, 'PLN', 'year']);
+  assert.deepEqual(range('18 000 zł - 24 000 zł / month'), [216000, 288000, 'PLN', 'year']);
+});
+
 test('a sign set against the next figure leaves the number before it alone', () => {
   // A postcode, a zone or another figure before the sign is not part of the amount.
   assert.deepEqual(range('Administration Clerk, London, NW10 £22,000 per annum'), [22000, 22000, 'GBP', 'year']);
