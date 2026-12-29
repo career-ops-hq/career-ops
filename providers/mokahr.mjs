@@ -82,7 +82,7 @@
 //     careers_url: https://hire-r1.mokahr.com/social-recruitment/redotpay/100008889
 
 import { createDecipheriv } from 'crypto';
-import { isCloudflareChallenge, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
@@ -106,6 +106,8 @@ const DEFAULT_MAX_PAGES = 10;  // 10 * MAX_LIMIT = 500 postings/keyword ceiling
 const INTER_PAGE_DELAY_MS = 400;
 const MAX_LOCATION_DETAILS = 30;
 const LOCATION_DETAIL_DELAY_MS = 1000;
+const DETAIL_MAX_RETRIES = 2;
+const DETAIL_STOP_CODES = new Set([401, 403, 429]);
 
 // `careers_url` in portals.yml is a human-navigable tenant URL — either
 // `/social-recruitment/{orgId}/{siteId}`, `/campus-recruitment/{orgId}/{siteId}`,
@@ -200,11 +202,27 @@ function locationOf(row) {
 }
 
 /**
+ * Retry transient failures (5xx / transport errors) on detail backfill without
+ * weakening immediate stops on 401/403/429 or Cloudflare challenges (the shared
+ * default policy retries 429).
+ *
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isDetailRetryable(err) {
+  return !DETAIL_STOP_CODES.has(err?.status) && isRetryableError(err);
+}
+
+/**
  * Backfill missing locations from `/api/outer/ats-apply/website/job` for
- * postings that survive the scan's title filter. Skipped during health probes
- * (`ctx.maxPages`) and when no `ctx.titleWanted` filter is supplied, capped at
- * MAX_LOCATION_DETAILS requests with a 1s gap, and stopped immediately on
- * auth/rate-limit/Cloudflare responses.
+ * postings that survive the scan's title filter. Like workday.mjs's
+ * multi-location resolution and greenhouse.mjs's cityless lookup, this runs
+ * only when a list row omitted `location` (zero extra requests on normal
+ * MokaHR tenants whose list payload already carries `locations`), skipped
+ * during health probes (`ctx.maxPages`), incomplete list reads, and when no
+ * `ctx.titleWanted` filter is supplied. Total detail requests (including
+ * bounded retries) are capped at MAX_LOCATION_DETAILS with a 1s gap between
+ * candidates, and stopped immediately on auth/rate-limit/Cloudflare responses.
  *
  * @param {import('./_types.js').Job[]} jobs
  * @param {import('./_types.js').Context} ctx
@@ -213,11 +231,19 @@ function locationOf(row) {
 async function fillMissingLocations(jobs, ctx, tenant) {
   const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
   if (Number(ctx?.maxPages) > 0 || !titleWanted) return;
-  const candidates = jobs
-    .filter((job) => !job.location && titleWanted(job.title))
-    .slice(0, MAX_LOCATION_DETAILS);
+  const candidates = jobs.filter((job) => !job.location && titleWanted(job.title));
+  if (candidates.length === 0) return;
+
+  let requests = 0;
+  const meteredCtx = Object.create(ctx);
+  meteredCtx.fetchJson = (url, opts) => {
+    requests++;
+    return ctx.fetchJson(url, opts);
+  };
+
   const prefix = `${tenant.baseUrl}${JOB_ROUTE}`;
   for (const job of candidates) {
+    if (requests >= MAX_LOCATION_DETAILS) break;
     if (!job.url.startsWith(prefix)) continue;
     let jobId;
     try {
@@ -226,26 +252,36 @@ async function fillMissingLocations(jobs, ctx, tenant) {
       continue;
     }
     await sleep(LOCATION_DETAIL_DELAY_MS, ctx);
+    const remaining = MAX_LOCATION_DETAILS - requests;
     try {
-      const envelope = /** @type {any} */ (await ctx.fetchJson(tenant.detailUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          siteId: String(tenant.siteId),
-          orgId: tenant.orgId,
-          locale: 'zh-CN',
-          jobId,
-        }),
-        redirect: 'error',
-      }));
+      const envelope = /** @type {any} */ (await fetchJsonWithRetry(
+        meteredCtx,
+        tenant.detailUrl,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            siteId: String(tenant.siteId),
+            orgId: tenant.orgId,
+            locale: 'zh-CN',
+            jobId,
+          }),
+          redirect: 'error',
+        },
+        {
+          retries: Math.min(DETAIL_MAX_RETRIES, remaining - 1),
+          isRetryable: isDetailRetryable,
+        },
+      ));
+      if (DETAIL_STOP_CODES.has(Number(envelope?.code))) break;
       const result = unwrapMokaHrResponse(envelope);
-      if ([401, 403, 429].includes(Number(result?.code))) break;
+      if (DETAIL_STOP_CODES.has(Number(result?.code))) break;
       if (result?.success === true && result.data?.id != null && String(result.data.id) === jobId) {
         const location = locationOf(result.data);
         if (location) job.location = location;
       }
     } catch (err) {
-      if ([401, 403, 429].includes(err?.status) || isCloudflareChallenge(err)) break;
+      if (DETAIL_STOP_CODES.has(err?.status) || isCloudflareChallenge(err)) break;
     }
   }
 }
@@ -321,8 +357,10 @@ export default {
     const seen = new Map();
     let firstRequest = true;
     let succeededOnce = false;
+    let listComplete = true;
 
     for (const [keywordIndex, keyword] of keywords.entries()) {
+      let keywordComplete = false;
       for (let page = 1; page <= maxPages; page++) {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
@@ -367,7 +405,10 @@ export default {
 
         succeededOnce = true;
         const rawJobs = Array.isArray(decrypted?.data?.jobs) ? decrypted.data.jobs : [];
-        if (rawJobs.length === 0) break;
+        if (rawJobs.length === 0) {
+          keywordComplete = true;
+          break;
+        }
         const jobs = parseMokaHrJobs(decrypted, entry.name || tenant.orgId, tenant.baseUrl);
 
         for (const job of jobs) {
@@ -379,12 +420,16 @@ export default {
         // Stop on the raw API page length, not the normalized job count: the
         // parser may drop one malformed row from an otherwise-full page, which
         // must not hide every later page.
-        if (rawJobs.length < MAX_LIMIT) break;
+        if (rawJobs.length < MAX_LIMIT) {
+          keywordComplete = true;
+          break;
+        }
       }
+      if (!keywordComplete) listComplete = false;
     }
 
     const jobs = [...seen.values()];
-    await fillMissingLocations(jobs, ctx, tenant);
+    if (listComplete) await fillMissingLocations(jobs, ctx, tenant);
     return markKeywordScope(jobs, 'keywords', keywords);
   },
 };
