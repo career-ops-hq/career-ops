@@ -50,6 +50,9 @@ const STILL_ON = [
   `Your interview on ${day} at 14:00 is confirmed, but the office tour has been cancelled.`,
   `Your interview on ${day} at 14:00 is confirmed, but we had to cancel the office tour.`,
   `Your interview on ${day} at 14:00 is confirmed, but we have cancelled the office tour.`,
+  `Your interview on ${day} at 14:00 is confirmed, but we called, and nobody answered.`,
+  `Your interview on ${day} at 14:00 is confirmed, but we have to call.`,
+  `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr ist bestätigt und die Führung wurde aber abgesagt.`,
   `Your interview on ${day} at 14:00 is confirmed, but it is cancelled if you do not reply.`,
   `Your interview on ${day} at 14:00 was moved, but has not been cancelled.`,
   `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr ist bestätigt, aber die Führung wurde abgesagt.`,
@@ -69,12 +72,19 @@ for (const text of STILL_ON) {
 test('a slot that was arranged earlier is no replacement', () => {
   for (const text of [
     `We had scheduled a new slot for you on ${day} at 14:00, but your interview has been cancelled.`,
+    `We had scheduled a new slot for you on January 19, 2027 at 14:00, but your interview has been cancelled.`,
     `A new slot was booked for ${day} at 14:00, but your interview has been cancelled.`,
   ]) {
     const evidence = read(text);
     assert.equal(evidence.calledOff, true, text);
     assert.equal(evidence.when, '', text);
   }
+});
+
+test('a new slot offered beside the old one is a replacement', () => {
+  const evidence = read(`Your interview was scheduled for ${day} at 14:00, we can offer a new slot on ${later} at 10:00, but your interview on ${day} has been cancelled.`);
+  assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+  assert.equal(evidence.when, `${later.split('.').reverse().join('-')}T10:00`);
 });
 
 test('a new slot stays an offer when the reader may ask for another time', () => {
