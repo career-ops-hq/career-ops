@@ -12,12 +12,15 @@ for (const reason of ['page-cap', 'fetch-error', 'descriptions-omitted', null]) 
     const dir = mkdtempSync(join(tmpdir(), 'retry-truncation-'));
     try {
       mkdirSync(join(dir, 'data/cache/ats-companies'), { recursive: true });
-      writeFileSync(join(dir, 'data/cache/ats-companies/workday.json'), JSON.stringify(['fixture|wd5|Careers']));
+      writeFileSync(join(dir, 'data/cache/ats-companies/workday.json'), JSON.stringify(['fixture|wd5|Careers', 'healthy|wd5|Careers']));
       writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive: [manager]\ndomain_filter: [blockchain]\n');
       writeFileSync(join(dir, 'launch.mjs'), `
 import workday, { WORKDAY_TRUNCATED_REASON } from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href)};
 let calls = 0;
-workday.fetch = async () => {
+workday.fetch = async (entry) => {
+  // A second board that always answers in full, so the sweep never counts as
+  // one that reached nothing, whatever the first board returns.
+  if (entry.name === 'healthy') return [{ title: 'Blockchain Manager', url: 'https://healthy.wd5.myworkdayjobs.com/Careers/job/manager', location: 'Remote', date: new Date().toISOString() }];
   const jobs = [{ title: 'Office Manager', url: 'https://fixture.wd5.myworkdayjobs.com/Careers/job/office', location: 'Remote', date: new Date().toISOString() }];
   if (++calls === 1) jobs.workdayTruncated = WORKDAY_TRUNCATED_REASON.TRANSIENT;
   else if (${JSON.stringify(reason)}) jobs.truncated = { reason: ${JSON.stringify(reason)} };
