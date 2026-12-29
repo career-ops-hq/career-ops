@@ -258,8 +258,9 @@ export function parseAmount(raw) {
   // Nordic spellings (#6620): a "kr"/"kr." marker, an Indian "Rs"/"Rs."
   // marker, or an upper-case ISO code in
   // front of a bound ("kr 1.100.000 – 1.400.000", "NOK 2 000 000-2 600 000"),
-  // a trailing "kr" ("650 000 kr"), the ",-" that ends a whole-kroner amount
-  // ("650 000,-"), and a space as the thousands separator. Only a single space
+  // a trailing "kr" ("650 000 kr"), the ",-" or Swiss ".-" that ends a whole
+  // amount ("650 000,-", "120'000.-"), and a space as the thousands separator.
+  // Only a single space
   // (or a no-break / thin space) followed by exactly three digits and no fourth
   // is grouping, so "80 - 90k" and other spaced ranges keep their meaning.
   s = s
@@ -268,7 +269,7 @@ export function parseAmount(raw) {
     // Swiss grouping: 120'000 or 120’000 (apostrophe, same three-digit rule)
     .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
     .replace(/\s*(?:[Kk][Rr]|zł|Kč|Ft|lei)\.?(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi, '')
-    .replace(/,-(?=\s|$|[–—~〜-])/g, '')
+    .replace(/[.,][-–—](?!\s*(?:[A-Z]{0,3}\s?\p{Sc})?\s?\d)(?=\s|$|[–—~〜-])/gu, '')
     // Dollar-family prefixes (R$, S$, A$, C$, US$, CA$, AU$, NZ$, HK$, NT$, MX$)
     .replace(DOLLAR_FAMILY_PREFIX_RE, '')
     .trim();
