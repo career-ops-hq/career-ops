@@ -1068,3 +1068,23 @@ test('--verify: a kept Map offer found dead hands over to its live copy in anoth
   assert.ok(receipt.added_urls.some((u) => u === LIVE), `the live copy stands in: ${JSON.stringify(receipt.added_urls)}`);
   assert.ok(!receipt.added_urls.some((u) => u === DEAD), 'the dead one is not added');
 });
+
+test('index: a scan that saves after another one keeps its searches and does not undo its rotation', () => {
+  // Another scan saved while this one waited for the state file: it moved the
+  // rotation on (generation 3) and left a search of its own with a cursor.
+  const theirs = {
+    consent: 'no', rotation_start_at: 12, rotation_generation: 3,
+    searches: { '[["query","Role25* Lead*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c-other', cursor_built_at: '2026-11-02T00:00:00Z' } },
+  };
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const { result, savedState } = runScan({
+    index: 'on', args: ['--json'], keywords,
+    extraEnv: { FAKE_AT_STATE_LOCK: JSON.stringify(theirs), FAKE_INDEX_429_AFTER: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(savedState.consent, 'no', 'their write landed before this one');
+  assert.equal(savedState.searches['[["query","Role25* Lead*"]]']?.cursor, 'c-other', 'their search keeps its cursor');
+  assert.ok(savedState.searches['[["query","Role0* Lead*"]]'], 'this scan saved its own search too');
+  assert.equal(savedState.rotation_start_at, 12, 'a position another scan moved is newer than this one\'s');
+  assert.equal(savedState.rotation_generation, 3, 'and its generation stands too');
+});
