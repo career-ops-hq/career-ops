@@ -71,6 +71,12 @@ test("a tracker row takes the shift of its own linked report only", (t2) => {
   assert.equal(shiftOf({ n: "1", report: "—" }), null, "never the report that shares the row's number");
   assert.equal(shiftOf({ n: "3", report: "[3](../reports/003-gone-2026-01-01.md)" }), null);
   assert.equal(shiftOf({ n: "2", report: "[2](../reports/002-dir-2026-01-01.md)" }), null, "an unreadable report only leaves its row blank");
+  // The tracker folder's report cannot be read, and another with its name states a shift.
+  mkdirSync(join(root, "data", "reports", "005-blocked-2026-01-01.md"), { recursive: true });
+  writeFileSync(join(root, "reports", "005-blocked-2026-01-01.md"), report(NIGHT));
+  const blocked = { n: "5", report: "[5](reports/005-blocked-2026-01-01.md)" };
+  assert.equal(shiftOf(blocked), null, "never the next report after a read failure");
+  assert.equal(shiftOf(blocked), null, "also once the warning was given");
 });
 
 test("the Pipeline row and the report page show the shift through t", () => {

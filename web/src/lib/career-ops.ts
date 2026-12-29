@@ -162,12 +162,12 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
  *  Read and cached per report as the posting URLs are, but from the link the
  *  report page opens, so the row shows the shift that page shows. */
 export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
-  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget);
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget, true);
 }
 
 /** One cached value per linked report; the reading rules are on
  *  linkedReportUrlReader. `caller` names the reader in the warning. */
-function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget): (app: { report?: string }) => V | null {
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget, stopOnReadError = false): (app: { report?: string }) => V | null {
   const dirs = [...trackerLinkDirs(root), root];
   return (app) => {
     for (const file of linkedReportPaths(app, root, readTarget, dirs)) {
@@ -189,9 +189,13 @@ function linkedReportValueReader<V>(root: string, caller: string, kind: string, 
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         // Keyed by the row's link: a symlinked folder gives one report two paths.
-        if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
-        warnedReports.add(`${root}\0${app.report}`);
-        console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
+        if (code === "ENOTDIR") continue;
+        if (!warnedReports.has(`${root}\0${app.report}`)) {
+          warnedReports.add(`${root}\0${app.report}`);
+          console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
+        }
+        // The report page stops here too. ENOENT: gone between resolve and read.
+        if (stopOnReadError && code !== "ENOENT") return null;
       }
     }
     return null;
