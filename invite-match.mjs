@@ -1488,7 +1488,9 @@ export function applyStatusUpdate(appNumber, newStatus, options = {}) {
   const scriptPath = join(CAREER_OPS_CODE_ROOT, 'set-status.mjs');
   const env = options.appsFile ? { ...process.env, CAREER_OPS_TRACKER: options.appsFile } : process.env;
   const cmdArgs = [scriptPath, '--row', String(appNumber), newStatus];
-  if (options.expectStatus) cmdArgs.push('--expect-status', options.expectStatus);
+  // set-status.mjs reads a value that starts with `--` as a missing value, and a
+  // `--` cell is a placeholder, not a status to hold the row to.
+  if (options.expectStatus && !options.expectStatus.startsWith('--')) cmdArgs.push('--expect-status', options.expectStatus);
   if (options.expectRow) cmdArgs.push('--expect-row', options.expectRow);
   if (options.note !== undefined && options.note !== null && options.note !== '') {
     cmdArgs.push('--note', options.note);
@@ -1623,7 +1625,7 @@ export function selectApplyTarget(result, idArg) {
     }
     return {
       error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
-        + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}, actionable status: ${!hasOffer}) — `
+        + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}) — `
         + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
       code: 2,
       candidate: sole,

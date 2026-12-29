@@ -57,7 +57,7 @@ for (const [target, email] of Object.entries(EMAILS)) {
   check(`--id 1 still sets a row at Offer to ${target}`,
     confirmed.code === 0 && confirmed.status === target, JSON.stringify(confirmed));
 
-  for (const status of ['Applied', 'Responded', 'Interview']) {
+  for (const status of ['Applied', 'Responded', 'Interview', '--']) {
     const applied = apply(status, email);
     check(`a row at ${status} is still set to ${target} without --id`,
       applied.code === 0 && applied.status === target, JSON.stringify(applied));
