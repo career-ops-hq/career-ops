@@ -320,3 +320,50 @@ test('excluding a tool cannot supply a claim to have built it', t => {
   const source = 'Our team built the dashboard, which I built without the billing API.';
   assert.equal(check('Built the billing API.', source).verdict, 'block');
 });
+
+test('contractions preserve the author of a relative clause', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Implemented the payments API.';
+  for (const ending of ["'ve", '’ve', ' have']) {
+    const source = 'Our team has built the dashboard, using the payments API, which I' + ending + ' implemented.';
+    assert.equal(check(claim, source).verdict, 'pass', source);
+    assert.equal(check(claim, source.replace('which I', 'which we')).verdict, 'block', source);
+  }
+});
+
+test('a relative clause can name the author of an excluded tool', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the payments dashboard without the billing API, which I implemented.';
+  assert.equal(check('Built the payments dashboard.', source).verdict, 'block');
+  assert.equal(check('Implemented the billing API.', source).verdict, 'pass');
+});
+
+test('along with and together with can list two authored artifacts', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['along with', 'together with', 'with']) {
+    const source = 'Our team built the payments dashboard.\nI built the billing API '
+      + connector + ' the payments dashboard.';
+    assert.equal(check('Built the billing API and payments dashboard.', source).verdict,
+      connector === 'with' ? 'block' : 'pass', connector);
+  }
+});
+
+test('a tool needs its own authorship evidence after a personal predicate', t => {
+  const { check } = sourceDir(t);
+  for (const connector of ['using', 'via', 'with', 'without']) {
+    const source = 'Our team built the billing API.\nI built the dashboard ' + connector + ' the billing API';
+    const claim = 'Implemented the billing API.';
+    assert.equal(check(claim, source + ', which I implemented.').verdict, 'pass', connector);
+    assert.equal(check(claim, source + ', which we implemented.').verdict, 'block', connector);
+    assert.equal(check(claim, source + '.').verdict, 'block', connector);
+  }
+});
+
+test('a tool clause keeps the stated author across coordinated verbs', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the billing service.\n'
+    + 'I built the dashboard using an API, which we developed and implemented the billing service with.';
+  const claim = 'Implemented the billing service.';
+  assert.equal(check(claim, source).verdict, 'block');
+  assert.equal(check(claim, source.replace('which we', 'which I')).verdict, 'pass');
+});

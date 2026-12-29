@@ -134,8 +134,14 @@ const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
 const TEAM_ADVERBS = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}`;
 const TEAM_PREDICATE = String.raw`(?:${TEAM_ADVERBS}(?:has|have|had)\s+)?${TEAM_ADVERBS}(?:${EXECUTION_VERBS})\b`;
+// A tool may have its own author: "built X using Y, which I implemented".
+// Separate that predicate before removing tool phrases from the work item.
+const TOOL_LINK = String.raw`(?:using|via|without|(?<!\b(?:together|along)\s)with)`;
+const TOOL_BOUNDARY = new RegExp(String.raw`\b${TOOL_LINK}\s+`, 'i');
+const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)(?:['’]ve)?\s+(?:(?:have|had)\s+)?${TEAM_ADVERBS}`;
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
+  + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b)`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
   String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
@@ -150,7 +156,7 @@ const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
 );
 // "X, which I built" names its object before the verb. The capture is X, back
 // to the previous clause boundary.
-const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(I|we)\s+(?:(?:have|had)\s+)?(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
+const RELATIVE_OBJECT_RE = new RegExp(String.raw`(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+${RELATIVE_AUTHOR}$`, 'diu');
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1977,18 +1983,19 @@ function executionPredicates(statement) {
   // can claim personal work. Keep X as its object, without the team verb.
   const team = TEAM_SUBJECT_RE.exec(statement);
   const work = team ? statement.slice(team[0].length) : statement;
-  let personal = false;
+  let personal = !team;
   return work.split(PREDICATE_BOUNDARY).flatMap(part => (
     [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
       // "X using Y, which I built" attributes Y alone to the candidate.
       const before = part.slice(0, match.index);
-      const prefix = team ? before.split(/\s+(?:using|via|with|and)\s+/i).at(-1) : before;
+      const prefix = team ? before.split(/\s+and\s+/i).at(-1) : before;
       const relative = RELATIVE_OBJECT_RE.exec(prefix);
       // "which I developed and implemented Y" keeps the same subject.
       let object = match[2] ?? '';
+      if (relative) personal = relative[2].toLowerCase() === 'i';
+      else if (team && before.trim()) personal = false;
+      if (!personal) return null;
       if (team) {
-        if (relative || before.trim()) personal = relative?.[2].toLowerCase() === 'i';
-        if (!personal) return null;
         // A later "while we tested and implemented" has its own subject.
         const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
         if (change) {
@@ -1997,8 +2004,7 @@ function executionPredicates(statement) {
         }
       }
       // Compare the artifact on both sides, not the tool used or excluded.
-      // "Together with" introduces another artifact in a list.
-      object = object.split(/\b(?:using|via|without|(?<!together )with)\s+/i, 1)[0];
+      object = object.split(TOOL_BOUNDARY, 1)[0];
       return {
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
