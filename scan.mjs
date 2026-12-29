@@ -72,6 +72,7 @@ import { isCurrencyCode } from './providers/_salary-text.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
+import { ignoredFilterValues } from './validate-portals.mjs';
 import { portalTopLevelTypos } from './validate-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
@@ -6066,7 +6067,7 @@ async function main() {
       // Only a real boolean false turns an entry off. The string "false" and
       // YAML's old `no` stay in the run, and the count alone does not say which
       // company. validate-portals already rejects this shape; say it here too,
-      // with the name, because scan does not run that validator.
+      // with the name, because scan does not run that validator's entry checks.
       if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') {
         enabledWarnings.push(
           `${entry.name}: enabled is ${JSON.stringify(entry.enabled)}, not a boolean. Only boolean false turns a company off, so this one stays in the run and is scanned if a provider matches it.`,
@@ -6099,6 +6100,11 @@ async function main() {
 
   resolveEntries(companies);
   resolveEntries(boards, { isBoard: true });
+
+  // A block written in the wrong shape reads as "not set" and lets every job
+  // through. Say so before the --company check below, which cannot tell a
+  // company list without dashes from a name that is not there.
+  for (const line of await ignoredFilterValues(config)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
 
   // The index runs on a whole scan only, never with --company. With ask and no
   // stored answer, the question comes before any request, and only a yes sends.
@@ -6246,6 +6252,9 @@ async function main() {
   console.log(`Scanning ${parts.join('; ')} via providers`);
   if (dryRun) console.log('(dry run — no files will be written)\n');
   for (const warning of enabledWarnings) console.error(`Warning: ${warning}`);
+  for (const { name, title_filter: own } of targets) {
+    for (const line of await ignoredFilterValues({ title_filter: own })) console.warn(`⚠️  ${PORTALS_PATH}: ${name}: ${line}`);
+  }
   if (unclaimed.length > 0) {
     console.log('No provider matched these entries. Set provider to an id this scanner loads, point careers_url at a board a provider detects, or set scan_method: websearch so the handoff list names the company:');
     for (const entry of unclaimed) {
