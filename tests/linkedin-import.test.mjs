@@ -291,6 +291,16 @@ test('the second posting is read when the place under the first is outside the U
   ]);
 });
 
+test('a complete block above a labelled link keeps a title that has a · in it', () => {
+  const email = [
+    'Director · Engineering',
+    'Acme',
+    'Director<https://www.linkedin.com/comm/jobs/view/4000000003/?trackingId=x>',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(email), email);
+  assert.deepEqual({ title: offer.title, company: offer.company }, { title: 'Director · Engineering', company: 'Acme' });
+});
+
 for (const label of ['View job:', 'Jobangebot ansehen:']) {
   for (const [form, link] of [
     ['bare', 'https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x'],
