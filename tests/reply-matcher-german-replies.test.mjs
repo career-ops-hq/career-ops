@@ -18,6 +18,8 @@ const REJECTED = [
   'Wir haben uns entschieden, den Prozess mit anderen Kandidaten fortzusetzen.',
   'Leider können wir Ihre Bewerbung nicht weiter berücksichtigen.',
   'Leider koennen wir Ihre Bewerbung nicht beruecksichtigen.',
+  'Leider haben wir uns für einen anderen Bewerber entschieden, würden uns aber freuen, wenn Sie sich erneut bewerben.',
+  'Leider haben wir keine positive Nachricht für Sie.',
   'Wir bedauern, dass wir Sie im weiteren Auswahlverfahren nicht berücksichtigen können.',
   'Deine Bewerbung hat es leider nicht in die engere Auswahl geschafft.',
   'Wir müssen Ihnen leider absagen.',
@@ -66,6 +68,16 @@ const NEITHER = [
   'Wir müssen Ihnen den Termin leider absagen.',
   'Bitte teilen Sie uns mit, falls Sie sich für einen anderen Bewerbungsweg entschieden haben.',
   'Haben Sie sich schon für eine andere Stelle entschieden?',
+  'Haben Sie sich für einen anderen Bewerbungsweg entschieden?',
+  'Wir haben uns noch nicht für einen anderen Bewerber entschieden.',
+  'Wir haben uns für einen anderen Bewerber noch nicht entschieden.',
+  'Bitte haben Sie Verständnis dafür dass wir unvollständige Unterlagen nicht berücksichtigen.',
+  'Wir können Ihnen keine Absage erteilen.',
+  'Wir können Ihnen noch keine positive Rückmeldung geben.',
+  'Wir haben noch keine positive Rückmeldung von der Fachabteilung erhalten und bitten Sie um Geduld.',
+  `Leider können wir Ihre Bewerbung nicht berücksichtigen${' und auch später'.repeat(60)}, wenn Unterlagen fehlen.`,
+  'Leider können wir Ihre Bewerbung nicht berücksichtigen, wenn Unterlagen fehlen.',
+  'Wenn Sie nicht passen, können wir Ihre Bewerbung nicht berücksichtigen.',
   'Die Stelle ist ab März zu besetzen.',
   'Bitte haben Sie Verständnis dafür dass wir unvollständige Bewerbungen nicht berücksichtigen.',
   'Unvollständige Bewerbungen können wir nicht berücksichtigen.',
@@ -79,6 +91,11 @@ test('a receipt that goes on to invite is an Interview', () => {
     'Wir haben Ihre Bewerbung erhalten und möchten Sie gerne zu einem Vorstellungsgespräch einladen.',
     'Ihre Bewerbung ist bei uns eingegangen. Wir laden Sie herzlich zu einem Kennenlerngespräch ein.',
   ]) assert.equal(classify(body).type, 'Interview', body);
+});
+
+test('a receipt with an English invitation from an unnamed sender is an Interview', () => {
+  const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Ihre Bewerbung als Entwickler', body_snippet: 'Wir haben Ihre Bewerbung erhalten. We invite you to interview.' });
+  assert.equal(reply.type, 'Interview');
 });
 
 test('a long hostile text stays fast', () => {
