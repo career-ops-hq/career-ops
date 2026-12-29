@@ -64,6 +64,23 @@ test('a call-off stated after a conditional clause gives no date', () => {
   assert.equal(dateFor(`${invitation} If this time does not suit you, the interview can be rescheduled.`), iso);
 });
 
+test('"das absagen" calls the interview off, "das Absagen" only names it', () => {
+  const einladung = `Betreff: Einladung zum Vorstellungsgespräch\n\nIhr Vorstellungsgespräch ist am ${dotted} um 14:00 Uhr.`;
+  assert.equal(dateFor(`${einladung} Leider müssen wir das absagen.`), null);
+  assert.equal(dateFor(`${einladung} Leider müssen wir das verschieben.`), null);
+  assert.equal(dateFor(`${einladung} Falls Sie schon gebucht haben, wir mussten das leider absagen.`), null);
+  assert.equal(dateFor(`${einladung} Das Absagen ist über den Link möglich.`), iso);
+});
+
+test('a step already taken is no condition, a deadline ahead is one', () => {
+  const invitation = `Subject: Invitation to interview\n\nWe would like to invite you to an interview on ${dotted} at 14:00.`;
+  assert.equal(dateFor(`${invitation} If you already booked, your interview is cancelled.`), null);
+  assert.equal(dateFor(`${invitation} If you've already booked travel, your interview is now cancelled.`), null);
+  assert.equal(dateFor(`${invitation} If you have not heard by email, your interview is cancelled.`), null);
+  assert.equal(dateFor(`${invitation} If you have not heard from us by tomorrow, your interview is cancelled.`), iso);
+  assert.equal(dateFor(`${invitation} If you already booked, no other interview will be cancelled.`), iso);
+});
+
 test('a date the interview is "rescheduled from" is not written', () => {
   assert.equal(dateFor(`Subject: Invitation to interview\n\nYour interview has been rescheduled from ${dotted} at 14:00. A new date will follow.`), null);
 });
