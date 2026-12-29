@@ -93,6 +93,7 @@ const SUITES = {
   "pipeline-views": { url: "PIPELINE_VIEWS_TEST_URL", root: "PIPELINE_VIEWS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
   "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
+  "repeated-number-followups": { url: "FOLLOWUPS_REPEATED_TEST_URL", fixture: "pipeline-status" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
   "shortlist-score-one": { url: "SHORTLIST_SCORE_ONE_TEST_URL", fixture: "inbox-undo" },
   "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },

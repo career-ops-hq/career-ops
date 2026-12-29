@@ -78,3 +78,25 @@ for (const [notes, actualId] of [
   if (exact[0].matchConfidence === 1.55) pass(`the full canonical ID still matches ${notes}`);
   else fail(`separated-label exact ${actualId} lost its bonus`);
 }
+
+// An id written with a separator is read whole. "R-12345" gave no id at all, and
+// "202606-116491" gave "202606", so neither found the row that carries it.
+for (const [text, id, otherId] of [
+  ['Req ID: R-12345', 'R-12345', 'R-67890'],
+  ['Requisition ID: R_1494379', 'R_1494379', 'R_1488728'],
+  ['Requisition ID: REQ-2026-32061', 'REQ-2026-32061', 'REQ-2026-32062'],
+  ['Job ID: 202606-116491', '202606-116491', '202606-116999'],
+]) {
+  const extracted = extractReqId(text);
+  const candidates = matchInvite({ company: 'Acme', reqId: extracted }, [row(1, 'Responded', `Job ID ${otherId}`), row(2, 'Applied', `Job ID ${id}`)]);
+  if (extracted === id && candidates[0].appNumber === 2) pass(`the whole ${id} is read and ranks its own row first`);
+  else fail(`${text} was read as ${extracted}: ${JSON.stringify(candidates)}`);
+}
+
+// What follows the id is not part of it.
+for (const text of ['Job ID: 43683-Data Engineer', 'Job ID: 43683 - 2 openings', 'Job ID: 43683-2 openings', 'Req ID: 43683_', 'Req ID: R-12345-678_']) {
+  const extracted = extractReqId(text);
+  const expected = text.endsWith('_') ? null : '43683';
+  if (extracted === expected) pass(`"${text}" reads ${expected}`);
+  else fail(`"${text}" was read as ${extracted}`);
+}
