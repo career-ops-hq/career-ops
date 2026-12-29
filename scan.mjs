@@ -6763,7 +6763,7 @@ async function main() {
           for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0, answered: Number.isInteger(read.answered) ? read.answered : undefined };
         let reading = INDEX_HELD_FILE;
         try {
           // One an earlier scan held back stays on this list until here: when
@@ -7140,7 +7140,7 @@ async function main() {
         // so a list longer than the Map's searches per scan is read in full
         // over consecutive scans instead of its tail never being read (#10440).
         // A position another scan moved is newer than this one's: it stands.
-        ...indexRotationPatch({ saved: indexState, current, nextStart }),
+        ...indexRotationPatch({ saved: indexState, current, nextStart, total: indexPlan.total }),
       }));
       const savedRotation = readIndexState(DATA_ROOT);
       indexRotationSaved = savedRotation.rotationStartAt === nextStart
@@ -7325,7 +7325,11 @@ async function main() {
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
     // What the next scan will really start at: a dry run would advance, a scan
     // whose write failed keeps the saved position.
-    const reportedStart = dryRun || indexRotationSaved ? indexNextStartAt(indexPlan, indexOutcome?.answered) : indexState.rotationStartAt;
+    // What the next scan will really start at: what a dry run would save, the
+    // position this scan saved, or the one another scan saved over it.
+    const reportedStart = dryRun || indexRotationSaved
+      ? indexNextStartAt(indexPlan, indexOutcome?.answered)
+      : readIndexState(DATA_ROOT).rotationStartAt;
     const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
     if (unsearched) console.log(unsearched);
   }

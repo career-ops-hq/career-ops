@@ -1394,12 +1394,15 @@ test('a rotated window reaches the Map one request per search, in the window\'s 
 test('the position is saved with the searches and read back, and the top of the list keeps no field', async () => {
   const root = mkdtempSync(join(tmpdir(), 'co-rotation-'));
   try {
-    await writeIndexState(root, { lastBuiltAt: BUILT, rotationStartAt: 24 });
+    await writeIndexState(root, { lastBuiltAt: BUILT, rotationStartAt: 24, rotationGeneration: 1 });
     assert.equal(readIndexState(root).rotationStartAt, 24);
+    assert.equal(readIndexState(root).rotationGeneration, 1);
     assert.equal(JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8')).rotation_start_at, 24);
-    await writeIndexState(root, { rotationStartAt: 0 });
+    // Position 0 is a full turn of the list: it is saved like any other.
+    await writeIndexState(root, { rotationStartAt: 0, rotationGeneration: 2 });
     assert.equal(readIndexState(root).rotationStartAt, 0);
-    assert.equal(JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8')).rotation_start_at, undefined);
+    assert.equal(readIndexState(root).rotationGeneration, 2);
+    assert.equal(JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8')).rotation_start_at, 0);
     assert.equal(readIndexState(mkdtempSync(join(tmpdir(), 'co-rotation-empty-'))).rotationStartAt, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1509,5 +1512,29 @@ test('the rotation is only saved over the state this scan read, even when a turn
   // A shorter list normalizes the position: the count still matches.
   assert.deepEqual(indexRotationPatch({ saved: { rotationStartAt: 48, rotationGeneration: 2 }, current: { rotationStartAt: 48, rotationGeneration: 2 }, nextStart: 12 }),
     { rotationStartAt: 12, rotationGeneration: 3 });
-  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 0, rotationGeneration: 4 }, nextStart: 0 }), {}, 'the top of the list needs no save');
+  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 24, rotationGeneration: 4 }, nextStart: 0, total: 48 }),
+    { rotationStartAt: 0, rotationGeneration: 5 }, 'a full turn back to the top is a position like any other');
+  assert.deepEqual(indexRotationPatch({ saved, current: { rotationStartAt: 0, rotationGeneration: 4 }, nextStart: 0, total: 10 }), {}, 'a list that fits keeps no position');
+});
+
+test('three scans of a 48-keyword list turn through it: 24, then the top, then 24 again', async () => {
+  const config = rotationConfig(48);
+  const root = mkdtempSync(join(tmpdir(), 'co-rotation-roundtrip-'));
+  try {
+    const positions = [];
+    for (let i = 0; i < 3; i += 1) {
+      const state = readIndexState(root);
+      const plan = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: state.rotationStartAt });
+      assert.equal(plan.searches[0].query, rotatedQueries(state.rotationStartAt, 1, 48)[0], `scan ${i + 1} starts where the last one stopped`);
+      const results = plan.searches.map(() => ({ done: true, cursor: null }));
+      await writeIndexState(root, (current) => ({
+        searches: mergeIndexProgress(plan.searches, results, BUILT, current.searches, { active: indexActiveSearchKeys(config, { firstSeenSince: SINCE }) }),
+        ...indexRotationPatch({ saved: state, current, nextStart: indexNextStartAt(plan, plan.searches.length), total: plan.total }),
+      }));
+      positions.push(readIndexState(root).rotationStartAt);
+    }
+    assert.deepEqual(positions, [24, 0, 24], 'the saved position turns, and the top of the list is saved');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
