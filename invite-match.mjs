@@ -749,12 +749,13 @@ export function formatInviteNote(signals = {}) {
 // committed here is the distilled result: the guards in the self-test below pin
 // the colon- and hash-before-`id` shapes specifically, because an earlier draft
 // of this fix diverged on exactly those.
-const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)([A-Z]{0,3}\d{3,10})\b/i;
+const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
 const REQ_ID_PREFIXED = /\b([A-Z]{1,3}\d{5,10})\b/;
 
 /**
  * Best-effort extraction of a req/job-ID-looking token (e.g. "R260013984",
- * "Req 32807", "Job ID: 43683", "JR12352") — present in a minority of
+ * "Req 32807", "Job ID: 43683", "JR12352", "Req ID: R-12345",
+ * "Job ID: 202606-116491") — present in a minority of
  * invites but a strong disambiguator when it is, since it can be cross-
  * checked against the tracker's notes column.
  *
