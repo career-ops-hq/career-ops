@@ -36,10 +36,12 @@ function makeRoot() {
   return { root, pdf, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-function run(root, args) {
+function run(root, args, extraEnv = {}) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' };
   delete env.CAREER_OPS_PDF_INDEX;
   delete env.CAREER_OPS_REPORTS_DIR;
+  delete env.CAREER_OPS_PROFILE;
+  Object.assign(env, extraEnv);
   return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf-8', env, timeout: 60_000 });
 }
 
@@ -69,6 +71,43 @@ test('a row with a report is indexed under its report and named by the standard'
     const name = '001-northwind-grocers-cv-jane-doe-2026-06-03.pdf';
     assert.ok(existsSync(join(fx.root, 'output', name)));
     assert.match(index(fx.root), new RegExp(`^1\\toutput/${name}\\t`, 'm'));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('the file name carries the person CAREER_OPS_PROFILE names, not the one in the data root', () => {
+  const fx = makeRoot();
+  try {
+    const profile = join(fx.root, 'partner-profile.yml');
+    writeFileSync(profile, 'candidate:\n  full_name: Sam Partner\n');
+    const env = { CAREER_OPS_PROFILE: profile };
+    const withReport = run(fx.root, ['1', fx.pdf], env);
+    assert.equal(withReport.status, 0, withReport.stderr);
+    const noReport = run(fx.root, ['2', fx.pdf], env);
+    assert.equal(noReport.status, 0, noReport.stderr);
+    const names = [
+      '001-northwind-grocers-cv-sam-partner-2026-06-01.pdf',
+      'larkspur-analytics-cv-sam-partner-2026-05-12.pdf',
+    ];
+    assert.deepEqual(readdirSync(join(fx.root, 'output')).sort(), names);
+    const pdfs = parsePdfIndex(index(fx.root));
+    assert.equal(pdfs.get('1'), `output/${names[0]}`);
+    assert.equal(pdfs.get('tracker:2'), `output/${names[1]}`);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a CAREER_OPS_PROFILE that names no file leaves the name out, and a blank one counts as unset', () => {
+  const fx = makeRoot();
+  try {
+    const gone = run(fx.root, ['2', fx.pdf, '--dry-run'], { CAREER_OPS_PROFILE: join(fx.root, 'no-such-profile.yml') });
+    assert.equal(gone.status, 0, gone.stderr);
+    assert.match(gone.stdout, /output\/larkspur-analytics-cv-2026-05-12\.pdf /);
+    const blank = run(fx.root, ['2', fx.pdf, '--dry-run'], { CAREER_OPS_PROFILE: '  ' });
+    assert.equal(blank.status, 0, blank.stderr);
+    assert.match(blank.stdout, /output\/larkspur-analytics-cv-jane-doe-2026-05-12\.pdf /);
   } finally {
     fx.cleanup();
   }
