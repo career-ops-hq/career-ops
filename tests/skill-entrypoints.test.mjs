@@ -41,7 +41,7 @@ function checkout(t, files) {
 // Windows. Kimi shipped that way, after the list was written.
 test('the tracked entrypoints are the registered ones', () => {
   // The seal hides a safe.directory entry a checkout owned by someone else needs.
-  const tracked = execFileSync('git', ['-c', 'safe.directory=*', 'ls-files'], { cwd: ROOT, encoding: 'utf-8', maxBuffer: 1 << 26 })
+  const tracked = execFileSync('git', ['-c', `safe.directory=${ROOT}`, 'ls-files'], { cwd: ROOT, encoding: 'utf-8', maxBuffer: 1 << 26 })
     .split('\n')
     .filter((path) => /^\.[^/]+\/skills\/career-ops\/SKILL\.md$/.test(path) && path !== CANONICAL_SKILL_PATH);
   assert.deepEqual(tracked.sort(), ALL);
