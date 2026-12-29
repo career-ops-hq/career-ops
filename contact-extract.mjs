@@ -97,6 +97,9 @@ export { parseFromHeader };
 // The sender calls themselves the hiring manager: "I'm the hiring manager". A recruiter
 // only mentions one: "I shared your profile with the hiring manager".
 const SENDER_IS_HIRING_MANAGER = /\b(?:i am|i['’]m) (?:(?:the|your|a) )?hiring manager\b/;
+// The same without "I am": "This is Bob, the hiring manager for this role". Read before
+// lowercasing: the name is what tells it from "this is the hiring manager's decision".
+const INTRODUCED_AS_HIRING_MANAGER = /\b(?:[Tt]his is|[Mm]y name is) \p{Lu}[\p{L}\p{M}.'’-]*(?: \p{Lu}[\p{L}\p{M}.'’-]*){0,3}(?: (?:from|at) \p{Lu}[\p{L}\p{N}&.'’-]*(?: \p{Lu}[\p{L}\p{N}&.'’-]*){0,3})?(?:, | [–—-] )(?:(?:the|your|a) )?[Hh]iring [Mm]anager\b(?!['’]s)/u;
 // "As your hiring manager", "message from the hiring manager": a recruiter can write
 // "feedback from the hiring manager" too, so a recruiter's signature comes first.
 const SPEAKS_AS_HIRING_MANAGER = /\b(?:as|from) (?:(?:the|your|a) )?hiring manager\b/;
@@ -127,8 +130,9 @@ export function inferContactType(text) {
   const signature = String(text || '').split(/\r?\n/).map((line) => line.trim())
     .filter((line) => line && !line.startsWith('>')).slice(-SIGNATURE_LINES)
     .filter((line) => !SENTENCE_VERB.test(line)).map((line) => line.toLowerCase());
-  const ownWords = t.replace(/^[ \t]*>.*$/gm, '');
-  if (SENDER_IS_HIRING_MANAGER.test(ownWords) || signature.some((line) => HIRING_MANAGER_SIGNATURE.test(line))) return 'hiring-manager';
+  const unquoted = String(text || '').replace(/^[ \t]*>.*$/gm, '');
+  const ownWords = unquoted.toLowerCase();
+  if (SENDER_IS_HIRING_MANAGER.test(ownWords) || INTRODUCED_AS_HIRING_MANAGER.test(unquoted) || signature.some((line) => HIRING_MANAGER_SIGNATURE.test(line))) return 'hiring-manager';
   if (signature.some((line) => RECRUITER_SIGNATURE.test(line))) return 'recruiter';
   if (SPEAKS_AS_HIRING_MANAGER.test(ownWords)) return 'hiring-manager';
   if (/\b(interview panel|interview team|panelist|panellist|interviewer)\b/.test(t)) return 'interviewer';
