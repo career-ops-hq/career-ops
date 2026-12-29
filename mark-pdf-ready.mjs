@@ -36,9 +36,11 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import {
-  rebuildRow, resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
+  extractTrackerReportNumbers, resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell,
+} from './tracker-parse.mjs';
+import {
+  resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -123,14 +125,29 @@ try {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+// set-status.mjs, followup-cadence.mjs, close-stale.mjs and the dashboard all read
+// a row whose cells are tab-separated or that is indented; this reader skipped
+// them, so a rendered PDF was reported as "No tracker row links report #N" and
+// its flag stayed ❌. The write below keeps whichever layout the row already uses.
+const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+// The tracker's own table decides the columns. resolveColumns reads the first
+// header it finds, so an indented example above the tracker put its Notes where
+// the tracker has PDF and the tick went into the note, which was then lost
+// (maintainer review on #10426). With no table to resolve, the old reader stands.
+const table = resolveTrackerTable(lines, PARSE_OPTIONS);
+const colmap = table?.map ?? resolveColumns(lines, PARSE_OPTIONS);
 if (colmap.pdf == null) {
   failWith(EXIT_USAGE, 'no-pdf-column', 'Tracker has no PDF column — cannot mark a PDF ready');
 }
 
 const rows = [];
-for (let i = 0; i < lines.length; i++) {
-  const row = parseTrackerRow(lines[i], colmap);
+// The tracker's own table bounds the scan: an indented example above it that
+// links the requested report would otherwise match, and the write would land on
+// the example's cells with the tracker's column map (coderabbit on #10426).
+const scanStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+const scanEnd = table && table.endIdx > scanStart ? table.endIdx : lines.length;
+for (let i = scanStart; i < scanEnd; i++) {
+  const row = parseTrackerRow(lines[i], colmap, PARSE_OPTIONS);
   if (row) rows.push({ ...row, lineIdx: i });
 }
 if (rows.length === 0) {
@@ -163,11 +180,17 @@ const alreadyReady = target.pdf.trim() === '✅';
 const changed = !alreadyReady;
 
 if (changed && !flags.dryRun) {
-  const parts = lines[target.lineIdx].split('|').map(s => s.trim());
-  while (parts.length <= colmap.pdf) parts.push('');
-  parts[colmap.pdf] = '✅';
-  // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
-  lines[target.lineIdx] = lines[target.lineIdx].endsWith('\r') ? rebuildRow(parts) + '\r' : rebuildRow(parts);
+  const rowLine = lines[target.lineIdx];
+  // One cell, in the reader's own index space, so a pipe typed into Notes is
+  // replaced where the reader folded it and the flag lands on the PDF column,
+  // not on the note's tail. Everything else on the line - the indentation, the
+  // padding inside the other cells, the row's separator, its closing-pipe style
+  // and the CR of a CRLF tracker - comes back exactly as it was.
+  const rebuilt = replaceTrackerCell(rowLine, colmap, colmap.pdf, '✅', PARSE_OPTIONS);
+  if (rebuilt === null) {
+    failWith(EXIT_NOT_FOUND, 'row-unreadable', `Row #${target.num} could not be read back in this tracker's layout`);
+  }
+  lines[target.lineIdx] = rebuilt;
   try {
     writeFileAtomic(APPS_FILE, lines.join('\n'));
   } catch (err) {

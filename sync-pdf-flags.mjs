@@ -25,8 +25,10 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
+import {
+  extractTrackerReportLinks, resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell,
+} from './tracker-parse.mjs';
+import { resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -283,10 +285,31 @@ export async function syncTrackerPdfFlags(options = {}) {
   // close() is idempotent, so the early close on a write failure stays.
   try {
     const lines = content.split('\n');
-    const colmap = resolveColumns(lines);
+    // Same options set-status.mjs, followup-cadence.mjs, close-stale.mjs and the
+    // dashboard read with: a row whose cells are tab-separated or that is indented
+    // is a live application, and skipping it left its rendered PDF unflagged.
+    const parseOptions = { allowTabs: true, allowIndentation: true };
+    // The tracker's own table decides the columns; an indented example above
+    // it would otherwise supply them (maintainer review on #10426).
+    const table = resolveTrackerTable(lines, parseOptions);
+    const colmap = table?.map ?? resolveColumns(lines, parseOptions);
+    // A tracker with no PDF column has nothing to flag. Without this the loop
+    // below wrote to cells[undefined], the rebuild dropped it, and the run still
+    // reported the row as updated.
+    if (colmap.pdf == null) {
+      if (flags.json) console.log(JSON.stringify({ updated: 0, unchanged: 0, ...(flags.dryRun ? { dryRun: true } : {}), skipped: 'no-pdf-column' }));
+      else console.log('No PDF column in this tracker — nothing to sync.');
+      transaction.close();
+      return 0;
+    }
 
-    for (let i = 0; i < lines.length; i++) {
-      const row = parseTrackerRow(lines[i], colmap);
+    // Bounded by the tracker's own table, so an indented example above it is not
+    // read with the tracker's columns and flagged in its place (coderabbit on
+    // #10426).
+    const scanStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+    const scanEnd = table && table.endIdx > scanStart ? table.endIdx : lines.length;
+    for (let i = scanStart; i < scanEnd; i++) {
+      const row = parseTrackerRow(lines[i], colmap, parseOptions);
       if (!row) continue;
 
       // The flag answers "does this row's report have a rendered CV?", so it
@@ -309,11 +332,13 @@ export async function syncTrackerPdfFlags(options = {}) {
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
-          const parts = lines[i].split('|').map(s => s.trim());
-          // parts includes leading empty string, so its length is at least colmap max + 1
-          while (parts.length <= colmap.pdf) parts.push('');
-          parts[colmap.pdf] = '✅';
-          lines[i] = rebuildRow(parts) + (lines[i].endsWith('\r') ? '\r' : '');
+          const rowLine = lines[i];
+          // One cell, in the reader's own index space: a pipe typed into Notes is
+          // replaced where the reader folded it, and the indentation, padding,
+          // separator and closing-pipe style all come back as they were.
+          const rebuilt = replaceTrackerCell(rowLine, colmap, colmap.pdf, '✅', parseOptions);
+          if (rebuilt === null) continue;
+          lines[i] = rebuilt;
           updated++;
           if (!flags.json && !flags.dryRun) {
             console.log(`✅ #${row.num} ${row.company} — ${row.role}: PDF flag updated to ✅`);

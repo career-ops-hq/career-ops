@@ -14,6 +14,7 @@ import { join } from 'path';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync } from 'fs';
 import { tmpdir } from 'os';
+import { parseTrackerRow, resolveColumns } from '../tracker-parse.mjs';
 
 console.log('\nmark-pdf-ready.mjs — PDF column write path');
 
@@ -72,6 +73,38 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
 | 8 | 2026-06-08 | University of Alberta | Curriculum Coordinator | 3.8/5 | Evaluated | ❌ | [9](../reports/009-university-of-alberta-2026-06-08.md) | dup report link |
 | 9 | 2026-06-09 | Esri Canada | Talent Development | 4.1/5 | Evaluated | ❌ | [9](../reports/009-esri-canada-2026-06-09.md) | dup report link |
 `;
+
+// ── 0. An indented example above the tracker is not a row of the tracker ──
+{
+  // The example carries the same columns and links report #1, so an unbounded
+  // scan counts two rows for one report and the command refuses as ambiguous
+  // (or marks the example). Bounded to the tracker's table, one row matches
+  // (coderabbit on #10426).
+  const tracker = `# Applications Tracker
+
+    | # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+    |---|------|---------|------|-------|--------|-----|--------|-------|
+    | 7 | 2026-05-01 | Example Co | Sample Role | 3.0/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | example |
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|-------|--------|-----|--------|-------|
+| 1 | 2026-06-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | strong infra fit |
+`;
+  const sb = makeSandbox(tracker);
+  try {
+    const r = runMarkPdfReady(['1'], sb);
+    const content = readTracker(sb);
+    const exampleUntouched = /\| 7 \| 2026-05-01 \| Example Co \| Sample Role \| 3.0\/5 \| Evaluated \| ❌ \|/.test(content);
+    const trackerRowFlagged = /\| 1 \| 2026-06-01 \| Acme \| Backend Engineer \| 4.2\/5 \| Evaluated \| ✅ \|/.test(content);
+    if (r.code === 0 && exampleUntouched && trackerRowFlagged) {
+      pass('an indented example linking the same report is not a row of the tracker');
+    } else {
+      fail(`example row: code=${r.code} exampleUntouched=${exampleUntouched} trackerRowFlagged=${trackerRowFlagged}\n${r.stdout}${r.stderr}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
 
 // ── 1. Happy path: flips ❌→✅ for the row linking the given report# ──
 {
@@ -487,6 +520,175 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
       pass('json usage: unknown flag exits 1 with structured payload and ❌ on stderr');
     } else {
       fail(`json usage unknown-flag: code=${unknown.code} json=${JSON.stringify(unknownParsed)}\nstdout=${unknown.stdout}\nstderr=${unknown.stderr}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+// A row whose cells are tab-separated is a live application: set-status.mjs,
+// followup-cadence.mjs, close-stale.mjs, reserve-report-num.mjs and the dashboard
+// all read one. This reader split on '|' alone, the row came out short of the
+// header width and was skipped, so a rendered PDF was reported as
+// "No tracker row links report #N" and its flag stayed ❌.
+{
+  const TAB_TRACKER = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/1-acme.md) | |',
+    '| 2\t2026-12-02\tBeta Corp\tSenior Engineer\t4.2/5\tEvaluated\t❌\t[2](reports/2-beta.md)\t |',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(TAB_TRACKER);
+  try {
+    const res = runMarkPdfReady(['2', '--json'], sb);
+    const row = readTracker(sb).split('\n').find(l => /Beta Corp/.test(l)) || '';
+    // Read the row back the way the shared reader does: the cells are the tabs.
+    const cells = row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('\t').map(s => s.trim());
+    if (res.code === 0 && cells.length === 9 && cells[6] === '✅'
+      && cells[7] === '[2](reports/2-beta.md)' && cells[8] === '') {
+      pass('a tab-separated row is found by its report number and keeps its own layout');
+    } else {
+      fail(`tab-separated row not marked: code=${res.code} stdout=${res.stdout.trim()} stderr=${res.stderr.trim()}\nrow=${JSON.stringify(row)}\ncells=${JSON.stringify(cells)}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+// The two shapes the reader accepts but a naive rebuild breaks: a tab row with
+// no closing pipe (its empty last cell is data, and adding a pipe shifts what
+// trackerRowSeparator sees once the row holds one of its own) and a row whose
+// Notes cell holds a pipe typed into it (the reader folds it, so the writer must
+// index the folded cells or the flag lands on the note's tail).
+{
+  const UNCLOSED = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/1-acme.md) | |',
+    '| 2\t2026-12-02\tBeta Corp\tSenior Engineer\t4.2/5\tEvaluated\t❌\t[2](reports/2-beta.md)\t',
+    '| 3\t2026-12-03\tGamma\tAnalyst\t4.1/5\tEvaluated\t❌\t[3](reports/3-gamma.md)\tasked about C|C++',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(UNCLOSED);
+  try {
+    const first = runMarkPdfReady(['2', '--json'], sb);
+    const second = runMarkPdfReady(['3', '--json'], sb);
+    const after = readTracker(sb);
+    const lines = after.split('\n');
+    const beta = lines.find(l => /Beta Corp/.test(l)) || '';
+    const gamma = lines.find(l => /\bGamma\b/.test(l)) || '';
+    const reparsed = parseTrackerRow(gamma, resolveColumns(lines), { allowTabs: true, allowIndentation: true });
+    const betaCells = beta.replace(/^\s*\|/, '').split('\t').map(s => s.trim());
+    if (first.code === 0 && second.code === 0
+      && !beta.trimEnd().endsWith('|') && betaCells[6] === '✅' && betaCells[8] === ''
+      && !gamma.trimEnd().endsWith('|') && reparsed && reparsed.num === 3
+      && reparsed.pdf === '✅' && reparsed.report === '[3](reports/3-gamma.md)'
+      && reparsed.notes.replace(/ \| /g, '|') === 'asked about C|C++') {
+      pass('a tab row without a closing pipe stays readable, empty last cell and a pipe in Notes included');
+    } else {
+      fail(`unclosed tab row broken: first=${first.code} second=${second.code}\nbeta=${JSON.stringify(beta)}\ngamma=${JSON.stringify(gamma)}\nreparsed=${JSON.stringify(reparsed && { num: reparsed.num, pdf: reparsed.pdf, report: reparsed.report, notes: reparsed.notes })}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+// A layout that puts Notes left of PDF: the reader folds a pipe in Notes back
+// into that cell, so a writer using raw split indices sets the note's tail.
+{
+  const NOTES_BEFORE_PDF = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | Notes | PDF | Report |',
+    '|---|------|---------|------|-------|--------|-------|-----|--------|',
+    '| 4 | 2026-12-04 | Delta | Designer | 4.3/5 | Evaluated | asked about C|C++ | ❌ | [4](reports/4-delta.md) |',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(NOTES_BEFORE_PDF);
+  try {
+    const res = runMarkPdfReady(['4', '--json'], sb);
+    const lines = readTracker(sb).split('\n');
+    const row = parseTrackerRow(lines.find(l => /Delta/.test(l)) || '', resolveColumns(lines));
+    // The reader folds a pipe in Notes to ' | ' on both sides, so the note reads
+    // back with the spaces the fold puts there; the point is that it stays in
+    // Notes and the flag lands on PDF.
+    if (res.code === 0 && row && row.pdf === '✅' && row.notes.replace(/ \| /g, '|') === 'asked about C|C++' && row.report === '[4](reports/4-delta.md)') {
+      pass('a pipe in Notes does not move the PDF column on a layout that puts Notes first');
+    } else {
+      fail(`notes-first layout mis-set: code=${res.code} row=${JSON.stringify(row && { pdf: row.pdf, notes: row.notes, report: row.report })}\nline=${JSON.stringify(lines.find(l => /Delta/.test(l)))}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+// The row is the user's, so the rewrite keeps it byte for byte apart from the
+// one cell: an indented row stays indented, and the padding inside every cell
+// stays where it was (the table's alignment lives in those spaces).
+{
+  const PADDED = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-12-01 | Acme | Engineer | 4.0/5 | Evaluated | ❌ | [1](reports/1-acme.md) | ok |',
+    '  | 2\t2026-12-02\t  Beta Corp  \tAnalyst\t4.1/5\tEvaluated\t❌\t[2](reports/2-beta.md)\tsecond |',
+    '',
+  ].join('\n');
+  const sb = makeSandbox(PADDED);
+  try {
+    const res = runMarkPdfReady(['2', '--json'], sb);
+    const lines = readTracker(sb).split('\n');
+    const row = lines.find(l => /Beta Corp/.test(l)) || '';
+    const expected = '  | 2\t2026-12-02\t  Beta Corp  \tAnalyst\t4.1/5\tEvaluated\t✅\t[2](reports/2-beta.md)\tsecond |';
+    if (res.code === 0 && row === expected) {
+      pass('an indented tab row keeps its indentation and every cell\'s padding');
+    } else {
+      fail(`indentation or padding moved: code=${res.code}\nexpected=${JSON.stringify(expected)}\nactual  =${JSON.stringify(row)}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+// ── N. An indented example above the tracker does not supply the columns ──
+{
+  // The example's PDF label sits at the position where the tracker keeps its
+  // Notes, so a reader that takes the first header it finds writes the tick
+  // into the note and the note is lost (maintainer review on #10426).
+  const TRACKER_WITH_EXAMPLE = `# Applications Tracker
+
+   | # | Date | Company | Role | Score | Status | Notes | Report | PDF |
+   |---|---|---|---|---|---|---|---|---|
+   | 1 | 2026-05-01 | Sample Co | Demo Role | 3/5 | Example | a note | — | n/a |
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|-------|--------|-----|--------|-------|
+| 1 | 2026-06-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | strong infra fit |
+`;
+  const sb = makeSandbox(TRACKER_WITH_EXAMPLE);
+  try {
+    const r = runMarkPdfReady(['1'], sb);
+    const content = readTracker(sb);
+    if (r.code === 0 && /\| 1 \| 2026-06-01 \| Acme \| Backend Engineer \| 4\.2\/5 \| Evaluated \| ✅ \|/.test(content)) {
+      pass('indented example above the tracker: the tracker\'s own PDF cell is the one marked');
+    } else {
+      fail(`indented example above the tracker: code=${r.code}; the PDF cell was not marked\n${content}${r.stdout}${r.stderr}`);
+    }
+    if (content.includes('| strong infra fit |')) {
+      pass('indented example above the tracker: the note survives');
+    } else {
+      fail(`indented example above the tracker: the note was overwritten\n${content}`);
+    }
+    if (content.includes('| 1 | 2026-05-01 | Sample Co | Demo Role | 3/5 | Example | a note | — | n/a |')) {
+      pass('indented example above the tracker: the example is untouched');
+    } else {
+      fail(`indented example above the tracker: the example row was modified\n${content}`);
     }
   } finally {
     rmSync(sb.dir, { recursive: true, force: true });

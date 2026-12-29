@@ -313,6 +313,337 @@ export function splitTrackerCells(line) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Explicit legacy-layout support.
  * @returns {Object<string,number>|null}
  */
+/**
+ * The header of the tracker TABLE, not of a table that merely looks like one.
+ *
+ * `detectColumns` returns the first line whose labels resolve, which is enough
+ * for a file that holds one table. A tracker file can hold more: a user pastes an
+ * example above the real header, and that example then supplies the column map
+ * for the rows below it - on a tracker whose header orders Status before Score,
+ * a row is read with the two cells swapped, and a writer replaces the wrong one.
+ *
+ * A header counts here only when the line under it is the table's separator and
+ * the first row under the separator parses with that map. A single-line array
+ * (the unit-test shape) keeps the plain `detectColumns` behaviour.
+ *
+ * @param {string[]} lines - All lines of applications.md.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerTable(lines, options = {}) {
+  return resolveTrackerHeaderTable(lines, options);
+}
+
+function resolveTrackerHeaderTable(lines, options = {}) {
+  const { allowTabs = false, allowIndentation = false } = options;
+  if (!Array.isArray(lines)) return null;
+  if (lines.length < 2) {
+    const map = detectColumns(lines, options);
+    return map ? { map, rows: 0, headerIdx: 0, separatorIdx: -1 } : null;
+  }
+  // A file can hold more than one table. The tracker is the one with the most
+  // rows; on a tie the later table wins, because an example sits above the real
+  // header and never below it.
+  let best = null;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
+    const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+    const map = headerSchemaMap(cells.map((s) => s.trim().toLowerCase().normalize('NFC')));
+    if (!map) continue;
+    // The table's own separator sits directly under its header. Indentation is
+    // stripped on its own flag, not on the tab flag: `allowIndentation` alone
+    // describes a table indented as a block, and its separator carries the same
+    // indentation as its header and rows.
+    const sepLine = allowIndentation ? lines[i + 1].trimStart() : lines[i + 1];
+    const separator = allowTabs ? splitTrackerCells(sepLine).join('|') : sepLine;
+    if (!isSeparatorRow(separator)) continue;
+    // Before the rows are parsed, not after: an unmapped column (`Contact`)
+    // makes a row carry more cells than the map names, and the reader folds that
+    // cell into the previous one only when it knows the header's width. Without
+    // it the probe read `hello | 1 | Acme | ...` with the number folded into
+    // Notes and Company shifted, and returned null for a row detectColumns reads
+    // correctly (coderabbit Minor on #10426).
+    COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+    let rows = 0;
+    // Where the table stops. A caller that scans the file for rows has to stop
+    // here: a second table below the tracker is not part of it, and a scan that
+    // ran to the end of the file read an example pasted under the real table as
+    // an application - and a merge kept the example, with its higher score, in
+    // place of the live row it matched (coderabbit Major on #10432).
+    let endIdx = i + 2;
+    for (let j = i + 2; j < lines.length; j++) {
+      const candidate = allowIndentation ? lines[j].trimStart() : lines[j];
+      // A line that is not a table line ends the table.
+      if (!candidate.startsWith('|')) break;
+      const asPipe = allowTabs ? splitTrackerCells(candidate).join('|') : candidate;
+      if (isSeparatorRow(asPipe)) { endIdx = j + 1; continue; }
+      // A header with its own separator under it is the next table, not a row of
+      // this one - but only when the line is not an application row itself. A
+      // separator row pasted into the middle of the table (`row1, row2, SEP,
+      // row3`) used to end the scan at row2, dropping it and everything after it
+      // from every reader (coderabbit Minor on #10433).
+      // "Parses as a row" is not the test: `parseTrackerRow` only wants a number
+      // cell `parseInt` accepts, so a header that starts with digits -
+      // `| 2026 | Jan | Feb | ... |`, `| 2026 target | Date | Company | ... |` -
+      // parses too, and an adjacent numeric table was then read as part of the
+      // tracker: its rows counted as applications and its cells rewritten by the
+      // report-link repair (coderabbit Minor on #10426 and #10434, Major on
+      // #10433). `isApplicationRow` asks for the evidence a row carries and a
+      // header does not.
+      if (headerWithSeparatorAt(lines, j, options) && !isApplicationRow(lines[j], map, options)) break;
+      // A row that cannot be read is skipped, not treated as the end: one
+      // incomplete row (`| 8 | incomplete |`) between two applications must not
+      // hide the applications after it from the readers that slice by this
+      // boundary (coderabbit Major on #10434).
+      if (parseTrackerRow(lines[j], map, options) !== null) rows++;
+      endIdx = j + 1;
+    }
+    if (rows === 0) continue;
+    // Which table is the tracker. A pasted example is an indented block, so an
+    // indented table never displaces one that is not: the tools in this repo
+    // write the tracker flush left, and a one-row tracker followed by a
+    // three-row indented example resolved to the example, whose rows were then
+    // counted as applications and merged as if they were (coderabbit Major on
+    // #10426 and #10434). Within the same indentation class the table with more
+    // rows wins, and the later one wins a tie, because an example sits above the
+    // real header and never below it.
+    //
+    // A tab-separated table never displaces a pipe one either. The tracker is
+    // written with pipes; a complete TSV table pasted above it is an example, and
+    // on row count alone it won - three example rows beat two live ones, and
+    // dedup then merged inside the example while the live duplicates went
+    // unprocessed (coderabbit Major on #10432). Layout ranks below row count
+    // only when there is no pipe table to prefer: a tracker written in tabs with
+    // nothing else in the file is still the tracker.
+    const indented = line !== line.trimStart();
+    // The separator the row actually parses with, not the presence of a tab: a
+    // pipe header with tab padding (`|\tDate |`) is a pipe row, and ranking it as
+    // a tab table let a one-row example displace the two-row tracker (coderabbit
+    // on #10426).
+    const rank = (indented ? 2 : 0) + (trackerRowSeparator(line) === '\t' ? 1 : 0);
+    const better = !best
+      || (best.rank === rank ? rows >= best.rows : rank < best.rank);
+    if (better) {
+      best = { map, rows, headerIdx: i, separatorIdx: i + 1, endIdx, indented, rank };
+    }
+  }
+  return best;
+}
+
+/**
+ * The lines that hold the tracker's rows, and nothing else.
+ *
+ * A reader that loops over every line of the file counts a second table pasted
+ * below the tracker - an example the user added under the real one - as more
+ * applications: one real application scored 4.0/5 was reported with an average of
+ * 7.0 and a top score of 9.9 taken from the example (coderabbit Minor on #10434).
+ * With no table to resolve, every line is a candidate, and the caller's legacy map
+ * reads what it always read.
+ *
+ * @param {string[]} lines
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string[]}
+ */
+export function trackerRowLines(lines, options = {}) {
+  if (!Array.isArray(lines)) return [];
+  const table = resolveTrackerTable(lines, options);
+  if (!table || table.separatorIdx < 0 || !(table.endIdx > table.separatorIdx + 1)) return lines;
+  return lines.slice(table.separatorIdx + 1, table.endIdx);
+}
+
+// headerWithSeparatorAt reports whether lines[index] is a table header with its
+// own separator directly under it, which is where the next table starts.
+//
+// The boundary is structural, not a second look at the tracker's own labels: a
+// separator row can only sit under a header, so a table line followed by one
+// starts another table whatever its header says. Requiring the labels to resolve
+// meant an example table whose header renamed a column (`Example rating` for
+// `Score`) was not a boundary at all, and its rows were read as applications of
+// the tracker above it: on a tracker holding one live row and an example row
+// scored 9.9/5, the scan returned both and dedup kept the example
+// (coderabbit Major on #10432).
+// DATE_EVIDENCE_RE matches a date cell in any of the forms a tracker is written
+// in - `2026-07-15`, `15/07/2026`, `Jul 15, 2026` - and not a label: `Q1`, `Jan`
+// and `Date` carry no date at all. Only ISO was accepted at first, so a tracker
+// dated `15/07/2026` whose row was followed by a stray separator read that row as
+// the next table's header and stopped resolving altogether (maintainer review on
+// #10433).
+// A bare year is not a date: `2026` in a header cell said the line was dated, so
+// a pasted table's header counted as a row (maintainer review on #10426). The
+// named forms are dates and were missing, so `Jul 15, 2026` read as a header.
+const MONTH_NAME = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+const DATE_EVIDENCE_RE = new RegExp(
+  '\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}'
+  + '|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}'
+  + `|\\b${MONTH_NAME}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`
+  + `|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_NAME},?\\s+\\d{4}\\b`,
+  'i',
+);
+// The column values a header may carry. Only used to ask whether *every* cell
+// after the number is a label: a pasted header fills its row with them
+// (`| 1000 | Jan | Feb | ... |`), while a real sparse row leaves placeholders
+// (`| 1000 | MarshMcLennan | Junior | - | - | x | - | - |`) and names.
+// Month names are exact here: MONTH_NAME allows any suffix for date parsing,
+// which made `MarshMcLennan` and `Marketing` month labels and swallowed a real
+// sparse row (coderabbit on #10433 and #10434).
+const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?'
+  + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+// A score as the tracker writes one: `4.2/5`, `**4.2/5**`, `4,2/5`, `0/5`, or a
+// bare `85`. Words around a number are not a score.
+const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?$/;
+// isScoreCell reports whether a cell holds a score the tracker would read: the
+// bold markers come off first, so `**4.2** (strong match)` counts as well as
+// `**4.2/5**` and `4.2 (strong fit)` (coderabbit on #10434).
+// The emphasis markers come off first, so `*4.2/5*` (italic), `**4.2/5**` (bold)
+// and `***4.2/5***` (both) all count (coderabbit on #10426, #10433 and #10434).
+// A bare four-digit year is a year, not a score: a pasted header fills its score
+// column with `2026`, and reading that as a score kept the header and the example
+// rows under it (coderabbit on #10426). A score out of five is never written
+// that way, and `4.2`, `4.2/5` and `0/5` still count.
+const YEAR_ONLY_RE = /^(?:19|20|21)\d{2}$/;
+const isScoreCell = (value) => {
+  const text = foldScoreText(String(value ?? '')).replace(/[*_]/g, '').trim();
+  if (YEAR_ONLY_RE.test(text)) return false;
+  return SCORE_SHAPE_RE.test(text);
+};
+
+// The column names a header carries, without the numeric alternatives: used to
+// tell a header's own link (`[Report](docs.md)`) from a report link.
+const HEADER_WORD_RE = new RegExp(
+  '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4})[.]?$',
+  'i',
+);
+const HEADER_LABEL_RE = new RegExp(
+  '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4}|\\d{4}'
+  + `|${MONTH_LABEL})[.]?$`,
+  'i',
+);
+// readsAsPastedHeader decides, for a row whose table has no Date column, whether
+// the line is the header of a table pasted under the tracker. There is no date
+// to ask, so the number and the rest of the row answer together:
+//
+//   - a numeric score makes it a row, whatever its number is, so a tracker that
+//     has run long enough to reach a year-shaped number keeps its row
+//     (coderabbit on #10426 and #10433);
+//   - a number in the year range makes it a header: `| 2026 | FY 2026 |`,
+//     `| 2026 | Salary | Bonus |` and `| 2026 | Jan | ... |` are all headers,
+//     and no list of labels can name every one of them (maintainer review on
+//     #10426, coderabbit on #10432, #10433 and #10434);
+//   - otherwise a row whose every cell after the number is a label is a header
+//     too, which is the `| 1000 | Jan | Feb | ... |` shape: a real row that
+//     sparse carries placeholders, not a label in every column (coderabbit on
+//     #10433).
+function readsAsPastedHeader(cells, map, num) {
+  const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
+  // Every cell after the number a label: a pasted header fills its row with
+  // them, so this comes before the score shortcut - `| 2024 | Jan | Feb | 2026 |
+  // ... |` has a bare number in the score column and would otherwise pass as a
+  // row (coderabbit on #10432).
+  // Emphasis comes off first: a header someone bolded (`| 2026 | **Jan** | ... |`)
+  // is still a header (coderabbit on #10432).
+  const labelOf = (index) => String(cells[index] ?? '').trim().replace(/[*_]/g, '');
+  const allLabels = Object.values(map)
+    .filter((index) => index !== map.num)
+    .every((index) => HEADER_LABEL_RE.test(labelOf(index)));
+  if (allLabels) return true;
+  // A score-shaped cell makes it a row, whatever its number says. The shape is
+  // what counts, not the number: `parseScore` digs a number out of any text, so
+  // `Salary 2026` read as a score of 2026 and a header carrying it counted as an
+  // application, while a real `0/5` read as no score at all (coderabbit on
+  // #10426, #10433 and #10434).
+  // The score is folded first, so a fullwidth `４.２/５` is a score too, and a
+  // trailing note in brackets (`4.2 (strong fit)`) does not hide it (coderabbit
+  // on #10426, #10433 and #10434).
+  if (isScoreCell(cell('score'))) return false;
+  // A report or posting link is what a real row carries and a header does not, so
+  // an unscored row numbered in the year range stays a row (coderabbit on
+  // #10434).
+  //
+  // The Status cell is deliberately not evidence. A word there is the one thing a
+  // pasted header and a real row share: `| 2026 | Jan | Feb | 2026 | Salary | ... |`
+  // is a header, and treating any unfamiliar word as a status let it through
+  // (coderabbit on #10432, #10433 and #10434). Every case that needed a status
+  // here also carried a link, so the link decides and the class of findings goes
+  // away with the branch.
+  // A link in the Report column is row evidence only when it is a report link. A
+  // header can carry a link of its own - `[Report](docs.md)` - and that is still a
+  // header (coderabbit on #10432).
+  const linkIsRowEvidence = ['report', 'url'].some((key) => {
+    // Emphasis comes off first: a bolded link is still a link, and a header does
+    // not carry one that points into reports/ (coderabbit on #10433).
+    const value = cell(key).replace(/[*_]/g, '');
+    const link = value.match(/\[([^\]]*)\]\(\s*([^)\s]*)/);
+    if (!link) return /(?:https?:)?\/\//.test(value);
+    // A report file is row evidence whatever its label says - a user may write
+    // `[Report](reports/009-x.md)`. A header's own link (`[Report](docs.md)`) is
+    // not, which is what the label test is for.
+    if (/reports\//i.test(link[2])) return true;
+    return !HEADER_WORD_RE.test(link[1].trim());
+  });
+  if (linkIsRowEvidence) return false;
+  // A number in the year range is a year.
+  return /^(?:19|20|21)\d{2}$/.test(num);
+}
+
+// isApplicationRow reports whether a line is one of the tracker's own rows rather
+// than the header of a table pasted under it. A row carries a plain integer in
+// the row-number cell and, when the layout has a date column, a calendar date in
+// it; a header cell says `2026 target`, `Q1` or `Jan`, and none of those is a
+// date. An empty date still counts as a row, so an application someone left
+// undated is not mistaken for a header.
+function isApplicationRow(line, map, options = {}) {
+  if (parseTrackerRow(line, map, options) === null) return false;
+  const layout = trackerRowCells(line, map, options);
+  if (!layout) return false;
+  const num = String(layout.cells[map.num] ?? '').trim();
+  if (!/^\d+$/.test(num)) return false;
+  if (map.date != null) {
+    const date = String(layout.cells[map.date] ?? '').trim();
+    if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
+  } else if (readsAsPastedHeader(layout.cells, map, num)) {
+    // No date column to ask, so the number cell is the evidence: a header that
+    // starts with a year is a header, not an application numbered 2026
+    // (maintainer review on #10426).
+    //
+    // Only the year range counts. Rejecting every four-digit number dropped a
+    // real #1000 and every row after it (coderabbit on #10434), and reading the
+    // cells after the number instead just moved the guess: `| 2026 | Jan | Feb |
+    // ... |`, `| 2026 | Salary | Bonus |` and `| 2026 | Year 2026 |` are all
+    // headers, and no list of labels can name every one of them, while a sparse
+    // real row `| 1000 | MarshMcLennan | Junior | ... |` reads exactly like one.
+    // A row number in the year range is the shape this gives up, and it is the
+    // one the maintainer asked to give up.
+    return false;
+  }
+  return true;
+}
+
+function headerWithSeparatorAt(lines, index, options = {}) {
+  const { allowTabs = false, allowIndentation = false } = options;
+  if (index + 1 >= lines.length) return false;
+  const line = lines[index];
+  const headerLine = allowIndentation ? line.trimStart() : line;
+  if (!headerLine.startsWith('|')) return false;
+  const sepLine = allowIndentation ? lines[index + 1].trimStart() : lines[index + 1];
+  const separator = allowTabs ? splitTrackerCells(sepLine).join('|') : sepLine;
+  return isSeparatorRow(separator);
+}
+
+/**
+ * The tracker's own column map. See resolveTrackerTable for the row boundary.
+ *
+ * @param {string[]} lines
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {Object<string,number>|null}
+ */
+export function resolveTrackerHeader(lines, options = {}) {
+  const table = resolveTrackerTable(lines, options);
+  return table ? table.map : null;
+}
+
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
@@ -335,6 +666,12 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
  * @returns {Object<string,number>}
  */
 export function resolveColumns(lines, options) {
+  // When the file holds a real table, its header decides the columns. Detecting
+  // the first line whose labels resolve let an indented or tab-separated example
+  // above the tracker supply the map, and a tracker that orders Status before
+  // Score was then read with the two cells swapped (coderabbit on #10434).
+  const table = resolveTrackerTable(lines, options ?? {});
+  if (table?.map) return table.map;
   const map = detectColumns(lines, options);
   if (map) return map;
   if (options?.allowLegacyHeader) {
@@ -345,7 +682,10 @@ export function resolveColumns(lines, options) {
       if (!lines[i].startsWith('|')) continue;
       if (i >= 2 && isSeparatorRow(splitTrackerCells(lines[i - 1]).join('|').trimStart())) {
         const header = detectColumns([lines[i - 2]], { allowIndentation: true, allowTabs: true });
-        if (header && parseTrackerRow(lines[i], header)?.num > 0) return header;
+        // Validated with the same layout options the caller opted into: without
+        // them a tab row parsed as null and the legacy map was returned, which
+        // read the score as the status (coderabbit on #10434).
+        if (header && parseTrackerRow(lines[i], header, { allowTabs: true, allowIndentation: true })?.num > 0) return header;
       }
       if (parseTrackerRow(lines[i])?.num > 0) break;
     }
@@ -373,17 +713,33 @@ export function resolveColumns(lines, options) {
 // every caller does `Math.max(...Object.values(colmap))` on it.
 const COLMAP_WIDTH = new WeakMap();
 
-export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
+/**
+ * The cells of one tracker row, in the column map's own index space.
+ *
+ * The width guard and the stray-pipe fold live here so a writer can index the
+ * same cells the reader did: a raw `line.split('|')` puts a pipe typed into
+ * Notes into the column to its right, which is how a write landed on the wrong
+ * cell (coderabbit on #10426). `closed` records whether the row ends with a
+ * pipe, which decides whether its last part is a cell or the padding after it.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} [colmap] - From resolveColumns(); defaults to legacy.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {{cells: string[], closed: boolean}|null} null when the row is not a
+ *   complete row in this layout, exactly as parseTrackerRow rejects it.
+ */
+export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
+  const closed = line.trimEnd().endsWith('|');
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
   // Dynamic width guard: a complete row splits into leading '' + one cell per
   // column (+ trailing '' when the row ends with a pipe). Anything shorter is
   // missing a cell, and a missing INTERIOR cell shifts every later column one
-  // left while the trailing empty cell keeps the count plausible — so require
+  // left while the trailing empty cell keeps the count plausible - so require
   // the full width rather than mere coverage of the highest mapped index.
   // Hand-edited rows without the trailing pipe are one part narrower but
-  // still complete (tracker-utils rebuildRow supports them).
-  const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
+  // still complete.
+  const width = Math.max(...Object.values(colmap)) + (closed ? 2 : 1);
   if (parts.length < width) return null;
   // A pipe typed into a free-text cell splits it into extra cells, and every
   // column to its right moves one place: `asked about C|C++` in Notes left the
@@ -397,18 +753,93 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // The file's own column count when the map came from a header; the map's
   // highest index only when it did not (the legacy layout, a bare colmap).
   const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
-  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
+  const expected = physical + (closed ? 2 : 1);
+  // spans[i] is the range of raw parts that became cell i, so a writer can
+  // replace one cell in the RAW text and leave every other byte alone.
+  let spans = parts.map((_, i) => [i, i + 1]);
   if (notesAt != null && parts.length > expected) {
     const trailing = physical - notesAt;
-    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
+    const tailStart = parts.length - (closed ? 1 : 0) - trailing;
     if (trailing >= 0 && tailStart > notesAt) {
       cells = [
         ...parts.slice(0, notesAt),
         parts.slice(notesAt, tailStart).join(' | '),
         ...parts.slice(tailStart),
       ];
+      spans = [
+        ...parts.slice(0, notesAt).map((_, i) => [i, i + 1]),
+        [notesAt, tailStart],
+        ...parts.slice(tailStart).map((_, i) => [tailStart + i, tailStart + i + 1]),
+      ];
     }
   }
+  return { cells, closed, spans };
+}
+
+/**
+ * Replace one cell of a tracker row and leave every other byte of the line as
+ * it was.
+ *
+ * The cell index is the reader's (`trackerRowCells`), so a pipe folded into
+ * Notes is replaced as the whole Notes cell rather than the fragment to the
+ * right of the pipe. Everything the rebuild does not have to touch is copied
+ * from the raw line: the indentation before the opening pipe, the padding
+ * inside the other cells, the row's own separator and its closing-pipe style.
+ *
+ * @param {string} line - The row to rewrite.
+ * @param {Object<string,number>} colmap - From resolveColumns().
+ * @param {number} index - Cell index, in the reader's index space.
+ * @param {string} value - New cell text, untrimmed as given.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string|null} The rewritten line, or null when the row cannot be read
+ *   in this layout (the caller must then leave it alone).
+ */
+export function replaceTrackerCell(line, colmap, index, value, options = {}) {
+  const layout = trackerRowCells(line, colmap, options);
+  if (!layout || !layout.spans[index]) return null;
+  const cr = line.endsWith('\r') ? '\r' : '';
+  const body = cr ? line.slice(0, -1) : line;
+  const separator = options.allowTabs && trackerRowSeparator(body) === '\t' ? '\t' : '|';
+  const raw = options.allowTabs ? splitTrackerCells(body) : body.split('|');
+  const [start, end] = layout.spans[index];
+  const closed = body.trimEnd().endsWith('|');
+  // Keep the cell's own padding: the raw cell that was there had it, and the
+  // table's alignment lives in those spaces.
+  let lead = (raw[start] ?? '').match(/^\s*/)[0];
+  let trail = (raw[end - 1] ?? '').match(/\s*$/)[0];
+  // One whitespace-only cell matches the same spaces twice, so `|   |` became
+  // `|   X   |`: the cell grew by its own padding on every writer pass. The two
+  // runs are made disjoint and the cell keeps its width where the value fits.
+  if (start === end - 1 && lead.length + trail.length > (raw[start] ?? '').length) {
+    const slack = Math.max(0, (raw[start] ?? '').length - String(value).length);
+    lead = ' '.repeat(Math.ceil(slack / 2));
+    trail = ' '.repeat(Math.floor(slack / 2));
+  }
+  const parts = [...raw.slice(0, start), `${lead}${value}${trail}`, ...raw.slice(end)];
+  const prefix = parts[0];
+  const after = closed ? parts[parts.length - 1] : '';
+  const cells = closed ? parts.slice(1, -1) : parts.slice(1);
+  return `${prefix}|${cells.join(separator)}${closed ? `|${after}` : ''}${cr}`;
+}
+
+/**
+ * Rebuild a tracker row from `trackerRowCells` output, in the layout the line
+ * already used.
+ *
+ * The separator comes from the row itself, so a tab-separated row stays one, and
+ * the closing pipe is kept or left out as the row had it: adding one to an
+ * unclosed tab row shifts what `trackerRowSeparator` sees once the row carries
+ * a pipe of its own, and the next read rejects it (codex P2 on #10426).
+ *
+ * @param {string[]} cells - Cells from trackerRowCells, leading '' included.
+ * @param {string} line - The row being replaced, for its separator and closing pipe.
+ * @returns {string}
+ */
+
+export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
+  const layout = trackerRowCells(line, colmap, options);
+  if (!layout) return null;
+  const { cells } = layout;
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail
