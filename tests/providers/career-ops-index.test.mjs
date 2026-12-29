@@ -1482,3 +1482,11 @@ test('a search left with more to read says whether the next scan or a later one 
   assert.equal(indexContinuesPhrase({ continues: true, resumesNext: false }), '; a later scan goes on from where it stopped');
   assert.equal(indexContinuesPhrase({ continues: false, resumesNext: true }), '', 'nothing saved: no claim');
 });
+
+test('the not-searched line reports the start the caller saved, not the one it planned', () => {
+  const config = rotationConfig(30);
+  const saved = indexUnsearchedLine(config, { othersUseAll: true, nextStartAt: 24 });
+  assert.match(saved, /the next scan starts at "Keyword25"/);
+  const retained = indexUnsearchedLine(config, { othersUseAll: true, nextStartAt: 0 });
+  assert.match(retained, /the next scan starts at "Keyword01"/, 'a write that failed keeps the saved position');
+});

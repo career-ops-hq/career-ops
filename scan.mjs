@@ -7100,6 +7100,8 @@ async function main() {
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
   let indexContinues = false;
+  // Whether this scan's rotation position is the one the state file holds now.
+  let indexRotationSaved = false;
   if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
     try {
@@ -7127,15 +7129,20 @@ async function main() {
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      await writeIndexState(DATA_ROOT, {
-        searches: mergeIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches,
-          { active: indexActiveSearchKeys(config, { firstSeenSince: indexSharedSince }) }),
+      const nextStart = indexNextStartAt(indexPlan, indexOutcome.answered);
+      const active = indexActiveSearchKeys(config, { firstSeenSince: indexSharedSince });
+      // Against the state as the lock holds it, not as this scan found it:
+      // another scan may have saved while this one waited for the file.
+      await writeIndexState(DATA_ROOT, (current) => ({
+        searches: mergeIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, current.searches, { active }),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
         // The next scan goes on from where this one's title keywords stopped,
         // so a list longer than the Map's searches per scan is read in full
         // over consecutive scans instead of its tail never being read (#10440).
-        rotationStartAt: indexNextStartAt(indexPlan, indexOutcome.answered),
-      });
+        // A position another scan moved is newer than this one's: it stands.
+        ...(current.rotationStartAt === (indexPlan.startAt ?? 0) ? { rotationStartAt: nextStart } : {}),
+      }));
+      indexRotationSaved = readIndexState(DATA_ROOT).rotationStartAt === nextStart;
       indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
         indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {
@@ -7314,7 +7321,10 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered });
+    // What the next scan will really start at: a dry run would advance, a scan
+    // whose write failed keeps the saved position.
+    const reportedStart = dryRun || indexRotationSaved ? indexNextStartAt(indexPlan, indexOutcome?.answered) : indexState.rotationStartAt;
+    const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
     if (unsearched) console.log(unsearched);
   }
   if (blacklist.size > 0) {
