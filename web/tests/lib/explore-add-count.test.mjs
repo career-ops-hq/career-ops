@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
+import { addInBatches, batchOffersForAdd, readAddOutcome } from "../../src/lib/explore-add-batches.mjs";
 
 const WEB = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const dataRoot = mkdtempSync(join(tmpdir(), "co-explore-add-count-"));
@@ -101,6 +102,11 @@ async function addInExplore(answer) {
     router: { refresh: () => { seen.refreshed += 1; } },
     window: undefined,
     fetch: async () => Response.json(answer),
+    // The provider adds in bounded batches through these; the real ones are
+    // passed so the batching path is what this test drives.
+    addInBatches,
+    batchOffersForAdd,
+    readAddOutcome,
   };
   const code = stripTypeScriptTypes(`const add = ${source};`);
   const add = new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs));
