@@ -3295,6 +3295,15 @@ function isRoleLocationSuffix(tag) {
 // next to "f": "(H/W)" is hardware, a discipline that does tell roles apart.
 const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(?:h\s*\/\s*f|f\s*\/\s*h)(?:\s*\/\s*[xd])?|all genders?)$/;
 
+// The signs in "C++", "C#" and "F#" are part of the name, not punctuation: with
+// them dropped, a company's C, C++ and C# openings were one role and only the
+// first was added. Spaces and markdown backslashes inside the name do not count
+// ("C ++", "C\#"), so a row saved that way is still recognized. A Latin letter or
+// digit in front ("SOC#") or a number after the "#" ("Team C #2") means it is not
+// a language name.
+const ROLE_LANGUAGE_NAME_RE = /(?<![\p{Script=Latin}\p{N}])(?:c[\s\\]*\+[\s\\]*\+|[cf][\s\\]*#(?!\s*\p{N}))/gu;
+const roleLanguageWord = (name) => (name.endsWith('+') ? ' cpp ' : ` ${name[0]}sharp `);
+
 /**
  * Normalize a role title for stable scan-time duplicate identity.
  *
@@ -3305,7 +3314,7 @@ const ROLE_GENDER_TAG_RE = /^(?:[mwfdx](?:\s*\/\s*(?:[mwfdx]|div|divers)){1,3}|(
  * The normalizer lowercases the title, strips trailing location/remote
  * parenthetical/bracketed tags such as "(Berlin)" and "[Remote]", then
  * collapses punctuation and whitespace so em dash vs hyphen or double spaces do
- * not split a key.
+ * not split a key. The signs in C++, C# and F# are kept, as words.
  *
  * This helper does not infer posting churn or detect repost clusters. Those
  * post-tracking facts remain the responsibility of detect-reposts.mjs and the
@@ -3361,7 +3370,7 @@ export function normalizeRoleForDedup(role) {
   // every non-Latin title to '', so バックエンドエンジニア and フロントエンド
   // エンジニア at one company shared a dedupe key and the scan dropped the
   // second as already-seen. Space separator keeps the word-collapsing shape.
-  return normalizeTextKey(title, ' ');
+  return normalizeTextKey(title.replace(ROLE_LANGUAGE_NAME_RE, roleLanguageWord), ' ');
 }
 
 /**
