@@ -31,13 +31,13 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
+import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib/scan-history-columns.mjs';
 
 // A row whose cells are tab-separated, or that is indented, is a live
 // application the other readers (set-status, followup-cadence, close-stale, the
 // dashboard) all count. Counting without these options left such a row out of
 // every figure this file reports.
 const TRACKER_ROW_OPTIONS = { allowTabs: true, allowIndentation: true };
-import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib/scan-history-columns.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
