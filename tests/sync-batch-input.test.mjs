@@ -140,6 +140,9 @@ try {
   // ── aggregator duplicates of a pending job (#7259) ──
   const dedupe = (lines) => dropAggregatorDuplicates(parsePending(['## Pending', ...lines].join('\n'))).map((e) => e.url);
   check('parsePending carries the title (third cell)', parsePending('## Pending\n- [ ] https://jobs.example.com/1 | Acme | Staff Engineer | Remote\n')[0].title === 'Staff Engineer');
+  check('parsePending gives the posting\'s own URL, without the backslashes scan.mjs stores',
+    parsePending(String.raw`## Pending
+- [ ] https://jobs.example.com/\[eng\]/5?team\[\]=a\\b | Acme`)[0].url === String.raw`https://jobs.example.com/[eng]/5?team[]=a\b`);
   check('a bare row has an empty title', parsePending('## Pending\n- [ ] https://jobs.example.com/2 | Acme\n')[0].title === '');
   const withEmployer = dedupe([
     '- [ ] https://www.linkedin.com/jobs/view/123 | Acme Inc. | Sr. Engineer',
@@ -329,6 +332,8 @@ try {
       '- [ ] https://jobs.example.com/acme/3 | Acme | Writer',
       '- [ ] https://jobs.example.com/acme/queued | Acme | Queued',
       '- [ ] https://jobs.example.com/acme/done | Acme | Done',
+      // As scan.mjs stores https://jobs.example.com/acme/[eng]/5.
+      String.raw`- [ ] https://jobs.example.com/acme/\[eng\]/5 | Acme | Brackets`,
       '- [x] https://jobs.example.com/acme/checked | Acme | Checked',
       // The dashboard's reader lists these two rows; this script cannot read them.
       '  - [ ] https://jobs.example.com/acme/indented | Acme | Indented',
@@ -367,6 +372,17 @@ try {
     const normArg = runCli(['--url', 'HTTPS://jobs.EXAMPLE.com:443/acme/1', ...paths]);
     check('--url normalizes its own argument the same way',
       normArg.exitCode === 0 && readInput().endsWith('10\thttps://jobs.example.com/acme/1\tpipeline\trank: 4.2/5 — strong fit\n'));
+
+    // The dashboard sends the posting's own URL; a person may paste the cell.
+    for (const [label, arg] of [
+      ["the posting's own URL", 'https://jobs.example.com/acme/[eng]/5'],
+      ['the cell as pipeline.md stores it', String.raw`https://jobs.example.com/acme/\[eng\]/5`],
+    ]) {
+      reset();
+      const bracket = runCli(['--url', arg, ...paths]);
+      check(`--url with ${label} queues a URL with brackets without the stored backslashes`,
+        bracket.exitCode === 0 && readInput() === inputHeader + '10\thttps://jobs.example.com/acme/[eng]/5\tpipeline\t\n');
+    }
 
     // Exit 4 (URL_EXIT.NOT_PENDING) is how the dashboard tells this refusal
     // apart from other failures, so its value is pinned here.

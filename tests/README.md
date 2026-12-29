@@ -124,6 +124,11 @@ running after 600 others in one:
   as slow; a timeout inside a suite gets no such allowance. A parallel run
   names its ten slowest suites after the timing line, so a suite creeping
   toward its budget shows up before it gets killed.
+  To check how much work a scan does, limit its processor time
+  (`tests/helpers/cpu-time.mjs`): elapsed time also counts waiting for a core.
+  A suite that runs plain `doctor.mjs` for something other than its browser
+  check can set `CAREER_OPS_DOCTOR_SKIP_BROWSER=1`: a launch can take tens of
+  seconds.
 
 **If a parallel run looks wrong**, rerun it with `--jobs 1`. A failure that
 disappears there is one of the cases above, in the suite or section that failed
