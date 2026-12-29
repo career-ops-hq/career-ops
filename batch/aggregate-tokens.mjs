@@ -18,12 +18,16 @@ const REPORTS_DIR = path.join(ROOT, 'reports');
 export function parseTokenVal(str) {
   if (!str) return 0;
   str = str.toLowerCase().replace(/,/g, '').trim();
-  if (str.endsWith('k')) {
-    return Math.round(parseFloat(str.slice(0, -1)) * 1000);
-  }
-  return parseInt(str, 10) || 0;
+  // A cell that is only a suffix ("k") parses to NaN, and NaN tokens print as
+  // "NaNk" and poison the total, so anything that is not a number is 0.
+  const n = str.endsWith('k') ? parseFloat(str.slice(0, -1)) * 1000 : parseInt(str, 10);
+  return Number.isFinite(n) ? Math.round(n) : 0;
 }
 
+
+// The steps the report starts with; a log naming one of them in another case
+// belongs in that row.
+const KNOWN_STEPS = ['scan', 'evaluation', 'pdf payload'];
 
 function main() {
   if (!fs.existsSync(STATE_FILE)) {
@@ -34,9 +38,13 @@ function main() {
   const lines = fs.readFileSync(STATE_FILE, 'utf-8').split('\n');
   const workers = [];
 
-  for (const line of lines.slice(1)) {
+  for (const line of lines) {
     const parts = line.split('\t');
     if (parts.length < 6) continue;
+    // Skip the header row by what it says, not by its position: a state file
+    // that lost its header row (an older file, one a tool rewrote) used to lose
+    // its first offer here, and with it that offer's share of the run's tokens.
+    if (parts[0]?.trim() === 'id') continue;
     const id = parts[0]?.trim();
     const status = parts[2]?.trim();
     const report_num = parts[5]?.trim();
@@ -91,7 +99,12 @@ function main() {
       for (const line of stepLines) {
         const m = line.match(/^\s*([\w\s]+):\s*(.*)/);
         if (m) {
-          const stepName = m[1].trim();
+          // A log that capitalises a step the report already has ("Evaluation:")
+          // must land in that step's row, not beside it as a second one with no
+          // tokens. Only those three names are folded: a worker's own step names
+          // stay as written, so two of them that differ only by case stay apart.
+          const written = m[1].trim();
+          const stepName = KNOWN_STEPS.includes(written.toLowerCase()) ? written.toLowerCase() : written;
           const val = m[2].trim();
           if (stepName === 'total') continue;
 
