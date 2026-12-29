@@ -1854,7 +1854,7 @@ export function hermeticGitEnv(gitConfigPath, base = process.env) {
   //                          Measured: with it set, a commit made through this
   //                          env took its author from the ambient value.
   //   GIT_CONFIG             redirects the `git config` command, reads AND
-  //                          writes. The fixtures in test-all.mjs call `git config` to
+  //                          writes. Many fixtures call `git config` to
   //                          set themselves up, so with it set that write lands
   //                          in the ambient file instead of the fixture: the
   //                          setting never takes effect, and the suite mutates
