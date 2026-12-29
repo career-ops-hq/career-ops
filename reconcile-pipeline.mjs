@@ -401,19 +401,30 @@ function reconcile(lockedPath = null) {
     return;
   }
 
-  // The audit line comes first: a row is never dropped without it.
-  if (refiltered.length) {
-    const at = new Date().toISOString();
+  const appendDiscardLog = (text) => {
     try {
       mkdirSync(dirname(DISCARD_LOG), { recursive: true });
-      appendFileSync(DISCARD_LOG, refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''), 'utf-8');
+      // Windows lets an empty append to a folder succeed.
+      if (statSync(DISCARD_LOG, { throwIfNoEntry: false })?.isDirectory()) throw new Error('it is a folder');
+      appendFileSync(DISCARD_LOG, text, 'utf-8');
+      return true;
     } catch (err) {
-      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). Nothing was changed.`);
+      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). pipeline.md was not changed.`);
       process.exitCode = 1;
-      return;
+      return false;
     }
-  }
+  };
+  // Appending nothing checks that the log is writable before the backup
+  // replaces the last one.
+  if (refiltered.length && !appendDiscardLog('')) return;
+  // The backup comes before the audit line: a failed backup must not leave rows
+  // logged as removed that are still pending.
   copyFileSync(target, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The audit line comes before the rewrite: a row is never dropped without it.
+  if (refiltered.length) {
+    const at = new Date().toISOString();
+    if (!appendDiscardLog(refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''))) return;
+  }
   // The rename would otherwise give the inbox the writer's default mode, which
   // can open a private lane file to other local users.
   writeFileAtomic(target, newContent, { mode: statSync(target).mode & 0o777 });
