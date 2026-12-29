@@ -486,34 +486,6 @@ const DATE_EVIDENCE_RE = new RegExp(
   'i',
 );
 
-// readsAsPastedHeader decides, for a row whose number cell is four digits and
-// whose table has no Date column, whether the line is a header of a table pasted
-// under the tracker rather than an application. A four-digit number is not
-// evidence on its own: a tracker that has been running a while really does reach
-// #1000, and rejecting every four-digit number dropped that row and every row
-// after it (coderabbit on #10434).
-//
-// The cells after it are the evidence, and they have to be *labels* to make it a
-// header. A pasted header says `| 2026 | Jan | Feb | Mar | Apr | ... |` or
-// `| 2026 | FY 2026 |`: months, quarters, a repeated year, or one of the
-// column names the tracker uses. Counting any non-empty cell as row evidence
-// let `Mar` pass as a score and `Apr` as a status, so the header counted as an
-// application and the example under it joined the tracker (coderabbit on
-// #10432, #10433 and #10434).
-const HEADER_LABEL_RE = new RegExp(
-  '^(?:#|no\\.?|date|company|role|title|score|status|pdf|report|notes?|url|link'
-  + '|q[1-4]|fy\\s*\\d{4}|\\d{4}'
-  + `|${MONTH_NAME})\\.?$`,
-  'i',
-);
-
-function readsAsPastedHeader(cells, map, num) {
-  const values = Object.values(map)
-    .map((index) => String(cells[index] ?? '').trim())
-    .filter((value) => value !== '' && value !== '-' && value !== '—' && value !== '❌');
-  return values.every((value) => value === num || HEADER_LABEL_RE.test(value));
-}
-
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
 // than the header of a table pasted under it. A row carries a plain integer in
 // the row-number cell and, when the layout has a date column, a calendar date in
@@ -529,10 +501,19 @@ function isApplicationRow(line, map, options = {}) {
   if (map.date != null) {
     const date = String(layout.cells[map.date] ?? '').trim();
     if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
-  } else if (/^\d{4}$/.test(num) && readsAsPastedHeader(layout.cells, map, num)) {
-    // No date column to ask, so the rest of the row decides: `| 2026 | FY 2026 |`
-    // is a year and a label, while a row numbered 1000 carries a score, a status
-    // or a report link (maintainer review on #10426; coderabbit on #10434).
+  } else if (/^(?:19|20|21)\d{2}$/.test(num)) {
+    // No date column to ask, so the number cell is the evidence: a header that
+    // starts with a year is a header, not an application numbered 2026
+    // (maintainer review on #10426).
+    //
+    // Only the year range counts. Rejecting every four-digit number dropped a
+    // real #1000 and every row after it (coderabbit on #10434), and reading the
+    // cells after the number instead just moved the guess: `| 2026 | Jan | Feb |
+    // ... |`, `| 2026 | Salary | Bonus |` and `| 2026 | Year 2026 |` are all
+    // headers, and no list of labels can name every one of them, while a sparse
+    // real row `| 1000 | MarshMcLennan | Junior | ... |` reads exactly like one.
+    // A row number in the year range is the shape this gives up, and it is the
+    // one the maintainer asked to give up.
     return false;
   }
   return true;
