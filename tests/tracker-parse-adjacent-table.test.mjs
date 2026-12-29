@@ -9,7 +9,7 @@
 // and a reader that counts rows, or merges one, then acts on the example
 // (coderabbit Major on #10432, #10433 and #10434).
 import { pass, fail } from './helpers.mjs';
-import { trackerRowLines, resolveTrackerTable } from '../tracker-parse.mjs';
+import { trackerRowLines, resolveTrackerTable, resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
 
 console.log('\ntracker-parse.mjs — the table ends where the next one starts');
 
@@ -186,6 +186,28 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true }).filter(l => !l.includes('---'));
   if (table?.headerIdx === 6 && rows.length === 2) pass('a tab-padded pipe header does not outrank the tracker');
   else fail(`tab-padded header: headerIdx=${table?.headerIdx} rows=${rows.length}, want 6 and 2 (the example was selected)`);
+}
+
+// ── the example above must not supply the column map ──
+{
+  // With flexible layout options on, the first line whose labels resolved used
+  // to win, so an indented example that ordered Status before Score supplied the
+  // map and the live row was read with the two cells swapped (coderabbit on
+  // #10434).
+  const SEP = '|---|---|---|---|---|---|---|';
+  const lines = [
+    '# Applications Tracker', '',
+    '    | # | Date | Company | Role | Status | Score | PDF | Report | Notes |',
+    '    |---|---|---|---|---|---|---|---|---|',
+    '    | 9 | 2026-05-01 | Example | Role | Rejected | 1.0/5 | ❌ | [9](z) | ex |', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', SEP,
+    '| 1 | 2026-06-01 | Acme | Eng | 4.2/5 | Applied | ❌ | [1](x) | fit |',
+  ];
+  const opts = { allowLegacyHeader: true, allowTabs: true, allowIndentation: true };
+  const map = resolveColumns(lines, opts);
+  const row = parseTrackerRow(lines[8], map, opts);
+  if (row && row.status === 'Applied' && row.score === '4.2/5') pass('an indented example does not supply the column map');
+  else fail(`example map: status=${row && row.status} score=${row && row.score}, want Applied and 4.2/5`);
 }
 
 // ── a bare year is not a date; a named month is ──
