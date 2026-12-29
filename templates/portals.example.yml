@@ -250,12 +250,13 @@
 # region ("Europe", "EMEA", "Worldwide"), matches as before.
 #
 # Example below targets US-based remote + a couple of US metros, blocking
-# common foreign hubs. Customize to your geography. Keywords match whole words
-# and take no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
+# common foreign hubs. Customize to your geography. Case and accents are
+# ignored ("Istanbul" matches "İstanbul"). Keywords match whole words and take
+# no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
 # WHOLE location and nothing inside it, so `allow: ["exact:United States"]`
 # accepts an employer that writes only the country while "San Francisco, CA,
-# United States" still has to pass on its own (case and trailing punctuation
-# are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
+# United States" still has to pass on its own (case, accents and trailing
+# punctuation are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
 # anywhere in the location (北京 matches "北京市海淀区"), because those scripts
 # put no space between words. Some providers mark remote roles in their
 # own words: arbeitsagentur writes "Deutschlandweit (Homeoffice)", so a German
@@ -370,6 +371,7 @@
 #   ashby            employmentType
 #   himalayas        employmentType ("Full Time", "Contractor", ...)
 #   kula             employmentType
+#   larajobs         employment
 #   lever            categories.commitment (free text per employer;
 #                    "Permanent" does not give the hours, so it stays unknown)
 #   personio         employment_type_slug and schedule_slug (careers page),
@@ -2752,6 +2754,7 @@ search_queries:
 #   channel: jobforjunior # handle without the @ (5-32 letters, digits, underscores)
 #   since_days: 30        # optional window; pages are walked back until it (default 30)
 #   max_pages: 10         # optional page cap (20 posts/page, default 10, max 10)
+#   post_link_fallback: true  # optional: use the post's t.me permalink as url only when it has no link at all or only links to the channel itself (url then points to the post, not the employer; posts with a form/shortener/homepage/social-footer link stay dropped)
 #   enabled: true
 #
 # - name: Himalayas
@@ -2836,7 +2839,7 @@ search_queries:
 #   provider: jobspresso
 #   enabled: true
 #
-# - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
+# - name: LaraJobs                        # Laravel / PHP jobs employers post on the board (one request)
 #   provider: larajobs
 #   enabled: true
 #
@@ -4302,8 +4305,8 @@ tracked_companies:
 
   # -- Africa (employers on already-supported ATS) --
   #
-  # The scanner ships 74 providers and a regional section for the UK, the
-  # Nordics, Iberia, Türkiye and Indonesia — and none for Africa. That gap is
+  # The scanner ships regional sections for the UK, the Nordics, Iberia,
+  # Türkiye and Indonesia, and none for Africa. That gap is
   # not a missing provider: these employers already publish through Greenhouse
   # and Ashby, whose public zero-auth APIs the scanner has always read.
   #
@@ -4597,7 +4600,12 @@ job_boards:
   # a bare employer name and a title. That bare name must not read as a role
   # such as "Product Owner" or "QA". Hashtag-first title selection skips the
   # matched employer name and recognized employer metadata, plus tags and bare
-  # links. Each post still needs an ATS or board vacancy link. Measured
+  # links. Each post still needs an ATS or board vacancy link, unless the entry
+  # sets `post_link_fallback: true` — then an attributable post with no link
+  # at all or only links to the channel itself keeps its t.me permalink as
+  # url (the url points to the post, not the employer; posts linking to a
+  # form, shortener, homepage or social footer stay dropped, as do digests
+  # with several vacancy links). Measured
   # 2026-09-03: HR-curated channels pass 32-77% of posts, community channels of
   # free-text posts pass almost none.
 

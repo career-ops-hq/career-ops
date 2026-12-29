@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipelineRunHint } from '../scan.mjs';
 
@@ -65,7 +65,8 @@ test('the command the mode runs resolves a lane set only in the data root .env',
     delete env.CAREER_OPS_PIPELINE;
     delete env.CAREER_OPS_ROOT;
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, env, encoding: 'utf-8' });
-    assert.equal(out.trim(), 'data/pipeline.bridge.md');
+    // A relative lane resolves against the working directory, PROJECT_ROOT here.
+    assert.equal(out.trim(), resolve(ROOT, 'data/pipeline.bridge.md'));
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }
