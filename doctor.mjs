@@ -1556,7 +1556,18 @@ Paste job URLs below as \`- [ ] {url}\` then run \`/career-ops pipeline\`.
 `;
 
 function checkPipelineFile() {
-  const filePath = resolvePipelinePath(projectRoot);
+  let filePath;
+  try {
+    filePath = resolvePipelinePath(projectRoot);
+  } catch (err) {
+    // The resolver will not guess past a filesystem error. That fails this
+    // check, not the whole run.
+    return {
+      pass: false,
+      label: `data/pipeline.md could not be read: ${err.message}`,
+      fix: 'Make data/pipeline.md a readable file, then run doctor again',
+    };
+  }
   const lane = pipelineOverride();
   const shown = lane ? filePath : relative(projectRoot, filePath).split(sep).join('/');
   if (existsSync(filePath)) {

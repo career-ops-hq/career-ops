@@ -118,10 +118,11 @@ function warn(msg, hint) { console.log(`⚠️  ${msg}`); printHint(hint); warni
 function ok(msg) { console.log(`✅ ${msg}`); }
 
 // --- Read applications.md ---
-// Check 15 runs first. A fresh checkout has no tracker, and returning here used
-// to skip an unknown provider in portals.yml.
+// Checks 15 and 20 run first: neither needs a tracker, and returning here used
+// to skip an unknown provider in portals.yml and an unread ledger.
 if (!existsSync(APPS_FILE)) {
   await checkPortalsCoverage();
+  checkStrayLedgers();
   console.log('\n📊 No applications.md found. This is normal for a fresh setup.');
   console.log('   The file will be created when you evaluate your first offer.\n');
   if (errors > 0) {
@@ -957,18 +958,21 @@ if (urlMatchResult.mismatches.length === 0) {
 // Follow-ups and contacts follow the tracker's folder, so a file in data/ (or
 // beside a legacy root-level tracker) goes unread. It may belong to another
 // tracker, so the user decides whether to merge it.
-let stray = null;
-try {
-  stray = strayLedgers(CAREER_OPS);
-} catch (err) {
-  warn(`could not look for unread follow-up or contacts ledgers: ${err.message}`, 'make that path readable, then run verify-pipeline again');
+function checkStrayLedgers() {
+  let stray = null;
+  try {
+    stray = strayLedgers(CAREER_OPS);
+  } catch (err) {
+    warn(`could not look for unread follow-up or contacts ledgers: ${err.message}`, 'make that path readable, then run verify-pipeline again');
+  }
+  for (const { name, stray: file, resolved } of stray ?? []) {
+    warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
+      `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
+      + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
+  }
+  if (stray?.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 }
-for (const { name, stray: file, resolved } of stray ?? []) {
-  warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
-    `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
-    + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
-}
-if (stray?.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
+checkStrayLedgers();
 
 // --- Summary ---
 console.log('\n' + '='.repeat(50));

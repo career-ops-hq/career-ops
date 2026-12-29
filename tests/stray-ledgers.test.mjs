@@ -195,6 +195,30 @@ test('doctor --json reports a ledger it cannot inspect as a warning', { skip: pr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('doctor reports an inbox it cannot resolve as a failed check and finishes', { skip: process.platform === 'win32' }, () => {
+  const root = movedTracker();
+  try {
+    symlinkSync('pipeline.md', join(root, 'data', 'pipeline.md'));
+    const r = run('doctor.mjs', [], root, {});
+    assert.match(r.stdout, /✗ data\/pipeline\.md could not be read: ELOOP/, r.stderr);
+    assert.match(r.stdout, /Result: \d+ issues? found/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('verify-pipeline names a stray ledger before the tracker exists', () => {
+  const root = movedTracker();
+  try {
+    const lanes = { CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') };
+    rmSync(lanes.CAREER_OPS_TRACKER);
+    const r = run('verify-pipeline.mjs', [], root, lanes);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /No applications\.md found/);
+    for (const name of ['follow-ups.md', 'contacts.tsv']) {
+      assert.ok(r.stdout.includes(`${join(root, 'data', name)} is no longer read`), r.stdout);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // chmod does not bind root, and Windows has no such mode.
 const noModes = process.platform === 'win32' || process.getuid?.() === 0;
 
