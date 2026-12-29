@@ -6,7 +6,8 @@
  * Those tools are unscoped, so a posting in its context could aim them anywhere.
  * The agent now emits the report in a <<report-md>> envelope. This module
  * reserves a number, asks persist-evaluation-report.mjs to write the report
- * and the headed addition, merges, then releases the sentinel.
+ * and the headed addition, merges, then releases the sentinel. A save that was
+ * cut short before the merge is finished by the next evaluation of the posting.
  *
  * spawnFn / execPath / root are injected so tests substitute a fake child
  * process and never touch the real allocator or tracker.
@@ -16,6 +17,9 @@ import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
 import { isJdRef } from "./jd-source.mjs";
+import { postingUrlRelation } from "./core/url-key.mjs";
+import { readTrackerFile } from "./core/tracker-files.mjs";
+import { parseApplications } from "./tracker-table.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { summaryText } from "./machine-summary-section.mjs";
 import { loadMachineSummary } from "./machine-summary.mjs";
@@ -23,6 +27,7 @@ import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./eva
 import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
+const POSTED_NOTE_RE = /^; posted: \d{4}-\d{2}-\d{2}/;
 const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
 
 /**
@@ -213,12 +218,138 @@ function spawnScript({ spawnFn, execPath, root, cwd = root, script, args = [], i
 }
 
 /**
+ * One posting, also when only a tracking parameter differs. A URL with a
+ * fragment has to be equal: some boards name the posting there, and the URL key
+ * drops it.
+ */
+function samePosting(a, b) {
+  return a === b || (!`${a}${b}`.includes("#") && postingUrlRelation(a, b) === "same");
+}
+
+/** The tracker's rows. An unreadable tracker reads as none: merge-tracker.mjs reports it. */
+function trackerRows(root, coreRoot) {
+  try {
+    return parseApplications(readTrackerFile(root) ?? "", root, coreRoot);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The reports a row links, oldest first: the ones in its Report cell, or in
+ * Notes when that has none, where merge-tracker.mjs writes the link of a tracker
+ * without a Report column. Each starts with the report's number: a file name, or
+ * only the number for a link's label. A web address is not a report, and neither
+ * is a file named by its date, such as a scan digest.
+ */
+function rowReports({ report, notes }) {
+  const inReports = /\breports[\\/]+(?!\d{4}-\d\d-\d\d)(\d+[-.][^\\/\s()<>|]*)/gi;
+  // A Report cell can leave out the folder. In Notes, only reports/ says it is one.
+  const bare = /(?:^|[\\/(<[])(?!\d{4}-\d\d-\d\d)(\d+(?:[-.][^\\/\s()<>|]*\.md|(?=\])))/gi;
+  for (const [cell, link] of [[report, inReports], [report, bare], [notes, inReports]]) {
+    // The label of a web link counts only when the address is that of a report.
+    const local = cell
+      .replace(/\[[^\]]*\]\(\s*<?https?:(?![^)]*\/reports\/)[^)]*\)/gi, " ")
+      .replace(/(?:[a-z][a-z\d+.-]*:|(?<=^|[\s(<]))\/\/[^\s)>]*/gi, " ");
+    const reports = [...local.matchAll(link)].map((match) => match[1]);
+    if (reports.length) return reports;
+  }
+  return [];
+}
+
+/**
+ * Every report the tracker links. merge-tracker.mjs also reads rows that
+ * parseApplications leaves out, such as one with fewer cells than the header, so
+ * the links to reports/ are read from the whole file as well.
+ */
+function trackerReports(root, coreRoot) {
+  let text = "";
+  try {
+    text = readTrackerFile(root) ?? "";
+  } catch {}
+  return [...trackerRows(root, coreRoot).flatMap(rowReports), ...rowReports({ report: "", notes: text })];
+}
+
+/** The highest report number among `reports`, 0 when there is none. */
+function highestNumber(reports) {
+  return Math.max(0, ...reports.map((report) => Number.parseInt(report, 10)));
+}
+
+/**
+ * The tracker additions earlier saves of this evaluation left waiting, lowest
+ * number first. Such a save wrote its report and its addition, then stopped
+ * before the merge took them.
+ *
+ * Only saves newer than every report the tracker links. Report numbers only go
+ * up, and a merge takes every addition that is waiting, so one with a lower
+ * number was refused, or its row was written already. Merging such an older one
+ * by itself could move a row back from a newer report, and only
+ * merge-tracker.mjs knows which row that is. For the same reason an addition
+ * the merge takes first counts as linked: a batch run names its additions by
+ * job, not by report.
+ *
+ * Posting and scope have to match; the posting date in the notes may differ.
+ * `meta` is null when the report is gone. An addition whose report is there has
+ * to be the one written here for that report, so one another tool left for the
+ * same posting is not taken over.
+ *
+ * An addition that cannot be read is passed over, not reported: stopping here
+ * would lose the report this run just produced.
+ *
+ * @param {string} root
+ * @param {{url: string, notes: string}} evaluation
+ * @param {string[]} linked the reports the tracker links
+ * @returns {{file: string, num: string, reportFile: string, tsvPath: string, date: string, meta: {score: string} | null}[]}
+ */
+function interruptedSaves(root, { url, notes }, linked) {
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  let files = [];
+  try {
+    files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
+  } catch {}
+  // merge-tracker.mjs takes additions by the number their file name starts with.
+  const order = (file) => Number.parseInt(file, 10) || 0;
+  const saves = [];
+  const additions = [];
+  for (const file of files) {
+    const tsvPath = path.join(additionsDir, file);
+    try {
+      const content = fs.readFileSync(tsvPath, "utf8");
+      additions.push({ file, reports: rowReports({ report: "", notes: content }) });
+      const [labels, cells] = content.split(/\r?\n/).map((line) => line.split("\t"));
+      const cell = (label) => cells?.[labels.indexOf(label)] ?? "";
+      const [, num, reportFile] = cell("report").match(/^\[(\d+)\]\(reports\/([^/\\()]+\.md)\)$/) ?? [];
+      if (!num || !samePosting(cell("url"), url) || cell("notes").replace(POSTED_NOTE_RE, "") !== notes) continue;
+      const reportPath = path.join(root, "reports", reportFile);
+      let meta = null;
+      if (fs.existsSync(reportPath)) {
+        meta = parseReportMeta(fs.readFileSync(reportPath, "utf8"));
+        if (!meta.ok || content !== trackerTsvLine({
+          ...meta, num, reportFile, today: cell("date"), notes: cell("notes"), url: cell("url"),
+        })) continue;
+      }
+      saves.push({ file, num, reportFile, tsvPath, date: cell("date"), meta });
+    } catch {}
+  }
+  return saves
+    .filter(({ file, num }) => Number(num) > highestNumber([
+      ...linked,
+      ...additions.filter((other) => other.file !== file && order(other.file) <= order(file)).flatMap(({ reports }) => reports),
+    ]))
+    .sort((a, b) => Number(a.num) - Number(b.num));
+}
+
+/**
  * Reserve a report number, write the report + TSV, merge the tracker, release
- * the sentinel. Never throws: the caller routes `{ok:false}` through the same
- * honesty gate as every other evaluate failure.
+ * the sentinel. When an earlier save of the same evaluation was cut short,
+ * finish that one instead: its report is kept and this one is not saved. A
+ * warning says so, and `verdict` is the kept report's verdict line.
+ *
+ * Never throws: the caller routes `{ok:false}` through the same honesty gate as
+ * every other evaluate failure.
  *
  * @param {{spawnFn: Function, execPath: string, root: string, coreRoot?: string, markdown: string, url: string, today: string, postedAt?: string, evaluationSections?: string[]}} args
- * @returns {Promise<{ok: true, num: string, reportFile: string, warnings: string[]} | {ok: false, error: string}>}
+ * @returns {Promise<{ok: true, num: string, reportFile: string, warnings: string[], verdict?: string} | {ok: false, error: string}>}
  */
 export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = root, markdown, url, today, postedAt, evaluationSections = undefined }) {
   const evaluation = parseEvaluationOptions(evaluationSections);
@@ -239,6 +370,86 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   }
   const meta = parseReportMeta(markdown);
   if (!meta.ok) return meta;
+
+  const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
+  // A pasted JD (#7854) has no posting URL, so the TSV's url field stays empty:
+  // it is the key merge-tracker dedupes on, and a file path there would key to
+  // nothing. The reference goes in the notes instead, where outcome.mjs looks
+  // for a `local:jds/…` capture before it tries to re-archive a live URL.
+  const jdReference = isJdRef(url) ? String(url) : "";
+  const evaluationNotes = (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
+    + (jdReference ? `; JD: ${jdReference}` : "");
+  const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "") + evaluationNotes;
+
+  const reportsDir = path.join(root, "reports");
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  const merge = () => spawnScript({
+    spawnFn, execPath, root: coreRoot, cwd: root, script: "merge-tracker.mjs",
+  });
+
+  // Complete the discovery only after the report and tracker row were saved.
+  // A direct URL evaluation may have no inbox entry. Failure here must not
+  // turn a saved evaluation into a failed one; readInbox also reconciles
+  // against the tracker, so an old checkbox cannot resurrect the posting.
+  const completeInbox = async (warnings) => {
+    const pipelinePath = path.join(root, "data", "pipeline.md");
+    const inboxTarget = postingUrl || jdReference;
+    if (!inboxTarget || !fs.existsSync(pipelinePath)) return;
+    try {
+      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
+        lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
+      });
+      if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
+        warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+      }
+    } catch {
+      warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+    }
+  };
+
+  // A second report and addition would merge as a re-evaluation of the save
+  // that was cut short, and leave its report linked from nowhere. A URL the
+  // save below refuses finishes nothing either.
+  const interrupted = (postingUrl || jdReference) && !tsvUnsafe(String(url))
+    ? interruptedSaves(root, { url: postingUrl, notes: evaluationNotes }, trackerReports(root, coreRoot))
+    : [];
+  if (interrupted.length) {
+    const warnings = [];
+    // A save the app was closed on still holds its number, which its report has
+    // taken. Before the merge, so a stop after it leaves nothing held.
+    for (const { num } of interrupted.filter(({ meta }) => meta)) {
+      const released = await spawnScript({
+        spawnFn, execPath, root: coreRoot, cwd: root, script: "reserve-report-num.mjs", args: ["--release", num],
+      });
+      if (!released.ok) warnings.push(`Could not release report number ${num}: ${released.stderr || "non-zero exit"}`);
+    }
+    const merged = await merge();
+    // The merge takes every waiting addition, and a later one for this posting
+    // (another scope, a batch run) takes the row. Then, or when the report is
+    // gone, there is nothing to finish, and this run's report is saved below.
+    const rows = trackerRows(root, coreRoot);
+    const finished = interrupted.find(({ reportFile, meta }) => meta
+      && rows.some((row) => rowReports(row).at(-1) === reportFile));
+    if (finished) {
+      const { num, reportFile, tsvPath, date, meta: { score } } = finished;
+      warnings.unshift(
+        `An earlier evaluation of this posting was saved as report ${num} (${date}, ${score}) but had not reached the tracker. `
+        + "It is in the tracker now, and this run's report was not saved. Evaluate the posting again for a new report.",
+      );
+      if (merged.stderr) warnings.push(merged.stderr);
+      // As below: not while the addition is still waiting.
+      if (!fs.existsSync(tsvPath)) await completeInbox(warnings);
+      return { ok: true, num, reportFile, warnings, verdict: `VERDICT: ${score} — Earlier evaluation kept, report ${num}` };
+    }
+    const kept = interrupted.filter(({ meta, tsvPath }) => meta && fs.existsSync(tsvPath)).at(-1);
+    if (kept && !merged.ok) {
+      return {
+        ok: false,
+        error: "This run's report was not saved: an earlier evaluation of this posting is saved as report "
+          + `${kept.num}, and merge-tracker.mjs failed without adding it to the tracker: ${merged.stderr || "non-zero exit"}.`,
+      };
+    }
+  }
 
   const reserved = await spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root, script: "reserve-report-num.mjs",
@@ -289,23 +500,11 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     return finish(`Refusing to write report "${reportFile}" — the filename is not a single path segment.`);
   }
 
-  const reportsDir = path.join(root, "reports");
-  const additionsDir = path.join(root, "batch", "tracker-additions");
   const reportPath = path.join(reportsDir, reportFile);
   const tsvPath = path.join(additionsDir, `${num}-${slug}.tsv`);
   if (path.dirname(reportPath) !== reportsDir || path.dirname(tsvPath) !== additionsDir) {
     return finish("Refusing to persist outside reports/ or batch/tracker-additions/.");
   }
-
-  const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
-  // A pasted JD (#7854) has no posting URL, so the TSV's url field stays empty:
-  // it is the key merge-tracker dedupes on, and a file path there would key to
-  // nothing. The reference goes in the notes instead, where outcome.mjs looks
-  // for a `local:jds/…` capture before it tries to re-archive a live URL.
-  const jdReference = isJdRef(url) ? String(url) : "";
-  const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "")
-    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
-    + (jdReference ? `; JD: ${jdReference}` : "");
 
   const written = await spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root,
@@ -327,9 +526,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     return finish(written.stderr || "Could not save the evaluation report: persist-evaluation-report.mjs failed.");
   }
 
-  const merged = await spawnScript({
-    spawnFn, execPath, root: coreRoot, cwd: root, script: "merge-tracker.mjs",
-  });
+  const merged = await merge();
   if (!merged.ok) {
     return finish(`The report was saved but merge-tracker.mjs failed: ${merged.stderr || "non-zero exit"}.`);
   }
@@ -351,23 +548,6 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     );
     return { ok: true, num, reportFile, warnings };
   }
-  // Complete the discovery only after the report and tracker row were saved.
-  // A direct URL evaluation may have no inbox entry. Failure here must not
-  // turn a saved evaluation into a failed one; readInbox also reconciles
-  // against the tracker, so an old checkbox cannot resurrect the posting.
-  const pipelinePath = path.join(root, "data", "pipeline.md");
-  const inboxTarget = postingUrl || jdReference;
-  if (inboxTarget && fs.existsSync(pipelinePath)) {
-    try {
-      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
-        lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
-      });
-      if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
-        warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
-      }
-    } catch {
-      warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
-    }
-  }
+  await completeInbox(warnings);
   return { ok: true, num, reportFile, warnings };
 }
