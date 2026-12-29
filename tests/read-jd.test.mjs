@@ -326,11 +326,21 @@ test('an employer segment that shares the job\'s first number is not compared wi
     [`jobs/${job}`, `${job}/jobs/${other}`, false], [`jobs/${job}`, `jobs/${job}/similar/${other}`, false],
     [`jobs/${job}`, `jobs/${other}/company-10000`, false], [`jobs/${job}/company-10000`, `jobs/${other}/company-10000`, false],
     [`#/jobs/${job}`, `#/jobs/${other}`, false],
+    // A segment the landing adds behind the job does not hide that the job changed.
+    ['jobs/10000-engineer-100003', 'jobs/10000-engineer-100004/company/20000-company-33333', false],
+    ['jobs/10000-engineer-100003', 'jobs/10000-engineer-100003/company/20000-company-33333', true],
+    ['10000-engineer-100003', '10000-engineer-100004/company/20000-company-33333', false],
+    ['jobs/10000-engineer-100003/company/20000-company-33333', 'jobs/10000-engineer-100004', false],
+    ['jobs/10000-engineer-100003/company/20000-company-33333', 'jobs/10000-engineer-100003', false], // drops an id it named
+    [`jobs/${job}`, `jobs/${other}/similar/${job}`, false], [job, `jobs/${other}/similar/${job}`, false], [`jobs/${job}/similar/${other}`, `jobs/${other}`, false],
+    [`${owner}/${job}`, owner, false], [`${owner}/${job}`, `${owner}/jobs/${job}`, true], [`${owner}/${job}`, `${owner}/jobs/${other}`, false],
+    [`jobs/${job}`, `${owner}/${job}`, true], [`jobs/10000-pune-44444/${job}`, `jobs/10000-pune-44444/${job}?lang=en`, true], [`jobs/10000-pune-44444/${job}`, `jobs/10000-pune-44444/${other}`, false],
   ]) assert.equal(staysOnPosting(at(from), at(to)), stays, `${from} -> ${to}`);
   const url = at(`${owner}/jobs/${job}`);
   const landing = async (landsOn) => (await inBrowser([url], { 'jobs.example': () => ({ landsOn, at: [[0, JD]] }) })).results[url];
   assert.equal((await landing(`${url}?lang=en`)).ok, true);
   assert.equal((await landing(at(`${owner}/jobs/${other}`))).code, 'moved');
+  assert.equal((await landing(at(`jobs/${other}/company/20000-company-33333`))).code, 'moved');
 });
 
 test('a 404 page is not tried again', async () => {

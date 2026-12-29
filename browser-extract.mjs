@@ -1637,25 +1637,34 @@ function addsJobId(ids, url) {
 
 /**
  * The path segments with a number in front and another behind it, 10000-engineer-100003:
- * those after /jobs/, or all of them when no id is there.
+ * those after /jobs/ (`underJobs`), or all of them when no id is there.
  * @param {URL} url
  */
 function twoNumberSegments(url) {
   const segments = pathSegments(url);
   const jobs = segments.findIndex((segment) => JOB_SEGMENT_RE.test(segment));
   const after = jobs === -1 ? [] : segments.slice(jobs + 1).filter((segment) => segmentIds(segment).length > 0);
-  return (after.length > 0 ? after : segments).filter((segment) => /^\d{5,}-.*\d{5,}/.test(segment));
+  const underJobs = after.length > 0;
+  return { underJobs, list: (underJobs ? after : segments).filter((segment) => /^\d{5,}-.*\d{5,}/.test(segment)) };
 }
 
 /**
  * Whether two paths name two jobs behind one number: /jobs/10000-engineer-100003 and
- * /jobs/10000-engineer-100004. Segments are paired from the end, so the employer's
- * /10000-company-11111/ in front is not compared with the job's.
+ * /jobs/10000-engineer-100004. Only segments whose first number is in both paths are
+ * compared, so a /20000-company-33333 the landing adds hides nothing. Each one after
+ * /jobs/ must have its match. Elsewhere an employer's /10000-company-11111/ may stand in
+ * front of the job on one side only, so those are paired from the end.
  * @param {URL} from @param {URL} to
  */
 function sharesOnlyFirstNumber(from, to) {
-  const [a, b] = [twoNumberSegments(from).reverse(), twoNumberSegments(to).reverse()];
-  return a.some((segment, i) => i < b.length && segmentIds(segment)[0] === segmentIds(b[i])[0] && numbersDiffer(segment, b[i]));
+  const [a, b] = [twoNumberSegments(from), twoNumberSegments(to)];
+  const sameFirst = (/** @type {string} */ x, /** @type {string} */ y) => segmentIds(x)[0] === segmentIds(y)[0];
+  const shared = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.filter((x) => others.some((y) => sameFirst(x, y)));
+  const [asked, landed] = [shared(a.list, b.list), shared(b.list, a.list)];
+  const unmatched = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.some((x) => !others.some((y) => sameFirst(x, y) && !numbersDiffer(x, y)));
+  if ((a.underJobs && unmatched(asked, landed)) || (b.underJobs && unmatched(landed, asked))) return true;
+  const fromEnd = landed.reverse();
+  return asked.reverse().some((x, i) => i < fromEnd.length && sameFirst(x, fromEnd[i]) && numbersDiffer(x, fromEnd[i]));
 }
 
 /**

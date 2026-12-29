@@ -2264,9 +2264,20 @@ process_offer() {
             jd_thin_retryable=1
             jd_thin_note="browser-extract: Playwright is not installed — run 'npx playwright install chromium' and retry"
             ;;
-          empty_text|navigation_error|rate_limited|http_error)
+          empty_text|navigation_error|rate_limited)
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
+            ;;
+          http_error)
+            # As for curl below: 429 and 5xx are the site failing, any other
+            # status (403, 404) is its answer and stays terminal.
+            jd_thin_note="browser-extract: HTTP ${be_status:-error} instead of the posting"
+            case "$be_status" in
+              429|5[0-9][0-9])
+                jd_thin_retryable=1
+                jd_thin_note="$jd_thin_note — retryable"
+                ;;
+            esac
             ;;
           unavailable)
             # Closed is terminal, unless the browser too got a server error: its

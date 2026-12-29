@@ -61,6 +61,8 @@ if (!bash || !detect || !act) {
       "else if (m === 'noplaywright') { console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' })); process.exitCode = 1; }",
       "else if (m === 'unavailable') { console.error(JSON.stringify({ error: 'gone', code: 'unavailable' })); process.exitCode = 1; }",
       "else if (/^gone\\d+$/.test(m)) { console.error(JSON.stringify({ error: 'gone', code: 'unavailable', status: Number(m.slice(4)) })); process.exitCode = 1; }",
+      "else if (/^http\\d*$/.test(m)) { console.error(JSON.stringify({ error: 'HTTP error', code: 'http_error', ...(m.length > 4 && { status: Number(m.slice(4)) }) })); process.exitCode = 1; }",
+      "else if (m === 'limited') { console.error(JSON.stringify({ error: 'HTTP 429', code: 'rate_limited' })); process.exitCode = 1; }",
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
       "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
       "else if (m === 'challenge') { console.error(JSON.stringify({ error: 'CAPTCHA page', code: 'bot_challenge' })); process.exitCode = 1; }",
@@ -188,6 +190,18 @@ if (!bash || !detect || !act) {
         else fail(`browser-extract ${mode} + curl ${curl}: ${r.out}`);
       }
     }
+    // An HTTP error page is retried only when the site is failing, whatever curl got.
+    for (const [mode, retryable] of [['http429', 1], ['http500', 1], ['http503', 1], ['http599', 1], ['http400', 0], ['http403', 0], ['http404', 0], ['http451', 0], ['http', 0]]) {
+      for (const [curl, http] of [[28, ''], [22, '503'], [22, '404'], [0, '']]) {
+        const r = run({ action: 'browser-extract', mode, curl, http });
+        const said = r.out.includes(`HTTP ${mode.slice(4) || 'error'} instead of the posting`) && r.out.endsWith('— retryable') === Boolean(retryable);
+        if (r.out.startsWith(`skip=1 retryable=${retryable} `) && said && r.jd === '') pass(`browser-extract: http_error ${mode.slice(4) || 'with no status'} is ${retryable ? 'retryable' : 'terminal'} (curl exit ${curl}, HTTP ${http || 'none'})`);
+        else fail(`browser-extract ${mode} + curl ${curl} HTTP ${http}: ${r.out}`);
+      }
+    }
+    const limited = run({ action: 'browser-extract', mode: 'limited' });
+    if (/^skip=1 retryable=1 .*rate_limited/.test(limited.out)) pass('browser-extract: rate_limited is on the retry allowlist');
+    else fail(`browser-extract rate_limited: ${limited.out}`);
     const thinAfterTimeout = run({ action: 'browser-extract', mode: 'short', curl: 28 });
     if (/^skip=1 retryable=1 .*curl exit 28/.test(thinAfterTimeout.out)) pass('browser-extract: a near-empty page after a curl timeout stays retryable');
     else fail(`browser-extract short + curl 28: ${thinAfterTimeout.out}`);
