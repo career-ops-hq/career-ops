@@ -43,7 +43,7 @@ test('control: another posting, another language or another fragment stays new',
   assert.equal(urlAlreadyPresent(row('https://acme.com/careers#/job/12'), 'https://acme.com/careers#/job/13'), false);
 });
 
-test('the CLI writes no second row and no second capture', () => {
+test('the CLI writes no second row, and one capture for a row that had none', () => {
   const root = mkdtempSync(join(tmpdir(), 'capture-jd-dedup-'));
   roots.push(root);
   mkdirSync(join(root, 'data'), { recursive: true });
@@ -59,7 +59,22 @@ test('the CLI writes no second row and no second capture', () => {
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(JSON.parse(r.stdout).duplicate, true, r.stdout);
   assert.equal(readFileSync(pipeline, 'utf-8').match(/^- \[ \]/gm).length, 1);
-  let captures = [];
-  try { captures = readdirSync(join(root, 'jds')); } catch { /* no jds/ at all: nothing captured */ }
-  assert.deepEqual(captures, []);
+  assert.equal(readdirSync(join(root, 'jds')).length, 1);
+});
+
+test('a URL in a later cell of a local-ref row is not that row\'s posting', () => {
+  const row = '- [ ] local:jds/2026-12-08_acme_engineer_1a2b3c4d5e6f7a8b.md | Acme | Engineer | note: https://example.com/jobs/9\n';
+  assert.equal(urlAlreadyPresent(row, 'https://example.com/jobs/9'), false);
+});
+
+test('a failed row with a reason after the URL does not turn the pasted text away', () => {
+  const url = 'https://example.com/jobs/1';
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — JD unavailable; paste text or provide employer URL\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — Error: login required\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url}\n`, url), true);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} | Acme | Eng\n`, url), true);
+});
+
+test('a stored URL with an upper-case scheme is the same posting', () => {
+  assert.equal(urlAlreadyPresent('- [ ] HTTPS://example.com/jobs/1 | Acme | Engineer\n', 'HTTPS://example.com/jobs/1'), true);
 });
