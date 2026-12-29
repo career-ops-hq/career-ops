@@ -7,7 +7,7 @@
 //
 // A PR that adds an inline check fails here: put the check in its own
 // tests/**/*.test.mjs file instead. A PR that moves checks out of test-all.mjs
-// fails too, until it lowers the ceiling to the new count, so the room it freed
+// fails too, until it lowers the ceiling to the exact count, so the room it freed
 // cannot be spent by the next PR.
 //
 // What it counts is call sites, not checks at run time. A check that loops over
@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const INLINE_CHECK_CEILING = 2698;
+const INLINE_CHECK_CEILING = 1134;
 
 const ROOT = join(import.meta.dirname, '..');
 const BEGIN = /^\/\/ ── INLINE SECTIONS: BEGIN ─+$/gm;
