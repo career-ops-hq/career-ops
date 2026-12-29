@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { applyInboxSkip } from "../../src/lib/inbox-skip.mjs";
 import { parseInbox } from "../../src/lib/pipeline-table.mjs";
 
 const URL = "https://example.com/job/1";
@@ -30,6 +31,17 @@ test("bare checkbox URL row is kept, not skipped", () => {
   assert.equal(jobs[0].company, "");
   assert.equal(jobs[0].role, "");
   assert.equal(jobs[0].done, false);
+});
+
+test("the URL comes back without the backslashes scan.mjs stores in it, and Skip finds its row", () => {
+  const md = String.raw`## Pending
+
+- [ ] https://example.com/\[eng\]/5?q=a\\b | Acme | Engineer
+`;
+  const [job] = parseInbox(md);
+  assert.equal(job.url, String.raw`https://example.com/[eng]/5?q=a\b`);
+  const skipped = applyInboxSkip(md, job.url, true);
+  assert.equal(skipped.text, md.replace("- [ ]", "- [x]"));
 });
 
 test("URL | company without a role is kept", () => {
