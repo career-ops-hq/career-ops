@@ -2008,9 +2008,7 @@ function executionPredicates(statement) {
         personal = (conditional?.[1] ?? relative[2]).toLowerCase() === 'i';
         hypothetical = Boolean(conditional);
       } else if (team && before.trim()) personal = false;
-      if (!personal || hypothetical) return null;
-      // A fresh predicate can carry its own condition after the work item.
-      if (/\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(object)) return null;
+      const asserted = personal && !hypothetical;
       if (team) {
         // A later "while we tested and implemented" has its own subject.
         const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
@@ -2019,6 +2017,10 @@ function executionPredicates(statement) {
           object = object.slice(0, change.index);
         }
       }
+      // Update the next subject even when this claim is conditional.
+      // A condition inside "which sends alerts only if required" describes the artifact.
+      const workItem = object.split(/\b(?:which|that)\s+/i, 1)[0];
+      if (!asserted || /\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(workItem)) return null;
       // Compare the artifact on both sides, not the tool used or excluded.
       object = object.split(TOOL_BOUNDARY, 1)[0];
       return {

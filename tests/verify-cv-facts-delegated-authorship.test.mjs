@@ -437,3 +437,16 @@ test('a contrast can state completed work with a modifier or retain a condition'
     }
   }
 });
+
+test('a condition on an artifact does not qualify the work that created it', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing API.';
+  const claim = 'Implemented the billing API.';
+  for (const detail of [', which notifies users only if required', ' that notifies users if asked']) {
+    const personal = 'I implemented the billing API' + detail + '.';
+    assert.equal(check(claim, team + ' ' + personal).verdict, 'pass', personal);
+    assert.equal(check(personal, team).verdict, 'block', personal);
+  }
+  const mixed = 'Our team built the platform, which I developed only if assigned while we tested and implemented the billing API.';
+  assert.equal(check(claim, team + '\n' + mixed).verdict, 'block');
+});
