@@ -209,6 +209,23 @@ test("a dead link keeps the filename fallback when it is the only reference", { 
   });
 });
 
+test("a Notes mention beside a Report link blocks another row's filename fallback", { skip: skipTs }, () => {
+  withTracker("co-report-notes-beside-link-", [
+    row(1, "Acme", "[8](../reports/008-acme-2026-10-01.md)", "[see](../reports/003-globex-2026-10-02.md)"),
+    row(3, "Globex", "", ""),
+  ], {
+    "008-acme-2026-10-01.md": report("Acme"),
+    "003-globex-2026-10-02.md": report("Globex"),
+  }, () => {
+    assert.equal(careerOps.findReportFile("3"), null);
+    assert.equal(basename(careerOps.findReportFile("1")), "008-acme-2026-10-01.md");
+    const apps = careerOps.readApplications();
+    const read = careerOps.requestReportReader(apps);
+    assert.equal(read(appBy(apps, 3)), null);
+    assert.equal(read(appBy(apps, 1)).file, "008-acme-2026-10-01.md");
+  });
+});
+
 test("a notes-only reference blocks another row's filename fallback", { skip: skipTs }, () => {
   withTracker("co-report-notes-", [
     row(3, "Acme", "—"),

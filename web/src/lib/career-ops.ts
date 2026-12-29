@@ -13,7 +13,7 @@ import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { extractTrackerReportNumbers } from "../../../tracker-parse.mjs";
+import { referencedByAnother, reportReferenceCounts } from "@/lib/report-references.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
@@ -737,41 +737,9 @@ function listReportFiles(root: string): string[] | null {
   }
 }
 
-type ReportRefRow = { report?: string; notes?: string };
-
-/** How many tracker rows reference each report number. A row contributes a
- *  number once, even when its label and filename both name it. */
-function reportReferenceCounts(rows: readonly ReportRefRow[]): Map<number, number> {
-  const counts = new Map<number, number>();
-  for (const row of rows) {
-    const numbers = new Set(
-      extractTrackerReportNumbers(row.report ?? "", row.notes ?? ""),
-    );
-    for (const num of numbers) counts.set(num, (counts.get(num) ?? 0) + 1);
-  }
-  return counts;
-}
-
-/** True when a row other than this one references `target`. This row's own
- *  Report or Notes mention is subtracted, so a dead link does not block the
- *  fallback that belongs to it alone. With no row, every reference belongs
- *  to another row. */
-function referencedByAnother(
-  counts: ReadonlyMap<number, number>,
-  row: ReportRefRow | undefined,
-  target: number,
-): boolean {
-  const mentioned = row != null && extractTrackerReportNumbers(
-    row.report ?? "",
-    row.notes ?? "",
-  ).includes(target);
-  const own = mentioned ? 1 : 0;
-  return (counts.get(target) ?? 0) - own > 0;
-}
-
 function resolveReportFile(
   target: number,
-  app: ReportRefRow | undefined,
+  app: { report?: string; notes?: string } | undefined,
   root: string,
   listReports: () => string[] | null,
   references: ReadonlyMap<number, number>,
