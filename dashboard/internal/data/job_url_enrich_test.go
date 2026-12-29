@@ -93,7 +93,8 @@ func TestScanHistoryURLNeedsOneTitleMatch(t *testing.T) {
 		"https://jobs/twin-2\t2026-01-01\tx\tPlatform Engineer\tTwin\n" +
 		"https://jobs/good-1\t2026-01-01\tx\tAccount Executive\tGood\n" +
 		"https://jobs/good-2\t2026-01-01\tx\tPlatform Engineer (Remote)\tGood Inc.\n" +
-		"https://jobs/good-2\t2026-02-01\tx\tPlatform Engineer, Remote\tGood\n"
+		"https://jobs/good-2\t2026-02-01\tx\tPlatform Engineer, Remote\tGood\n" +
+		"https://jobs/accent\t2026-01-01\tx\tDe\u0301veloppeur\tAccent\n"
 	if err := os.WriteFile(filepath.Join(dir, "data", "scan-history.tsv"), []byte(rows), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +103,10 @@ func TestScanHistoryURLNeedsOneTitleMatch(t *testing.T) {
 		{Company: "Many", Role: "Platform Engineer"},
 		{Company: "Twin", Role: "Platform Engineer"},
 		{Company: "Good", Role: "platform engineer - remote"},
+		{Company: "Accent", Role: "D\u00e9veloppeur"},
 	}
 	enrichFromScanHistory(dir, apps)
-	for i, want := range []string{"", "", "", "https://jobs/good-2"} {
+	for i, want := range []string{"", "", "", "https://jobs/good-2", "https://jobs/accent"} {
 		if apps[i].JobURL != want {
 			t.Errorf("%s: JobURL = %q, want %q", apps[i].Company, apps[i].JobURL, want)
 		}

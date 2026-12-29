@@ -621,7 +621,7 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 // titleKey is a job title's words, lowercased, so "Engineer, Remote" and
 // "engineer (remote)" compare equal.
 func titleKey(title string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(norm.NFC.String(title)), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '+' && r != '#'
 	}), " ")
 }

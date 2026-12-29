@@ -52,7 +52,7 @@ syncBuiltinESMExports();
       encoding: 'utf8',
       env: {
         ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: link,
-        CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '',
+        CAREER_OPS_PROFILE: '', CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '',
       },
     });
     assert.equal(realpathSync(link), join(root, 'b', 'applications.md'), `the preload never moved the link: ${r.stderr}`);

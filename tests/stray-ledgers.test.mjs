@@ -43,7 +43,7 @@ function withLanes(lanes, fn) {
 }
 
 function run(script, args, root, lanes) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', ...lanes };
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '', ...lanes };
   for (const k of LANES) if (!(k in lanes)) env[k] = '';
   return spawnSync(NODE, [join(ROOT, script), ...args], { cwd: ROOT, env, encoding: 'utf8' });
 }
@@ -171,6 +171,43 @@ test('dedup-tracker keeps follow-up and contact moves pending while stray ledger
     assert.equal(again.status, 0, again.stderr);
     assert.match(readFileSync(resolvedLog, 'utf8'), /moved #9 → #7/);
     assert.ok(!existsSync(pendingPath), 'the finished moves are still pending');
+    assert.doesNotMatch(again.stderr, /has no follow-up/, 'the inherited pin was not seen');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a finished follow-up move that brings no pin says the kept row has none', () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  const log = join(root, 'elsewhere', 'follow-ups.md');
+  writeFileSync(tracker, TRACKER.replace('| 1 |', '| 7 |').replace('| Evaluated |', '| Applied |'));
+  writeFileSync(join(root, 'elsewhere', '.dedup-pending-moves.json'),
+    JSON.stringify({ contacts: [], followups: [{ from: 9, to: 7 }], salary: [], interviews: [] }));
+  rmSync(join(root, 'data', 'follow-ups.md'));
+  try {
+    const lanes = { CAREER_OPS_TRACKER: tracker };
+    const r = run('dedup-tracker.mjs', [], root, lanes);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /#7 is Applied and has no follow-up/);
+    assert.ok(!existsSync(log), 'dedup-tracker seeded a pin the user may have removed');
+
+    // The command it names works.
+    const fix = run('set-status.mjs', ['--row', '7', 'Applied', '--repair-followup'], root, lanes);
+    assert.equal(fix.status, 0, fix.stderr);
+    assert.match(readFileSync(log, 'utf8'), /next #7 /);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an unreadable contacts ledger does not stop work on the follow-up log', { skip: process.platform === 'win32' }, () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  writeFileSync(tracker, TRACKER.replace('| Evaluated |', '| Applied |').replace('2026-10-01', '2026-01-01'));
+  rmSync(join(root, 'data', 'follow-ups.md'));
+  rmSync(join(root, 'data', 'contacts.tsv'));
+  symlinkSync('contacts.tsv', join(root, 'data', 'contacts.tsv'));
+  try {
+    const r = run('close-stale.mjs', ['--confirm', '--today', '2026-10-24'], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(tracker, 'utf8'), /\| Discarded \|/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

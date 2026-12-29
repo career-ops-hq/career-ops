@@ -485,7 +485,7 @@ if (isMainModule(import.meta.url)) {
   // a row (#9088), so a write waits until the user merges or relocates it.
   let strayLog;
   try {
-    strayLog = strayLedgers(dataRoot, { followups: followupsPath }).find((l) => l.name === 'follow-ups.md');
+    [strayLog] = strayLedgers(dataRoot, { followups: followupsPath, only: 'follow-ups.md' });
   } catch (err) {
     const why = `Cannot tell whether an unread follow-up log still protects a row: ${err.message}. Make that path readable, then run this again.`;
     if (confirm) fail(`--confirm refused: ${why}`, 2);

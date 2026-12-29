@@ -424,20 +424,21 @@ export function contactsPath(rootDir) {
  * be read throws: "no stray ledger" would be a guess there.
  *
  * @param {string} rootDir The career-ops data root directory
- * @param {{ignoreOverrides?: boolean, contacts?: string, followups?: string}} [options] ignoreOverrides: rootDir is
+ * @param {{ignoreOverrides?: boolean, contacts?: string, followups?: string, only?: 'contacts.tsv'|'follow-ups.md'}} [options] ignoreOverrides: rootDir is
  *   another checkout (doctor --target), which this shell's CAREER_OPS_TRACKER
  *   and CAREER_OPS_FOLLOWUPS say nothing about
  *   contacts, followups: the ledgers a run resolved with its tracker, when it
  *   checks later and the tracker's symlink may have moved since
+ *   only: the one ledger to look for, so the other cannot fail the check
  * @returns {{name: string, stray: string, resolved: string}[]} Absolute paths
  */
-export function strayLedgers(rootDir, { ignoreOverrides = false, contacts, followups } = {}) {
+export function strayLedgers(rootDir, { ignoreOverrides = false, contacts, followups, only } = {}) {
   const ownLedger = (name) => resolve(rootDir, 'data', name);
   const ledgers = [['contacts.tsv', ignoreOverrides ? ownLedger('contacts.tsv') : contacts ?? contactsPath(rootDir)]];
   if (ignoreOverrides) ledgers.push(['follow-ups.md', ownLedger('follow-ups.md')]);
   else if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followups ?? followupsPath(rootDir)]);
   // Compared by real spelling: a symlinked data/ names the resolved file too.
-  return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
+  return ledgers.filter(([name]) => !only || name === only).flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
     .map((candidate) => resolve(candidate))
     .filter((candidate) => !isMissing(candidate) && realSpelling(candidate) !== realSpelling(resolved))
     .map((stray) => ({ name, stray, resolved })));

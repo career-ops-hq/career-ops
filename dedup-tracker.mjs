@@ -50,7 +50,7 @@ const APPS_FILE = resolveTrackerPath(CAREER_OPS);
 // and these moves name APPS_FILE's rows, not another tracker's.
 const CONTACTS_FILE = contactsPath(CAREER_OPS);
 const FOLLOWUPS_FILE = followupsPath(CAREER_OPS);
-const findStray = (name) => strayLedgers(CAREER_OPS, { contacts: CONTACTS_FILE, followups: FOLLOWUPS_FILE }).find((l) => l.name === name);
+const findStray = (name) => strayLedgers(CAREER_OPS, { contacts: CONTACTS_FILE, followups: FOLLOWUPS_FILE, only: name })[0];
 // Report links resolve against the same root merge-tracker.mjs uses, so the
 // two tools read the same report for the same cell.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
@@ -1093,6 +1093,18 @@ try {
       }
     }
     unmovedFollowups = left.followups;
+    // An earlier run put off scheduling these kept rows until their history
+    // moved. It has now, and may have brought no pin. That is reported, not
+    // seeded: the user may have removed the follow-up on purpose.
+    if (left.followups.length === 0) {
+      const { isFollowupMissing } = await import('./lib/status-hooks.mjs');
+      const seededBelow = new Set(committed ? promotions.map((p) => p.keeper.num) : []);
+      for (const num of new Set(pending.followups.map((m) => m.to))) {
+        if (!seededBelow.has(num) && await isFollowupMissing(num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE })) {
+          console.error(`⚠ #${num} is Applied and has no follow-up. To schedule one: node set-status.mjs --row ${num} Applied --repair-followup`);
+        }
+      }
+    }
     let saved = true;
     try {
       const pendingOutStat = lstatOrNull(pendingPath);
@@ -1118,7 +1130,7 @@ try {
         // A new pin would be dated after the removed row's own and outrank it
         // once that move goes through, so the kept row waits for its history.
         if (unmovedFollowups.some((m) => m.to === keeper.num)) {
-          console.error(`⚠ no follow-up was scheduled for #${keeper.num}: the removed row's follow-ups are not moved yet. After the next run moves them, node set-status.mjs --row ${keeper.num} Applied --repair-followup adds one if it is still missing`);
+          console.error(`⚠ no follow-up was scheduled for #${keeper.num}: the removed row's follow-ups are not moved yet. The run that moves them says so if #${keeper.num} still has none`);
         } else {
           await statusHooks.seedFollowupOnApplied(keeper.num, { trackerPath: APPS_FILE, followupsPath: FOLLOWUPS_FILE, expectRow: keeper });
         }
