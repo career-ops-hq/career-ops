@@ -188,7 +188,7 @@ test('a bonus range does not stand as the salary beside a small range', async ()
     assert.deepEqual([p?.min, p?.max, p?.period, p?.periodUnstated], [30, 35, null, true], text);
   }
   // A range stays the salary when its clause labels it so, or names no bonus.
-  for (const text of ['Equipment $30-35; Salary $50K-60K (bonus eligible)', 'Equipment $30-35; $50K-60K', 'Equipment $30-35; $50K-60K plus bonus']) {
+  for (const text of ['Equipment $30-35; Salary $50K-60K (bonus eligible)', 'Equipment $30-35; base $50K-60K (bonus eligible)', 'Equipment $30-35; $50K-60K (bonus eligible)', 'Equipment $30-35; $50K-60K', 'Equipment $30-35; $50K-60K plus bonus']) {
     const p = parseCompText(text);
     assert.deepEqual([p?.min, p?.max, p?.period], [50000, 60000, 'year'], text);
   }
