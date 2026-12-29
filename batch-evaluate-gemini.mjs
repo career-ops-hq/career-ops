@@ -456,7 +456,7 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     // Neither model output nor a failed scrape proves closure. Verify the URL
     // independently; active/uncertain results preserve pending work.
     const liveness = await _checkLiveness(browser, url);
-    if (!isClosureEvidence(liveness)) {
+    if (!isClosureEvidence(liveness, url)) {
       return { line, processed: false, outcome: 'unconfirmed-dead-posting' };
     }
     const label = company ? `${companyHint} | ${titleHint}` : url;

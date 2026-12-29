@@ -43,6 +43,7 @@
  *   1 usage or validation error (incl. impossible --date, non-Applied row
  *     without --force, unknown flag)
  *   2 row not found (or tracker missing)
+ *   3 the number went to another job while waiting for the lock
  *   4 lock timeout
  *
  * Env overrides (mirroring merge-tracker.mjs / followup-cadence.mjs):
@@ -67,9 +68,10 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // mode preserved) shared by every user-layer writer. A local mirror here
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
-import { makeCliFailWith, replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
+import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
+import { isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
-import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { isUnsetUrlCell, markedNotesReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
   resolveCadenceConfig,
@@ -245,6 +247,26 @@ function readTrackerRows(trackerPath) {
   return rows;
 }
 
+/**
+ * Whether two reads of one row number found the same job: the same company and
+ * role, or the same posting. merge-tracker.mjs writes a new title when it
+ * re-evaluates a posting, so the title alone does not make it another job.
+ *
+ * @param {object} a - Tracker row.
+ * @param {object} b - Tracker row.
+ * @param {string} trackerPath
+ * @returns {boolean}
+ */
+function isSameJob(a, b, trackerPath) {
+  if (a.company === b.company && a.role === b.role) return true;
+  // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
+  // that may stand for several openings, such as a list of them, proves nothing.
+  const [urlA, urlB] = [a, b].map(({ url, report, notes = '' }) => (isUnsetUrlCell(url)
+    ? reportUrlToken(containedReportFile(isUnsetUrlCell(report) ? markedNotesReportLinks(notes).at(-1)?.link : report, resolveWorkspaceRoot(trackerPath)))
+    : url));
+  return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
+}
+
 // --- Idempotency: pin OR an existing follow-up for appNum -----------------
 
 function isAlreadySeeded(content, appNum, liveNums) {
@@ -345,6 +367,7 @@ function appendPins(existingContent, pinLines) {
  *
  * @param {number} appNum
  * @param {object} [options]
+ * @param {object} [options.expectRow] - The tracker row the number stood for when the caller chose it. If no row #appNum is that job any more (isSameJob), throws ROW_CHANGED.
  * @param {string} [options.date] - Explicit apply date (YYYY-MM-DD), already validated.
  * @param {string} [options.authoredNotes] - Notes to read for an apply date instead of the row. Set-status passes the text the user wrote, plus --note, because the row also holds status text it moved in.
  * @param {string} [options.statusChangeDate] - The day the row moved to Applied, see resolveAppliedDate.
@@ -669,37 +692,46 @@ export async function seedFollowup(appNum, options = {}) {
   const trackerPath = resolveTrackerPath(options.trackerPath);
   const followupsPath = resolveFollowupsPath(options.followupsPath);
 
-  if (!existsSync(trackerPath)) {
-    throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
-  }
-  const rows = readTrackerRows(trackerPath);
-  const row = rows.find(r => r.num === appNum);
-  if (!row) {
-    throw new SeedError('ROW_NOT_FOUND', `Application #${appNum} not found in ${trackerPath}`);
-  }
-
-  const normalized = normalizeStatus(row.status);
-  if (normalized !== 'applied' && !options.force && !options.assumeApplied) {
-    throw new SeedError('NOT_APPLIED', `Application #${appNum} is not Applied (status: "${row.status.trim()}"); use --force to seed anyway`);
-  }
-
-  // appDateSource travels with the result so a caller can tell a measured apply
-  // date from a proxy or a guess — the same contract followup-cadence.mjs and
-  // company-history.mjs already expose.
-  const datedRow = options.authoredNotes != null ? { ...row, notes: options.authoredNotes } : row;
-  const { appliedDate, appDateSource } = resolveAppliedDate(datedRow, options.date, options.statusChangeDate);
-  const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
-  const nextDate = addDays(parseDate(appliedDate), cadence.applied_first);
-  const setDate = todayStr();
-  const pin = formatPinLine(appNum, nextDate, setDate);
-
-  if (options.dryRun) {
-    const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : '';
-    if (isAlreadySeeded(existingContent, appNum, new Set(rows.map(r => r.num))) && !options.force) {
-      return { seeded: false, appNum, pin: null, nextDate, appliedDate, appDateSource, setDate, reason: 'already-seeded', dryRun: true };
+  // A real run calls this before it waits for the follow-ups lock and again
+  // under it: during the wait the row may have left Applied, or its number may
+  // have gone to another job.
+  const plan = (expected) => {
+    if (!existsSync(trackerPath)) {
+      throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
     }
-    return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate, dryRun: true };
-  }
+    const rows = readTrackerRows(trackerPath);
+    const row = rows.find(r => r.num === appNum);
+    if (!row) {
+      throw new SeedError('ROW_NOT_FOUND', `Application #${appNum} not found in ${trackerPath}`);
+    }
+    if (expected && !rows.some(r => r.num === appNum && isSameJob(r, expected, trackerPath))) {
+      throw new SeedError('ROW_CHANGED', `Application #${appNum} is now ${row.company} — ${row.role}, not ${expected.company} — ${expected.role}`);
+    }
+
+    const normalized = normalizeStatus(row.status);
+    if (normalized !== 'applied' && !options.force && !options.assumeApplied) {
+      throw new SeedError('NOT_APPLIED', `Application #${appNum} is not Applied (status: "${row.status.trim()}"); use --force to seed anyway`);
+    }
+
+    // appDateSource travels with the result so a caller can tell a measured apply
+    // date from a proxy or a guess — the same contract followup-cadence.mjs and
+    // company-history.mjs already expose.
+    // A re-evaluation during the wait does not change when the application went out.
+    const datedRow = { ...row, date: expected?.date ?? row.date, notes: options.authoredNotes ?? row.notes };
+    const { appliedDate, appDateSource } = resolveAppliedDate(datedRow, options.date, options.statusChangeDate);
+    const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
+    const nextDate = addDays(parseDate(appliedDate), cadence.applied_first);
+    const setDate = todayStr();
+
+    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
+    const alreadySeeded = isAlreadySeeded(content, appNum, new Set(rows.map(r => r.num))) && !options.force;
+    const pin = alreadySeeded ? null : formatPinLine(appNum, nextDate, setDate);
+    const result = { seeded: !alreadySeeded, appNum, pin, nextDate, appliedDate, appDateSource, setDate, ...(alreadySeeded ? { reason: 'already-seeded' } : {}) };
+    return { row, content, result };
+  };
+
+  const before = plan(options.expectRow);
+  if (options.dryRun) return { ...before.result, dryRun: true };
 
   const lockDir = resolveLockDir(options.lockDir, followupsPath);
   const lock = await acquireFollowupsLock(lockDir, followupsPath, {
@@ -709,14 +741,13 @@ export async function seedFollowup(appNum, options = {}) {
   });
 
   try {
-    const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
-    if (existingContent != null && isAlreadySeeded(existingContent, appNum, new Set(rows.map(r => r.num))) && !options.force) {
-      return { seeded: false, appNum, pin: null, nextDate, appliedDate, appDateSource, setDate, reason: 'already-seeded' };
+    // A caller that gave only a number meant the job it stood for before the wait.
+    const { content, result } = plan(options.expectRow ?? before.row);
+    if (result.seeded) {
+      mkdirSync(dirname(followupsPath), { recursive: true });
+      replaceUserFile(followupsPath, appendPins(content, [result.pin]));
     }
-
-    mkdirSync(dirname(followupsPath), { recursive: true });
-    replaceUserFile(followupsPath, appendPins(existingContent, [pin]));
-    return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate };
+    return result;
   } finally {
     releaseOrWarn(lock);
   }
@@ -727,7 +758,8 @@ export async function seedFollowup(appNum, options = {}) {
 /**
  * Seed every tracker row whose status normalizes to `applied` that doesn't
  * already have a pin or follow-up table row. Non-Applied rows are skipped
- * silently. Idempotent — re-running seeds nothing new.
+ * silently, and so are numbers that were not Applied yet before the wait for
+ * the follow-ups lock. Idempotent — re-running seeds no row twice.
  *
  * @param {object} [options] - Same shape as seedFollowup's options (minus `date`/appNum).
  * @returns {Promise<{seeded: object[], skipped: object[]}>}
@@ -737,11 +769,15 @@ export async function seedBackfill(options = {}) {
   const trackerPath = resolveTrackerPath(options.trackerPath);
   const followupsPath = resolveFollowupsPath(options.followupsPath);
 
-  if (!existsSync(trackerPath)) {
-    throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
-  }
-  const rows = readTrackerRows(trackerPath);
-  const appliedRows = rows.filter(r => normalizeStatus(r.status) === 'applied');
+  // A real run reads again under the follow-ups lock, for the reason in seedFollowup.
+  const readRows = () => {
+    if (!existsSync(trackerPath)) {
+      throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
+    }
+    const rows = readTrackerRows(trackerPath);
+    return { rows, appliedRows: rows.filter(r => normalizeStatus(r.status) === 'applied') };
+  };
+  const before = readRows();
   const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
   const setDate = todayStr();
 
@@ -752,6 +788,7 @@ export async function seedBackfill(options = {}) {
   }
 
   if (options.dryRun) {
+    const { rows, appliedRows } = before;
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : '';
     const seeded = [];
     const skipped = [];
@@ -781,6 +818,10 @@ export async function seedBackfill(options = {}) {
   });
 
   try {
+    const { rows, appliedRows: appliedNow } = readRows();
+    // A number that was not Applied before the wait is left to the run that marked
+    // it Applied, which knows the apply date the user gave.
+    const appliedRows = appliedNow.filter(row => before.appliedRows.some(b => b.num === row.num));
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     const checkContent = existingContent ?? '';
     const seeded = [];
@@ -885,6 +926,7 @@ const EXIT_CODES = {
   INVALID_DATE: 1,
   NOT_APPLIED: 1,
   ROW_NOT_FOUND: 2,
+  ROW_CHANGED: 3,
   LOCK_TIMEOUT: 4,
 };
 
