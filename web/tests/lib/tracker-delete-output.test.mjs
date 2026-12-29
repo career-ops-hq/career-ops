@@ -93,3 +93,13 @@ test("tracker.mjs still writes the two lines this parser reads", () => {
   assert.ok(script.includes("`(report file would be orphaned: ${report})`"), "dry-run line changed in tracker.mjs");
   assert.ok(script.includes("`Note: report file may now be orphaned — ${report}`"), "real-delete line changed in tracker.mjs");
 });
+
+test("parseOrphanReport: a Report cell with two links names the first real file", () => {
+  // verify-pipeline tells people to link both reports after a re-evaluation, so
+  // the cell the script prints can hold two links. Reading them as one path
+  // named a file that does not exist, and the panel then said it was gone.
+  const two = "Note: report file may now be orphaned — [1](../reports/001-acme.md) [2](../reports/002-acme.md)";
+  assert.equal(parseOrphanReport(two), "reports/001-acme.md");
+  const twoDry = "(report file would be orphaned: [1](../reports/001-acme.md) [2](../reports/002-acme.md))";
+  assert.equal(parseOrphanReport(twoDry), "reports/001-acme.md");
+});

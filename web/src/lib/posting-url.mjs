@@ -99,12 +99,14 @@ function markdownLinks(value) {
 }
 
 /**
- * Every markdown-link target in a tracker cell, in order.
- * @param {string} value
+ * Every markdown-link target in a tracker cell, in order. A Notes cell can hold
+ * a second report link ("also evaluated in [2](...)"), and both have to be seen
+ * before a report is deleted.
+ * @param {string | null | undefined} value
  * @returns {string[]}
  */
-function markdownLinkTargets(value) {
-  return markdownLinks(value).map((link) => link.target);
+export function markdownLinkTargets(value) {
+  return markdownLinks(String(value ?? "")).map((link) => link.target);
 }
 
 /**

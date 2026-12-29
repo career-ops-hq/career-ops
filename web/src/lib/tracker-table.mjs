@@ -249,6 +249,49 @@ export function parseApplications(md, rootDir, systemRootDir) {
  * @param {string} [systemRootDir]
  * @returns {"missing" | "empty" | "malformed" | "rows"}
  */
+/**
+ * The raw cells of one tracker row, selected by its mapped `#`.
+ *
+ * parseApplications emits only the columns the web shape names, so a link in a
+ * column it does not know about (a trailing `Archive`, say) is dropped on the
+ * way out. Reading the row's own cells keeps every column the file carries,
+ * while still using the header map so a moved `#` column and a row without a
+ * closing pipe are found the same way the rest of the app finds them.
+ *
+ * @param {string} md - content of data/applications.md.
+ * @param {string | number} n - The application number the row carries.
+ * @param {string} [rootDir]
+ * @param {string} [systemRootDir]
+ * @returns {string[][] | null} Every row carrying that number, or null when
+ *   none does.
+ */
+export function trackerRowCells(md, n, rootDir, systemRootDir) {
+  const wanted = String(n ?? "").trim();
+  if (!wanted) return null;
+  const lines = String(md ?? "").split("\n");
+  // No alias table (a data root without tracker-aliases.json, a unit test with no
+  // roots) falls back to the legacy positions the way parseApplications does,
+  // rather than throwing out of the header scan.
+  let map = null;
+  try {
+    map = detectHeader(lines, loadHeaderAliases(rootDir, systemRootDir))?.map ?? null;
+  } catch {
+    map = null;
+  }
+  const rows = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith("|")) continue;
+    const cells = trackerCells(line);
+    const cell = map ? (map.n == null ? "" : cells[map.n] ?? "") : cells[0] ?? "";
+    const value = String(cell).trim();
+    // Every row carrying that number: `tracker.mjs delete` removes all of them,
+    // so a report linked only by the second one has to be read too.
+    if (value === wanted && /^\d+$/.test(value)) rows.push(cells);
+  }
+  return rows.length ? rows : null;
+}
+
 export function classifyTracker(md, rootDir, systemRootDir) {
   if (md == null) return "missing";
   const text = String(md).replace(/\r\n/g, "\n").replace(/\r/g, "\n");

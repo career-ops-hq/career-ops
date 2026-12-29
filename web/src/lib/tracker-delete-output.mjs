@@ -18,6 +18,8 @@
  * @returns {string | null} The report's path as the tracker links it, without
  *   leading `../`; the raw cell when it is not a link; null when no report is named.
  */
+import { markdownLinkTargets } from "./posting-url.mjs";
+
 export function parseOrphanReport(stderr) {
   for (const line of String(stderr ?? "").split(/\r?\n/)) {
     const cell =
@@ -26,8 +28,14 @@ export function parseOrphanReport(stderr) {
     if (cell === undefined) continue;
     const text = cell.trim();
     if (!text) return null;
-    const link = text.match(/^\[[^\]]*\]\((.+)\)$/);
-    return link ? link[1].trim().replace(/^(?:\.\.\/)+/, "") : text;
+    // A Report cell can hold more than one link: verify-pipeline tells people to
+    // link both reports after a re-evaluation, and the cell is written as the
+    // tracker has it. Reading it with one greedy pattern joined the two into a
+    // path that names no file, so the panel offered to remove nothing. Each
+    // link is read on its own, and the first real one is the file to name.
+    const [first] = markdownLinkTargets(text);
+    if (first) return String(first).trim().replace(/^(?:\.\.\/)+/, "");
+    return text;
   }
   return null;
 }
