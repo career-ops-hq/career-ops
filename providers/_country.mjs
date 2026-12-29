@@ -7,6 +7,7 @@
 // from everyday spelling (CZ → "Czechia", TR → "Türkiye") and can shift between
 // Node versions — tests should not pin those exact strings.
 
+import { foldNonDecomposingLatin } from '../lib/ascii-fold.mjs';
 // location-normalize.mjs imports this module too. Its table is read only
 // inside functions (usStateName below), so either module can load first.
 import { USPS_STATES } from '../lib/location-normalize.mjs';
@@ -106,7 +107,7 @@ export function trailingCountryCodes(location) {
  * metadata and explicit eligibility clauses narrow broad remote-region labels.
  */
 
-const fold = (v) => typeof v === 'string' ? v.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[–—−]/g, '-').replace(/\s+/g, ' ').trim() : '';
+const fold = (v) => typeof v === 'string' ? foldNonDecomposingLatin(v.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()).replace(/[–—−]/g, '-').replace(/\s+/g, ' ').trim() : '';
 const list = (v) => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(fold) : [];
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (s) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(s)}(?![\\p{L}\\p{N}])`, 'u');
