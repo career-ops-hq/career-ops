@@ -80,13 +80,22 @@ chromium.launch = async () => ({ newContext: async () => context, close: async (
 // new job, and that new job again under a second link.
 const TITLES = ['Data Engineer', 'Queued Engineer', 'Platform Engineer', 'Platform Engineer'];
 
+// Gemini reads title and company from the header `<company> | <title>`.
+const FAKE_GEMINI = `process.env.GEMINI_API_KEY = 'fake';
+globalThis.fetch = async (url, init) => {
+  if (!String(url).includes('generativelanguage')) throw new Error('unexpected request: ' + url);
+  const [company, title] = JSON.parse(init.body).contents[0].parts[0].text.split('\\n')[1].split(' | ');
+  return Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'company: ' + company + '\\ntitle: ' + title }] } }] });
+};`;
+
 const COMMANDS = [
   {
     name: 'scan-hn',
     urls: [1, 2, 3, 4].map((n) => `https://news.ycombinator.com/item?id=9200${n}`),
     portals: 'hn_hiring:\n  keywords: ["Engineer"]\n',
     preload: (urls) => `import provider from ${href('providers/hackernews.mjs')};
-provider.fetch = async () => ${JSON.stringify(urls.map((url, i) => ({ title: TITLES[i], company: 'Acme', location: 'Remote', url })))};`,
+${FAKE_GEMINI}
+provider.fetch = async () => ${JSON.stringify(urls.map((url, i) => ({ title: `Acme | ${TITLES[i]} | Remote`, company: 'Acme', location: 'Remote', url })))};`,
     args: ['scan-hn.mjs'],
     says: /^Skipped: +3 same role already known$/m,
   },
@@ -175,7 +184,8 @@ function runCommand(t, name, body, { files = {}, args = [] } = {}) {
 // such postings with one title are two employers' jobs.
 for (const [name, body] of [
   ['scan-hn', `import provider from ${href('providers/hackernews.mjs')};
-provider.fetch = async ({ name }) => [1, 2].map((n) => ({ title: 'Platform Engineer', company: name, location: 'Remote', url: 'https://news.ycombinator.com/item?id=9300' + n }));`],
+${FAKE_GEMINI}
+provider.fetch = async () => [1, 2].map((n) => ({ title: 'Stealth Startup | Platform Engineer | Remote', company: 'Stealth Startup', location: 'Remote', url: 'https://news.ycombinator.com/item?id=9300' + n }));`],
   ['scan-topdev', `const API = () => ({});
 const ROWS = [1, 2].map((n) => ({ title: 'Platform Engineer', href: 'https://topdev.vn/viec-lam/engineer-9' + n, company: '', location: 'Hanoi', texts: [] }));
 ${FAKE_BROWSER}`],
@@ -188,6 +198,12 @@ ${FAKE_BROWSER}`],
     assert.equal(added(dir).length, 2, result.stdout);
   });
 }
+
+test('scan-hn without Gemini: two posts with one header line are two jobs', (t) => {
+  const { dir, result } = runCommand(t, 'scan-hn', `import provider from ${href('providers/hackernews.mjs')};
+provider.fetch = async () => [1, 2].map((n) => ({ title: 'Acme | Multiple Engineer roles | Remote', company: 'Acme', location: 'Remote', url: 'https://news.ycombinator.com/item?id=9400' + n }));`);
+  assert.equal(added(dir).length, 2, result.stdout);
+});
 
 test('openrouter-runner scan: requisition numbers, aggregators and nameless boards count as in scan.mjs', (t) => {
   const board = (name, slug, extra = '') => `  - ${name ? `name: ${name}\n    ` : ''}api: https://boards-api.greenhouse.io/v1/boards/${slug}/jobs${extra}\n`;
@@ -421,6 +437,40 @@ test('the sweep: --liveness keeps a link found open over one it could not check'
 test('the sweep: --liveness keeps one link when it could check none', (t) => {
   const { dir, result } = livenessRun(t, "throw new Error('net::ERR_CONNECTION_RESET');");
   assert.deepEqual(added(dir), ['https://jobs.example/sweep/2'], result.stderr);
+});
+
+test('the sweep: a name several boards share does not tell the employer', (t) => {
+  const guid = (n) => `0000000${n}-0000-4000-8000-000000000000`;
+  const url = (n) => `https://recruiting.paylocity.com/Recruiting/Jobs/Details/${n}`;
+  const boards = [{ guid: guid(1), name: 'Careers' }, { guid: guid(2), name: 'careers  Inc.' }, { guid: guid(3), name: 'Globex' }, { guid: guid(3), name: 'Globex' }];
+  // Boards 1 and 2 have one job each. Globex, listed twice, has one job under two links.
+  const dir = sandbox(t, { 'portals.yml': 'title_filter:\n  positive: [engineer]\n', 'data/cache/ats-companies/paylocity.json': JSON.stringify(boards) });
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `import provider from ${href('providers/paylocity.mjs')};
+globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };
+const LINKS = ${JSON.stringify({ [guid(1)]: [url(1)], [guid(2)]: [url(2)], [guid(3)]: [url(3), url(4)] })};
+provider.fetch = async (entry) => Object.entries(LINKS).find(([id]) => entry.careers_url.includes(id))[1]
+  .map((link) => ({ title: 'Platform Engineer', url: link, company: entry.name, location: 'Remote', postedAt: Date.now() }));\n`);
+  const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity']);
+  assert.equal(added(dir).length, 3, result.stdout + result.stderr);
+  assert.ok([url(1), url(2)].every((link) => added(dir).includes(link)), added(dir).join(' '));
+  assert.match(result.stdout, /^Same role known: +1 skipped/m);
+
+  // The boards taken from the user's own history are no different: here the
+  // second "Careers" board is read only by that pass.
+  writeFileSync(join(dir, 'data/pipeline.md'), PIPELINE);
+  rmSync(join(dir, 'data/scan-history.tsv'));
+  writeFileSync(join(dir, 'data/applications.md'), TRACKER.replace(/https:\S+/, `https://recruiting.paylocity.com/Recruiting/Jobs/All/${guid(2)}`).replace('Acme', 'Careers').replace('Data Engineer', 'Platform Engineer'));
+  const again = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity', '--limit', '1', '--history-seeds']);
+  assert.ok(added(dir).includes(url(2)), again.stdout + again.stderr);
+});
+
+test('buildKnownRoleGate: a shared board name is compared by link, under --liveness too', () => {
+  const job = { url: 'https://jobs.example/s', company: 'careers', title: 'Nurse', companyNameShared: true };
+  for (const liveness of [false, true]) {
+    const gate = buildKnownRoleGate(rolesOf('careers|Nurse'), { liveness, blacklist: new Map() });
+    assert.deepEqual([gate.keeps(job), gate.keepsVerified(job), gate.dropped], [true, true, 0]);
+  }
 });
 
 test('the sweep: a --seeds pass gets the check too', (t) => {

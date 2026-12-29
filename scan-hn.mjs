@@ -98,9 +98,6 @@ export function buildHnTitleFilter(keywords, titleFilter = {}) {
 // extractWithAI's placeholder for "the post names no location". It is not a
 // location, so the location filter must not judge it.
 const UNKNOWN_LOCATION = 'Remote/Unknown';
-// The entry name handed to the provider, which writes it as the company of a
-// post whose header names none.
-const HN_ENTRY_NAME = 'HN';
 
 // A YAML reply can hold a list (`location: [Remote, NYC]`) or a number
 // (`company: 1010`) where a string is asked for. Calling .trim() on one threw,
@@ -160,8 +157,11 @@ async function main() {
   const gate = createAdmissionGate({
     config: portals,
     titleFilter: buildHnTitleFilter(myKeywords, portals.title_filter),
-    // Gemini may answer in words that it found no employer.
-    unnamedEmployers: [HN_ENTRY_NAME, 'Unknown', 'Not specified', 'N/A'],
+    // Without Gemini the title is the post's whole header line. It often names no
+    // role, and two jobs can share it, so only links are compared then.
+    ...(apiKey ? {} : { roles: null }),
+    // Gemini may answer in words that the post does not name the employer.
+    unnamedEmployers: ['Unknown', 'Not specified', 'N/A', 'Stealth', 'Stealth Startup', 'Confidential'],
   });
 
   console.log(`🔍 Fetching latest HN Hiring data...`);
@@ -170,7 +170,7 @@ async function main() {
   // a non-2xx guard with the status in the error, and the redirect option the
   // provider passes (hackernews asks for redirect:'error').
   const ctx = makeHttpCtx();
-  const rawJobs = await hnProvider.fetch({ name: HN_ENTRY_NAME }, ctx);
+  const rawJobs = await hnProvider.fetch({ name: 'HN' }, ctx);
 
   const newOffers = [];
   let aiCalls = 0;
