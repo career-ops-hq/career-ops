@@ -2365,13 +2365,13 @@ export async function mergeTracker(options = {}) {
       // a `#/job/` route that is the same on both sides: that is one link.
       const addUrl = normalizeUrl(addition.url);
       const addKeyLossy = isLossyPostingKey(addition.url);
-      const addRoute = addUrl ? fragmentRouteKey(new URL(addition.url.trim()).hash) : '';
+      const addRoute = fragmentRouteKey(addition.url);
       let dupReason = null;
       if (addUrl) {
         for (const app of existingApps) {
           const appPostingUrl = postingUrl(app);
           if (normalizeUrl(appPostingUrl) !== addUrl) continue;
-          const sameJobRoute = addRoute !== '' && fragmentRouteKey(new URL(appPostingUrl.trim()).hash) === addRoute;
+          const sameJobRoute = addRoute !== '' && fragmentRouteKey(appPostingUrl) === addRoute;
           if (!sameJobRoute && (addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();

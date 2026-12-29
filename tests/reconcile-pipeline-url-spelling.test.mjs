@@ -95,6 +95,14 @@ for (const reverse of [false, true]) {
   });
 }
 
+test('another spelling of a posting named in the query of a #/jobs/ route still matches', () => {
+  const done = 'https://careers.acme.test/#/jobs/detail?id=101&team=a&lang=en';
+  for (const same of ['#/jobs/detail?id=101&team=a&lang=en&utm_source=x', '#!/job/%64etail/?team=a&Lang=en&id=101', '?lang=en#/jobs/detail?id=101&team=a']) {
+    assert.ok(isMoved(reconcile(`https://careers.acme.test/${same}`, done)), same);
+  }
+  assert.equal(isMoved(reconcile(done.replace('lang=en', 'lang=de'), done)), false);
+});
+
 test('a view query after a #/jobs/{id} route still matches the bare posting', () => {
   assert.ok(isMoved(reconcile('https://careers.acme.test/#/jobs/123?tab=a', 'https://careers.acme.test/#/jobs/123')));
 });

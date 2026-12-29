@@ -529,17 +529,27 @@ export function fragmentPostingId(hash) {
 }
 
 /**
- * A recognized posting route with its whole query, as a comparison key: two
- * spellings of one fragment (`#!`, a trailing slash, tracking params, param
- * order, encoding) share it, as normalizeUrl() folds them in a URL.
+ * normalizeUrl()'s key plus the query of a recognized posting route, which
+ * that key drops. Two URLs that share it are two spellings of one link: the
+ * query is folded the way normalizeUrl() folds a URL's own (tracking params,
+ * param order, encoding). Its language is left out: the key has that already.
+ * It tells `#/jobs/detail?id=101` and `?id=202` apart where isLossyPostingKey()
+ * says the plain key does not.
  *
- * @param {string} hash - A URL's `hash`, leading `#` included.
- * @returns {string} '' when the fragment is not a posting route.
+ * @param {string} raw - A posting URL.
+ * @returns {string} '' when the URL has no key or no posting route.
  */
-export function fragmentRouteKey(hash) {
+export function fragmentRouteKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return '';
+  const { hash } = new URL(raw.trim());
   if (!fragmentPostingId(hash)) return '';
-  const [, id, query = ''] = FRAGMENT_POSTING_ROUTE.exec(hash);
-  return normalizeUrl(`https://fragment.invalid/${id}?${query}`);
+  const query = FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '';
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return `${key}#${searchParams}`;
 }
 
 /**

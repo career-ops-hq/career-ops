@@ -1047,7 +1047,7 @@ ok('two SPA postings named in the query of a #/jobs/ route stay two rows', () =>
 });
 
 // The second link is another spelling of the first, not another posting.
-for (const link of ['#/jobs/detail?id=101&team=a(b)', '#!/job/detail/?team=a%28b%29&utm_source=x&id=101']) {
+for (const link of ['#/jobs/detail?id=101&team=a(b)', '#!/job/%64etail/?team=a%28b%29&utm_source=x&id=101']) {
   ok(`the same #/jobs/ link with its id in the query updates its own row under a new title (${link})`, () => {
     const env = makeEnv();
     try {
