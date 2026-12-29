@@ -61,7 +61,7 @@ test('relativeImportSpecifiers finds each relative import and skips packages', (
     export { c } from './sibling.mjs';
     import './side-effect.mjs';
     import { readFileSync } from 'node:fs';
-    import yaml from 'js-yaml';
+    import pkg from 'some-package';
   `).sort(), ['../lib/helper.mjs', './scaffolder/bin/skill-entrypoints.mjs', './sibling.mjs', './side-effect.mjs']);
 });
 
