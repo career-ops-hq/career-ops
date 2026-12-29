@@ -370,6 +370,7 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     ['comma decimal', '4,2/5'],
     ['fullwidth', '４.２/５'],
     ['with a note', '4.2 (strong fit)'],
+    ['with a note before the denominator', '4.2 (strong fit)/5'],
     ['bold with a note after it', '**4.2** (strong match)'],
     ['italic', '*4.2/5*'],
     ['bold italic', '***4.2/5***'],

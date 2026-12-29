@@ -499,8 +499,11 @@ const DATE_EVIDENCE_RE = new RegExp(
 const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?'
   + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 // A score as the tracker writes one: `4.2/5`, `**4.2/5**`, `4,2/5`, `0/5`, or a
-// bare `85`. Words around a number are not a score.
-const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?$/;
+// bare `85`. Words around a number are not a score. A note in brackets may sit
+// after the number (`4.2 (strong fit)`) or between it and the denominator
+// (`4.2 (strong fit)/5`), which the evaluator writes and `parseScore` reads
+// (coderabbit on #10434).
+const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?\s*(?:\([^)]*\))?\s*(?:\/\s*\d+)?\s*(?:\([^)]*\))?$/;
 // isScoreCell reports whether a cell holds a score the tracker would read: the
 // bold markers come off first, so `**4.2** (strong match)` counts as well as
 // `**4.2/5**` and `4.2 (strong fit)` (coderabbit on #10434).
