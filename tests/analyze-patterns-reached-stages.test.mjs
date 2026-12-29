@@ -83,11 +83,12 @@ test('a reply that went quiet counts; withdrawn and skipped rows keep their own 
 });
 
 test('the reasons for a rejection after an interview are still read', () => {
-  const rows = range(1, 6).map((n) => row(n, 'Rejected', { notes: 'Reason: Salary too low' }));
+  const rows = range(1, 6).map((n) => row(n, 'Rejected', { notes: 'DISCARD: salary_too_low' }));
   const plain = analyze(rows, { statusLogContent: '' });
   const reached = analyze(rows, { statusLogContent: range(1, 6).map(interviewedThenRejected).join('') });
   assert.equal(reached.metadata.byOutcome.positive, 6);
   assert.equal(reached.discardReasonBase, 6);
+  assert.equal(reached.discardReasonStats[0].frequency, 6);
   assert.deepEqual(reached.discardReasonStats, plain.discardReasonStats);
 });
 
