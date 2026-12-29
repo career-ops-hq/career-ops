@@ -5923,11 +5923,24 @@ async function main() {
 
   const locationFilter = buildLocationFilter(config.location_filter);
   const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
+  // #4320: a company's own ATS board lists only open requisitions, so an old
+  // postedAt there is a long-lived role, not a dead one. Opt-in, because a user
+  // who set max_posting_age_days asked for an age cut and this changes what it
+  // means for one source.
+  //
+  // "Own board" is a tracked_companies entry that is not an aggregator: a
+  // job_boards entry (`_isBoard`) is a feed of someone else's listings, and an
+  // entry marked `aggregator: true` is a reposter, so both keep the age cut.
+  const boardAgeExempt = config.board_postings_exempt_from_age === true;
+  const isOwnBoard = (entry) => Boolean(entry) && !entry._isBoard && entry.aggregator !== true;
   const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
   // Derived by the same helper so the hint and the filter cannot disagree.
-  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, config.max_posting_age_days);
+  // With the own-board exemption on, the age floor must not narrow the bound a
+  // provider stops paginating at: a board posting older than max_posting_age_days
+  // is kept, so stopping at that floor would never fetch it in the first place.
+  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, boardAgeExempt ? null : config.max_posting_age_days);
   const salaryFilter = buildSalaryFilter(config.salary_filter);
   // A malformed block exits here, before any network call: a typo in `allow`
   // would otherwise drop every posting of the type it meant to keep.
@@ -6284,6 +6297,9 @@ async function main() {
   const declaredFieldAbsent = new Map();
   let totalFilteredLocation = 0;
   let totalFilteredPostingAge = 0;
+  // Own-board postings the exemption kept past the age cut, so the summary can
+  // say the cut was skipped rather than leaving it silent.
+  let totalAgeExemptBoards = 0;
   let totalFilteredPostedDate = 0;
   let totalFilteredSalary = 0;
   // Summary line and receipt total only, like totalFilteredDeclaredField:
@@ -6646,10 +6662,14 @@ async function main() {
         }
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
-          totalFilteredPostingAge++;
-          st.age++;
-          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
-          continue;
+          if (boardAgeExempt && isOwnBoard(company)) {
+            totalAgeExemptBoards++;
+          } else {
+            totalFilteredPostingAge++;
+            st.age++;
+            if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
+            continue;
+          }
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
@@ -7337,6 +7357,9 @@ async function main() {
   }
   if (config.max_posting_age_days != null || totalFilteredPostingAge > 0) {
     console.log(`Filtered by age:       ${totalFilteredPostingAge} removed`);
+  }
+  if (boardAgeExempt && totalAgeExemptBoards > 0) {
+    console.log(`Kept past the age cut: ${totalAgeExemptBoards} own-board posting${totalAgeExemptBoards === 1 ? '' : 's'} (board_postings_exempt_from_age)`);
   }
   // effectiveAfter, not postedAfter — --since sets a lower bound too, and a
   // scan that filtered by date should say so regardless of which flag set it.

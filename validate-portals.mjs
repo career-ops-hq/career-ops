@@ -238,6 +238,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'experience_filter',
   'portal_prune_quiet_days',
   'max_posting_age_days',
+  'board_postings_exempt_from_age',
   'trust_filter',
   'content_filter',
   'visa_filter',

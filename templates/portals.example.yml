@@ -460,13 +460,18 @@
 # the provider) is older than N days. Offers from providers that expose no date
 # are never skipped — same "don't penalize missing data" rule as location_filter.
 # Absent, 0, or non-positive → disabled (all ages pass).
-# This applies to every source, including an employer's own ATS board.
-# An old posting date does not prove a role is closed: evergreen roles may
-# remain open for months. Increase the window or disable this filter to include
-# them, then verify the specific posting before applying. There is currently
-# no per-source exemption; disabling this filter affects all sources.
+# This applies to every source by default, an employer's own ATS board
+# included. An old posting date does not prove a role is closed: evergreen roles
+# may remain open for months. Increase the window or disable this filter to
+# include them, then verify the specific posting before applying.
+#
+# board_postings_exempt_from_age: true (below) exempts one source instead: a
+# tracked_companies entry that is not an aggregator, whose own board lists only
+# open requisitions. A job_boards entry and an entry marked aggregator: true are
+# copies of someone else's listing and keep the age cut.
 #
 # max_posting_age_days: 45
+# board_postings_exempt_from_age: true
 #
 # Need an ABSOLUTE date window instead (e.g. "only postings from the 17th to
 # the 20th") rather than a relative "N days old" cutoff? Use the CLI flags

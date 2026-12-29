@@ -262,7 +262,9 @@ Levels are additive — they are executed in order, and results are merged and d
    - Opt-in. If the key is absent, 0, or non-positive, all ages pass (default behavior).
    - An offer is skipped only when the provider supplied a posting date (`postedAt`) AND it is older than N days.
    - Offers from providers that expose no date always pass (do not penalize missing data).
-   - The filter applies to every source, including an employer's own ATS board; there is no per-source exemption. An old posting date is not evidence that a role is closed — evergreen roles may remain open for months. To include them, increase the window or disable `max_posting_age_days` (affects all sources), then verify the specific posting before applying. CLI date-window flags still apply independently.
+   - The filter applies to every source by default, an employer's own ATS board included. An old posting date is not evidence that a role is closed — evergreen roles may remain open for months.
+   - `board_postings_exempt_from_age: true` (optional, default off) exempts one source: a `tracked_companies` entry that is not an aggregator. Its board lists only open requisitions, so a posting still on it is open whatever its date says; the scan keeps it and the summary reports `Kept past the age cut: N own-board postings`. A `job_boards` entry and an entry marked `aggregator: true` are copies of someone else's listing, where a stale date is real evidence, so they keep the cut. Without the key nothing changes.
+   - To include old postings from every source instead, increase the window or disable `max_posting_age_days`, then verify the specific posting before applying. CLI date-window flags still apply independently.
 
 7. **Deduplicate** against 3 sources:
    - `scan-history.tsv` → exact URL already seen (except rows marked `skipped_title`, `skipped_location`, `skipped_age`, `skipped_no_apply_control`, `skipped_content`, `skipped_visa`, `skipped_country_eligibility` or `skipped_experience`, which never count as seen; see Scan History)
