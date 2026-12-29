@@ -625,13 +625,22 @@ function loadedFiles(dir, tree, loadsOf) {
     if (path.extname(rel) === '.json') continue;
     const loads = loadsOf.get(rel);
     if (!loads || loads.opaque || path.extname(rel) !== '.mjs') return null;
-    const base = 'file:///' + rel.split('/').map(encodeURIComponent).join('/');
+    const from = rel.split('/').map(encodeURIComponent).join('/');
+    // An import that climbs out of the plugin and back in by its folder's name lands
+    // where that name says, and the name is not known here. Two roots tell it apart.
+    const within = (root, spec) => {
+      const { pathname } = new URL(spec, `file:///${root}/${from}`);
+      return pathname.startsWith(`/${root}/`) ? decodeURIComponent(pathname.slice(root.length + 2)) : null;
+    };
     for (const spec of loads.specs) {
       if (ALLOWED_NODE.has(spec) || ALLOWED_NODE.has('node:' + spec)) continue;
       // A package.json "imports" name can map to any file, and a builtin off the allowlist can run one.
       if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
       let hit;
-      try { hit = byName.get(fold(decodeURIComponent(new URL(spec, base).pathname.slice(1)))); } catch { /* not a URL Node can import */ }
+      try {
+        const target = within('a', spec);
+        if (target !== null && target === within('b', spec)) hit = byName.get(fold(target));
+      } catch { /* not a URL Node can import */ }
       if (!hit) return null;
       for (const file of hit) loaded.add(file);
     }
@@ -771,8 +780,8 @@ export function auditPlugin(dir) {
         seen.add(f.issue);
       }
     });
-    const wording = src.search(firewallRe);
-    if (wording >= 0) inFiles.push({ file: rel, issue: 'commercial/monetization wording in a shipped community plugin (keep it mission-framed)', line: lineOf(wording) });
+    // About what the plugin ships, not what runs, so it fails in every file.
+    if (firewallRe.test(src)) findings.push({ file: rel, issue: 'commercial/monetization wording in a shipped community plugin (keep it mission-framed)' });
   }
   const loaded = loadedFiles(dir, tree, loadsOf);
   for (const { file, issue, line } of inFiles) {

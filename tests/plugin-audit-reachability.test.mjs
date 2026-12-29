@@ -136,6 +136,14 @@ test('ordinary module code does not make every file count as loaded', () => {
   assert.deepEqual(warnings.map((w) => w.file), ['cli.mjs']);
 });
 
+test('an import that climbs out of the plugin and back in makes every file count as loaded', () => {
+  // Installed as plugins.local/plugin, this loads the bad.mjs beside index.mjs, not plugin/bad.mjs.
+  for (const name of ['plugin', 'a', 'b']) {
+    const result = audit({ 'index.mjs': `import '../${name}/bad.mjs';\n`, 'bad.mjs': FETCH, [`${name}/bad.mjs`]: OK });
+    assert.ok(failedFiles(result).includes('bad.mjs'), name);
+  }
+});
+
 test('a long chain of strings is read in one pass', () => {
   const started = performance.now();
   const { ok } = audit({ 'index.mjs': `export default ${"'' + ".repeat(100_000)}'';\n`, 'cli.mjs': FETCH });
@@ -175,6 +183,13 @@ test('without a usable manifest entry every file counts as loaded', () => {
   assert.deepEqual(failedFiles(audit(files, null)), ['cli.mjs']);
   assert.deepEqual(failedFiles(audit(files, { id: 'x', entry: 'gone.mjs' })), ['cli.mjs']);
   assert.deepEqual(failedFiles(audit({ ...files, 'manifest.json': '{' })), ['cli.mjs']);
+});
+
+test('commercial wording fails outside the graph too', () => {
+  const { findings } = audit({ 'index.mjs': OK, 'cli.mjs': '// behind a pay' + 'wall\n' });
+  assert.equal(findings.length, 1, JSON.stringify(findings));
+  assert.match(findings[0].issue, /^commercial/);
+  assert.equal(findings[0].file, 'cli.mjs');
 });
 
 test('node_modules, .node files and unreadable files fail outside the graph too', () => {
