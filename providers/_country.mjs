@@ -874,7 +874,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     const loneCode = /^[a-z]{2}$/.test(lone) && isAssignedCountryCode(lone.toUpperCase()) ? isoCountryCode(lone) : '';
     if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
-    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
+    // With the US at home too, the state and the country are both home, so the code counts.
+    const usStateCode = [...USPS_STATE_CODES].some(code => (home.has('US') || !home.has(isoCountryCode(code)))
       && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(stateRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
