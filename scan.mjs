@@ -82,6 +82,7 @@ import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './pr
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -263,7 +264,7 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
 // itself is thrown after the flush, so the new text is on disk either way.
 export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-  const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   let directoryFd = null;

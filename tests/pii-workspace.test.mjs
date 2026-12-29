@@ -1059,6 +1059,48 @@ test('a listed path that leads outside the data root through a symbolic link is 
   });
 });
 
+// `bridge` links to a folder elsewhere, so bridge/.. is that folder's parent and
+// not the data root. Windows drops the `..` as text when it opens a path.
+const noDotDot = process.platform === 'win32' && 'Windows resolves .. as text when it opens a path';
+
+test('a link that opens a file outside the data root is skipped, also when its text stays inside', { skip: noDotDot }, () => {
+  withTempDir((dir) => {
+    withTempDir((outside) => {
+      writeFiles(outside, { 'inner/keep.md': '', 'me.md': 'Jane Placeholder\n' });
+      writeFiles(dir, {
+        'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - linked.md\n',
+        'me.md': 'another file\n',
+      });
+      fs.symlinkSync(path.join(outside, 'inner'), path.join(dir, 'bridge'));
+      fs.symlinkSync('bridge/../me.md', path.join(dir, 'linked.md'));
+      const res = runCli(dir, 'scrub');
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stderr, /workspace_files entry "linked\.md" leads outside the data root through a symbolic link; skipped/);
+      assert.equal(fs.readFileSync(path.join(outside, 'me.md'), 'utf8'), 'Jane Placeholder\n');
+      assert.equal(fs.readFileSync(path.join(dir, 'me.md'), 'utf8'), 'another file\n');
+    });
+  });
+});
+
+test('a link that opens the token map is not scrubbed, also when its text names another file', { skip: noDotDot }, () => {
+  withTempDir((dir) => {
+    const map = { PRIVACY_VALUE_1: 'Jane Placeholder' };
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - linked.md\n',
+      'vault/inner/keep.md': '',
+      'vault/map.json': JSON.stringify(map),
+      'map.json': 'another file\n',
+    });
+    fs.symlinkSync('vault/inner', path.join(dir, 'bridge'));
+    fs.symlinkSync('bridge/../map.json', path.join(dir, 'linked.md'));
+    const res = runCli(dir, 'scrub', { PII_TOKEN_MAP: path.join(dir, 'vault', 'map.json') });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /workspace_files entry "linked\.md" is the token map; skipped/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'vault', 'map.json'), 'utf8')), map);
+    assert.equal(fs.readFileSync(path.join(dir, 'map.json'), 'utf8'), 'another file\n');
+  });
+});
+
 test('status also counts lines that hold a configured number, without printing it', () => {
   withTempDir((dir) => {
     writeFiles(dir, {
