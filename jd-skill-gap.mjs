@@ -90,14 +90,14 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
 // "You might thrive in this role if you know Go"), so it counts only as a
 // whole line.
 const WHOLE_LINE_END = '(?=[\\s#\u3011:\uFF1A]*$)';
-const THRIVE_IF = 'thrive\\s+(?:in\\s+this\\s+role\\s+)?if(?:\\s+you(?:\\s+(?:have|are))?)?';
+const THRIVE = 'thrive(?:\\s+(?:here|in\\s+this\\s+role))?(?:\\s+if(?:\\s+you(?:\\s+(?:have|are))?)?)?';
 const EMPLOYER_REQUIREMENT_TERMS = [
   'what\\s+we\\s+need\\s+to\\s+see',                              // NVIDIA
   'what\\s+we\\s+require',                                       // Palantir
   'what\\s+we\\s+look\\s+for',                                   // Databricks
   "you(?:(?:'|’)ll|\\s+will)\\s+need(?:\\s+to(?:\\s+have)?)?", // Bloomberg
   "what\\s+you(?:(?:'|’)ll|\\s+will)?\\s+need",
-  "you(?:(?:'|’)ll|\\s+(?:may|might|could|will))\\s+" + THRIVE_IF, // OpenAI
+  "you(?:(?:'|’)ll|\\s+(?:may|might|could|will))\\s+" + THRIVE, // OpenAI
 ].map((term) => term + WHOLE_LINE_END);
 const EMPLOYER_PREFERRED_TERMS = [
   'ways\\s+to\\s+stand\\s+out(?:\\s+from\\s+the\\s+crowd)?',      // NVIDIA
@@ -329,16 +329,16 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     // ends a block on a new heading only fires for markdown headings (#{1,6}),
     // so an unhashed responsibilities heading left the block open and scored
     // its duties as required skills.
-    // "You will need:" and "You will thrive in this role if" are requirement
-    // headings for the same reason.
-    'you\\s+will(?!\\s+have|\\s+(?:' + THRIVE_IF + '|need(?:\\s+to(?:\\s+have)?)?)' + WHOLE_LINE_END + ')',
+    // "You will need:" is a requirement heading for the same reason. No line
+    // that starts "You will thrive" is a duties heading, so none closes a block.
+    'you\\s+will(?!\\s+(?:have|thrive\\b)|\\s+need(?:\\s+to(?:\\s+have)?)?' + WHOLE_LINE_END + ')',
     'benefits?', 'perks?', 'benefits\\s+and\\s+perks', 'compensation', 'salary', 'pay\\s+range',
     'what\\s+we\\s+offer', 'why\\s+(?:join|work|this\\s+role)',
     'about\\s+(?:us|the\\s+company|the\\s+team|the\\s+role)',
     'how\\s+(?:and\\s+where\\s+)?we\\s+work',
     'equal\\s+opportunity', 'eeo', 'diversity',
     'interview\\s+process', 'how\\s+to\\s+apply', 'to\\s+apply',
-    'our\\s+(?:stack|process|values|mission)',
+    'our\\s+(?:stack|process|values|mission)', 'what\\s+we\\s+value' + WHOLE_LINE_END,
     // Spanish (es-419 / es-ES) closing headers. Without them a Spanish
     // posting's "Beneficios" block stays open and its perks are scored as
     // required skills — the same failure the English closers prevent.
@@ -535,7 +535,7 @@ function isPreferredSectionHeader(line) {
   const raw = line.trim();
   const text = stripBoldMarkers(raw);
   if (BULLET_LINE_RE.test(text) || !isPreferredHeader(text)) return false;
-  const label = text.replace(/^#{1,6}\s+/, '').replace(/\s+#+$/, '')
+  const label = text.replace(/^#{1,6}(?:\s+|(?=【))/, '').replace(/\s+#+$/, '')
     .replace(/^【\s*|\s*】$/g, '').trim();
   // Sentence punctuation wins even inside bold or a Markdown heading.
   if (/[.!?。！？]$/.test(label)) return false;
