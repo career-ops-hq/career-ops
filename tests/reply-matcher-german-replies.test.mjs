@@ -1,0 +1,88 @@
+// tests/reply-matcher-german-replies.test.mjs — classifyReply() reads a rejection
+// or a receipt written in German.
+//
+// Both came out Unknown / Needs Review, so reply-watch proposed no tracker update
+// for a rejection and asked the user to read every receipt.
+// Run: node --test tests/reply-matcher-german-replies.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyReply } from '../reply-matcher.mjs';
+
+const classify = (body, subject = 'Ihre Bewerbung als Entwickler') => classifyReply({ from: 'Jana Muster <jana@acme.example>', subject, body_snippet: body });
+
+const REJECTED = [
+  'Leider müssen wir Ihnen mitteilen, dass wir uns für einen anderen Bewerber entschieden haben.',
+  'Wir haben uns für eine andere Kandidatin entschieden.',
+  'Nach sorgfältiger Prüfung haben wir uns für andere Bewerberinnen und Bewerber entschieden.',
+  'Wir haben uns für jemand anderen entschieden.',
+  'Wir haben uns entschieden, den Prozess mit anderen Kandidaten fortzusetzen.',
+  'Leider können wir Ihre Bewerbung nicht weiter berücksichtigen.',
+  'Leider koennen wir Ihre Bewerbung nicht beruecksichtigen.',
+  'Wir bedauern, dass wir Sie im weiteren Auswahlverfahren nicht berücksichtigen können.',
+  'Deine Bewerbung hat es leider nicht in die engere Auswahl geschafft.',
+  'Wir müssen Ihnen leider absagen.',
+  'Leider muss ich Ihnen absagen.',
+  'Es tut uns leid, Ihnen heute absagen zu müssen.',
+  'Leider können wir Ihnen keine positive Rückmeldung geben.',
+  'Leider können wir Ihnen kein Angebot machen.',
+  'Die Stelle ist inzwischen besetzt.',
+  'Die Position wurde intern vergeben.',
+  'Vielen Dank für Ihre Bewerbung. Auch wenn Ihr Profil überzeugt, haben wir uns für einen anderen Kandidaten entschieden.',
+  'Wir haben Ihre Bewerbung vom 5. Januar erhalten. Leider können wir Sie nicht berücksichtigen.',
+];
+for (const body of REJECTED) {
+  test(`rejected: ${body}`, () => {
+    const reply = classify(body);
+    assert.equal(reply.type, 'Rejected');
+    assert.equal(reply.suggestedTrackerUpdate, 'Rejected');
+    assert.ok(reply.evidence.length > 0);
+  });
+}
+
+test('a rejection named in the subject is Rejected', () => {
+  assert.equal(classify('Guten Tag, anbei unser Schreiben.', 'Absage auf Ihre Bewerbung').type, 'Rejected');
+});
+
+const RECEIPTS = [
+  'Wir haben Ihre Bewerbung erhalten.',
+  'Ihre Bewerbung ist bei uns eingegangen.',
+  'Hiermit bestätigen wir den Eingang Ihrer Bewerbung.',
+  'Eingangsbestätigung: Wir melden uns in Kürze.',
+  'Wir haben Ihre Bewerbung erhalten. Wenn Sie innerhalb von vier Wochen nichts von uns hören, konnten wir Ihre Bewerbung leider nicht berücksichtigen.',
+  'Wir haben Ihre Bewerbung erhalten. Bewerbungen per E-Mail können nicht berücksichtigt werden.',
+  'Wir haben Ihre Bewerbung erhalten. Sobald die Stelle besetzt ist, melden wir uns.',
+  'Wir haben Ihre Bewerbung erhalten. Die Stelle ist noch nicht besetzt.',
+];
+for (const body of RECEIPTS) {
+  test(`receipt: ${body}`, () => {
+    const reply = classify(body);
+    assert.equal(reply.type, 'Auto-confirmation');
+    assert.equal(reply.suggestedTrackerUpdate, 'none');
+  });
+}
+
+const NEITHER = [
+  'Leider müssen wir Ihnen das Gespräch am Montag absagen.',
+  'Wir müssen Ihnen den Termin leider absagen.',
+  'Bitte teilen Sie uns mit, falls Sie sich für einen anderen Bewerbungsweg entschieden haben.',
+  'Haben Sie sich schon für eine andere Stelle entschieden?',
+  'Die Stelle ist ab März zu besetzen.',
+  'Bitte haben Sie Verständnis dafür dass wir unvollständige Bewerbungen nicht berücksichtigen.',
+  'Unvollständige Bewerbungen können wir nicht berücksichtigen.',
+];
+for (const body of NEITHER) {
+  test(`neither: ${body}`, () => assert.ok(!['Rejected', 'Auto-confirmation'].includes(classify(body).type)));
+}
+
+test('a receipt that goes on to invite is an Interview', () => {
+  for (const body of [
+    'Wir haben Ihre Bewerbung erhalten und möchten Sie gerne zu einem Vorstellungsgespräch einladen.',
+    'Ihre Bewerbung ist bei uns eingegangen. Wir laden Sie herzlich zu einem Kennenlerngespräch ein.',
+  ]) assert.equal(classify(body).type, 'Interview', body);
+});
+
+test('a long hostile text stays fast', () => {
+  const started = performance.now();
+  for (const unit of ['ihre bewerbung ', 'ihnen leider ', 'für andere bewerber ', 'die stelle ist ', 'z. b. ', 'sie nicht ']) classify(unit.repeat(8000));
+  assert.ok(performance.now() - started < 3000);
+});
