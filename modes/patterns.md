@@ -52,6 +52,8 @@ Parse the JSON output. It contains:
 | `discardReasonBase` | Self-filtered, discarded or negative entries — the denominator for `discardReasonStats[].percentage` and its recommendation threshold |
 | `recommendations` | Top 5 actionable items with reasoning and impact level |
 
+An application counts as `positive` (and as advanced) once it got a reply or went further, also when it was rejected or went quiet later. The later history comes from `data/status-log.tsv`; without that file only the current status counts. `funnel`, the blockers and the discard reasons always follow the current status.
+
 If the script returns `error`, display the error message and exit.
 
 ### `vendorAnalysis` — how to present it (IMPORTANT: causal humility)
