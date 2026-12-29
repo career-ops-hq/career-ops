@@ -435,6 +435,26 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     else fail(`no date column: ${name}: rows=${JSON.stringify(rows)}, want 1`);
   }
 
+  // A report link is row evidence whatever its label or emphasis says, while a
+  // header's own link into docs is not (coderabbit on #10433).
+  for (const [name, cell] of [
+    ['a Report label', '[Report](reports/gone.md)'],
+    ['a bold link', '**[2024](reports/gone.md)**'],
+  ]) {
+    const lines = [
+      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|',
+      '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](reports/1.md) | fit |',
+      `| 2024 | Beta | Eng | — | Evaluated | ❌ | ${cell} | fit |`,
+      '|---|---|---|---|---|---|---|---|',
+      '| 2025 | Gamma | Eng | 4/5 | Evaluated | ❌ | [2025](reports/2025.md) | fit |',
+    ];
+    const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    if (rows.length === 3) pass(`no date column: a report link with ${name} keeps the row`);
+    else fail(`no date column: ${name}: rows=${rows.length}, want 3`);
+  }
+
   if (wordStatusRows.length === 1) pass('no date column: a word in the Status column does not save a header');
   else fail(`no date column: rows=${JSON.stringify(wordStatusRows)}, want 1 (a header saved by its status cell)`);
 }
