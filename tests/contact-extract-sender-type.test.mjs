@@ -11,6 +11,9 @@ const CASES = {
   recruiter: [
     'Hi Sam,\nI shared your profile with the hiring manager and they would love to talk.\n\nJane Doe\nSenior Recruiter, Acme',
     'I shared your profile with the hiring manager.',
+    "This is Jane from Acme. This is the hiring manager's decision.",
+    'This is Jane, I work with the hiring manager.',
+    '> This is Bob, the hiring manager for this role.\n\nThank you, we will be in touch.',
     'The hiring manager will contact you next week.',
     'Schedule:\n10:00 Interview with the hiring manager\n11:00 Interview with your hiring manager',
     'If selected, the hiring manager for this role will contact you.',
@@ -22,6 +25,8 @@ const CASES = {
     "Hi Sam, I'm the hiring manager for this role.",
     'Hi Sam, I’m the hiring manager. Our recruiter will write to you.',
     'I am your hiring manager at Acme.',
+    'This is Bob, the hiring manager for this role.',
+    'Hi Sam, my name is Jane Doe from Acme, hiring manager for this role.',
     'As the hiring manager, I would like to thank you.',
     'Thank you for your time.\n\nJane Doe\nHiring Manager',
     'Thank you for your time.\n\nJane Doe, Hiring Manager, Acme',
@@ -41,7 +46,7 @@ for (const [type, texts] of Object.entries(CASES)) {
 
 test('a long hostile text stays fast', () => {
   const started = performance.now();
-  for (const unit of ['the hiring manager ', 'i am ', 'hiring manager, ', 'recruiter\n']) inferContactType(unit.repeat(5000));
+  for (const unit of ['the hiring manager ', 'i am ', 'hiring manager, ', 'recruiter\n', 'This is Bob Bob Bob from Acme Acme ']) inferContactType(unit.repeat(5000));
   assert.ok(performance.now() - started < 2000);
 });
 
