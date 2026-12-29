@@ -2023,8 +2023,10 @@ function executionPredicates(statement) {
       const workItem = object.split(/(?<=\S)(?<!\b(?:into|for|on|to|from|with|of|in))\s+(?:which|that)\s+/i, 1)[0];
       if (!asserted || /\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(workItem)) return null;
       // Compare the artifact on both sides, not the tool used or excluded.
+      const qualifiedObject = object;
       object = object.split(TOOL_BOUNDARY, 1)[0];
       return {
+        qualifiedObject,
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
           ? prefix.slice(relative.indices[1][0]) + match[0]
@@ -2111,11 +2113,22 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    for (const { joint, value, tokens: workItem, phrases } of executionPredicates(statement)) {
+    for (const { joint, value, tokens: workItem, phrases, qualifiedObject } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
-      if (tokens.length < 2) continue;
       // Joint work in the source backs a joint claim, never a sole one.
       const ownWork = directSources.filter(source => joint || !source.joint);
+      // One word alone is ambiguous. Match "dashboards with Tableau" as a
+      // unit, without ever crediting the author with building Tableau.
+      if (tokens.length < 2) {
+        if (!tokens.length || !TOOL_BOUNDARY.test(qualifiedObject)) continue;
+        const context = text => normalizeFact(text).replace(/\b(?:using|via)\s+/g, 'with ').split(/\s+/);
+        const item = context(qualifiedObject);
+        if (!item.includes('with') || ownWork.some(source => containsRun(context(source.qualifiedObject), item))) continue;
+        if (delegatedSources.some(source => containsRun(context(source.statement), item))) {
+          claims.push({ kind: 'authorship', value });
+        }
+        continue;
+      }
       // Require the claimed work item in a single direct predicate. Related
       // artifacts can share terms, and separate predicates can each supply one.
       // Match phrase by phrase: dropping "and" must not join "data warehouse"

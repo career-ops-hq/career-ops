@@ -306,6 +306,19 @@ test('an explicit subject ends the earlier personal claim', t => {
   assert.equal(check(target, source.replace('we tested and ', 'we ')).verdict, 'block');
 });
 
+test('a tool can identify a one-word team deliverable without becoming authored work', t => {
+  const { check } = sourceDir(t);
+  for (const link of ['with', 'using', 'via']) {
+    const claim = `Built dashboards ${link} Tableau.`;
+    const team = `Our team built dashboards ${link} Tableau.`;
+    assert.equal(check(claim, team).verdict, 'block', link);
+    assert.equal(check(claim, team + '\nI built dashboards with Tableau.').verdict, 'pass', link);
+    assert.deepEqual(delegatedAuthorshipClaims(claim, `Our team built reports ${link} Tableau.`), []);
+    assert.deepEqual(delegatedAuthorshipClaims(claim, 'Our team built dashboards without Tableau.'), []);
+    assert.equal(delegatedAuthorshipClaims(claim, team + '\nI built dashboards with Power BI.').length, 1);
+  }
+});
+
 test('keeping a tool in the rewrite preserves the work done with it', t => {
   const { check } = sourceDir(t);
   for (const tool of ['using', 'with', 'via', 'without']) {
