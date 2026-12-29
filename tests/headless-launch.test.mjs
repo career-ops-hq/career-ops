@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getBash, ROOT } from './helpers.mjs';
+import { WORKERS } from '../lib/headless-launch.mjs';
 
 const MODULE = join(ROOT, 'lib', 'headless-launch.mjs').replace(/\\/g, '/');
 // A core-only checkout has no web/, so there is no copy to compare.
@@ -43,6 +44,16 @@ test('an unsupported CLI exits 2 and names the supported ones', () => {
   const r = spawnSync(process.execPath, [MODULE, 'info', '--worker', 'batch', '--cli', 'pi'], { encoding: 'utf8' });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /Supported: claude, opencode, gemini, qwen, grok/);
+});
+
+test('info names the binary for every worker and CLI, with no launch input', () => {
+  for (const [worker, table] of Object.entries(WORKERS)) {
+    for (const cli of Object.keys(table)) {
+      const r = spawnSync(process.execPath, [MODULE, 'info', '--worker', worker, '--cli', cli], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${worker}/${cli}: ${r.stderr}`);
+      assert.match(r.stdout, /^\S+\t\S+\n$/, `${worker}/${cli}`);
+    }
+  }
 });
 
 test('a help flag prints usage, but a value that reads "--help" is launched', () => {

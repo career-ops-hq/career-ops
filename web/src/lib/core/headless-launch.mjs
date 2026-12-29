@@ -445,7 +445,7 @@ function main(argv) {
       const entry = workerCli(opts.worker, opts.cli);
       // The binary the launch needs. Delivery-neutral placeholders: info only
       // asks which program runs, which no prompt changes.
-      const sample = { prompt: '', systemPromptFile: '', taskFile: '' };
+      const sample = { prompt: '', systemPromptFile: '', taskFile: '', outputFile: '' };
       const { bin } = entry.build({ ...sample });
       process.stdout.write(`${bin}\t${entry.delivery}\n`);
       return 0;
