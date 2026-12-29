@@ -33,7 +33,7 @@ import {
   extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
 } from './tracker-parse.mjs';
 import {
-  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
+  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, resolveWorkspaceRoot, trackerLockDirFor,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { isBareDateName } from './lib/output-names.mjs';
@@ -239,6 +239,17 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
       const m = line.match(re);
       if (m) { addLedgerNum(occupied, m[1]); break; }
     }
+  }
+  // outcome.mjs reopens directories by tracker number alone, including
+  // those containing only submitted documents after an interrupted save.
+  const outcomes = join(resolveWorkspaceRoot(trackerPath), 'data', 'outcomes');
+  try {
+    for (const entry of readdirSync(outcomes, { withFileTypes: true })) {
+      const match = entry.isDirectory() && entry.name.match(/^([1-9]\d*)_/);
+      if (match) addLedgerNum(occupied, match[1]);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
   }
   return occupied;
 }

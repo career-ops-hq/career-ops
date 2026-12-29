@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { outcomeDirsFor } from '../lib/outcome-dir.mjs';
 import { NODE, ROOT } from './helpers.mjs';
 
 const TRACKER = '# Applications Tracker\n\n'
@@ -30,6 +31,7 @@ function fixture(t, requested, ledger) {
   };
   if (ledger) {
     const path = join(dir, ledger.path);
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, ledger.contents);
     if (ledger.override) env.CAREER_OPS_FOLLOWUPS = path;
   }
@@ -42,10 +44,15 @@ function fixture(t, requested, ledger) {
   assert.ok(row, `${result.stdout}\n${result.stderr}`);
   assert.ok(content.includes('| 1 | 2026-10-01 | Former Employer |'));
   if (ledger) assert.equal(readFileSync(join(dir, ledger.path), 'utf8'), ledger.contents);
-  return Number(row.split('|')[1].trim());
+  const assigned = Number(row.split('|')[1].trim());
+  assert.deepEqual(outcomeDirsFor(join(dir, 'data/outcomes'), assigned), [],
+    'the new employer would inherit a previous application’s outcome directory');
+  return assigned;
 }
 
 const ledgers = [
+  ['outcome journal', { path: 'data/outcomes/2_previous_role/outcome.md', contents: '## Entry: rejected\n' }],
+  ['archived CV alone', { path: 'data/outcomes/2_previous_role/submitted_cv.md', contents: 'Earlier CV' }],
   ['status history', { path: 'data/status-log.tsv', contents: '2\t2026-10-04\tEvaluated\tApplied\tset-status\t\n' }],
   ['follow-ups', { path: 'data/follow-ups.md', contents: '| 1 | 2 | 2026-10-10 | Former Employer | Analyst | Email | Pat | sent |\n' }],
   ['salary observations', { path: 'data/salary-observations.tsv', contents: '2\t2026-10-04\tdesired\t100000\tUSD\trecruiter-call\t\n' }],
@@ -63,4 +70,8 @@ for (const [label, ledger] of ledgers) {
 
 test('an unoccupied reservation keeps its requested number', t => {
   assert.equal(fixture(t, 2), 2);
+});
+
+test('a regular file under outcomes does not reserve a tracker number', t => {
+  assert.equal(fixture(t, 2, { path: 'data/outcomes/2_notes.md', contents: 'notes' }), 2);
 });
