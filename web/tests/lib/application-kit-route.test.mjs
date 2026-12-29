@@ -1335,6 +1335,28 @@ test("a kit saved under a new number keeps the day of its first click", async ()
   });
 });
 
+// merge-tracker sets an addition aside when the row it matches was evaluated later.
+for (const [stopped, company] of [["before", "Retry Co"], ["after", "Retry"]]) {
+  test(`a save stopped ${stopped} the merge is finished on a similar-title row of ${company} evaluated since`, async () => {
+    const kit = { ...initialKit, id: "kit-late-newer", company: "Retry Co", role: "Customer Success Manager", matchScore: 4 };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, trackerPath, reports, rows, waiting }) => {
+      await writeFile(join(altRoot, "reports", "050-retry-co-2026-02-10.md"), "# Evaluation\n");
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 7 | 2026-02-10 | ${company} | Customer Success Manager (Remote) | 4.5/5 | Evaluated | ❌ | [050](../reports/050-retry-co-2026-02-10.md) | Mine |\n`);
+      if (stopped === "after") execFileSync(process.execPath, [join(repoRoot, "merge-tracker.mjs")], { env: process.env, stdio: "pipe" });
+      const saved = await saveLate(altRoot, kit);
+      assert.equal(saved.status, 200);
+      assert.equal(saved.applied, "2026-02-03");
+      assert.deepEqual(saved.ledger, ["2026-02-03"]);
+      const [row, ...others] = await rows();
+      assert.equal(others.length, 0);
+      assert.match(row, /^\| 7 \|.*\| Applied \|.*Application kit: kit-late-newer/);
+      assert.deepEqual(await waiting(), []);
+      assert.equal((await reports()).length, 3);
+    });
+  });
+}
+
 test("a kit is saved to a row with an indent or a zero-padded number", async () => {
   const kit = { id: "kit-layout", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
   await withInterruptedSave(kit, async ({ additionsDir, trackerPath, reports }) => {

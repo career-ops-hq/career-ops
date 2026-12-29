@@ -172,6 +172,7 @@ export function hasKitMarker(notes: string, id: string): boolean {
 
 type TrackerRow = {
   number: number;
+  date: string;
   company: string;
   role: string;
   status: string;
@@ -200,6 +201,7 @@ async function readTrackerRows(root: string): Promise<TrackerRow[]> {
   return parseApplications(content, root, codeRoot)
     .map((row) => ({
       number: Number.parseInt(row.n, 10),
+      date: row.date || "",
       company: row.company || "",
       role: row.role || "",
       status: row.status || "",
@@ -314,6 +316,18 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
  */
 function firstSaveDay(additions: { date: string }[], today: string) {
   return additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= today).sort()[0] ?? null;
+}
+
+/**
+ * Whether the tracker has a row for this company that was evaluated after a day.
+ * The names are compared as merge-tracker does, which also takes "Acme Inc" for "Acme".
+ */
+async function evaluatedAfter(root: string, company: string, day: string) {
+  const { normalizeCompany, companiesMatchIgnoringCorporateForm } =
+    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
+  return (await readTrackerRows(root)).some((row) => isRealISODate(row.date) && row.date > day
+    && (normalizeCompany(row.company) === normalizeCompany(company)
+      || companiesMatchIgnoringCorporateForm(row.company, company)));
 }
 
 export async function syncKitToTracker(kit: any, kitFile?: string) {
@@ -443,6 +457,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     return { rowNum, reportLink };
   }
 
+  // merge-tracker sets an addition aside when the row it matches was evaluated
+  // later. Dated with an earlier first click, this one might then never reach the
+  // tracker, however often it is saved. The applied date stays that first day.
+  const additionDay = await evaluatedAfter(root, company, day) ? localISODate(now) : day;
+
   // New row: allocate report number atomically via reserve-report-num.mjs
   const reserved = await runCoreCli("reserve-report-num", []);
   if (reserved.code !== 0) {
@@ -458,15 +477,15 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   const reportsDir = path.join(root, "reports");
   fs.mkdirSync(reportsDir, { recursive: true });
-  const reportFileName = `${reportNum}-${slug}-${day}.md`;
+  const reportFileName = `${reportNum}-${slug}-${additionDay}.md`;
   const reportLink = `reports/${reportFileName}`;
   const reportPath = path.join(reportsDir, reportFileName);
-  const reportContent = reportFor(day);
+  const reportContent = reportFor(additionDay);
 
   fs.mkdirSync(additionsDir, { recursive: true });
   const tsvFileName = `${reportNum}-${slug}.tsv`;
   const tsvPath = path.join(additionsDir, tsvFileName);
-  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${day}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
+  const tsvContent = `num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n${reportNum}\t${additionDay}\t${company}\t${role}\tEvaluated\t${score || "—"}\t❌\t[${reportNum}](${reportLink})\tApplied via Workspace; ${marker}\n`;
 
   let released = false;
   const releaseReservation = async () => {
