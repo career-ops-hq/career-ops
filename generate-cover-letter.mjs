@@ -32,7 +32,8 @@ import { assertFacts, newFactWarnings, printFactWarnings } from "./verify-cv-fac
 import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
-import { getCareerOpsRoot } from "./path-resolver.mjs";
+import { getCareerOpsRoot, isPluginInstallCopy, UnsafeDataRootError } from "./path-resolver.mjs";
+import { resolveWorkspaceRootFor } from "./tracker-utils.mjs";
 import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -43,7 +44,12 @@ const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 // required the tracker workspace, and the two could not both be satisfied.
 // getCareerOpsRoot() returns the checkout when no external root is configured,
 // so the default install is unchanged.
-const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
+const DATA_ROOT = getCareerOpsRoot();
+const WORKSPACE_ROOT = resolveWorkspaceRootFor(DATA_ROOT);
+if (isPluginInstallCopy(WORKSPACE_ROOT)) {
+  throw new UnsafeDataRootError(WORKSPACE_ROOT, "Cover output workspace");
+}
+const OUTPUT_ROOT = resolve(WORKSPACE_ROOT, "output");
 
 function lstatOrNull(targetPath) {
   try {
@@ -167,7 +173,7 @@ export function safeOutputPath(raw) {
  */
 function outputRootStaysInWorkspace() {
   try {
-    const workspace = resolveCanonicalWithMissingTail(getCareerOpsRoot());
+    const workspace = resolveCanonicalWithMissingTail(resolveWorkspaceRootFor(getCareerOpsRoot()));
     const root = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
     const rel = relative(workspace, root);
     return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -721,7 +727,7 @@ function localDate() {
  */
 export function defaultCoverName(payload, report) {
   if (report) {
-    const company = slugFromReport(report, resolve(getCareerOpsRoot(), "reports"));
+    const company = slugFromReport(report, resolve(WORKSPACE_ROOT, "reports"));
     const candidate = payload.candidate?.name;
     if (company && typeof candidate === "string" && candidate.trim()) {
       try {
@@ -897,6 +903,8 @@ async function main() {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
       targetIsHtml: true,
+      sourcePaths: [join(DATA_ROOT, "cv.md"), join(DATA_ROOT, "article-digest.md")],
+      configPath: join(DATA_ROOT, "config", "cv-facts.json"),
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase

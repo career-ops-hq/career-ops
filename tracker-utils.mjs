@@ -558,6 +558,7 @@ export function resolveWorkspaceRoot(trackerPath) {
  * @returns {string} Absolute workspace root directory.
  */
 export function resolveWorkspaceRootFor(rootDir) {
+  if (!process.env.CAREER_OPS_TRACKER?.trim()) return resolve(rootDir);
   return resolveWorkspaceRoot(resolve(rawTrackerPath(rootDir)));
 }
 

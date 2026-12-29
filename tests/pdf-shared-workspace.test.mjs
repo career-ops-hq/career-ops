@@ -14,7 +14,8 @@ const rendererURL = pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href;
 const painterSource = String.raw`
   import { startPdfServer } from ${JSON.stringify(serverURL)};
   import { renderHtmlToPdf } from ${JSON.stringify(rendererURL)};
-  const pdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n%%EOF');
+  const { validPdf } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'tests/helpers/pdf-fixtures.mjs')).href)});
+  const pdf = validPdf();
   const browser = {
     async close() {},
     async newPage() {
