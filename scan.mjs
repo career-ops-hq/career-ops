@@ -80,7 +80,7 @@ import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { assertUserFileReadable } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
+import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -567,7 +567,32 @@ const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPAC
 // are matched against the original-case location (#6605).
 const foldLocationWhitespace = (s) => s.replace(/\s+/g, ' ');
 
-function compileLocationKeyword(keyword) {
+// Boards and users disagree on accents in place names: kariyer.net prints
+// "İstanbul" where Lever boards print "Istanbul", and "São Paulo", "Málaga"
+// and "Łódź" are written both ways too. The keyword and the location are both
+// folded, as foldTitle does for the title filter, so either spelling matches
+// the other in every tier. Only the keyword matchers read the folded text. The
+// USPS code matchers keep the accents, or "Ål, Norway" would name Alabama.
+// The text is recomposed afterwards: kana take no word boundary, and a
+// decomposed "ナゴヤ" would contain "ナコ".
+const foldPlaceName = (lower) => foldAccents(lower).normalize('NFC');
+
+// Every matcher of a filter gets the same location in turn, so the last result
+// is kept.
+let lastFoldInput = '';
+let lastFoldOutput = '';
+function foldLocationAccents(lower) {
+  if (lower !== lastFoldInput) {
+    lastFoldOutput = foldPlaceName(lower);
+    lastFoldInput = lower;
+  }
+  return lastFoldOutput;
+}
+
+function compileLocationKeyword(rawKeyword) {
+  const keyword = foldPlaceName(rawKeyword);
+  // Nothing but combining marks: '' would match every location.
+  if (!keyword) return () => false;
   const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const codePoints = [...keyword];
   const startsWord = needsLocationBoundary(codePoints[0]);
@@ -577,8 +602,11 @@ function compileLocationKeyword(keyword) {
   // Compiled on the first location that contains the keyword: the US state table
   // below builds about 100 matchers at import, and most never see a match.
   let re;
-  return (lower) => lower.includes(keyword)
-    && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(lower);
+  return (lower) => {
+    const folded = foldLocationAccents(lower);
+    return folded.includes(keyword)
+      && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(folded);
+  };
 }
 
 // Washington, DC is written "DC", "D.C." and "District of Columbia", and its
@@ -619,18 +647,18 @@ const hintWithoutDcCity = (hint, display) => (typeof display === 'string' && DC_
 // "San Francisco, CA, United States", so a config that wants remote and home
 // metro roles only has no way to accept an employer that writes just the
 // country. `allow: ["exact:United States"]` accepts the bare country and
-// nothing more. Case, surrounding whitespace and trailing punctuation are
-// ignored. Only the posting's own location is compared: the URL hint is a
+// nothing more. Case, accents, surrounding whitespace and trailing punctuation
+// are ignored. Only the posting's own location is compared: the URL hint is a
 // fragment of a path, so it is never an exact location.
 const EXACT_LOCATION_PREFIX = /^exact:\s*(.*)$/i;
 const exactLocationValue = (s) => foldLocationWhitespace(s).toLowerCase().trim().replace(/[\s.,;:!-]+$/u, '');
 
 function compileExactLocation(value) {
-  const target = exactLocationValue(value);
+  const target = foldPlaceName(exactLocationValue(value));
   // A bare `exact:` names nothing. Matching '' would admit every posting whose
   // location trims to nothing, so it matches nothing instead.
   if (!target) return () => false;
-  const matcher = (_lower, original) => typeof original === 'string' && exactLocationValue(original) === target;
+  const matcher = (_lower, original) => typeof original === 'string' && foldPlaceName(exactLocationValue(original)) === target;
   // Metro expansion hands a matcher the metro's name ("Austin, TX") in place of
   // the posting's location ("Round Rock, TX"). That is a widening, so it skips
   // exact matchers: see the `isExact` filter where matchesMetro is called.
@@ -897,7 +925,7 @@ function isRemoteUsLabel(lower) {
   return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
 }
 
-const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
+const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')].map(foldPlaceName));
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
 
@@ -955,7 +983,7 @@ export function buildLocationFilter(locationFilter) {
   // the lists also name a home country, it cannot admit a location that names
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
-  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
+  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(foldPlaceName(allowKeywords[i]))));
   // `exact:United States` still names the home country, so read through the
   // prefix here. usExpansion above does not: adding the state matchers would
   // admit the "City, ST" locations `exact:` is there to leave out.
