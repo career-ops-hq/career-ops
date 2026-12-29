@@ -103,3 +103,35 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     fail(`an application row before a stray separator was dropped: ${JSON.stringify(rows)}`);
   }
 }
+
+// A complete tab-separated table pasted above the tracker does not win on row
+// count: the tracker is written with pipes, and three example rows beat two live
+// ones, after which dedup merged inside the example while the live duplicates
+// went unprocessed (coderabbit Major on #10432).
+{
+  const tsvHeader = '| #\tDate\tCompany\tRole\tScore\tStatus\tPDF\tReport\tNotes |';
+  const tsvRow = (n) => `| ${n}\t2026-01-0${n}\tExampleCo\tCoordinator\t9.${n}/5\tHired\t✅\t—\texample |`;
+  const lines = ['# Applications Tracker', '', tsvHeader, SEP, tsvRow(7), tsvRow(8), tsvRow(9), '', HEADER, SEP, live, ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
+  if (table && table.headerIdx === 8 && rows.length === 1 && rows[0] === live) {
+    pass('a tab-separated example above the tracker does not outrank it on row count');
+  } else {
+    fail(`the TSV example was selected: headerIdx=${table && table.headerIdx} rows=${JSON.stringify(rows)}`);
+  }
+}
+
+// The layout preference must not lose a tracker that is written in tabs: with no
+// pipe table in the file, the tab-separated one is still the tracker.
+{
+  const tsvHeader = '| #\tDate\tCompany\tRole\tScore\tStatus\tPDF\tReport\tNotes |';
+  const tsvRow = (n) => `| ${n}\t2026-01-0${n}\tExampleCo\tCoordinator\t9.${n}/5\tHired\t✅\t—\texample |`;
+  const lines = ['# Applications Tracker', '', tsvHeader, SEP, tsvRow(1), ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
+  if (table && table.headerIdx === 2 && rows.length === 1 && rows[0] === tsvRow(1)) {
+    pass('a tracker written in tabs is still the tracker when nothing else is');
+  } else {
+    fail(`a tab-only tracker was not selected: headerIdx=${table && table.headerIdx} rows=${JSON.stringify(rows)}`);
+  }
+}
