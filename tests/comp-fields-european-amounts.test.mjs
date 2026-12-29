@@ -55,6 +55,9 @@ test('a trailing zł keeps space-grouped ranges intact', () => {
   assert.deepEqual(range('Level 5 120 - 160 zł/h'), [120, 160, 'PLN', 'hour']);
   assert.deepEqual(range('Level 5 500 - 1000 zł/day'), [130000, 260000, 'PLN', 'year']);
   assert.deepEqual(range('Level 5 500 - 1 000 zł/day'), [130000, 260000, 'PLN', 'year']);
+  assert.deepEqual(range('5 500 - 1 000 zł/day'), range('5 500 - 1000 zł/day'));
+  assert.deepEqual(range('Level 1 500 - 2 000 zł/day'), [130000, 520000, 'PLN', 'year']);
+  assert.deepEqual(range('1 500 - 2 000 zł/day'), [390000, 520000, 'PLN', 'year']);
   // One figure stays one figure, and a sign on each bound still reads as before.
   assert.deepEqual(range('24 000 zł / month'), [288000, 288000, 'PLN', 'year']);
   assert.deepEqual(range('18 000 zł - 24 000 zł / month'), [216000, 288000, 'PLN', 'year']);
