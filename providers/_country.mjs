@@ -788,6 +788,14 @@ const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}]
 const NORTH_AMERICA = new Set(['US', 'CA']);
 // A region in the config is wider than any home country list.
 const REGION_KEYWORD = /^(?:eu|european union|europe|emea|apac|asia|africa|latam|(?:north|south|latin) america|worldwide|global|international)$/;
+
+/** A region name in a config list ("Europe", "Worldwide"), not a country or a city.
+ * @param {unknown} value
+ */
+export function isRegionKeyword(value) {
+  return REGION_KEYWORD.test(fold(value));
+}
+
 // "New Mexico", "New Jersey" and "Georgia" contain a country word.
 const US_STATE_NAMES_WITH_COUNTRY_WORD = /(?<![\p{L}\p{N}])(?:new mexico|new jersey|georgia)(?![\p{L}\p{N}])/gu;
 const GEORGIA = /(?<![\p{L}\p{N}])georgia(?![\p{L}\p{N}])/u;
