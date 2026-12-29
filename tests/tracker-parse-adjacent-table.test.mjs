@@ -314,6 +314,8 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     ['fullwidth', '４.２/５'],
     ['with a note', '4.2 (strong fit)'],
     ['bold with a note after it', '**4.2** (strong match)'],
+    ['italic', '*4.2/5*'],
+    ['bold italic', '***4.2/5***'],
     ['zero', '0/5'],
   ]) {
     const scored = [
@@ -342,4 +344,20 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (unscoredRows.length === 2) pass('no date column: an unscored year-shaped row with a status and a link stays a row');
   else fail(`no date column: rows=${JSON.stringify(unscoredRows)}, want 2 (a real row read as a year header)`);
+
+  // A word in the Status column does not make a header a row: a header and a row
+  // share that shape, and the link decides instead (coderabbit on #10432, #10433
+  // and #10434).
+  const wordStatus = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2026 | Jan | Feb | — | Salary | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+  ];
+  const wordStatusRows = trackerRowLines(wordStatus, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (wordStatusRows.length === 1) pass('no date column: a word in the Status column does not save a header');
+  else fail(`no date column: rows=${JSON.stringify(wordStatusRows)}, want 1 (a header saved by its status cell)`);
 }

@@ -491,8 +491,10 @@ const SCORE_SHAPE_RE = /^\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*(?:\([^)]*\))?$/;
 // isScoreCell reports whether a cell holds a score the tracker would read: the
 // bold markers come off first, so `**4.2** (strong match)` counts as well as
 // `**4.2/5**` and `4.2 (strong fit)` (coderabbit on #10434).
+// The emphasis markers come off first, so `*4.2/5*` (italic), `**4.2/5**` (bold)
+// and `***4.2/5***` (both) all count (coderabbit on #10426, #10433 and #10434).
 const isScoreCell = (value) => SCORE_SHAPE_RE.test(
-  foldScoreText(String(value ?? '')).replace(/\*\*/g, '').trim(),
+  foldScoreText(String(value ?? '')).replace(/[*_]/g, '').trim(),
 );
 
 const HEADER_LABEL_RE = new RegExp(
@@ -535,15 +537,17 @@ function readsAsPastedHeader(cells, map, num) {
   // trailing note in brackets (`4.2 (strong fit)`) does not hide it (coderabbit
   // on #10426, #10433 and #10434).
   if (isScoreCell(cell('score'))) return false;
-  // A report link or a status is what a real row carries and a header does not,
-  // so an unscored row numbered in the year range stays a row (coderabbit on
+  // A report or posting link is what a real row carries and a header does not, so
+  // an unscored row numbered in the year range stays a row (coderabbit on
   // #10434).
-  const linkEvidence = ['report', 'url'].some((key) => /\]\(|https?:/.test(cell(key)));
-  const status = cell('status');
-  const statusEvidence = status !== ''
-    && !['-', '—', '❌'].includes(status)
-    && !HEADER_LABEL_RE.test(status);
-  if (linkEvidence || statusEvidence) return false;
+  //
+  // The Status cell is deliberately not evidence. A word there is the one thing a
+  // pasted header and a real row share: `| 2026 | Jan | Feb | 2026 | Salary | ... |`
+  // is a header, and treating any unfamiliar word as a status let it through
+  // (coderabbit on #10432, #10433 and #10434). Every case that needed a status
+  // here also carried a link, so the link decides and the class of findings goes
+  // away with the branch.
+  if (['report', 'url'].some((key) => /\]\(|https?:/.test(cell(key)))) return false;
   // A number in the year range is a year.
   return /^(?:19|20|21)\d{2}$/.test(num);
 }
