@@ -3108,48 +3108,107 @@ report_progress() {
   echo "=== Progress: $1/$2 offers finished, $((SECONDS - BATCH_START))s elapsed ==="
 }
 
+# One reader for the batch state file, shared by print_summary() and
+# print_status_table(). They are two views of the same file: every state the
+# runner writes has to be named in both, with the same count, or the run's own
+# summary and `--status` disagree about what happened.
+#
+# Sets STATE_TOTAL, STATE_COMPLETED, STATE_SKIPPED, STATE_FAILED, STATE_PENDING,
+# STATE_PROCESSING, STATE_RATE_LIMITED, STATE_PAUSED, STATE_NEEDS_CONFIRMATION,
+# STATE_SCORE_SUM and STATE_SCORE_COUNT. Returns 1 when there is no state file.
+count_state_file() {
+  STATE_TOTAL=0
+  STATE_COMPLETED=0
+  STATE_SKIPPED=0
+  STATE_FAILED=0
+  STATE_PENDING=0
+  STATE_PROCESSING=0
+  STATE_RATE_LIMITED=0
+  STATE_PAUSED=0
+  STATE_NEEDS_CONFIRMATION=0
+  STATE_SCORE_SUM=0
+  STATE_SCORE_COUNT=0
+
+  [[ -f "$STATE_FILE" ]] || return 1
+
+  local sid surl sstatus sstarted scompleted sreport sscore serror sretries
+  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+    # A state file that went through a CRLF tool keeps the carriage return on
+    # every field. Without this strip the status matches no case below, so every
+    # offer reads as pending and the score parses as nothing.
+    sid="${sid%$'\r'}"
+    sstatus="${sstatus%$'\r'}"
+    sscore="${sscore%$'\r'}"
+    [[ "$sid" == "id" ]] && continue
+    [[ -z "$sid" ]] && continue
+    STATE_TOTAL=$((STATE_TOTAL + 1))
+    case "$sstatus" in
+      completed)
+        STATE_COMPLETED=$((STATE_COMPLETED + 1))
+        if is_decimal_number "$sscore"; then
+          STATE_SCORE_SUM=$(LC_ALL=C awk -v sum="$STATE_SCORE_SUM" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$STATE_SCORE_SUM")
+          STATE_SCORE_COUNT=$((STATE_SCORE_COUNT + 1))
+        fi
+        ;;
+      skipped) STATE_SKIPPED=$((STATE_SKIPPED + 1)) ;;
+      failed) STATE_FAILED=$((STATE_FAILED + 1)) ;;
+      needs_confirmation) STATE_NEEDS_CONFIRMATION=$((STATE_NEEDS_CONFIRMATION + 1)) ;;
+      processing) STATE_PROCESSING=$((STATE_PROCESSING + 1)) ;;
+      rate_limited) STATE_RATE_LIMITED=$((STATE_RATE_LIMITED + 1)) ;;
+      paused_rate_limit) STATE_PAUSED=$((STATE_PAUSED + 1)) ;;
+      *) STATE_PENDING=$((STATE_PENDING + 1)) ;;
+    esac
+  done < "$STATE_FILE"
+  return 0
+}
+
 # Print summary
 print_summary() {
   echo ""
   echo "=== Batch Summary ==="
 
-  if [[ ! -f "$STATE_FILE" ]]; then
+  if ! count_state_file; then
     echo "No state file found."
     return
   fi
 
-  local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0
-  local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
   local -a rowless_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ scompleted sreport sscore serror _; do
+  local sid surl sstatus sstarted scompleted sreport sscore serror sretries
+  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+    # The same strip count_state_file() does: the detail lines below match on
+    # the status and the error text, and a trailing carriage return defeats both.
+    sid="${sid%$'\r'}"
+    sstatus="${sstatus%$'\r'}"
+    sscore="${sscore%$'\r'}"
+    serror="${serror%$'\r'}"
+    sreport="${sreport%$'\r'}"
     [[ "$sid" == "id" ]] && continue
-    total=$((total + 1))
+    [[ -z "$sid" ]] && continue
     case "$sstatus" in
-      completed) completed=$((completed + 1))
+      completed)
         # This run's offers only: the cell keeps its reason after the user fixes
         # the addition, and a run with nothing pending lists none.
         if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
           rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
         fi
-        if is_decimal_number "$sscore"; then
-          score_sum=$(LC_ALL=C awk -v sum="$score_sum" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$score_sum")
-          score_count=$((score_count + 1))
-        fi
         ;;
-      skipped) skipped=$((skipped + 1))
+      skipped)
         [[ "$serror" == dealbreaker:* ]] && dealbreaker_lines+=("#$sid $surl — $serror")
         [[ "$serror" == "posting closed (liveness)"* ]] && dead_lines+=("#$sid $surl — $serror")
         ;;
-      failed) failed=$((failed + 1)) ;;
-      needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
-      *) pending=$((pending + 1)) ;;
     esac
   done < "$STATE_FILE"
 
-  echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
+  # Every state the runner writes, in one line. A crashed attempt runs again by
+  # itself, a rate-limited one is mid-retry, and a paused one is only picked up
+  # with --resume-paused; calling all three "pending" hid the third.
+  echo "Total: $STATE_TOTAL | Completed: $STATE_COMPLETED | Skipped: $STATE_SKIPPED | Failed: $STATE_FAILED | Processing: $STATE_PROCESSING | Rate Limited: $STATE_RATE_LIMITED | Paused: $STATE_PAUSED | Pending: $STATE_PENDING | Needs confirmation: $STATE_NEEDS_CONFIRMATION"
+  if (( STATE_PAUSED > 0 )); then
+    echo "Paused by a session or rate limit: $STATE_PAUSED (the next run does not pick these up; resume them with --resume-paused)"
+  fi
 
   local skip_rows="merged" next_merge="then run node merge-tracker.mjs"
   if [[ -n "${MERGE_HELD_BY:-}" ]]; then
@@ -3181,12 +3240,12 @@ print_summary() {
     done
   fi
 
-  if (( score_count > 0 )); then
+  if (( STATE_SCORE_COUNT > 0 )); then
     local avg
     # LC_ALL=C: under e.g. a German locale awk formats "%.1f" as "4,5"
     # instead of "4.5", and a decimal comma breaks every downstream parser.
-    avg=$(LC_ALL=C awk -v sum="$score_sum" -v count="$score_count" 'BEGIN{printf "%.1f", sum / count}' 2>/dev/null || echo "N/A")
-    echo "Average score: $avg/5 ($score_count scored)"
+    avg=$(LC_ALL=C awk -v sum="$STATE_SCORE_SUM" -v count="$STATE_SCORE_COUNT" 'BEGIN{printf "%.1f", sum / count}' 2>/dev/null || echo "N/A")
+    echo "Average score: $avg/5 ($STATE_SCORE_COUNT scored)"
   fi
 
   if [[ -f "$BATCH_DIR/aggregate-tokens.mjs" ]]; then
@@ -3199,53 +3258,19 @@ print_summary() {
 print_status_table() {
   # $1 = "full" forces the per-job table whatever STATUS_FULL says (--watch).
   local force_full="${1:-}"
-  if [[ ! -f "$STATE_FILE" ]]; then
+  if ! count_state_file; then
     echo "No state file found at $STATE_FILE"
     return
   fi
 
-  local total=0 completed=0 processing=0 failed=0 pending=0 skipped=0 rate_limited=0 paused_rate_limit=0 needs_confirmation=0
-  local score_sum=0 score_count=0
-
-  # Read first line to skip header
-  local header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
-    if [[ "$header" == "true" ]]; then
-      header=false
-      continue
-    fi
-    [[ -z "$sid" ]] && continue
-    sstatus="${sstatus%$'\r'}"
-    sscore="${sscore%$'\r'}"
-    serror="${serror%$'\r'}"
-    sreport="${sreport%$'\r'}"
-    total=$((total + 1))
-    case "$sstatus" in
-      completed)
-        completed=$((completed + 1))
-        if is_decimal_number "$sscore"; then
-          score_sum=$(LC_ALL=C awk -v sum="$score_sum" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$score_sum")
-          score_count=$((score_count + 1))
-        fi
-        ;;
-      processing) processing=$((processing + 1)) ;;
-      needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
-      failed) failed=$((failed + 1)) ;;
-      skipped) skipped=$((skipped + 1)) ;;
-      rate_limited) rate_limited=$((rate_limited + 1)) ;;
-      paused_rate_limit) paused_rate_limit=$((paused_rate_limit + 1)) ;;
-      *) pending=$((pending + 1)) ;;
-    esac
-  done < "$STATE_FILE"
-
   echo "=== Batch Progress ==="
-  echo "Total: $total | Completed: $completed | Processing: $processing | Failed: $failed | Pending: $pending | Skipped: $skipped | Rate Limited: $rate_limited | Paused: $paused_rate_limit | Needs confirmation: $needs_confirmation"
-  if (( score_count > 0 )); then
+  echo "Total: $STATE_TOTAL | Completed: $STATE_COMPLETED | Processing: $STATE_PROCESSING | Failed: $STATE_FAILED | Pending: $STATE_PENDING | Skipped: $STATE_SKIPPED | Rate Limited: $STATE_RATE_LIMITED | Paused: $STATE_PAUSED | Needs confirmation: $STATE_NEEDS_CONFIRMATION"
+  if (( STATE_SCORE_COUNT > 0 )); then
     local avg
     # LC_ALL=C: under e.g. a German locale awk formats "%.1f" as "4,5"
     # instead of "4.5", and a decimal comma breaks every downstream parser.
-    avg=$(LC_ALL=C awk -v sum="$score_sum" -v count="$score_count" 'BEGIN{printf "%.1f", sum / count}' 2>/dev/null || echo "N/A")
-    echo "Average score: $avg/5 ($score_count scored)"
+    avg=$(LC_ALL=C awk -v sum="$STATE_SCORE_SUM" -v count="$STATE_SCORE_COUNT" 'BEGIN{printf "%.1f", sum / count}' 2>/dev/null || echo "N/A")
+    echo "Average score: $avg/5 ($STATE_SCORE_COUNT scored)"
   fi
 
   if [[ "$force_full" != "full" && "$STATUS_FULL" != "true" ]]; then
@@ -3258,12 +3283,10 @@ print_status_table() {
   printf "%-4s | %-17s | %-6s | %-5s | %-40s\n" "ID" "Status" "Report" "Score" "URL / Detail"
   printf "%-4s+%-19s+%-8s+%-7s+%-42s\n" "----" "-------------------" "--------" "-------" "------------------------------------------"
 
-  header=true
   while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
-    if [[ "$header" == "true" ]]; then
-      header=false
-      continue
-    fi
+    # The header is the row that names itself "id", not simply the first row:
+    # a state file that lost its header row lost one offer from this table.
+    [[ "$sid" == "id" ]] && continue
     [[ -z "$sid" ]] && continue
     sstatus="${sstatus%$'\r'}"
     sscore="${sscore%$'\r'}"
