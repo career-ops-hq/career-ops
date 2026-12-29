@@ -173,6 +173,12 @@ for (const [name, tracked, found] of [['the Home Depot', 'Home Depot', 1], ['adi
 check(analyzeInvite('Please schedule your interview with Coca\u2011Cola.', [row(1, 'Coca-Cola')], { clarificationDraft: false }).clarificationDraft === null,
   'invite: no clarification draft when it is switched off');
 
+// The draft for the employer names only what the text as written says.
+for (const [from, says] of [['Coca\u2011Cola', '[company]'], ['Initech', 'Initech']]) {
+  const { clarificationDraft: draft } = analyzeInvite(`Thank you for applying to ${from}. We know your interview with Coca\u2011Cola is still open. ${INVITED}`, [row(1, 'Coca-Cola')], { readReport: () => '' });
+  check(draft?.subject === `Questions ahead of the [role] interview at ${says}` && !/Coca-Cola|Program Manager/.test(draft.body), `invite: the draft for "${from}" names ${says} (${draft?.subject})`);
+}
+
 // --- The commands ---
 
 const dir = mkdtempSync(join(tmpdir(), 'co-typographic-'));
@@ -196,31 +202,30 @@ try {
   const rejection = `Thank you for applying to Coca\u2011Cola. ${REJECTED}`;
   const asked = run(INVITE_MATCH, ['--apply'], rejection);
   check(asked.status === 2 && saved() === APPLIED, `invite --apply: the row is left as it is (exit ${asked.status}, row ${saved()})`);
-  check(/found #1 Coca-Cola — Program Manager \(Applied\), but nothing was saved\. .*may be about another company/.test(asked.stderr) && asked.stderr.includes('node invite-match.mjs --apply --id 1'),
-    'invite --apply: the message names the application and the command that confirms it');
+  check(/found #1 Coca-Cola — Program Manager \(Applied\), but nothing was saved\. .*may be about another company/.test(asked.stderr) && asked.stderr.includes('run the same command again and add --id 1 to set it to Rejected.'),
+    'invite --apply: the message names the application and how to confirm it');
   const json = JSON.parse(asked.stdout);
   check(json.needsConfirmation === true && !('applied' in json), 'invite --apply: the JSON does not say that anything was applied');
 
-  const mail = join(dir, 'the mail.txt');
+  // The name of the file may come from someone else, so it is not repeated: pasted
+  // into a shell, it could run a command.
+  const mail = join(dir, 'mail $(touch pasted).txt');
   writeFileSync(mail, rejection);
   const fromFile = run(INVITE_MATCH, ['--file', mail, '--apply', '--summary']);
-  check(fromFile.stderr.includes(`node invite-match.mjs --file "${mail}" --apply --id 1`), 'invite --apply: the command names the file');
+  check(fromFile.stderr.includes('add --id 1') && !`${fromFile.stderr}${fromFile.stdout}`.includes('touch pasted'), 'invite --apply: the name of the file is not printed');
   check(fromFile.stdout.includes('may be about another company') && saved() === APPLIED, 'invite --summary: says to check the company');
-
-  // The command that is printed works as it is.
-  check(asked.stderr.includes('with the same email as input:\n  node invite-match.mjs --apply --id 1\n'), 'invite --apply: the command stands on a line of its own');
 
   // Two applications at the company: the same warning, and none is chosen.
   const one = readFileSync(tracker, 'utf-8');
   writeFileSync(tracker, `${one}| 2 | 2026-12-02 | Coca-Cola | Data Analyst | 4.1/5 | Applied | - | - | |\n`);
   const two = run(INVITE_MATCH, ['--apply'], rejection);
-  check(two.status === 3 && /found 2 applications, but nothing was saved\. .*may be about another company/.test(two.stderr) && two.stderr.includes('#2\tCoca-Cola') && saved() === APPLIED,
+  check(two.status === 3 && /found 2 applications, but nothing was saved\. .*may be about another company/.test(two.stderr) && two.stderr.includes('add --id <#>') && two.stderr.includes('#2\tCoca-Cola') && saved() === APPLIED,
     `invite --apply: two applications get the same warning (exit ${two.status}, ${two.stderr})`);
   writeFileSync(tracker, one);
 
   // Ordinary characters: a weak match gets the message it had before, and no other.
   const weak = run(INVITE_MATCH, ['--apply', '--summary'], 'Your interview with Coca-Cola was a pleasure.');
-  check(weak.stderr.includes('did not meet the confidence bar') && !`${weak.stderr}${weak.stdout}`.includes('may be about another company') && !weak.stderr.includes('To confirm'),
+  check(weak.stderr.includes('did not meet the confidence bar') && !`${weak.stderr}${weak.stdout}`.includes('may be about another company') && !weak.stderr.includes('run the same command again'),
     `invite --apply: nothing new for ordinary characters (${weak.stderr})`);
 
   // --apply reads the date from the same text as the company: "reply by" with a

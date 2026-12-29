@@ -1447,7 +1447,12 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   const plain = plainTypography(text);
   if (plain !== text && !candidates.length) {
     const again = analyzeInvite(plain, rows, options);
-    if (again.candidates.length) return { ...again, needsConfirmation: true };
+    if (again.candidates.length) {
+      // The draft names only what the text as written says, not the application found.
+      const clarificationDraft = again.clarificationDraft
+        && buildClarificationDraft({ classification: again.classification, signals }, text);
+      return { ...again, clarificationDraft, needsConfirmation: true };
+    }
     if (!company) return again;
   }
   const phrases = classifyEmail(text);
@@ -1616,7 +1621,7 @@ export function selectApplyTarget(result, idArg) {
     if (others.length) {
       return {
         error: `invite-match: found ${result.candidates.length} applications, but nothing was saved. ${MAY_BE_ANOTHER} `
-          + 'If it is about one of these, confirm that one with --id <#>.',
+          + 'If it is about one of these, run the same command again and add --id <#>.',
         code: 3,
         candidates: result.candidates,
       };
@@ -1626,7 +1631,7 @@ export function selectApplyTarget(result, idArg) {
       error: `invite-match: found #${found.appNumber} ${found.company} — ${found.role} (${found.status}), but nothing was saved. ${MAY_BE_ANOTHER} `
         + (found.nameScore === 1 ? '' : 'The company names are only similar. ')
         + (result.phraseStrength === 'strong' ? '' : `Check that it really is ${isInvite ? 'an invitation' : 'a rejection'}. `)
-        + `If it is about this application, set it to ${isInvite ? 'Interview' : 'Rejected'} with --id ${found.appNumber}.`,
+        + `If it is about this application, run the same command again and add --id ${found.appNumber} to set it to ${isInvite ? 'Interview' : 'Rejected'}.`,
       code: 2,
       candidate: found,
     };
@@ -1794,10 +1799,6 @@ if (isMainModule(import.meta.url)) {
       const selection = selectApplyTarget(result, idArg);
       if (selection.error) {
         console.error(selection.error);
-        if (result.needsConfirmation && selection.candidate) {
-          console.error(filePathArg ? 'To confirm:' : 'To confirm, with the same email as input:');
-          console.error(`  node invite-match.mjs${filePathArg ? ` --file "${filePathArg}"` : ''} --apply --id ${selection.candidate.appNumber}`);
-        }
         if (selection.candidates) {
           // Ambiguous multi-candidate case: the ranked list IS the
           // actionable output (each row's # is what --id expects), so print
