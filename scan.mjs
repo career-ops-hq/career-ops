@@ -78,7 +78,7 @@ import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
+import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldTitleFilterText, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -410,7 +410,7 @@ export function buildTitleFilterOverrides(overrides) {
     // (#4458 accents, #5161 whitespace), and so must an extra keyword.
     const matchers = extraRaw
       .filter(k => typeof k === 'string')
-      .map(k => foldTitle(k).trim())
+      .map(k => foldTitleFilterText(k))
       .filter(k => k.length > 0)
       .map(compilePositiveKeyword);
     if (matchers.length === 0) continue; // nothing to add — skip the entry entirely
@@ -442,7 +442,7 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
-    const lower = foldTitle(title);
+    const lower = foldTitleFilterText(title);
     if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
@@ -458,7 +458,7 @@ function compiledPositiveMatchers(positiveList) {
   if (compiledPositiveCache.has(positiveList)) return compiledPositiveCache.get(positiveList);
   const compiled = positiveList
     .filter(k => typeof k === 'string' && k.trim().length > 0)
-    .map(k => ({ raw: k, match: compilePositiveKeyword(foldTitle(k).trim()) }));
+    .map(k => ({ raw: k, match: compilePositiveKeyword(foldTitleFilterText(k)) }));
   compiledPositiveCache.set(positiveList, compiled);
   return compiled;
 }
@@ -470,7 +470,7 @@ function compiledPositiveMatchers(positiveList) {
 // `by_title_keyword` key must be written exactly as the positive entry is.
 export function matchedTitleKeywords(title, titleFilter) {
   const raw = Array.isArray(titleFilter?.positive) ? titleFilter.positive : [];
-  const lower = foldTitle(title || '');
+  const lower = foldTitleFilterText(title || '');
   return compiledPositiveMatchers(raw)
     .filter(({ match }) => match(lower))
     .map(({ raw: kw }) => kw);
