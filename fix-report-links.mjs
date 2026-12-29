@@ -227,7 +227,12 @@ function unselectedTableBounds(lines, rowStart, rowEnd) {
     if (!lines[i].trimStart().startsWith('|')) continue;
     if (!isSeparatorRow(splitTrackerCells(lines[i + 1]).join('|').trimStart())) continue;
     let end = i + 2;
-    while (end < lines.length && lines[end].trimStart().startsWith('|')) end++;
+    // A separator-led header starts the next table: a scan that only looked for
+    // the end of the pipe lines ran one table's bounds over the header and rows
+    // of the table directly below it, so that table was read with the map above
+    // it and its dead links never reached the manual-review list.
+    while (end < lines.length && lines[end].trimStart().startsWith('|')
+        && !isSeparatorRow(splitTrackerCells(lines[end + 1] ?? '').join('|').trimStart())) end++;
     tables.push({ headerIdx: i, start: i + 2, end });
     i = end - 1;
   }
