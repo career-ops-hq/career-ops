@@ -572,8 +572,11 @@ function readsAsPastedHeader(cells, map, num) {
     if (!link) return /(?:https?:)?\/\//.test(value);
     // A report file is row evidence whatever its label says - a user may write
     // `[Report](reports/009-x.md)`. A header's own link (`[Report](docs.md)`) is
-    // not, which is what the label test is for.
-    if (/reports\//i.test(link[2])) return true;
+    // not, which is what the label test is for. The path has to start at the
+    // reports/ directory: `/reports\//` also matched `docs/annual-reports/` and
+    // `docs/reports/guide.md`, so a pasted header carrying either kept the table
+    // alive and the example rows under it were read as applications.
+    if (/^(?:\.\/|(?:\.\.\/)+)?reports\//i.test(link[2])) return true;
     return !HEADER_WORD_RE.test(link[1].trim());
   });
   if (linkIsRowEvidence) return false;
