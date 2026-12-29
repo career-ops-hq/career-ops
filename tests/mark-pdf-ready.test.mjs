@@ -74,6 +74,38 @@ const TRACKER_DUP_REPORT = `# Applications Tracker
 | 9 | 2026-06-09 | Esri Canada | Talent Development | 4.1/5 | Evaluated | ❌ | [9](../reports/009-esri-canada-2026-06-09.md) | dup report link |
 `;
 
+// ── 0. An indented example above the tracker is not a row of the tracker ──
+{
+  // The example carries the same columns and links report #1, so an unbounded
+  // scan counts two rows for one report and the command refuses as ambiguous
+  // (or marks the example). Bounded to the tracker's table, one row matches
+  // (coderabbit on #10426).
+  const tracker = `# Applications Tracker
+
+    | # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+    |---|------|---------|------|-------|--------|-----|--------|-------|
+    | 7 | 2026-05-01 | Example Co | Sample Role | 3.0/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | example |
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|-------|--------|-----|--------|-------|
+| 1 | 2026-06-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | [1](../reports/001-acme-2026-06-01.md) | strong infra fit |
+`;
+  const sb = makeSandbox(tracker);
+  try {
+    const r = runMarkPdfReady(['1'], sb);
+    const content = readTracker(sb);
+    const exampleUntouched = /\| 7 \| 2026-05-01 \| Example Co \| Sample Role \| 3.0\/5 \| Evaluated \| ❌ \|/.test(content);
+    const trackerRowFlagged = /\| 1 \| 2026-06-01 \| Acme \| Backend Engineer \| 4.2\/5 \| Evaluated \| ✅ \|/.test(content);
+    if (r.code === 0 && exampleUntouched && trackerRowFlagged) {
+      pass('an indented example linking the same report is not a row of the tracker');
+    } else {
+      fail(`example row: code=${r.code} exampleUntouched=${exampleUntouched} trackerRowFlagged=${trackerRowFlagged}\n${r.stdout}${r.stderr}`);
+    }
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
 // ── 1. Happy path: flips ❌→✅ for the row linking the given report# ──
 {
   // Given a 9-column tracker with report #1 (Acme) marked ❌

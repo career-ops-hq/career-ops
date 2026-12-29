@@ -141,7 +141,12 @@ if (colmap.pdf == null) {
 }
 
 const rows = [];
-for (let i = 0; i < lines.length; i++) {
+// The tracker's own table bounds the scan: an indented example above it that
+// links the requested report would otherwise match, and the write would land on
+// the example's cells with the tracker's column map (coderabbit on #10426).
+const scanStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+const scanEnd = table && table.endIdx > scanStart ? table.endIdx : lines.length;
+for (let i = scanStart; i < scanEnd; i++) {
   const row = parseTrackerRow(lines[i], colmap, PARSE_OPTIONS);
   if (row) rows.push({ ...row, lineIdx: i });
 }
