@@ -25,9 +25,18 @@ function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = fa
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
+import { fetchText } from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', '_http.mjs')).href)};
 provider.fetchListing = undefined;
 let calls = 0;
+// A board read in part has had an answer. Upstream counts replies to tell that
+// from a sweep that reached nothing, so send one faked reply through _http.mjs.
+const reply = async () => {
+  const blocked = globalThis.fetch;
+  globalThis.fetch = async () => new Response('[]');
+  try { await fetchText('https://boards.greenhouse.io/fictional'); } finally { globalThis.fetch = blocked; }
+};
 provider.fetch = async () => {
+  if (${truncated}) await reply();
   if (${retryFails} && calls++) throw new Error('HTTP 500');
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
@@ -68,14 +77,16 @@ if (${diskFull}) {
 }
 `);
     const out = join(dir, 'digests');
-    const sweep = (extra = [], env = {}) => {
+    const sweep = (extra = [], env = {}, { status = 0, errorLine } = {}) => {
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'),
         '--ats', 'greenhouse', '--md-out', out, '--json', ...extra], {
         cwd: dir, encoding: 'utf8', timeout: 120000,
         // Each override outranks CAREER_OPS_ROOT, so an inherited one would reach real files.
-        env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...env },
+        env: { ...process.env, CAREER_OPS_PORTALS: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_TRACKER: '', CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', CAREER_OPS_CONNECTION_SCOPE: '0', ...env },
       });
-      assert.equal(result.status, 0, describeSpawn(result));
+      assert.equal(result.status, status, describeSpawn(result));
+      if (errorLine) assert.equal(result.stderr.trim().split('\n').at(-1), errorLine, describeSpawn(result));
+      if (errorLine && fail) assert.match(result.stderr, /^No markdown digest: every board failed \(1 of 1\)\.$/m);
       return JSON.parse(result.stdout);
     };
     run({ sweep, out, dir });
@@ -116,7 +127,7 @@ test('a stopped sweep with no matches writes no digest', () => {
 
 test('a sweep whose company list could not be loaded writes no digest', () => {
   withSweep(({ sweep, out }) => {
-    const summary = sweep();
+    const summary = sweep([], {}, { status: 2, errorLine: 'Error: no company list could be downloaded (greenhouse), so nothing was read. See the errors above.' });
     assert.equal(summary.datasetStatus.greenhouse, 'empty');
     assert.match(summary.reportError ?? '', /could not be loaded/);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
@@ -231,7 +242,7 @@ test('a continued sweep names the date window it searched', () => {
 
 test('a sweep where every board failed writes no digest', () => {
   withSweep(({ sweep, out }) => {
-    const summary = sweep([], {});
+    const summary = sweep([], {}, { status: 2, errorLine: 'Error: no board answered (1 tried), so nothing was read. --verbose lists the errors.' });
     assert.equal(summary.unreachableBoards, 1);
     assert.equal(summary.boardsRead, 0);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
