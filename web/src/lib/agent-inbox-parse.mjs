@@ -31,7 +31,7 @@ export function parseInboxItemBody(fullText, done) {
     }
   }
 
-  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(request);
+  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*([^\r]*)$/.exec(request);
   if (stampMatch) {
     timestamp = stampMatch[1];
     request = stampMatch[2];
@@ -42,7 +42,8 @@ export function parseInboxItemBody(fullText, done) {
 
 /**
  * Parse `agent-inbox.md` content into structured items using the same 1-based
- * file-order numbering contract as `agent-inbox.mjs`.
+ * file-order numbering contract as `agent-inbox.mjs`. The text is
+ * `[^\r]*`, not `.*`: a dot also stops at U+2028 and U+2029.
  * @param {string} content
  * @returns {InboxItem[]}
  */
@@ -54,7 +55,7 @@ export function parseInbox(content) {
   let idx = 1;
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
-    const match = /^- \[([ xX])\]\s*(.*)$/.exec(trimmed);
+    const match = /^- \[([ xX])\]\s*([^\r]*)$/.exec(trimmed);
     if (!match) continue;
 
     const done = match[1].toLowerCase() === "x";
