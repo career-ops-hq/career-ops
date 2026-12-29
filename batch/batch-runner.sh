@@ -2041,7 +2041,13 @@ process_offer() {
     local redirect_location
     while :; do
       if ! _egress_pin=$(node "$PROJECT_DIR/lib/egress-pin.mjs" "$current_url" 2>/dev/null); then
-        echo "    ℹ️  JD prefetch: blocked — private/loopback destination ($current_url)"
+        # On a refusal the checker prints which kind. Nothing printed means it
+        # did not get as far as a verdict.
+        case "$_egress_pin" in
+          refused) echo "    ℹ️  JD prefetch: blocked — private/loopback destination ($current_url)" ;;
+          unresolved) echo "    ℹ️  JD prefetch: skipped — the site's address was not found ($current_url)" ;;
+          *) echo "    ℹ️  JD prefetch: skipped — the address check failed ($current_url)" ;;
+        esac
         : > "$jd_file"
         break
       else
