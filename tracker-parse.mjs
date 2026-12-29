@@ -634,6 +634,12 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
  * @returns {Object<string,number>}
  */
 export function resolveColumns(lines, options) {
+  // When the file holds a real table, its header decides the columns. Detecting
+  // the first line whose labels resolve let an indented or tab-separated example
+  // above the tracker supply the map, and a tracker that orders Status before
+  // Score was then read with the two cells swapped (coderabbit on #10434).
+  const table = resolveTrackerTable(lines, options ?? {});
+  if (table?.map) return table.map;
   const map = detectColumns(lines, options);
   if (map) return map;
   if (options?.allowLegacyHeader) {
@@ -644,7 +650,10 @@ export function resolveColumns(lines, options) {
       if (!lines[i].startsWith('|')) continue;
       if (i >= 2 && isSeparatorRow(splitTrackerCells(lines[i - 1]).join('|').trimStart())) {
         const header = detectColumns([lines[i - 2]], { allowIndentation: true, allowTabs: true });
-        if (header && parseTrackerRow(lines[i], header)?.num > 0) return header;
+        // Validated with the same layout options the caller opted into: without
+        // them a tab row parsed as null and the legacy map was returned, which
+        // read the score as the status (coderabbit on #10434).
+        if (header && parseTrackerRow(lines[i], header, { allowTabs: true, allowIndentation: true })?.num > 0) return header;
       }
       if (parseTrackerRow(lines[i])?.num > 0) break;
     }
