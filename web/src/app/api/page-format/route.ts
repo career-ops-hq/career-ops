@@ -6,7 +6,7 @@ import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { normalizeChosenPageFormat, readPageFormatSetting } from "@/lib/core/page-format.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
-import { atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import { DEFAULT_PAGE_FORMAT, PAGE_FORMATS } from "@/lib/page-formats.mjs";
 import { isMapping } from "@/lib/portals-config.mjs";
@@ -57,7 +57,14 @@ export async function POST(req: Request) {
   }
 
   const root = careerOpsRoot();
-  const file = getProfilePath(root);
+  let file: string;
+  try {
+    // Before the read, so a link that changes during the save cannot send this
+    // profile's text to another file.
+    file = resolveUserFileWriteTarget(getProfilePath(root));
+  } catch (e) {
+    return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
+  }
   let base: Record<string, unknown> = {};
   let source = "";
   // No preference and no profile: nothing to remove, so no template is needed.
