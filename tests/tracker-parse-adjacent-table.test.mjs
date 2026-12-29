@@ -363,4 +363,19 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (wordRows.length === 1) pass('no date column: a word carrying a number is not a score');
   else fail(`no date column: rows=${JSON.stringify(wordRows)}, want 1 (Salary 2026 read as a score)`);
+
+  // And the all-label test comes first, so a bare number in the score column of a
+  // header does not pass as a score (coderabbit on #10432).
+  const bareNumberHeader = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2024 | Jan | Feb | 2026 | Apr | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2025 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2025](z) | fit |',
+  ];
+  const bareRows = trackerRowLines(bareNumberHeader, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (bareRows.length === 1) pass('no date column: a header with a bare number in the score column ends the tracker');
+  else fail(`no date column: rows=${JSON.stringify(bareRows)}, want 1 (bare number read as a score)`);
 }
