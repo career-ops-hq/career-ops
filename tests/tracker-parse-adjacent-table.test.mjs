@@ -135,3 +135,35 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     fail(`a tab-only tracker was not selected: headerIdx=${table && table.headerIdx} rows=${JSON.stringify(rows)}`);
   }
 }
+
+// The evidence rule must not depend on one date format. A tracker written with
+// `15/07/2026` dates had a row followed by a stray separator read as the next
+// table's header, and the whole table stopped resolving - every caller of
+// trackerRowLines then got every line in the file (maintainer review on #10433).
+{
+  const ukRow = (n, date) => `| ${n} | ${date} | Acme Corp | Fullstack Engineer | 4.0/5 | Evaluated | ✅ | [${n}](reports/${n}.md) |  |`;
+  const row1 = ukRow(1, '15/07/2026');
+  const row2 = ukRow(2, '16/07/2026');
+  const lines = ['# Applications Tracker', '', HEADER, SEP, row1, SEP, row2, ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true }).filter((l) => !l.includes('|---'));
+  if (table && rows.length === 2 && rows[0] === row1 && rows[1] === row2) {
+    pass('a row dated 15/07/2026 is an application row, not the next table header');
+  } else {
+    fail(`a non-ISO date row broke the table: table=${table ? table.headerIdx : null} rows=${JSON.stringify(rows)}`);
+  }
+}
+
+// A header is still a header whatever the tracker's date format.
+{
+  const ukRow = (n, date) => `| ${n} | ${date} | Acme Corp | Fullstack Engineer | 4.0/5 | Evaluated | ✅ | [${n}](reports/${n}.md) |  |`;
+  const quarters = '| 2026 | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug |';
+  const lines = ['# Applications Tracker', '', HEADER, SEP, ukRow(1, '15/07/2026'), quarters, SEP, '| 2025 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 |', ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
+  if (table && table.endIdx === 5 && rows.length === 1) {
+    pass('a numeric header still ends a tracker written with non-ISO dates');
+  } else {
+    fail(`a numeric header joined a non-ISO tracker: endIdx=${table && table.endIdx} rows=${JSON.stringify(rows)}`);
+  }
+}
