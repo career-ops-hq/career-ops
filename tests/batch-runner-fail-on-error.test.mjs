@@ -99,3 +99,11 @@ if (listedTwice.out.includes('ERROR: 1 offer(s) failed')) pass('an id listed twi
 else fail(`an id listed twice was miscounted: ${JSON.stringify(listedTwice.out.match(/ERROR: \d+ offer\(s\) failed/)?.[0])}`);
 if (!listedTwice.overlap) pass('an id listed twice never runs on two workers at once');
 else fail('an id listed twice ran on two workers at once');
+
+// One worker's lost mark must not reach the workers started after it, or their
+// CLI failures stop counting and an outage runs through the whole queue.
+const queue = Array.from({ length: 8 }, (_, i) => `${i + 1}\thttps://jobs.example.test/acme/${i + 1}\tfixture\t-`);
+const outage = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, breakMarks: 'first', inputRows: queue });
+const attempted = (outage.out.match(/Failed \(attempt/g) || []).length;
+if (outage.status === 1 && outage.out.includes('=== Stopped:') && attempted < 8) pass('a lost mark does not hide later CLI failures');
+else fail(`lost mark hid the outage: exit ${outage.status}, ${attempted} offers run`);
