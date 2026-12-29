@@ -185,15 +185,24 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   if (table?.endIdx === 3) pass('bare year: the tracker stops before the pasted header');
   else fail(`bare year: endIdx=${table?.endIdx}, want 3 (the pasted header counted as a row)`);
 
-  const named = [
-    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|---|---|---|---|---|---|---|---|',
-    '| 1 | Jul 15, 2026 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
-    '| 2 | 15 Jul 2026 | Globex | Eng | 4/5 | Evaluated | ❌ | [2](y) | fit |',
-  ];
-  const table2 = resolveTrackerTable(named, { allowTabs: true, allowIndentation: true });
-  if (table2?.endIdx === 4) pass('named month: both dated rows stay in the table');
-  else fail(`named month: endIdx=${table2?.endIdx}, want 4 (a named month read as a header)`);
+  // Each form is tested on its own, with a separator right after it: a row
+  // followed by a stray separator is read as the next table's header unless the
+  // date in it is evidence that it is a row, so this is the only shape that
+  // exercises the named-month alternatives at all (coderabbit on #10434).
+  for (const [form, dateCell] of [['Jul 15, 2026', 'Jul 15, 2026'], ['15 Jul 2026', '15 Jul 2026']]) {
+    const named = [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      `| 1 | ${dateCell} | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |`,
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 2 | 2026-07-02 | Globex | Eng | 4/5 | Evaluated | ❌ | [2](y) | fit |',
+    ];
+    const rows = trackerRowLines(named, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    const table2 = resolveTrackerTable(named, { allowTabs: true, allowIndentation: true });
+    if (table2?.endIdx === 5 && rows.length === 2) pass(`named month ${form}: both applications stay in the table`);
+    else fail(`named month ${form}: endIdx=${table2?.endIdx} rows=${JSON.stringify(rows)}, want 5 and 2 rows (a named month read as a header)`);
+  }
 }
 
 // ── with no date column, a header that starts with a year is not a row ──
@@ -209,4 +218,21 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
   if (table?.endIdx === 3) pass('no date column: the pasted header ends the tracker');
   else fail(`no date column: endIdx=${table?.endIdx}, want 3`);
+
+  // A four-digit row number is an application number, not a year: a tracker
+  // that has been running a while really does reach #1000, and the row after it
+  // carries a score, a status and a report link that no header has (coderabbit
+  // on #10434).
+  const long = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 1000 | Globex | Eng | 4/5 | Evaluated | ❌ | [1000](y) | fit |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1001 | Initech | Eng | 4/5 | Evaluated | ❌ | [1001](z) | fit |',
+  ];
+  const longRows = trackerRowLines(long, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (longRows.length === 3) pass('no date column: #1000 stays an application row');
+  else fail(`no date column: rows=${JSON.stringify(longRows)}, want 3 (a four-digit application number read as a header)`);
 }
