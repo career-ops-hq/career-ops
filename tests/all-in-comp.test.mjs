@@ -230,3 +230,56 @@ test('the CLI reports an unreadable current base as an error, not as no current 
     assert.doesNotMatch(r.stdout, /No current package/);
   });
 });
+
+const PACKAGE = resolvePackageConstants({ current: { base: 140000, bonus_pct: 10, match_pct: 4, pto_days: 20 } });
+const SAME = ['--base', '140000', '--bonus', '10', '--match', '4', '--pto', '20'];
+
+test('the same job with its health contribution given is not a clear raise', () => {
+  const r = buildResult([...SAME, '--health', '14000'], PACKAGE);
+  assert.equal(r.delta.dollars, 14000);
+  assert.equal(r.likeForLike.dollars, 0);
+  assert.deepEqual(r.likeForLike.compared, ['base', 'bonus', '401k match', 'PTO']);
+  assert.deepEqual(r.likeForLike.notCompared, ['health: only given for the role']);
+  assert.equal(r.verdict, 'unclear, it depends on what only one package states: health');
+});
+
+test('a higher base with no benefits stated is not a pay cut', () => {
+  const r = buildResult(['--base', '150000'], PACKAGE);
+  assert.ok(r.delta.percent < -5);
+  assert.equal(r.likeForLike.dollars, 10000);
+  assert.deepEqual(r.likeForLike.compared, ['base']);
+  assert.equal(r.verdict, 'unclear, it depends on what only one package states: bonus, 401k match, PTO');
+});
+
+test('a missing component that does not change the answer leaves the verdict', () => {
+  const r = buildResult(['--base', '200000', '--bonus', '10', '--match', '4', '--pto', '20', '--equity', '20000'], PACKAGE);
+  assert.deepEqual(r.likeForLike.notCompared, ['equity: only given for the role']);
+  assert.equal(r.verdict, 'clear raise once benefits are counted');
+});
+
+test('packages that state the same components compare as before', () => {
+  const r = buildResult(['--base', '125000', '--bonus', '10', '--match', '4', '--pto', '20'], PACKAGE);
+  assert.ok(Math.abs(r.likeForLike.dollars - r.delta.dollars) < 1e-6);
+  assert.deepEqual(r.likeForLike.notCompared, []);
+  assert.equal(r.verdict, 'pay cut once benefits are counted');
+});
+
+test('a component given as 0 is stated, so it is compared', () => {
+  const r = buildResult(['--base', '140000', '--bonus', '0', '--match', '4', '--pto', '20'], PACKAGE);
+  assert.deepEqual(r.likeForLike.notCompared, []);
+  assert.equal(r.verdict, 'pay cut once benefits are counted');
+});
+
+test('--summary prints the like-for-like line only when something is missing', () => {
+  withProfile(CURRENT, (root) => {
+    const same = ['--base', '120000', '--bonus', '5', '--match', '6', '--pto', '26', '--summary'];
+    const full = run(same, root);
+    assert.equal(full.status, 0, full.stderr);
+    assert.doesNotMatch(full.stdout, /like for like/);
+    assert.match(full.stdout, /verdict: roughly flat/);
+    const health = run([...same, '--health', '14000'], root);
+    assert.match(health.stdout, /like for like +\$0 \(\+0\.0%\), on base, bonus, 401k match, PTO/);
+    assert.match(health.stdout, /not compared: health: only given for the role/);
+    assert.match(health.stdout, /verdict: unclear, it depends on what only one package states: health/);
+  });
+});
