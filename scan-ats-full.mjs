@@ -2718,7 +2718,7 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
-    const loadList = () => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+    const loadList = () => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter, domainFilter });
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
       : await (source.loadDataset ? loadList() : findingBoards(loadList));
