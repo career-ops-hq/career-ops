@@ -304,4 +304,35 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   const labelTable = resolveTrackerTable(labelRow, { allowTabs: true, allowIndentation: true });
   if (labelTable?.endIdx === 3 && labelRows.length === 1) pass('no date column: a header of labels outside the year range ends the tracker');
   else fail(`no date column: endIdx=${labelTable?.endIdx} rows=${JSON.stringify(labelRows)}, want 3 and 1 row`);
+
+  // A score is read the way the rest of the repo reads one, so a bold or
+  // comma-decimal score still makes a year-shaped number a row (coderabbit on
+  // #10426 and #10434).
+  for (const [name, score] of [['bold', '**4.2/5**'], ['comma decimal', '4,2/5']]) {
+    const scored = [
+      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|',
+      `| 2024 | Beta | Eng | ${score} | Evaluated | ❌ | [2024](x) | fit |`,
+      '|---|---|---|---|---|---|---|---|',
+      '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
+    ];
+    const scoredRows = trackerRowLines(scored, { allowTabs: true, allowIndentation: true })
+      .filter((line) => !line.includes('---'));
+    if (scoredRows.length === 2) pass(`no date column: a year-shaped row with a ${name} score stays a row`);
+    else fail(`no date column: ${name} score: rows=${JSON.stringify(scoredRows)}, want 2`);
+  }
+
+  // Placeholders keep a sparse row out of the all-label test: `March` is a label
+  // but the em dashes around it are not (coderabbit on #10432, #10433, #10434).
+  const placeholders = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1000 | March | — | — | — | ❌ | — | — |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1001 | Initech | Eng | 4/5 | Evaluated | ❌ | [1001](z) | fit |',
+  ];
+  const placeholderRows = trackerRowLines(placeholders, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (placeholderRows.length === 2) pass('no date column: a month name beside placeholders stays a row');
+  else fail(`no date column: rows=${JSON.stringify(placeholderRows)}, want 2 (placeholders dropped before the label test)`);
 }
