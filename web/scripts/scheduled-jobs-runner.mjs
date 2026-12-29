@@ -19,6 +19,7 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { validCheckpoint, checkpointCompatible, changedFilterKeys, filterFingerprints } from "../../lib/ats-checkpoint.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
@@ -229,6 +230,14 @@ function hasResumableCheckpointShape(root) {
   return checkpointCurrentResumable(checkpoint.current);
 }
 
+// Between two sources the scanner saves `current: null`. The next run still
+// continues: it skips the finished sources, or retries the parked ones.
+function checkpointHasProgress(checkpoint) {
+  return Boolean(checkpoint?.current)
+    || (Array.isArray(checkpoint?.completedSources) && checkpoint.completedSources.length > 0)
+    || Object.keys(checkpoint?.parked ?? {}).length > 0;
+}
+
 function parseFullScanResult(stdout) {
   try {
     const result = JSON.parse(stdout);
@@ -260,6 +269,7 @@ function stoppedSweepResult(startedAt, attempt, saved, postingsKept, checkpointA
     rolesFound: saved === true && Number.isFinite(count) ? count : 0,
     durationMs: Date.now() - startedAt,
     message: stoppedSweepMessage(saved, postingsKept, checkpointAvailable),
+    resumable: checkpointAvailable === true,
   };
 }
 
@@ -385,10 +395,7 @@ export function executeJob(root, job, options = {}) {
             };
           }
           if (parsed?.stoppedEarly === true) {
-            return {
-              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
-              resumable: parsed.checkpointAvailable === true,
-            };
+            return stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true);
           }
           // spawnSync with a timeout drops the handler's stdout and still reports status 0.
           // partialSave counts only when this attempt stamped it. An older
@@ -397,7 +404,14 @@ export function executeJob(root, job, options = {}) {
             const checkpoint = readFullCheckpoint(root);
             const partial = checkpoint?.partialSave;
             const thisRun = partial?.runId === scanRunId;
-            const available = Boolean(checkpoint?.current) && hasResumableCheckpointShape(root);
+            const available = checkpointHasProgress(checkpoint)
+              && validCheckpoint(checkpoint)
+              && checkpointCompatible(checkpoint, {
+                ats: command.args[command.args.indexOf("--ats") + 1].split(","),
+                limit: Number(command.args[command.args.indexOf("--limit") + 1]),
+                includeUndated: false,
+              })
+              && changedFilterKeys(checkpoint, filterFingerprints(loadYaml(fs.readFileSync(tempPortals, "utf8")))).length === 0;
             return stoppedSweepResult(
               startedAt,
               attempt,

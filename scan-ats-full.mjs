@@ -63,7 +63,8 @@ import { captureWorkplaceEvidence } from './providers/_country.mjs';
 import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { createHash } from 'crypto';
+import { validCheckpoint, checkpointMismatch, checkpointCompatible, filterFingerprints, changedFilterKeys, datasetFingerprint, resolveTitleFilterConfig } from './lib/ats-checkpoint.mjs';
+export { checkpointMismatch, checkpointCompatible, filterFingerprints, changedFilterKeys, datasetFingerprint, resolveTitleFilterConfig } from './lib/ats-checkpoint.mjs';
 import path from 'path';
 import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
@@ -191,39 +192,18 @@ export function loadCheckpoint(file = CHECKPOINT_PATH) {
   if (!existsSync(file)) return null;
   try {
     const cp = JSON.parse(readFileSync(file, 'utf-8'));
-    if (cp?.version !== 1) return null;
+    if (!validCheckpoint(cp)) return null;
     // A version tag alone isn't enough: `current` is consumed unchecked below
     // (`entriesAll.slice(resumeAt)`), so a truncated or hand-edited record with
     // a missing/non-numeric resumeAt would silently rescan from zero and then
     // persist `startAt + resumeAt === NaN` into every later checkpoint — a state
     // no subsequent resume can recover from. Reject the malformed record instead.
-    if (cp.current !== null && cp.current !== undefined && !validCheckpointCurrent(cp.current)) return null;
-    if (cp.parked !== undefined && !validParkedSources(cp.parked)) return null;
     return cp;
   } catch {
     return null;
   }
 }
 
-function validIndexList(value) {
-  return Array.isArray(value) && value.every((i) => Number.isInteger(i) && i >= 0);
-}
-
-function validCheckpointCurrent(cur) {
-  return typeof cur === 'object'
-    && typeof cur.name === 'string'
-    && Number.isInteger(cur.resumeAt) && cur.resumeAt >= 0
-    && Number.isInteger(cur.datasetLen) && cur.datasetLen >= 0
-    && (cur.deferred === undefined || validIndexList(cur.deferred))
-    && (cur.retries === undefined || validIndexList(cur.retries));
-}
-
-// `parked` maps a source name to the same record `current` holds, for each
-// source the sweep left behind on a sustained throttle.
-function validParkedSources(parked) {
-  return parked !== null && typeof parked === 'object' && !Array.isArray(parked)
-    && Object.entries(parked).every(([name, cur]) => validCheckpointCurrent(cur) && cur.name === name);
-}
 
 /**
  * The record a source resumes from: the checkpoint's `current` when the
@@ -237,99 +217,6 @@ export function checkpointResumeRecord(checkpoint, name) {
   return parked && Object.hasOwn(parked, name) ? parked[name] : null;
 }
 
-// Explains specifically what settings differed between an existing checkpoint and
-// the current run options. Returns null when the settings are compatible.
-export function checkpointMismatch(cp, opts) {
-  if (!cp) return 'missing checkpoint';
-  const reasons = [];
-
-  // The interrupted run's shuffle counts as much as this run's: a sweep that
-  // sampled a shuffled list cannot be continued in any order (#8723).
-  if (cp.shuffle) {
-    reasons.push('the checkpoint was written by a --shuffle sweep, which cannot be resumed (order is not reproducible)');
-  } else if (opts?.shuffle) {
-    reasons.push('--shuffle is set (order is not reproducible)');
-  }
-
-  const cpAts = Array.isArray(cp.ats) ? cp.ats : [];
-  const optAts = Array.isArray(opts?.ats) ? opts.ats : [];
-  const added = optAts.filter((s) => !cpAts.includes(s));
-  const removed = cpAts.filter((s) => !optAts.includes(s));
-  if (added.length > 0 && removed.length > 0) {
-    reasons.push(`ATS sources differ (added: ${added.join(', ')}, removed: ${removed.join(', ')})`);
-  } else if (added.length > 0) {
-    reasons.push(`ATS sources differ (added: ${added.join(', ')})`);
-  } else if (removed.length > 0) {
-    reasons.push(`ATS sources differ (removed: ${removed.join(', ')})`);
-  } else if (JSON.stringify(cpAts) !== JSON.stringify(optAts)) {
-    reasons.push(`ATS sources order differed (was [${cpAts.join(', ')}], now [${optAts.join(', ')}])`);
-  }
-
-  const cpLimit = cp.limit ?? null;
-  const optLimit = (opts?.limit === Infinity || opts?.limit === undefined) ? null : opts.limit;
-  if (cpLimit !== optLimit) {
-    reasons.push(`limit changed (was ${cpLimit ?? 'none'}, now ${optLimit ?? 'none'})`);
-  }
-
-  const cpUndated = Boolean(cp.includeUndated);
-  const optUndated = Boolean(opts?.includeUndated);
-  if (cpUndated !== optUndated) {
-    reasons.push(`includeUndated changed (was ${cpUndated}, now ${optUndated})`);
-  }
-
-  return reasons.length > 0 ? reasons.join('; ') : null;
-}
-
-// A checkpoint written under different scan settings must not be resumed —
-// silently mixing sources, caps, or undated policy would corrupt the run's
-// semantics. --shuffle is never resumable: the sampled order isn't reproducible.
-export function checkpointCompatible(cp, opts) {
-  return Boolean(cp) && checkpointMismatch(cp, opts) === null;
-}
-
-// Flags are not the only settings a resume can mix. The portals.yml filters
-// decide which boards and postings the swept part kept, so a filter edited
-// between a run and its --resume leaves the checkpointed matches judged by one
-// configuration and the rest by another. Each filter is fingerprinted under its
-// own key, so the refusal can name what changed. title_filter_full replaces
-// title_filter when present, so the pair is recorded under whichever key the
-// sweep actually read. Keys are sorted before hashing: reordering a YAML
-// mapping changes nothing the sweep does.
-export function filterFingerprints(config) {
-  const titleKey = config?.title_filter_full ? 'title_filter_full' : 'title_filter';
-  const fp = (v) => datasetFingerprint(sortKeys(v ?? null));
-  return {
-    [titleKey]: fp(resolveTitleFilterConfig(config)),
-    title_filter_overrides: fp(config?.title_filter_overrides),
-    location_filter: fp(config?.location_filter),
-    content_filter: fp(config?.content_filter),
-    domain_filter: fp(config?.domain_filter),
-    employment_type_filter: fp(config?.employment_type_filter),
-  };
-}
-
-function sortKeys(v) {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (v && typeof v === 'object') {
-    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));
-  }
-  return v;
-}
-
-// A checkpoint written before filters were recorded carries no fingerprints, so
-// there is nothing to compare and it resumes as it did before.
-//
-// employment_type_filter joined the fingerprints after checkpoints already
-// existed. A checkpoint that lacks the key was written with no such filter, so
-// it matches a portals.yml that still has none and differs from one that added it.
-export function changedFilterKeys(cp, fingerprints) {
-  if (!cp?.filters) return [];
-  const none = datasetFingerprint(null);
-  return Object.keys(fingerprints).filter((k) => {
-    const saved = k === 'employment_type_filter' ? (cp.filters[k] ?? none) : cp.filters[k];
-    return saved !== fingerprints[k];
-  });
-}
 
 // The scheduled runner sets this. A timeout drops the handler's stdout, and
 // the fallback checkpoint write keeps the previous savedAt, so the run id
@@ -422,9 +309,6 @@ async function saveProviderIdCacheBestEffort(idCaches) {
 // with different members would pass a bare length check and silently resume at
 // the wrong offset (companies skipped or re-scanned). Hashing the list detects
 // that drift so we can fail loudly instead.
-export function datasetFingerprint(list) {
-  return createHash('sha1').update(JSON.stringify(list)).digest('hex').slice(0, 16);
-}
 
 /**
  * A resume compares the checkpoint to the company list only when that list
@@ -1336,9 +1220,6 @@ export function filterBlacklistedOffers(offers, blacklist, { includeBlacklisted 
 // Optional `title_filter_full` lets one portals.yml carry a strict profile
 // for this sweep and a broad one for scan.mjs. Absent — the default — this
 // returns `title_filter` and behaviour is byte-identical to before.
-export function resolveTitleFilterConfig(config) {
-  return config?.title_filter_full ?? config?.title_filter;
-}
 
 // The company-level gate (#3105). `title_filter` runs on the wrong axis for a
 // reverse sweep: it asks the TITLE to answer both "is this the right role" and
