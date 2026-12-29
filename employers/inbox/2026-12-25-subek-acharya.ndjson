@@ -1,5 +1,4 @@
 {"ats":"ashby","board":"appfolio","name":"AppFolio"}
-{"ats":"ashby","board":"compute-desk","name":"Compute Desk"}
 {"ats":"ashby","board":"concurrence","name":"Concurrence"}
 {"ats":"ashby","board":"corridor-advisors","name":"Corridor"}
 {"ats":"ashby","board":"credo","name":"Credo Technology"}
@@ -201,13 +200,11 @@
 {"ats":"workday","board":"ilitch/wd5/Detroit-Tigers","workday_host":"jobs","name":"Detroit Tigers"}
 {"ats":"workday","board":"jsx/wd503/JSX_Careers","workday_host":"jobs","name":"JSX"}
 {"ats":"workday","board":"kansashealthsystem/wd115/careers","workday_host":"jobs","name":"The University of Kansas Health System"}
-{"ats":"workday","board":"kla/wd1/Search","workday_host":"jobs","name":"KLA"}
 {"ats":"workday","board":"kpf/wd5/KPF_Careers","workday_host":"jobs","name":"Kohn Pedersen Fox (KPF)"}
 {"ats":"workday","board":"marylandconnect/wd1/SU_Careers","workday_host":"jobs","name":"Salisbury University"}
 {"ats":"workday","board":"moffitt/wd108/Moffitt","workday_host":"jobs","name":"Moffitt Cancer Center"}
 {"ats":"workday","board":"morningstar/wd5/morningstar","workday_host":"jobs","name":"Morningstar"}
 {"ats":"workday","board":"mssg/wd503/MSSG","workday_host":"jobs","name":"Main Street Sports Group"}
-{"ats":"workday","board":"mutualofomaha/wd108/External","workday_host":"jobs","name":"Mutual of Omaha"}
 {"ats":"workday","board":"mycon/wd504/MYCON","workday_host":"jobs","name":"MYCON General Contractors"}
 {"ats":"workday","board":"mymoose/wd1/careers","workday_host":"jobs","name":"Rapid7"}
 {"ats":"workday","board":"nba/wd108/nbacareers","workday_host":"jobs","name":"National Basketball Association (NBA)"}
@@ -232,7 +229,6 @@
 {"ats":"workday","board":"selective/wd504/Selective_Insurance_Careers","workday_host":"jobs","name":"Selective Insurance"}
 {"ats":"workday","board":"shelterinsurance/wd5/careers","workday_host":"jobs","name":"Shelter Insurance"}
 {"ats":"workday","board":"simmons/wd504/Simmons-Careers","workday_host":"jobs","name":"Simmons University"}
-{"ats":"workday","board":"slihrms/wd3/careers","workday_host":"jobs","name":"AtkinsRéalis"}
 {"ats":"workday","board":"sluhn/wd1/SLUHN","workday_host":"jobs","name":"St. Luke's University Health Network"}
 {"ats":"workday","board":"suffolk/wd1/External","workday_host":"jobs","name":"Suffolk University"}
 {"ats":"workday","board":"takeda/wd502/External","workday_host":"jobs","name":"Takeda"}
