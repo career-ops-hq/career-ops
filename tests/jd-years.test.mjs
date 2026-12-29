@@ -92,7 +92,7 @@ const PARSE_CASES = [
   ['BS in Computer Science + 7 years of experience / MS + 5 years', 'stated', 5, true, '5/7+ by degree'],
   // Years instead of a degree bind only candidates without it
   ['Bachelor’s degree or 4 years of equivalent experience.', 'none', null, false, 'none stated'],
-  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, true, '5+'],
+  ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, false, '5+ or equivalent'],
   // Required vs preferred
   // One sentence that states both: each figure takes the cue of its own clause
   ['2 years of experience required, 5 years preferred', 'stated', 2, true, '2+'],
