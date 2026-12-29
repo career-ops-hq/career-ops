@@ -405,7 +405,6 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       // A later fill replaces the last read-back and the last handoff gaps.
       const incoming = Array.isArray(d.issues) ? (d.issues as ApplyIssue[]) : [];
       setIssues((prev) => issuesAfterFill(withoutReadbackIssues(prev), incoming));
-      if (d.navigated) setError(tRef.current("Heads up: the form's page changed during fill — review it carefully before submitting (career-ops never submits for you)."));
       if (d.handedOff) {
         setStatus("done");
         // ESCALATION ("si no va, full agente"): if deterministic fill clearly
@@ -413,7 +412,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
         const okCount = (d.steps ?? []).filter((s: FillStep) => s.ok).length;
         const total = (d.steps ?? []).length;
         const mismatch = (d.issues ?? []).some((i: ApplyIssue) => i.code === "fill-mismatch");
-        if (cliId() && total > 0 && (okCount === 0 || (mismatch && okCount < total / 2))) {
+        if (cliId() && total > 0 && !d.navigated && (okCount === 0 || (mismatch && okCount < total / 2))) {
           await agentFillRef.current();
         }
       } else {
