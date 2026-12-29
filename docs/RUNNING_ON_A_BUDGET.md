@@ -484,7 +484,7 @@ The full rule is in [CONTRIBUTING.md](../CONTRIBUTING.md#hosted-model-endpoints-
 > OPENAI_API_KEY=your_bullmodel_key \
 > node openai-eval.mjs --file ./jds/job.txt
 > ```
-> As with other hosted providers, this sends your CV and job description to the configured endpoint. BullModel routes prompts solely for inference and does not train models on your traffic (`https://www.bullmodel.com/privacy`).
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How BullModel handles request content is described at `https://www.bullmodel.com/privacy`.
 >
 > Fluence Inference (`https://api.fluence.cloud/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids are `vendor/model`, for example `deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3` or `openai/gpt-5.4-mini`. The model list and prices are public: `GET https://api.fluence.cloud/v1/models` needs no key, and the same catalog is at `https://inference.fluence.cloud/models`. Usage is billed from prepaid credits:
 > ```bash

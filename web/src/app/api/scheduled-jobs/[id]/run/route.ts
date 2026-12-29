@@ -101,9 +101,9 @@ export async function POST(_req: Request, { params }: RouteContext) {
   }
 
   try {
-    const summary = JSON.parse(result.stdout.trim()) as { rolesFound?: unknown };
+    const summary = JSON.parse(result.stdout.trim()) as { status?: unknown; rolesFound?: unknown };
     const rolesFound = Number.isFinite(Number(summary.rolesFound)) ? Number(summary.rolesFound) : 0;
-    return NextResponse.json({ success: true, rolesFound, summary });
+    return NextResponse.json({ success: summary.status === "success", rolesFound, summary });
   } catch {
     return NextResponse.json({ error: "Scheduled scan returned an invalid result." }, { status: 500 });
   }

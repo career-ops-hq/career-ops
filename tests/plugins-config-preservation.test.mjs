@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const { parsePluginConfig } = await import(pathToFileURL(join(ROOT, 'plugins.mjs')).href);
+const { parsePluginConfig, setPluginEnabled } = await import(pathToFileURL(join(ROOT, 'plugins.mjs')).href);
 
 const FILE = '/somewhere/config/plugins.yml';
 
@@ -120,6 +120,62 @@ test('valid YAML that is not a mapping is refused too', () => {
   }
 });
 
+for (const body of [
+  'plugins: []\n',
+  'plugins: [demo]\n',
+  'plugins: false\n',
+  'plugins: text\n',
+  'plugins:\n  demo: []\n',
+  'plugins:\n  demo: false\n',
+  'plugins:\n  demo: text\n',
+  'plugins:\n  other: []\n',
+]) {
+  test(`enable and disable preserve invalid nested config: ${JSON.stringify(body)}`, () => {
+    const root = pluginSandbox(body);
+    const file = join(root, 'config', 'plugins.yml');
+    try {
+      for (const on of [true, false]) {
+        assert.throws(() => setPluginEnabled(root, 'demo', on), /must be a YAML mapping.*refusing to overwrite/);
+        assert.equal(readFileSync(file, 'utf8'), body);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const body of ['', '# no plugins yet\n', '{}\n', 'plugins: {}\n', 'plugins:\n', 'plugins: null\n', 'plugins:\n  demo:\n', 'plugins:\n  demo: null\n']) {
+  test(`enable creates a persisted entry from empty config: ${JSON.stringify(body)}`, () => {
+    const root = pluginSandbox(body);
+    try {
+      setPluginEnabled(root, 'demo', true);
+      const cfg = parsePluginConfig(readFileSync(join(root, 'config', 'plugins.yml'), 'utf8'), FILE);
+      assert.equal(cfg.plugins.demo.enabled, true);
+      setPluginEnabled(root, 'demo', false);
+      assert.equal(parsePluginConfig(readFileSync(join(root, 'config', 'plugins.yml'), 'utf8'), FILE).plugins.demo.enabled, false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('enable merges settings without losing other plugin and top-level mappings', () => {
+  const root = pluginSandbox('label: KEEP\nplugins:\n  demo:\n    enabled: false\n    label: ORIGINAL\n  other:\n    enabled: true\n    label: OTHER\n');
+  try {
+    setPluginEnabled(root, 'demo', true, { extra: 'NEW' });
+    const cfg = parsePluginConfig(readFileSync(join(root, 'config', 'plugins.yml'), 'utf8'), FILE);
+    assert.deepEqual(cfg, {
+      label: 'KEEP',
+      plugins: {
+        demo: { enabled: true, label: 'ORIGINAL', extra: 'NEW' },
+        other: { enabled: true, label: 'OTHER' },
+      },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ── doctor reports it, rather than reading it as "nothing enabled" ──────────
 //
 // The same swallow lived in doctor.mjs's readPluginConfigSync, which returned
@@ -129,7 +185,7 @@ test('valid YAML that is not a mapping is refused too', () => {
 // nothing about why.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // --target, not CAREER_OPS_ROOT. It is the flag doctor's own existing suite
