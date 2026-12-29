@@ -38,7 +38,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, isRegionKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -501,9 +501,10 @@ export function matchedTitleKeywords(title, titleFilter) {
 //     tiers, which never read the metro, and a keyword that also names the
 //     metro's state ("TX", "New York") gains nothing here.
 //   - `allow` non-empty → must match a keyword, an exact worldwide label when
-//     non-strict and both allow-lists contain only countries (#6413), OR the
-//     TITLE carries an explicit remote marker (see titleSignalsRemote below),
-//     unless `remote_title_fallback: false` disables that final title rescue.
+//     non-strict and both allow-lists contain only countries (#6413), or
+//     countries and regions, OR the TITLE carries an explicit remote marker
+//     (see titleSignalsRemote below), unless `remote_title_fallback: false`
+//     disables that final title rescue.
 
 // Normalize a keyword list from portals.yml: tolerates a bare string
 // (wrapped to a 1-item array), null/undefined (→ []), and non-string
@@ -941,8 +942,12 @@ export function buildLocationFilter(locationFilter) {
   const allow = compileLocationKeywordList(allowList, { stateNameSkipsDc: true });
   // Do not widen city-only or mixed city/country targeting. Reuse the shared
   // country vocabulary rather than introducing a second country-name list.
+  // A region next to a country ("United States, Europe") is no narrower than the
+  // country, so it keeps the rule on. A list of regions alone does not turn it on.
+  const allowPlaces = [...alwaysAllowKeywords, ...allowKeywords];
   const countryOnlyAllow = allowKeywords.length > 0
-    && [...alwaysAllowKeywords, ...allowKeywords].every(isCountryKeyword);
+    && allowPlaces.some(isCountryKeyword)
+    && allowPlaces.every(k => isCountryKeyword(k) || isRegionKeyword(k));
   // Only a list the user already filled: an empty `allow` means "everything not
   // blocked passes", and adding a matcher to it would reject every other place.
   if (usExpansion && allow.length > 0) {
