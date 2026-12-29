@@ -12,9 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ROOT } from './helpers.mjs'; // first: it moves the data root that the next two read when they load
 import { PATHS, processOffer, selectOffers, summarizeBatch } from '../batch-evaluate-gemini.mjs';
 import { parseBlacklist } from '../scan.mjs';
-import { ROOT } from './helpers.mjs';
 
 const LIST = [
   '| Company | Since | Scope | Reason |',
@@ -77,6 +77,14 @@ async function evaluateUrlOnlyRow(t, company) {
   const saved = { ...PATHS };
   Object.assign(PATHS, { reports: join(work, 'reports'), trackerAdditions: join(work, 'additions') });
   t.after(() => Object.assign(PATHS, saved));
+  // Reserving a report number reads these too, wherever the shell points them.
+  // With no batch state named it would also read the checkout's own.
+  const inputs = { CAREER_OPS_BATCH_STATE: join(work, 'batch-state.tsv'), CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_TRACKER_LOCK: '' };
+  for (const [name, value] of Object.entries(inputs)) {
+    const before = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+  }
   const page = {
     url: () => 'https://jobs.example.test/7',
     route: async () => {}, goto: async () => {}, waitForTimeout: async () => {}, close: async () => {},
