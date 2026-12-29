@@ -280,6 +280,17 @@ test('a title on the link line and the company below it are read from a recommen
   ]);
 });
 
+test('the second posting is read when the place under the first is outside the US (#8732)', () => {
+  const email = RECOMMENDATIONS
+    .replace('Example Corp · Springfield, IL, US', 'Example Corp · Berlin, Germany')
+    .replace('Sample Industries · Springfield, IL, US', 'Sample Industries · Munich, Germany');
+  const offers = linkedInOffers(linkedInJobsFromText(email), email);
+  assert.deepEqual(offers.map(({ title, company, location }) => ({ title, company, location })), [
+    { title: 'Senior Widget Director', company: 'Example Corp', location: 'Berlin, Germany' },
+    { title: 'Widget Operations Manager', company: 'Sample Industries', location: 'Munich, Germany' },
+  ]);
+});
+
 for (const label of ['View job:', 'Jobangebot ansehen:']) {
   for (const [form, link] of [
     ['bare', 'https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x'],
