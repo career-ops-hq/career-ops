@@ -1488,9 +1488,7 @@ export function applyStatusUpdate(appNumber, newStatus, options = {}) {
   const scriptPath = join(CAREER_OPS_CODE_ROOT, 'set-status.mjs');
   const env = options.appsFile ? { ...process.env, CAREER_OPS_TRACKER: options.appsFile } : process.env;
   const cmdArgs = [scriptPath, '--row', String(appNumber), newStatus];
-  // set-status.mjs reads a value that starts with `--` as a missing value, and a
-  // `--` cell is a placeholder, not a status to hold the row to.
-  if (options.expectStatus && !options.expectStatus.startsWith('--')) cmdArgs.push('--expect-status', options.expectStatus);
+  if (options.expectStatus) cmdArgs.push('--expect-status', options.expectStatus);
   if (options.expectRow) cmdArgs.push('--expect-row', options.expectRow);
   if (options.note !== undefined && options.note !== null && options.note !== '') {
     cmdArgs.push('--note', options.note);
@@ -1786,7 +1784,8 @@ if (isMainModule(import.meta.url)) {
         const matchingRows = trackerRows.filter(row => row.num === target.appNumber);
         applyResult = matchingRows.length === 1
           ? applyRejectionStatus(target.appNumber, {
-            expectStatus: target.status,
+            // set-status.mjs takes a value that starts with `--` for a missing one.
+            expectStatus: target.status.startsWith('--') ? undefined : target.status,
             expectRow: trackerRowIdentity(matchingRows[0]),
           })
           : { error: `#${target.appNumber} is shared by multiple tracker rows; resolve the duplicate before retrying`, code: 'ambiguous' };
