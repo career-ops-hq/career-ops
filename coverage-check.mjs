@@ -19,7 +19,7 @@ import { buildLocationFilter, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_
 import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
-import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
+import { parseTrackerRow, resolveColumns, resolveTrackerHeader, trackerRowLines } from './tracker-parse.mjs';
 import { appendLedgerRows, normalizeCompany } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -170,9 +170,15 @@ function knownPostings(ctx) {
     if (posting) rows.push({ url: posting.url, company: posting.company, source: 'pipeline' });
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
-  const colmap = resolveColumns(trackerLines);
-  for (const line of trackerLines) {
-    const row = parseTrackerRow(line, colmap);
+  // A tab-separated or indented row is a live application; the other readers
+  // see it, and a posting already on it is not a gap in coverage. The header is
+  // resolved with the same options, or a tab-separated or reordered header falls
+  // back to the fixed layout, the URL is read from the wrong cell and an existing
+  // posting is reported as a gap (coderabbit Minor on #10434).
+  const ROW_OPTIONS = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveTrackerHeader(trackerLines, ROW_OPTIONS) ?? resolveColumns(trackerLines, ROW_OPTIONS);
+  for (const line of trackerRowLines(trackerLines, ROW_OPTIONS)) {
+    const row = parseTrackerRow(line, colmap, ROW_OPTIONS);
     if (row?.url) rows.push({ url: row.url, company: row.company, source: 'tracker' });
   }
   return rows;
