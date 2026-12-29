@@ -22,6 +22,7 @@
     "merge": "node merge-tracker.mjs",
     "reconcile": "node reconcile-pipeline.mjs",
     "pdf": "node generate-pdf.mjs",
+    "pdf:verify": "node verify-pdf.mjs",
     "jd:similarity": "node jd-similarity.mjs",
     "skill-proof": "node skill-proof.mjs",
     "img-to-pdf": "node img-to-pdf.mjs",

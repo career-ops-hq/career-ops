@@ -525,7 +525,8 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
     '"100k" string min → filter disabled (no-op)');
 
   // A currency that is not text used to throw, and that ended the whole scan.
-  for (const currency of [['USD', 'EUR'], 840]) {
+  // Text that is not one code dropped nearly every job that states a currency.
+  for (const currency of [['USD', 'EUR'], 840, 'USD, EUR', 'USD/EUR', 'US Dollar', '$']) {
     const label = JSON.stringify(currency);
     warnings = [];
     let filter = null;
@@ -542,6 +543,17 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
   const blankCurrency = buildSalaryFilter({ min: 100000, currency: '' });
   assert(blankCurrency({ min: 1, max: 2, currency: 'USD' }) === false && warnings.length === 0,
     'empty currency → still filters on the amounts, no warning');
+
+  // Boards pass their own text through, so a code outside ISO 4217 ("NIS") can match a job.
+  for (const [currency, own] of [[' eur ', 'EUR'], ['NIS', 'NIS']]) {
+    warnings = [];
+    const filter = buildSalaryFilter({ min: 100000, currency });
+    assert(filter({ min: 150000, max: 200000, currency: own }) === true
+      && filter({ min: 1, max: 2, currency: own }) === false
+      && filter({ min: 150000, max: 200000, currency: 'USD' }) === false
+      && warnings.length === 0,
+      `currency ${JSON.stringify(currency)} → still filters on ${own}, no warning`);
+  }
 
   // Restore console.error
   console.error = originalError;
