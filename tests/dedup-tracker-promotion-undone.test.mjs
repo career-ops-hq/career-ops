@@ -39,7 +39,10 @@ function run() {
       ''].join('\n'));
     const r = spawnSync(process.execPath, [DEDUP], {
       encoding: 'utf-8',
-      env: { ...process.env, CAREER_OPS_TRACKER: tracker },
+      // The fixture removes a row, so the run writes a follow-up move: keep it in
+      // the sandbox instead of appending to the developer's own log (coderabbit
+      // on #10432).
+      env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md') },
     });
     assert.strictEqual(r.status, 0, `dedup-tracker exited ${r.status}: ${r.stderr}`);
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l));
