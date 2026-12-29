@@ -1183,7 +1183,8 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 			m.discardCustomText = ""
 		case "backspace", "ctrl+h":
 			if len(m.discardCustomText) > 0 {
-				// Drop the last UTF-8 rune so multi-byte characters delete cleanly.
+				// Drop one rune, not one user-perceived character: decomposed
+				// text, ZWJ emoji and flags take one press per cluster component.
 				_, size := utf8.DecodeLastRuneInString(m.discardCustomText)
 				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-size]
 			}
