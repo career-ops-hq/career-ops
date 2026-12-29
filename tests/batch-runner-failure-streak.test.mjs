@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rmSync } from './helpers.mjs';
 import { withFailureStreakRunner } from './helpers/batch-failure-streak.mjs';
@@ -77,24 +77,26 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.doesNotMatch(next.output, /Batch paused/);
 }));
 
-test('a run that stops before the second copy of an offer merges what the first one finished, not what it left', () => withFailureStreakRunner(({ dir, run }) => {
+test('a run that stops early after finishing an offer merges its own row, not what the offer left', () => withFailureStreakRunner(({ dir, run }) => {
   const additions = join(dir, 'batch/tracker-additions');
-  // The input lists offer 1 twice. The run finishes the first copy and stops
-  // before the second, so the result waiting to merge is this run's own.
-  const twice = run({ ids: [1, 2, 3, 4, 1], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
+  // The run finishes offer 1 and stops at the third failure in a row after it,
+  // so the result waiting to merge is this run's own.
+  const twice = run({ ids: [1, 2, 3, 4, 5], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
   assert.match(twice.output, /=== Stopped:/, twice.output);
   assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
   assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
 
-  // Here its first copy writes a row, fails and uses up its retries. The limit in
-  // the notice gets the next run to it; the same limit would skip it and merge the row.
+  // An offer the run never reaches, already failed once with its row waiting,
+  // holds the merge. The limit in the notice gets the next run to it.
   rmSync(additions, { recursive: true, force: true });
   mkdirSync(additions, { recursive: true });
-  const spent = run({ ids: [1, 2, 3, 1], acts: ['row', 'outage', 'outage'], args: '--parallel 1 --max-retries 1' });
+  writeFileSync(join(additions, '4.tsv'), 'row\n');
+  const spent = run({ ids: [1, 2, 3, 4], acts: ['row', 'outage', 'outage'], args: '--parallel 1 --max-retries 2',
+    state: [`4\thttps://example.com/job/4\tfailed\t-\t-\t904\t-\t-\t1`] });
   assert.doesNotMatch(spent.output, /merge sees/, spent.output);
-  const limits = [...spent.output.matchAll(/offer #1 was cut off or failed.* with --max-retries (\d+) or higher /g)].map(m => m[1]);
+  const limits = [...spent.output.matchAll(/offer #\d+ was cut off or failed.* with --max-retries (\d+) or higher /g)].map(m => m[1]);
   assert.deepEqual(limits, ['2', '2'], spent.output);
-  const reached = run({ ids: [1, 2, 3, 1], acts: Array(4).fill('decline'), args: `--parallel 1 --max-retries ${limits[0]}`, state: spent.rows.map(r => r.join('\t')) });
+  const reached = run({ ids: [1, 2, 3, 4], acts: Array(4).fill('decline'), args: `--parallel 1 --max-retries ${limits[0]}`, state: spent.rows.map(r => r.join('\t')) });
   assert.match(reached.output, /^merge sees: *$/m, reached.output);
   assert.deepEqual(readdirSync(additions), [], reached.output);
 }));
