@@ -81,6 +81,10 @@ const PARSE_CASES = [
   ['- 6+ years C++ experience', 'stated', 6, true, '6+'],
   ['- 6+ years Node.js experience', 'stated', 6, true, '6+'],
   ['1 year C# experience', 'stated', 1, true, '1+'],
+  ['6+ years Node.js experience or equivalent', 'stated', 6, false, '6+ or equivalent'],
+  ['6+ years Node.js experience in lieu of a degree', 'none', null, false, 'none stated'],
+  ['6 years of experience. maximum salary $100k', 'stated', 6, true, '6+'],
+  ['This position lasts 36 months. experience with Python is required', 'none', null, false, 'none stated'],
   // Ranges count by their floor
   ['3-5 years experience in finance', 'stated', 3, true, '3-5'],
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
