@@ -652,7 +652,7 @@ export function AssistantConsole() {
             ? { failure: t("Your scan targets were NOT saved: {failure}.", { failure: reply.failure }) }
             : reply.data.filled
               ? { failure: null, filled: reply.data.filled }
-              : { failure: t("The write could not be confirmed.") },
+              : { failure: t("It could not be confirmed whether your scan targets were saved.") },
         ),
       writePersonalization: (patch) =>
         postAssistantWrite("/api/personalization", patch).then((failure) => {

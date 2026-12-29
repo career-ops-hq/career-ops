@@ -1,5 +1,5 @@
 // The assistant's confirm-gated profile and scan-target writes (/api/profile,
-// /api/portals). Both routes answer `{ ok: true }` once the file is written and
+// /api/portals). Both routes answer `{ ok: true }` once the file is as it should be and
 // a 4xx/5xx with `{ error }` when it is not, so a request that merely completed
 // is not a save. `failure` is null when the route confirmed the write, and the
 // reason otherwise, for the console to show instead of a silent success.

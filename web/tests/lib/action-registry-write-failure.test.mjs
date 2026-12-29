@@ -40,7 +40,7 @@ test("the profile card says what happens to scan targets before the click", () =
   const summary = (args) => dispatch("setProfile", args, ctx).summary;
   assert.equal(
     summary({ roles: ["Engineer"], location: "Berlin" }),
-    "Save your profile? (roles: Engineer · in Berlin) If you have no job titles of your own set for scans yet, scans will look for these roles in this location. Titles and locations you already have stay as they are.",
+    "Save your profile? (roles: Engineer · in Berlin) If you have no job titles of your own set for scans yet, scans will look for these roles, and in this location if you have saved none. Titles and locations you already have stay as they are.",
   );
   assert.equal(
     summary({ roles: ["Engineer"] }),
