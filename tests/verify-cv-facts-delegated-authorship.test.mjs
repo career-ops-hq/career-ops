@@ -403,3 +403,21 @@ test('a conditional clause is not evidence of completed work', t => {
     assert.equal(check(claim, source + subject + ' implemented.').verdict, 'pass', subject);
   }
 });
+
+test('a contrast ends a hypothetical without changing the author', t => {
+  const { check } = sourceDir(t);
+  const team = 'Our team built the billing API.';
+  const claim = 'Implemented the billing API.';
+  for (const subject of ['I would have', 'I’d have']) {
+    const start = subject + ' built the dashboard if asked, but ';
+    for (const pronoun of ['', 'I ']) {
+      const contrast = start + pronoun + 'implemented the billing API instead.';
+      assert.equal(check(claim, team + '\n' + contrast).verdict, 'pass', contrast);
+      assert.equal(check(contrast, team).verdict, 'block', contrast);
+    }
+    const shared = subject + ' built the dashboard and implemented the billing API if asked.';
+    assert.equal(check(claim, team + '\n' + shared).verdict, 'block', shared);
+  }
+  const plural = 'We would have built the dashboard, but implemented the billing API instead.';
+  assert.equal(check(claim, team + '\n' + plural).verdict, 'block');
+});

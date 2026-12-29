@@ -142,10 +142,10 @@ const TOOL_BOUNDARY = new RegExp(String.raw`\b${TOOL_LINK}\s+`, 'i');
 const PERFECT_SUFFIX = String.raw`(?:['’](?:ve|d))?`;
 const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)${PERFECT_SUFFIX}\s+(?:${TEAM_ADVERBS}(?:have|had)\s+)?${TEAM_ADVERBS}`;
 // "I'd implemented" states a fact. "I'd have implemented" does not.
-const CONDITIONAL_WORK_RE = new RegExp(String.raw`\b(?:I|we)(?:['’]d|\s+would)\s+${TEAM_ADVERBS}have\s+${TEAM_ADVERBS}$`, 'i');
+const CONDITIONAL_WORK_RE = new RegExp(String.raw`\b(I|we)(?:['’]d|\s+would)\s+${TEAM_ADVERBS}have\s+${TEAM_ADVERBS}$`, 'i');
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
-  + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b)`, 'i',
+  String.raw`((?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`
+  + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b))`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
   String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
@@ -1988,18 +1988,27 @@ function executionPredicates(statement) {
   const team = TEAM_SUBJECT_RE.exec(statement);
   const work = team ? statement.slice(team[0].length) : statement;
   let personal = !team;
-  return work.split(PREDICATE_BOUNDARY).flatMap(part => (
-    [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
+  let hypothetical = false;
+  return work.split(PREDICATE_BOUNDARY).flatMap((part, index) => {
+    // Captured separators occupy odd slots. "And" shares the auxiliary;
+    // "but" keeps the author and starts a new assertion.
+    if (index % 2) {
+      if (/\bbut\b/i.test(part)) hypothetical = false;
+      return [];
+    }
+    return [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
       // "X using Y, which I built" attributes Y alone to the candidate.
       const before = part.slice(0, match.index);
       const prefix = team ? before.split(/\s+and\s+/i).at(-1) : before;
       const relative = RELATIVE_OBJECT_RE.exec(prefix);
       // "which I developed and implemented Y" keeps the same subject.
       let object = match[2] ?? '';
-      if (CONDITIONAL_WORK_RE.test(before)) personal = false;
-      else if (relative) personal = relative[2].toLowerCase() === 'i';
-      else if (team && before.trim()) personal = false;
-      if (!personal) return null;
+      const conditional = CONDITIONAL_WORK_RE.exec(before);
+      if (conditional || relative) {
+        personal = (conditional?.[1] ?? relative[2]).toLowerCase() === 'i';
+        hypothetical = Boolean(conditional);
+      } else if (team && before.trim()) personal = false;
+      if (!personal || hypothetical) return null;
       if (team) {
         // A later "while we tested and implemented" has its own subject.
         const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
@@ -2018,8 +2027,8 @@ function executionPredicates(statement) {
         tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
         phrases: attributionPhrases(`${relative?.[1] ?? ''} ${object}`),
       };
-    }).filter(Boolean)
-  ));
+    }).filter(Boolean);
+  });
 }
 
 /** Whether `tokens` holds `run` as one contiguous sequence. */
