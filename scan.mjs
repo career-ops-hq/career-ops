@@ -48,6 +48,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   statSync,
   unlinkSync,
@@ -75,7 +76,7 @@ import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
-import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
+import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -176,6 +177,7 @@ export function pipelineRunHint(lane = process.env.CAREER_OPS_PIPELINE) {
 }
 
 export const APPLICATIONS_PATH = resolveTrackerPath(DATA_ROOT);
+const REPORTS_DIR = path.join(DATA_ROOT, 'reports');
 const PROVIDERS_DIR = path.resolve(CODE_ROOT, 'providers');
 
 // No directory creation at import time (#3159). Every writer below creates its
@@ -2964,13 +2966,12 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   // Every inline URL as before, for Notes and lines outside the table.
   for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) pinTrackerUrl(match[0]);
 
-  // Counted against the finished set: a released row that applications.md or an
+  // Read against the finished set: a released row that applications.md or an
   // actionable pipeline row pinned again is not eligible, and saying so keeps the
   // number the scanners print honest.
-  let recheckEligible = 0;
-  for (const key of [...recheckCandidates, ...agedOrphanDups]) if (!seen.has(key)) recheckEligible++;
+  const released = new Set([...recheckCandidates, ...agedOrphanDups].filter((key) => !seen.has(key)));
 
-  return { seen, recheckEligible, identityPromotableUrls, variants };
+  return { seen, released, recheckEligible: released.size, identityPromotableUrls, variants };
 }
 
 // Path options mirror mergeIntoPipeline's seam below: the defaults are the
@@ -3753,7 +3754,10 @@ export function recordLanguages(languagesByKey, key, requisitions, languages) {
  *   or pending pipeline row for the same role still seeds the key.
  * - Seeding honours `scan_history.recheck_after_days` via the existing
  *   `shouldDedupScanHistoryRow` predicate, so the role key cannot outlive the URL
- *   key it mirrors.
+ *   key it mirrors. A pipeline row that was only ticked off follows its URL the
+ *   same way, through `freesTickedRow` below. A row that was evaluated, or whose
+ *   company is in the tracker, keeps seeding the key: it can be all that keeps
+ *   an applied job from coming back.
  *
  * @param {{applicationsText?: string, scanHistoryText?: string, pipelineText?: string}} sources
  *   Raw text of each dedupe source; absent sources default to empty.
@@ -3775,7 +3779,9 @@ export function recordLanguages(languagesByKey, key, requisitions, languages) {
  *   acts as a bare wildcard against a located candidate. `languagesByBase` and
  *   `locatedLanguagesByBase` do the same for posting languages, filed per key
  *   under each requisition form of the row that carried them (see
- *   {@link isDistinctLanguage}).
+ *   {@link isDistinctLanguage}). `freesTickedRow`, given the URL key of a
+ *   finished pipeline row that leads with its URL, says whether that row stops
+ *   seeding (see {@link loadDedupSnapshot}). Left out, every row seeds.
  *
  * Requisition id and language are recorded per posting URL in scan-history
  * (`requisition_id`, `language`). A tracker or pipeline row carries neither, so
@@ -3786,7 +3792,7 @@ export function recordLanguages(languagesByKey, key, requisitions, languages) {
  * the id it may have had is missing rather than absent.
  * @returns {Set<string>} Existing company+role dedupe keys.
  */
-export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null, resolveLocalRef = null, postingAttributes: givenAttributes = null } = {}) {
+export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null, resolveLocalRef = null, postingAttributes: givenAttributes = null, freesTickedRow = null } = {}) {
   const { applicationsText = '', scanHistoryText = '', pipelineText = '', historyRows = null } = sources;
   const seen = new Set();
   // A caller that streamed the history passes the attributes it kept for the
@@ -3838,7 +3844,12 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // `row.location` is present only when the user's tracker actually has a
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
+  // For `freesTickedRow`: a company with any tracker row keeps its ticked rows. A
+  // tracker row can name another URL and title than the ticked row it came from.
+  const companyKey = (company) => companyRoleDedupKey(company, '', canonicalize);
+  const trackedCompanies = new Set();
   for (const row of trackerRoleRows(applicationsText)) {
+    trackedCompanies.add(companyKey(row.company));
     // A Telegram post permalink is the channel provider's opt-in fallback url,
     // not an employer posting: it must not suppress the employer's own listing
     // of the same role. URL dedup still tracks the permalink itself.
@@ -3895,8 +3906,18 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // contribute no pair at all — see entryPosting in lib/pipeline-md.mjs. Same failure the
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
-  for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+  const pipelineRows = pipelineRoleRows(pipelineText, resolveLocalRef);
+  const released = ({ postingUrl, ticked }) => ticked && freesTickedRow?.(postingAttributeKey(postingUrl));
+  const roleKey = ({ pair }) => companyRoleDedupKey(pair.company, pair.role, canonicalize);
+  // A Telegram row seeds nothing, but one that was evaluated or is still queued
+  // keeps the employer's ticked row for the same role from letting go.
+  const heldByTelegram = new Set(pipelineRows
+    .filter((row) => isTelegramPostPermalink(row.postingUrl) && !released(row))
+    .map(roleKey));
+  for (const row of pipelineRows) {
+    const { pair, postingUrl } = row;
     if (isTelegramPostPermalink(postingUrl)) continue;
+    if (!trackedCompanies.has(companyKey(pair.company)) && !heldByTelegram.has(roleKey(row)) && released(row)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -3926,14 +3947,15 @@ function trackerRoleRows(applicationsText) {
 // its history attributes are filed under. A cached-JD row names its local
 // file, but history is keyed by the posting url. Resolve the file's own posting
 // url when the caller can read it; a row it cannot resolve stays unrecorded,
-// the conservative reading.
+// the conservative reading. `ticked` marks a finished row that still leads with
+// its URL: a processed one leads with its report number or `SKIP`.
 function pipelineRoleRows(pipelineText, resolveLocalRef) {
   const rows = [];
   for (const entry of pipelineEntries(pipelineText)) {
     const pair = entryPosting(entry);
     if (!pair) continue;
     const postingUrl = (typeof resolveLocalRef === 'function' && LOCAL_JD_REF.test(pair.url) && resolveLocalRef(pair.url)) || pair.url;
-    rows.push({ pair, postingUrl });
+    rows.push({ pair, postingUrl, ticked: entry.finished && /^https?:\/\//i.test(entry.cells[0]) });
   }
   return rows;
 }
@@ -4003,6 +4025,24 @@ function mergePostingAttributes(attributes, row, onlyKeys = null) {
 
 function readIfExists(filePath) {
   return existsSync(filePath) ? readFileSync(filePath, 'utf-8') : '';
+}
+
+/**
+ * The URL keys the saved reports name in their `**URL:**` header, or null when
+ * they cannot all be read. No folder at all is an install with no report yet; a
+ * link to a folder that is gone (an unmounted drive) is not.
+ *
+ * A runner copies the URL as the pipeline row has it, so it is unescaped as one.
+ */
+function reportedUrlKeys(reportsDir) {
+  try {
+    if (!lstatSync(reportsDir, { throwIfNoEntry: false })) return new Set();
+    return new Set(readdirSync(reportsDir)
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => seenJobKey(unescapeMarkdownField(reportUrlToken(path.join(reportsDir, name))))));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -4487,6 +4527,8 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
  *   Scan-history recheck policy, shared by the URL and company+role sets.
  * @param {(name: unknown) => string} [canonicalize=defaultCompanyNormalizer] -
  *   Company canonicalizer for the role keys.
+ * @param {object} [paths] - Explicit paths, `reportsDir` included: under a
+ *   recheck window its reports say which ticked rows were evaluated.
  * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>}}
  */
 // Same path seam as loadSeenUrls/appendToPipeline: anchored defaults, explicit
@@ -4495,6 +4537,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   scanHistoryPath = SCAN_HISTORY_PATH,
   pipelinePath = PIPELINE_PATH,
   applicationsPath = APPLICATIONS_PATH,
+  reportsDir = REPORTS_DIR,
   includeLocation = false,
   ageCutoff = null,
   extraTokensFor = (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null,
@@ -4508,11 +4551,22 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
     { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
-  const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
+  const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
     policy,
     { extraTokensFor, resolveLocalRef: localJdPostingUrl },
   );
+  // Under a recheck window a ticked row lets go of its role with its URL, unless
+  // the posting was evaluated: batch-evaluate-gemini.mjs and openrouter-runner.mjs
+  // tick the row and leave no other mark on it, so the reports say which. They are
+  // read only when a row asks, and one that cannot be read frees nothing. Nor does
+  // a tracker that is not there, such as one on an unmounted drive.
+  let reported;
+  const freesTickedRow = policy.recheckAfterDays == null || !existsSync(applicationsPath) ? null : (key) => {
+    if (!released.has(key)) return false;
+    if (reported === undefined) reported = reportedUrlKeys(reportsDir);
+    return reported !== null && !reported.has(key);
+  };
   // Preserve the exported snapshot field for existing callers. The scanner's
   // decision uses locatedRequisitionsByBase, not this legacy set.
   const seenCompanyRoleBases = new Set();
@@ -4531,6 +4585,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     locatedLanguagesByBase,
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
+    freesTickedRow,
   });
   return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
