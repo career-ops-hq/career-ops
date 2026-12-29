@@ -251,7 +251,7 @@ export function parseAmount(raw) {
   // annuo"). On its own it states no period, and "4.000 € brutto" is often a
   // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|(?:(?<![a-z])|(?<=\dk))pa|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);
@@ -455,7 +455,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
+  if (/(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
@@ -471,6 +471,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // wins.
   const weak = [
     [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
+    [/(?:\d{3}(?:[.,]\d\d)?|\d\s*(?:[km]|lakhs?))\s*(?:(?:\p{Sc}|(?:gbp|eur|usd|cad|aud|nzd|inr|sgd|zar|chf)\b)\s*)?pa\b/iu, 'annual'],
     [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
     [/\ba\s+day\b/i, 'daily'],
     [/\ba\s+week\b/i, 'weekly'],
