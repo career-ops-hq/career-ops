@@ -241,6 +241,9 @@ test('the gate compares company and title by the rules of scan.mjs', (t) => {
     ['a stand-in for the employer is no employer', { options: { unnamedEmployers: ['HN'] } }, [posting('HN', 'Nurse'), posting('HN', 'Nurse')], [null, null]],
     ['jobs under the name of an aggregator are different employers\'', { config: { job_boards: [{ name: 'Talent Pool', aggregator: true }] } },
       [posting('Talent Pool', 'Nurse'), posting('Talent Pool', 'Nurse'), posting('talent-pool', 'Nurse'), posting('talent-pool', 'Nurse')], [null, null, null, null]],
+    ['an aggregator is recognized by its alias, and by `company`', { config: { company_aliases: { 'Talent Pool Inc.': ['tp-jobs'] },
+      tracked_companies: [{ name: 'Talent Pool Inc.', aggregator: true }, { company: 'Agency', aggregator: true }, null, { aggregator: true }] } },
+      [posting('tp-jobs', 'Nurse'), posting('tp-jobs', 'Nurse'), posting('talent-pool', 'Nurse'), posting('Agency', 'Nurse'), posting('Agency', 'Nurse'), posting('Globex', 'Nurse'), posting('Globex', 'Nurse')], [null, null, null, null, null, null, known]],
     ['an entry without the mark is one employer', { config: { tracked_companies: [{ name: 'Talent Pool' }] } }, [posting('Talent Pool', 'Nurse'), posting('Talent Pool', 'Nurse')], [null, known]],
     ['a Telegram post is compared by link', {}, [{ ...posting('Acme', 'Data Engineer'), url: 'https://t.me/jobs_channel/41' }], [null]],
     ['two languages are two jobs with dedup_include_language', { config: { scan_history: { dedup_include_language: true } } },
@@ -428,4 +431,16 @@ provider.fetch = async (entry) => {
   const out = JSON.parse(result.stdout);
   assert.deepEqual([out.stoppedEarly, out.postingsDroppedKnownRole], [true, 2], result.stderr);
   assert.equal(JSON.parse(read(dir, 'data/cache/ats-full-checkpoint.json')).counters.droppedKnownRole, 2);
+});
+
+test('the sweep: a posting seen under the other site of its provider stays out', (t) => {
+  const { dir, result } = runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
+${SWEEP_JOBS}
+provider.fetchListing = undefined;
+provider.dedupKey = ({ url }) => 'posting:' + url.split('/').pop();
+provider.fetch = async () => [job('Site Reliability Engineer', 7), job('Support Engineer', 8)];`, {
+    args: ['--json'],
+    files: { 'data/scan-history.tsv': 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\nhttps://other-site.example/sweep/7\t2026-01-01\tgreenhouse-full\tAn Earlier Title\tacme\tadded\n' },
+  });
+  assert.deepEqual(added(dir), ['https://jobs.example/sweep/8'], result.stderr);
 });

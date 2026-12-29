@@ -1619,7 +1619,7 @@ export function buildKnownRoleGate(seenRoles, opts, dropped = 0) {
 }
 
 // Resolve an offer's provider from its recorded `source` string — shared by
-// the checkpoint-resume reseed below and by loadSeenUrls' extraTokensFor
+// the checkpoint-resume reseed below and by loadSeenRoles' extraTokensFor
 // hook. `source` is "{sourcesKey}-full" for the main sweep and
 // "{seedId}-seed" for seed offers; SOURCES has no seed entries, so a seed
 // offer's lookup misses and callers fall back to URL-only dedup, unchanged
