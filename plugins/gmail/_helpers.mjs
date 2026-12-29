@@ -196,7 +196,11 @@ export function isAuthenticEmail(headers) {
 }
 
 /**
- * Parse "{Role} at {Company}" from a subject line.
+ * Parse a role and company from a job-alert subject line.
+ * Supports:
+ * - "{Company} is hiring (a|an|:)? {Role}" (LinkedIn alerts)
+ * - "{Role} at {Company}" (generic / recruiter alerts)
+ * - "{Role} @ {Company}" (Indeed alerts; requires spaces around `@` so email addresses never match)
  * @param {string} subject
  * @returns {{ role: string, company: string } | null}
  */
@@ -204,14 +208,21 @@ export function parseRoleAtCompany(subject) {
   if (!subject) return null;
   let clean = subject.replace(/^(re|fwd|new match|job alert|alert|match|notification|alert for|daily alert for):\s*/i, '').trim();
   clean = clean.split(/\s+[-|]\s+/)[0].trim();
-  const match = clean.match(/^(.+?)\s+at\s+(.+)$/i);
-  if (match) {
-    const role = match[1].trim();
-    const company = match[2].trim();
-    if (role && company && role.length < 100 && company.length < 100) {
+  const stripEllipsis = (s) => s.replace(/(?:\.\.\.|…)+$/, '').trim();
+  const accept = (rawRole, rawCompany) => {
+    const role = stripEllipsis(rawRole);
+    const company = stripEllipsis(rawCompany);
+    if (role && company && !/^(?:a|an)$/i.test(role) && role.length < 100 && company.length < 100) {
       return { role, company };
     }
-  }
+    return null;
+  };
+  const hiringMatch = clean.match(/^(.+?)\s+is\s+hiring(?::|\s+(?:a|an)\b)?\s+(.+)$/i);
+  if (hiringMatch) return accept(hiringMatch[2], hiringMatch[1]);
+  const atMatch = clean.match(/^(.+?)\s+at\s+(.+)$/i);
+  if (atMatch) return accept(atMatch[1], atMatch[2]);
+  const atSignMatch = clean.match(/^(.+?)\s+@\s+(.+)$/);
+  if (atSignMatch) return accept(atSignMatch[1], atSignMatch[2]);
   return null;
 }
 
