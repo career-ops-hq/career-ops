@@ -17,7 +17,6 @@ import { join } from 'node:path';
 import { ROOT } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { resolveBlocklistPath } from '../lib/blocklist-path.mjs';
-import { run as pickEmployers } from '../employers-pick.mjs';
 import { loadBlacklist } from '../scan.mjs';
 
 const LIST = '| Company | Since | Scope | Reason |\n|---|---|---|---|\n| Fabrikam | 2026-01-15 | company | Rescinded an offer |\n';
@@ -102,8 +101,10 @@ test('the same with a folder that is really closed', {
 
 const PIPELINE = '# Pipeline\n\n## Pending\n\n- [ ] https://jobs.example.test/1 | Fabrikam | Senior Engineer | Remote\n\n## Processed\n\n';
 
+const PORTALS = 'title_filter:\n  positive: ["Engineer"]\ntracked_companies: []\n';
+
 function runScript(root, script, args) {
-  fs.writeFileSync(join(root, 'portals.yml'), 'title_filter:\n  positive: ["Engineer"]\ntracked_companies: []\n');
+  fs.writeFileSync(join(root, 'portals.yml'), PORTALS);
   fs.writeFileSync(join(root, 'data', 'pipeline.md'), PIPELINE);
   fs.writeFileSync(join(root, 'data', 'scan-history.tsv'), 'https://jobs.example.test/1\t2026-01-01\ttest\tSenior Engineer\tFabrikam\tadded\n');
   const env = { ...process.env, CAREER_OPS_ROOT: root };
@@ -116,6 +117,7 @@ for (const [script, ...args] of [
   ['discover-new-companies.mjs', '--min-rows', '1'],
   ['reconcile-pipeline.mjs', '--refilter'],
   ['openrouter-runner.mjs', 'scan'],
+  ['employers-pick.mjs', '--ats', 'ashby', '--name', 'open', '--write'],
 ]) {
   test(`${script} stops, names the list and saves nothing`, (t) => {
     const root = dataRoot(t);
@@ -125,23 +127,6 @@ for (const [script, ...args] of [
     assert.ok(r.stderr.includes(`your do-not-apply list ${path} cannot be read`), describeSpawn(r));
     assert.doesNotMatch(r.stderr, /^\s+at /m, 'a stack trace instead of one line');
     assert.equal(fs.readFileSync(join(root, 'data', 'pipeline.md'), 'utf-8'), PIPELINE);
+    assert.equal(fs.readFileSync(join(root, 'portals.yml'), 'utf-8'), PORTALS);
   });
 }
-
-test('employers-pick.mjs --write leaves portals.yml as it was', async (t) => {
-  const root = dataRoot(t);
-  const portalsPath = join(root, 'portals.yml');
-  const boardsDir = join(root, 'boards');
-  const portals = 'tracked_companies:\n  - name: Contoso\n    careers_url: https://careers.example.test/contoso\n';
-  fs.writeFileSync(portalsPath, portals);
-  fs.mkdirSync(boardsDir);
-  fs.writeFileSync(join(boardsDir, 'greenhouse.jsonl'), `${JSON.stringify({
-    ats: 'greenhouse', board: 'fabrikam', careers_url: 'https://job-boards.greenhouse.io/fabrikam', name: 'Fabrikam',
-    region: 'us', source: 'community', contribution: '2026-01-01-test', added: '2026-01-01',
-  })}\n`);
-  const blacklistPath = brokenLink(root);
-  const r = await pickEmployers(['--name', 'Fabrikam', '--write'], { boardsDir, portalsPath, blacklistPath });
-  assert.equal(r.code, 1, JSON.stringify(r));
-  assert.ok(r.stderr.startsWith(`Error: your do-not-apply list ${blacklistPath} cannot be read`), r.stderr);
-  assert.equal(fs.readFileSync(portalsPath, 'utf-8'), portals);
-});
