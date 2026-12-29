@@ -295,3 +295,28 @@ test('using a team artifact is not evidence of building it', t => {
     assert.equal(check('Implemented the payments dashboard.', source).verdict, 'pass', connector);
   }
 });
+
+test('an explicit subject ends the earlier personal claim', t => {
+  const { check } = sourceDir(t);
+  const target = 'Implemented the billing API.';
+  const source = 'Our team built the payments platform, which I developed while we tested and implemented the billing API.';
+  assert.equal(check(target, source).verdict, 'block');
+  assert.equal(check(target, source.replace('while we', 'while I')).verdict, 'pass');
+  assert.equal(check('Developed the payments platform.', source).verdict, 'pass');
+  assert.equal(check(target, source.replace('we tested and ', 'we ')).verdict, 'block');
+});
+
+test('keeping a tool in the rewrite preserves the work done with it', t => {
+  const { check } = sourceDir(t);
+  for (const tool of ['using', 'with', 'via', 'without']) {
+    const source = `Our team has built the payments dashboard, which I implemented ${tool} the billing API.`;
+    assert.equal(check(`Implemented the payments dashboard ${tool} the billing API.`, source).verdict, 'pass', tool);
+    assert.equal(check('Built the billing API.', source).verdict, 'block', tool);
+  }
+});
+
+test('excluding a tool cannot supply a claim to have built it', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the dashboard, which I built without the billing API.';
+  assert.equal(check('Built the billing API.', source).verdict, 'block');
+});

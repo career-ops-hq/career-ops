@@ -1985,13 +1985,20 @@ function executionPredicates(statement) {
       const prefix = team ? before.split(/\s+(?:using|via|with|and)\s+/i).at(-1) : before;
       const relative = RELATIVE_OBJECT_RE.exec(prefix);
       // "which I developed and implemented Y" keeps the same subject.
-      // A tool used to do that work is not itself evidence of authorship.
       let object = match[2] ?? '';
       if (team) {
         if (relative || before.trim()) personal = relative?.[2].toLowerCase() === 'i';
         if (!personal) return null;
-        object = object.split(/\b(?:using|via|with)\s+/i, 1)[0];
+        // A later "while we tested and implemented" has its own subject.
+        const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
+        if (change) {
+          personal = false;
+          object = object.slice(0, change.index);
+        }
       }
+      // Compare the artifact on both sides, not the tool used or excluded.
+      // "Together with" introduces another artifact in a list.
+      object = object.split(/\b(?:using|via|without|(?<!together )with)\s+/i, 1)[0];
       return {
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
