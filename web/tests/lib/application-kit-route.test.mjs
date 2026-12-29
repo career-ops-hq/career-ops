@@ -767,7 +767,7 @@ test("a kit on a similar-title row can be saved again", async () => {
 
 test("saving a kit marks its row Applied only before that stage", async () => {
   const applied = ["Evaluated", "Speculative", "Applied", "SKIP"];
-  const kept = ["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded"];
+  const kept = ["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Timeout", "Offline", "Discarded"];
   const { states } = yaml.load(await readFile(join(repoRoot, "templates", "states.yml"), "utf8"));
   assert.deepEqual([...applied, ...kept].sort(), states.map(({ label }) => label).sort(), "every state is listed here");
   // Cells older trackers hold: no status, a date beside it, bold.
@@ -788,7 +788,7 @@ test("saving a kit marks its row Applied only before that stage", async () => {
     assert.deepEqual(cells.map((row) => row[6]), cases.map(([, expected]) => expected));
     assert.deepEqual(cells.map((row) => row[9]), cases.map((_, i) => `Existing; Application kit: kit-stage-${i + 1}`));
     const log = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
-    assert.doesNotMatch(log, /\t(Responded|Assessment|Interview|Offer|Hired|Rejected|Discarded)\t/);
+    assert.doesNotMatch(log, /\t(Responded|Assessment|Interview|Offer|Hired|Rejected|Timeout|Offline|Discarded)\t/);
   });
 });
 

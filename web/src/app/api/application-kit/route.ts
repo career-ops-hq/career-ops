@@ -213,7 +213,7 @@ async function readTrackerRows(root: string): Promise<TrackerRow[]> {
 }
 
 // Stages past Applied, and closed ones.
-const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded"]);
+const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Timeout", "Offline", "Discarded"]);
 
 /**
  * Add the kit's marker to its row, and mark the row Applied unless it is
