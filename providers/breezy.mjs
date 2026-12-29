@@ -211,10 +211,14 @@ export function parseBreezyResponse(json, companyName) {
       if (!Number.isNaN(ts)) job.postedAt = ts;
     }
 
-    if (typeof j.salary === 'string' && compensationPeriod(j.salary) === 'annual') {
-      const amount = parseAnnualCompensation(j.salary);
+    // In "Monthly salary: USD 10,000 (plus annual bonus)", only the bonus is annual.
+    const salary = typeof j.salary === 'string'
+      ? j.salary.replace(/\b(?:annual|yearly)\s+(?:performance\s+)?bonus(?:es)?\b/gi, 'bonus')
+      : '';
+    if (salary && compensationPeriod(salary) === 'annual') {
+      const amount = parseAnnualCompensation(salary);
       if (amount && amount.max > 0) {
-        const currency = compensationCurrency(j.salary);
+        const currency = compensationCurrency(salary);
         job.salary = { min: amount.min, max: amount.max, ...(currency ? { currency } : {}) };
       }
     }
