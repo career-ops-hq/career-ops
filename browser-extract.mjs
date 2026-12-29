@@ -609,13 +609,37 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (!body) return null;
 
   const meta = [];
-  if (str(json?.categories?.location)) meta.push(`Location: ${str(json.categories.location)}`);
+  // `location` holds one city, and can be empty; every city of a multi-location
+  // req is in `allLocations`, which repeats the primary.
+  const all = Array.isArray(json?.categories?.allLocations) ? json.categories.allLocations : [];
+  const places = new Map();
+  for (const place of [json?.categories?.location, ...all].map(str)) {
+    if (place && !places.has(place.toLowerCase())) places.set(place.toLowerCase(), place);
+  }
+  const [primary, ...extra] = places.values();
+  if (primary) meta.push(`Location: ${primary}`);
+  // Capped: dozens of offices would count toward the thin-posting word and
+  // character floors, and use up the text cap meant for the description.
+  if (extra.length > 5) extra.splice(5, Infinity, `+${extra.length - 5} more`);
+  if (extra.length) meta.push(`Additional locations: ${extra.join(' | ')}`);
   if (str(json?.categories?.team)) meta.push(`Team: ${str(json.categories.team)}`);
+  const workplaceType = str(json.workplaceType);
+  if (workplaceType && workplaceType.toLowerCase() !== 'unspecified') meta.push(`Work model: ${workplaceType}`);
+
+  // The added lines must never be what pushes a posting over the cap: a cut text
+  // is refused as a partial JD, so near the cap only Location and Team are written.
+  const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
+  // By length: a description that itself ends in `…` can equal its own cut text.
+  const fits = (text) => compactText(text, Number.MAX_SAFE_INTEGER).length <= textCap;
+  const short = meta.filter((line) => /^(Location|Team): /.test(line));
+  // Last resort: no Location taken from `allLocations` either.
+  const own = str(json?.categories?.location) ? short : short.filter((line) => line.startsWith('Team: '));
+  const text = [meta, short].map(compose).find(fits) ?? compose(own);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    text: compactText(text, textCap),
   };
 }
 
@@ -841,6 +865,60 @@ async function fetchHireHiveJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
     });
     if (!res.ok) return await discard(res);
     return normalizeHireHiveJob(await res.json(), id, postingUrl, textCap);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Shape one PeopleForce per-vacancy answer (`/careers/v/<id>.json`) into a
+ * jd-mode result. Pure, same contract as the other normalizers. The body must
+ * be THIS vacancy's: another id returns null so the caller falls through.
+ *
+ * @param {any} json
+ * @param {string} id - the decimal vacancy id from the posting URL
+ * @param {string} postingUrl
+ * @param {number} [textCap]
+ */
+export function normalizePeopleForceJob(json, id, postingUrl, textCap = JD_TEXT_CAP) {
+  if (!json || String(json.id) !== String(id)) return null;
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  // PeopleForce's own text form of description_html, paragraphs and lists kept.
+  const body = str(json.description_plain);
+  if (!body) return null;
+  const meta = [];
+  const location = str(json.location?.name);
+  if (location) meta.push(`Location: ${location}`);
+  if (str(json.work_type?.name)) meta.push(`Job type: ${str(json.work_type.name)}`);
+  if (str(json.department?.name)) meta.push(`Department: ${str(json.department.name)}`);
+  // The tenant's own grouping: a business unit on some boards, the hiring
+  // region on others ("United States", "LATAM" beside a "Remote" location).
+  if (str(json.division?.name)) meta.push(`Division: ${str(json.division.name)}`);
+  if (Number.isFinite(json.created_at) && json.created_at > 0) {
+    const d = new Date(json.created_at);
+    if (!Number.isNaN(d.getTime())) meta.push(`Posted: ${d.toISOString().slice(0, 10)}`);
+  }
+  return {
+    url: postingUrl,
+    title: compactText(str(json.title), 300),
+    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+  };
+}
+
+async function fetchPeopleForceJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
+  if (rejectPrivateOrInvalid(apiUrl)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(apiUrl, {
+      headers: { accept: 'application/json', 'user-agent': DEFAULT_USER_AGENT },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) return await discard(res);
+    return normalizePeopleForceJob(await res.json(), id, postingUrl, textCap);
   } catch {
     return null;
   } finally {
@@ -1190,6 +1268,8 @@ export const JD_FETCHERS = {
     fetchUltiproJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
   hirehive: (resolved, url, textCap, timeoutMs) =>
     fetchHireHiveJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
+  peopleforce: (resolved, url, textCap, timeoutMs) =>
+    fetchPeopleForceJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
   hibob: fetchHibobJd,
 };
 

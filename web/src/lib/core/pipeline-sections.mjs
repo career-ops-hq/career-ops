@@ -5,7 +5,7 @@
  *
  * Plain .mjs (same pattern as the other web/src/lib/core mirrors) so node:test
  * and client bundles can import it without reaching outside the web root. The
- * SECTION_PAIRS table and the folding rule are kept in step with the core;
+ * SECTION_PAIRS table, the folding rule and the unescape are kept in step with the core;
  * pipeline-sections-parity.test.mjs guards the two against drift.
  */
 
@@ -13,6 +13,7 @@ const SECTION_PAIRS = [
   ["Pending", "Processed"],
   ["Pendientes", "Procesadas"],
   ["Pendentes", "Processadas"],
+  ["Väntande", "Bearbetade"],
   ["Offen", "Verarbeitet"],
   ["En attente", "Traitees"],
   ["In attesa", "Elaborati"],
@@ -53,4 +54,18 @@ export function sectionKind(line) {
 export function processedHeadingFor(pendingLine) {
   const m = /^##[ \t]+(.+?)[ \t]*\r?$/.exec(pendingLine);
   return `## ${(m && KIND.get(fold(m[1]))?.processed) || "Processed"}`;
+}
+
+/**
+ * A cell without the markdown escapes scan.mjs writes into it (`\\`, `\[`,
+ * `\]`; `sanitizeMarkdownField`, `sanitizePipelineUrl`), for a reader that
+ * matches it against the text the scanner saw. Left in a URL, they name another
+ * page, since a URL parser reads `\` as `/`, and give the row a dedup key the
+ * posting never has. The `|` → `/` swap in a text cell cannot be undone.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function unescapeMarkdownField(value) {
+  return String(value ?? "").replace(/\\([\\[\]])/g, "$1");
 }

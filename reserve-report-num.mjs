@@ -5,9 +5,9 @@
  *
  * The CLI and every evaluator use the exported API below. Reservations account
  * for report files, reservation sentinels, tracker row IDs, report links in
- * the tracker, and tracker numbers the ledgers still name after their row was
- * deleted or merged away (status-log.tsv, follow-ups.md,
- * salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
+ * the tracker, numbers batch-state.tsv says an offer still holds, and tracker
+ * numbers the ledgers still name after their row was deleted or merged away
+ * (status-log.tsv, follow-ups.md, salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
  * creation run under the same lock as tracker writers, while O_CREAT|O_EXCL
  * keeps claims atomic across processes.
  *
@@ -23,7 +23,7 @@
 
 import {
   closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
-  openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
@@ -36,6 +36,7 @@ import {
   acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { isBareDateName } from './lib/output-names.mjs';
 
 const ROOT = getCareerOpsRoot();
 const MAX_SENTINEL_AGE_MS = 4 * 60 * 60 * 1000;
@@ -85,8 +86,26 @@ function batchStateFilesFor(options = {}) {
 // batch runner itself recorded as "failed" must not be handed out again, or
 // the two scripts disagree by construction — this script re-issues the
 // number, then merge-tracker.mjs refuses to merge a tracker line for it.
-function occupiedFromFailedBatchState(batchStateFiles) {
-  const failed = new Set();
+// An unfinished offer holds its number too. The runner starts it again by moving
+// every report and tracker row under that number aside, and once the sentinel is
+// collected as stale only this row says whose number it is.
+const HOLDING_BATCH_STATUSES = new Set(['failed', 'processing', 'rate_limited', 'paused_rate_limit']);
+
+// A dealbreaker skip has a SKIP tracker row and no report, so until the merge
+// takes that row nothing else says its number is in use once the sentinel is
+// collected. merge-tracker.mjs moves the row away under the tracker lock that a
+// reservation holds too. A row that cannot be looked up counts as waiting: a
+// number held too long is only a gap.
+function trackerRowWaits(additionsDir, offerId) {
+  try {
+    return statSync(join(additionsDir, `${offerId}.tsv`), { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
+function occupiedFromBatchState(batchStateFiles, additionsDir) {
+  const held = new Set();
   for (const batchStateFile of batchStateFiles) {
     if (!existsSync(batchStateFile)) continue;
     for (const line of readFileSync(batchStateFile, 'utf-8').split(/\r?\n/)) {
@@ -95,34 +114,27 @@ function occupiedFromFailedBatchState(batchStateFiles) {
       if (cols.length < 6) continue;
       const status = cols[2];
       const reportNum = cols[5];
-      if (status === 'failed' && reportNum && reportNum !== '-') {
+      const holds = HOLDING_BATCH_STATUSES.has(status)
+        || (status === 'skipped' && trackerRowWaits(additionsDir, cols[0]));
+      if (holds && reportNum && reportNum !== '-') {
         // Digits only, positive, safe: parseInt would accept "12abc" and
         // 9007199254740992, and an unsafe number in the occupied set makes
         // reserveReportNumbers throw "No safe report-number range remains".
         const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
-        if (Number.isSafeInteger(n) && n > 0) failed.add(n);
+        if (Number.isSafeInteger(n) && n > 0) held.add(n);
       }
     }
   }
-  return failed;
+  return held;
 }
-
-// A bare date file is not a report. `scan-ats-full.mjs --md-out reports/` writes
-// its digest as `reports/YYYY-MM-DD.md`, which matches `/^(\d+)-/` and is read
-// as report #2026 — pushing every later reservation to 2027+, silently and
-// permanently.
-//
-// Deliberately narrow: report filenames in the wild are not all
-// `NNN-slug-DATE.md` (`1001-taken.md` and `NNN-RESERVED.md` are both real), so
-// requiring a trailing date would drop legitimate occupancy. Exclude only names
-// that are *entirely* a date. See tests/reserve-report-num.test.mjs.
-const BARE_DATE_FILE_RE = /^\d{4}-\d{2}-\d{2}\.md$/;
 
 function occupiedFromReports(reportsDir) {
   const occupied = new Set();
   if (!existsSync(reportsDir)) return occupied;
   for (const name of readdirSync(reportsDir)) {
-    if (BARE_DATE_FILE_RE.test(name)) continue;
+    // Read as report 2026, a scan digest would push every later reservation to
+    // 2027+, silently and permanently.
+    if (isBareDateName(name)) continue;
     const match = name.match(/^(\d+)-/);
     if (!match) continue;
     const num = parseInt(match[1], 10);
@@ -234,7 +246,9 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
 function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
   const occupied = occupiedFromReports(reportsDir);
   for (const num of occupiedFromTracker(trackerPath)) occupied.add(num);
-  for (const num of occupiedFromFailedBatchState(batchStateFiles)) occupied.add(num);
+  // Where batch-runner.sh has its workers write their tracker rows.
+  const additionsDir = join(options.rootDir || ROOT, 'batch', 'tracker-additions');
+  for (const num of occupiedFromBatchState(batchStateFiles, additionsDir)) occupied.add(num);
   for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
   return occupied;
 }

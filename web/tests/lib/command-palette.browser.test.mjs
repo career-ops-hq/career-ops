@@ -63,6 +63,21 @@ test("Ctrl+K jumps to a page or an application from anywhere", { skip: liveServe
   await page.keyboard.press("Escape");
   await combobox.waitFor({ state: "hidden" });
 
+  // A pasted job URL is one word with no break point. The "no match" line
+  // quotes it back, and must wrap instead of widening the palette (#9758).
+  const longUrl = `https://www.linkedin.com/jobs/view/4123456789/?trackingId=${"AbCdEf0123".repeat(12)}`;
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.keyboard.press("Control+k");
+    await combobox.waitFor();
+    await combobox.fill(longUrl);
+    await page.getByText("No page or application matches").waitFor();
+    const size = await page.locator("dialog[open]").evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    assert.ok(size.scroll <= size.client, `the palette scrolls sideways at ${width}px: ${size.scroll} > ${size.client}`);
+    await page.keyboard.press("Escape");
+    await combobox.waitFor({ state: "hidden" });
+  }
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press("Control+k");
   const dialog = page.locator("dialog[open]");
