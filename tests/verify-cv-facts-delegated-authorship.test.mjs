@@ -450,3 +450,13 @@ test('a condition on an artifact does not qualify the work that created it', t =
   const mixed = 'Our team built the platform, which I developed only if assigned while we tested and implemented the billing API.';
   assert.equal(check(claim, team + '\n' + mixed).verdict, 'block');
 });
+
+test('a demonstrative before the artifact keeps the condition on the work', t => {
+  const { check } = sourceDir(t);
+  for (const item of ['billing API', 'payments dashboard']) {
+    const claim = 'Developed the ' + item + '.';
+    const source = 'Our team built the platform, which I developed into that ' + item;
+    assert.equal(check(claim, source + ' only if assigned.').verdict, 'block', source);
+    assert.equal(check(claim, source + '.').verdict, 'pass', source);
+  }
+});
