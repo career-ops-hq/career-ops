@@ -255,3 +255,23 @@ test('a perfect tense auxiliary keeps the team as the author in either document'
   }
   assert.deepEqual(authorship(check(personal, 'I have built the payments dashboard.')), []);
 });
+
+test('a team statement can still name the candidate’s own work', t => {
+  const { check } = sourceDir(t);
+  const mixed = 'Our team has built the dashboard, using the payments API, which I implemented.';
+  assert.equal(check('Implemented the payments API.', mixed).verdict, 'pass');
+  const team = 'Our team has built the payments dashboard, using the billing API, which I implemented.';
+  for (const source of [team, team.replace(', using', ' using'), team.replace(', using', ' and')]) {
+    assert.equal(check('Built the payments dashboard.', source).verdict, 'block', source);
+    assert.equal(check('Implemented the billing API.', source).verdict, 'pass', source);
+  }
+});
+
+test('a team prefix cannot hide a new personal claim in a relative clause', t => {
+  const { check } = sourceDir(t);
+  const source = 'Our team built the payments dashboard.';
+  const target = 'Our team has built the payments dashboard, which I developed.';
+  assert.equal(check(target, source).verdict, 'block');
+  assert.equal(check(target.replace('which I', 'which we'), source).verdict, 'pass');
+  assert.equal(check(target, 'I developed the payments dashboard.').verdict, 'pass');
+});

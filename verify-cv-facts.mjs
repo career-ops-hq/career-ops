@@ -149,7 +149,7 @@ const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
 );
 // "X, which I built" names its object before the verb. The capture is X, back
 // to the previous clause boundary.
-const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(?:I|we)\s+(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
+const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(I|we)\s+(?:(?:have|had)\s+)?(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1972,19 +1972,27 @@ function attributionPhrases(text) {
  * "X, which I built Y" the work item is X then Y, like the rewrite "Built X Y".
  */
 function executionPredicates(statement) {
-  return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
+  // In "Our team built X, which I developed", only the relative clause
+  // can claim personal work. Keep X as its object, without the team verb.
+  const team = TEAM_SUBJECT_RE.exec(statement);
+  const work = team ? statement.slice(team[0].length) : statement;
+  return work.split(PREDICATE_BOUNDARY).flatMap(part => (
     [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
       const object = match[2] ?? '';
-      const relative = RELATIVE_OBJECT_RE.exec(part.slice(0, match.index));
+      // "X using Y, which I built" attributes Y alone to the candidate.
+      const before = part.slice(0, match.index);
+      const prefix = team ? before.split(/\s+(?:using|via|with|and)\s+/i).at(-1) : before;
+      const relative = RELATIVE_OBJECT_RE.exec(prefix);
+      if (team && relative?.[2].toLowerCase() !== 'i') return null;
       return {
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
-          ? part.slice(relative.indices[1][0], match.index + match[0].length)
+          ? prefix.slice(relative.indices[1][0]) + match[0]
           : `${match[1]} ${object}`),
         tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
         phrases: attributionPhrases(`${relative?.[1] ?? ''} ${object}`),
       };
-    })
+    }).filter(Boolean)
   ));
 }
 
@@ -2044,7 +2052,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
   const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
-    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
+    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement))
     .flatMap(executionPredicates);
   const delegatedSources = sourceStatements
     .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
@@ -2061,7 +2069,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const claims = [];
   for (const statement of splitSubjects(factStatements(targetText))) {
     // Keeping the third-party attribution is not an authorship escalation.
-    if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
+    if (DELEGATED_PARTY_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
     for (const { joint, value, tokens: workItem, phrases } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
