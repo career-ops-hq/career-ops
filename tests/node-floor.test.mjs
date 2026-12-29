@@ -53,7 +53,7 @@ const floor = NODE_MIN.split('.').slice(0, 2).join('.');
     ok(nodeFloor(v).pass === true, `Node ${v} passes the floor`);
   }
 
-  for (const junk of ['', 'unknown', undefined, '22', '22.20.foo', '22.19.abc', '22.19.0.', '22.19.0.1', 'vv22.20.0']) {
+  for (const junk of ['', 'unknown', undefined, '22', '22.20.foo', '22.19.abc', '22.19.0.', '22.19.0.1', 'vv22.20.0', `${'9'.repeat(400)}.0.0`, `22.${'9'.repeat(400)}`]) {
     const r = nodeFloor(junk);
     ok(r.pass === false && /^Could not read/.test(r.label), `an unreadable version (${JSON.stringify(junk)}) fails closed instead of passing`);
   }
