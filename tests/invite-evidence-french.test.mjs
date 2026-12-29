@@ -67,6 +67,7 @@ const NOT_INVITES = [
   ['upkeep work', 'Information', "L'entretien des locaux aura lieu le 16 décembre 2026 à 6h."],
   ['"merci" for an interview held', 'Votre entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.'],
   ['minutes of the interview held', 'Votre entretien', 'Je vous remercie pour votre entretien et vous adresse le compte rendu de notre échange du 1er décembre 2026 à 14h.', CLAIRE],
+  ['vehicle upkeep under a confirmation subject', 'Confirmation de votre entretien', "L'entretien de votre véhicule aura lieu le 16 décembre 2026 à 14h30."],
   ['vehicle upkeep', 'Information', "L'entretien de votre véhicule aura lieu le 16 décembre 2026 à 6h.", CLAIRE],
   ['thanks under a kept invitation subject', 'Re: Invitation à un entretien', 'Nous vous remercions pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
   ['thanks under an invitation subject', 'Invitation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
@@ -118,4 +119,13 @@ test('"Objet :" is read as the subject of a pasted email', () => {
   const date = `${pad(day.getDate())}/${pad(day.getMonth() + 1)}/${day.getFullYear()}`;
   const { inviteEvidence: evidence } = analyzeInvite(`Objet : Convocation à un entretien\n\nMerci de vous présenter le ${date} à 10h00.`, []);
   assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+});
+
+test('the minutes count wherever the space around "h" is', () => {
+  for (const hour of ['10h30', '10 h 30', '10 h30', '10h 30']) {
+    const evidence = inviteEvidence({ subject: 'Convocation à un entretien', text: `Votre entretien aura lieu le 16 décembre 2026 à ${hour}.`, date: new Date('2026-12-01T09:00:00') });
+    assert.equal(evidence.when, '2026-12-16T10:30', hour);
+  }
+  const address = inviteEvidence({ subject: 'Convocation à un entretien', text: 'Votre entretien aura lieu le 16 décembre 2026 à 10h 30 rue de Rivoli.', date: new Date('2026-12-01T09:00:00') });
+  assert.equal(address.when, '2026-12-16T10:00');
 });
