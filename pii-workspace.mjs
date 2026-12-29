@@ -90,7 +90,8 @@ function resolvesInsideRoot(rel) {
 /**
  * The files scrub, restore and status work on: the defaults, the config's
  * workspace_files, and (for restore) every file the map says it tokenized, so a
- * file dropped from the config is still restored.
+ * file dropped from the config is still restored. `refused` lists the map's
+ * entries that are skipped, because their tokens still need the map.
  */
 function workspaceFiles(config, map) {
   // A link to the token map is never a workspace file, whatever its name: scrub
@@ -105,17 +106,23 @@ function workspaceFiles(config, map) {
   const files = USER_FILES.filter((f) => !isAlias(f, 'default file'));
   // Paths the user listed: a missing one is reported, a missing default is not.
   const listed = new Set();
+  const refused = new Set();
   // Every extra path, from the config or from a token map, stays inside the data
   // root and is never the token map itself: restore writes to these paths.
   const add = (f, source) => {
     if (typeof f !== 'string') return;
+    const refuse = () => { if (source === 'token map __files__') refused.add(f); };
     const rel = path.posix.normalize(f.replace(/\\/g, '/'));
     if (path.isAbsolute(f) || rel === '.' || rel === '..' || rel.startsWith('../') || rel === TOKEN_MAP_NAME
         || path.resolve(root, rel) === tokenMapPath) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
+      refuse();
       return;
     }
-    if (isAlias(rel, `${source} entry`)) return;
+    if (isAlias(rel, `${source} entry`)) {
+      refuse();
+      return;
+    }
     if (source === 'workspace_files') listed.add(rel);
     if (files.includes(rel)) return;
     // The default files may be links on purpose (a cv.md kept elsewhere); an
@@ -123,13 +130,14 @@ function workspaceFiles(config, map) {
     if (!resolvesInsideRoot(rel)) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" leads outside the data root through a symbolic link; skipped.`);
       listed.delete(rel);
+      refuse();
       return;
     }
     files.push(rel);
   };
   for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
   for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
-  return { files, listed };
+  return { files, listed, refused };
 }
 
 /**
@@ -454,7 +462,7 @@ async function main() {
     let hasUnresolved = false;
     const restoredTokens = new Set();
 
-    const { files, listed } = workspaceFiles(config, mode === 'restore' ? map : null);
+    const { files, listed, refused } = workspaceFiles(config, mode === 'restore' ? map : null);
     for (const file of files) {
       const filePath = path.join(root, file);
       if (!fs.existsSync(filePath)) {
@@ -549,7 +557,13 @@ async function main() {
       ]);
       const mapTokens = Object.keys(map).filter(isTokenKey);
       const unrestored = mapTokens.filter((t) => !allRestored.has(t));
-      if (unrestored.length > 0) {
+      if (refused.size > 0) {
+        console.warn(
+          `[privacy] WARNING: ${refused.size} tokenized file(s) skipped (${[...refused].join(', ')}); ` +
+            `retaining the token map at ${tokenMapPath}, which still holds the real values. ` +
+            `Correct the path and run restore again. Delete the token map only if you no longer need it: tokens left in a file cannot be restored without it.`
+        );
+      } else if (unrestored.length > 0) {
         console.warn(
           `[privacy] WARNING: ${unrestored.length} token map entry(ies) not restored; retaining ${TOKEN_MAP_NAME}`
         );
