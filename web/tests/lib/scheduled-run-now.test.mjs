@@ -28,6 +28,8 @@ function routeHarness(job = {}, env = {}) {
     isSafeScheduledId,
     stderrCause,
     resolveCodeRoot: () => "/synthetic",
+    careerOpsRoot: () => "/synthetic",
+    runNowPlan: () => ({ timeoutMs: 1_000, runnerArgs: ["--steps", ""] }),
     process: { env, execPath: "node", cwd: () => "/synthetic" },
     setTimeout: (callback, delay) => {
       const timer = { callback, delay, cleared: false };
