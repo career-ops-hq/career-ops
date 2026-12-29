@@ -4039,7 +4039,7 @@ function bareNumberKey(raw) {
   return normalizeClaim(compactMagnitude(raw.replace(/[.,]+$/, '')));
 }
 
-const COVERAGE_TERM = String.raw`(?:on[-‐ ]call|support|coverage|monitoring|availability|uptime)`;
+const COVERAGE_TERM = String.raw`(?:on[-‐‑– ]call|support|coverage|monitoring|availability|uptime)`;
 const ROUND_THE_CLOCK = String.raw`(?<![./]|(?:\p{Sc}|\b(?:${CURRENCY_CODE_ALT}))\s?)\b24[ \t]*\/[ \t]*7\b(?![./]\d)`;
 const COVERAGE_SCHEDULE_RE = new RegExp(
   String.raw`${ROUND_THE_CLOCK}(?=[\s-]+(?:(?:customer|operational|platform|production|technical)\s+)?${COVERAGE_TERM}\b)|` +
