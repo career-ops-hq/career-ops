@@ -20,7 +20,7 @@ import {
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   indexStatePath, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
-  indexSearchKey, nextIndexProgress, planIndexResume,
+  indexSearchKey, indexNextStartAt, mergeIndexProgress, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine, locationFilterNamesPlaces,
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
@@ -251,7 +251,7 @@ test('fetch follows the cursor, sends POST with redirect:error every time, and p
   assert.equal(calls[1].body.params.arguments.cursor, 'c2');
   assert.equal(calls[1].body.params.arguments.query, 'engineer*', 'later pages keep the same arguments');
   assert.equal(sleeps.length, 1, 'one gap, before the second request only');
-  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2, sent: 1, searches: [{ done: true, cursor: null }] });
+  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2, sent: 1, answered: 1, searches: [{ done: true, cursor: null }] });
   assert.ok(!Object.keys(jobs).includes('indexRead'));
 });
 
@@ -1404,4 +1404,45 @@ test('the position is saved with the searches and read back, and the top of the 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a list that fits is sent from the top, even after a longer list left a position', () => {
+  const plan = buildIndexSearches(rotationConfig(10), { firstSeenSince: SINCE, startAt: 24 });
+  assert.deepEqual(plan.searches.map((s) => s.query), rotatedQueries(0, 10, 10), 'the user\'s order, from the first keyword');
+  assert.equal(plan.startAt, 0);
+  assert.equal(plan.nextStartAt, 0, 'no position kept for a list that fits');
+});
+
+test('a keyword the rotation left out keeps its bound and cursor, and the window moves', () => {
+  const config = rotationConfig(30);
+  const first = buildIndexSearches(config, { firstSeenSince: SINCE });
+  const second = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: first.nextStartAt });
+  // Keyword25 is in the next window, so this scan leaves it out.
+  const deferredKey = indexSearchKey(second.searches[0]);
+  const sentKey = indexSearchKey(first.searches[0]);
+  const stored = {
+    [deferredKey]: { since: '2026-11-01T00:00:00Z', cursor: 'c-deferred', cursorBuiltAt: '2026-11-01T00:00:00Z' },
+    [sentKey]: { since: SINCE, cursor: 'c-sent', cursorBuiltAt: BUILT },
+  };
+  const results = first.searches.map(() => ({ done: true, cursor: null }));
+  const saved = mergeIndexProgress(first.searches, results, BUILT, stored);
+  assert.deepEqual(saved[deferredKey], stored[deferredKey], 'the keyword this scan left out goes on from where it stood');
+  assert.deepEqual(saved[sentKey], { since: BUILT }, 'a search this scan read to its end moves to the catalog time');
+  assert.equal(Object.keys(saved).length, first.searches.length + 1, 'the window, plus the one it left out');
+});
+
+test('the next scan starts past the keywords this read answered, never past ones it did not ask about', () => {
+  const plan = buildIndexSearches(rotationConfig(30), { firstSeenSince: SINCE, startAt: 24 });
+  assert.equal(plan.total, 30);
+  assert.equal(indexNextStartAt(plan, plan.searches.length), plan.nextStartAt, 'a full read turns the whole window');
+  assert.equal(indexNextStartAt(plan, 3), 27, 'an early stop leaves the rest for the next scan');
+  assert.equal(indexNextStartAt(plan, 0), 24, 'nothing answered keeps the position');
+  assert.equal(indexNextStartAt(plan, undefined), plan.nextStartAt, 'no count from the provider: turn as planned');
+});
+
+test('the not-searched line says a dry run saves nothing', () => {
+  const line = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, saves: false });
+  assert.match(line, /the next scan would start at "Keyword25"/);
+  assert.match(line, /\(a dry run saves nothing\)/);
+  assert.doesNotMatch(indexUnsearchedLine(rotationConfig(30), { othersUseAll: true }), /would start/);
 });
