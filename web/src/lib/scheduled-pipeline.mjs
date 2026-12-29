@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { loadYaml } from "./core/yaml-document.mjs";
+import { MAX_ATTEMPTS, scanTimeoutMs } from "./scheduled-scan-timeout.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
@@ -173,9 +174,6 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
   return steps;
 }
 
-// Mirrors MAX_ATTEMPTS in scripts/scheduled-jobs-runner.mjs.
-const SCAN_ATTEMPTS = 3;
-
 /**
  * How long a "Run now" request lets the runner work: the scan budget, plus the
  * wait for the shared scan lock, plus the time limit of every follow-up step.
@@ -187,7 +185,7 @@ export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process
   // The job's or the environment's scan limit may exceed the route's budget, and
   // a failed scan is tried three times, each with that limit.
   const set = [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES].map(Number).find((n) => n > 0);
-  const scanMs = Math.max(scanBudgetMs, set ? (Math.min(600, Math.max(5, Math.round(set))) * SCAN_ATTEMPTS + 1) * 60_000 : 0);
+  const scanMs = Math.max(scanBudgetMs, set ? scanTimeoutMs(job, env) * MAX_ATTEMPTS + 60_000 : 0);
   // Node fires a timer past 2^31-1 ms at once.
   return Math.min(2_147_483_647, scanMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS);
 }
