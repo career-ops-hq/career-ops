@@ -133,6 +133,17 @@ test('pass 1: closed, ambiguous, client-rendered and LinkedIn', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('pass 1: a page that declares another job behind the same leading number is not saved', async () => {
+  const at = (slug) => `https://careers.alpha.example/jobs/${slug}`;
+  const read = (asked, named) => {
+    stubFetch({ alpha: () => html(`<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', title: 'Engineer', description: JD, url: at(named) })}</script>`) });
+    return readJdPlain(at(asked));
+  };
+  assert.equal((await read('10000-engineer-100003', '10000-engineer-100004')).code, 'ambiguous');
+  assert.equal((await read('10000-engineer-100003', '10000-engineer-100003')).ok, true);
+  assert.equal((await read('100001-iso-27001-auditor', '100001-iso-27001-consultant')).ok, true);
+});
+
 test('pass 1: bare page text needs a job section, so a page of menus is left to the browser', async () => {
   const menu = 'Home Products Pricing Customers Careers Press Contact '.repeat(20);
   stubFetch({ '/menu': () => html(`<main>${menu}</main>`), '/job': () => html(`<main><h2>Responsibilities</h2><p>${JD}</p></main>`) });
@@ -267,6 +278,28 @@ test('a long error page is not taken for the JD, and the posting is tried again'
   assert.equal(results[A].ok, true);
   assert.equal(results[C].code, 'http_error');
   assert.equal(seen.visits.filter((v) => v === C).length, 4);
+});
+
+test('a closure notice on a 429 or 5xx page is tried again; on any other page it is final', async () => {
+  const notice = 'This job is no longer available';
+  for (const [status, code] of [[429, 'rate_limited'], [500, 'http_error'], [502, 'http_error'], [503, 'http_error'], [599, 'http_error']]) {
+    const down = await inBrowser([A], { alpha: () => ({ status, at: [[0, notice]] }) });
+    assert.deepEqual([down.results[A].code, down.results[A].status, down.seen.visits.length], [code, status, 4], `HTTP ${status}`);
+    const back = await inBrowser([A], { alpha: (n) => (n === 1 ? { status, at: [[0, notice]] } : readable()) });
+    assert.deepEqual([back.results[A].ok, back.seen.visits.length], [true, 2], `HTTP ${status}, then the JD`);
+    const gone = await inBrowser([A], { alpha: (n) => ({ status: n === 1 ? status : 200, at: [[0, notice]] }) });
+    assert.deepEqual([gone.results[A].code, gone.seen.visits.length], ['closed', 2], `HTTP ${status}, then closed`);
+  }
+  for (const status of [200, 404, 410]) {
+    const { results, seen } = await inBrowser([A], { alpha: () => ({ status, at: [[0, notice]] }) });
+    assert.deepEqual([results[A].code, seen.visits.length], ['closed', 1], `HTTP ${status}`);
+  }
+  // What only a person can pass, and another posting's page, stay final on an outage's status.
+  const captcha = await inBrowser([A], { alpha: () => ({ status: 503, at: [[0, 'Please verify that you are human to continue']] }) });
+  assert.deepEqual([captcha.results[A].code, captcha.seen.visits.length], ['bot_challenge', 1]);
+  const other = await inBrowser([A], { alpha: () => ({ status: 503, landsOn: B, at: [[0, notice]] }) });
+  assert.equal(other.results[A].ok, false);
+  assert.notEqual(other.results[A].code, 'closed');
 });
 
 test('a 404 page is not tried again', async () => {
@@ -422,6 +455,12 @@ test('text is kept only from a page shown to be this posting', async () => {
     ['https://careers.gamma.example/jobs/100003-iso-27001-auditor', 'https://careers.gamma.example/en/jobs/100003', true],
     ['https://careers.gamma.example/jobs/100003-iso-27001-auditor', 'https://careers.gamma.example/jobs/999999-iso-27001-auditor', false],
     [C, 'https://careers.gamma.example/jobs/r999999-engineer-100003', false],
+    // A shared number in front, and another id behind it.
+    ...[['10000-engineer-100003', '10000-engineer-100004', false], ['10000-engineer-r100003', '10000-engineer-r100004', false],
+      ['10000-engineer-100003', '10000-engineer-100003', true], ['10000-engineer-100003', '10000-engineer-100003-remote', true],
+      ['100001-iso-27001-auditor', '100001-iso-27001-consultant', true], ['100001-iso-27001-auditor', '100001-security-auditor', true],
+      ['engineer-100003', '100003-iso-27001-auditor', true], [`${uuid}-10001`, `${uuid}-10002`, true],
+    ].map(([asked, landed, stays]) => [`https://careers.gamma.example/jobs/${asked}`, `https://careers.gamma.example/en/jobs/${landed}`, stays]),
     // A number that is the site's own, not a job's.
     [C, 'https://careers.gamma.example/company-12345/jobs/100003', true],
     [C, 'https://careers.gamma.example/en/12345/jobs/100003-engineer', true],
@@ -508,6 +547,10 @@ test('a rendered page whose JobPosting records name several jobs, or another one
     ...[['engineer-100003', '100003-engineer', false], ['100003-engineer', 'engineer-100003', false], ['engineer-100003', '100003-iso-27001-auditor', false],
       ['engineer-100003', 'r999999-engineer-100003', true], ['engineer-100003', '999999-engineer-100003', true], ['engineer-100003', 'engineer-999999', true],
       ['iso-27001-auditor', '100003-iso-27001-auditor', true], ['iso-27001-auditor', 'iso-27001-consultant', true], ['engineer-42', '42-engineer', true],
+      // A shared number in front, and another id behind it; a number in one title only is no other id.
+      ['10000-engineer-100003', '10000-engineer-100004', true], ['10000-engineer-r100003', '10000-engineer-r100004', true], ['10000-engineer-100003', '10000-engineer-100003-remote', false],
+      ['100001-iso-27001-auditor', '100001-iso-27001-consultant', false], ['100001-iso-27001-auditor', '100001-security-auditor', false], ['100001-iso-27001-auditor', '100002-iso-27001-auditor', true],
+      ['10000', '10000-engineer-100004', false], ['10000', '100004-engineer-10000', true],
       ['00000000-1111-4222-8333-444444444444', '00000000-1111-4222-8333-555555555555', true]].map(([asked, named, ambiguous]) => [`https://careers.gamma.example/jobs/${asked}`, named, ambiguous]),
     [C, '24-7-support-100003', false], [short, '42-engineer', false], [short, '421-engineer', true], [short, 'level-42', true], ['https://careers.gamma.example/jobs/42', '42-engineering/jobs/43', true],
     [short, '42-engineer#jobposting-1', false], [short, '43-engineer#jobposting-42', true], ['https://careers.gamma.example/#/jobs/42', '#/jobs/42-engineer', false], ['https://careers.gamma.example/#/jobs/42', '#/jobs/43-engineer', true],

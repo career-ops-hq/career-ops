@@ -54,7 +54,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { evaluateIsolated } from './lib/isolated-evaluate.mjs';
-import { fetchJdFromPage, postingsAreAmbiguous, sameDocument } from './lib/jd-page-fetch.mjs';
+import { fetchJdFromPage, numbersDiffer, postingsAreAmbiguous, sameDocument } from './lib/jd-page-fetch.mjs';
 import { isCaptchaPage, markChallenge } from './lib/challenge-page.mjs';
 import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
@@ -1659,6 +1659,9 @@ export function staysOnPosting(fromUrl, toUrl) {
   const { ids } = namedByUrl(from);
   if (ids.length > 0) {
     if (addsJobId(ids, to)) return false;
+    // /jobs/10000-engineer-100003 and /jobs/10000-engineer-100004 share only the number in front.
+    const sharesId = (/** @type {string} */ a, /** @type {string} */ b) => segmentIds(a).some((id) => segmentIds(b).includes(id));
+    if (pathSegments(from).some((a) => pathSegments(to).some((b) => sharesId(a, b) && numbersDiffer(a, b)))) return false;
     const landed = new Set(namedByUrl(to).ids);
     // An id too short for JOB_ID_PATTERN, `?id=42`: /jobs/42 and /jobs/42-engineer name it too.
     const isLong = (/** @type {string} */ id) => new RegExp(`^(?:${JOB_ID_PATTERN})$`, 'i').test(id);
