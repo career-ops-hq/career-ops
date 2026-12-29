@@ -154,25 +154,29 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
 
     // An answer can add a follow-up box next to its question, and then the box that
     // holds both no longer says whose title it has. The title is still this control's
-    // when an earlier read knew it by exactly these words, and no other title or
-    // control has come between the two.
-    function keptTitle(el: Element, options = new Set<string>()): string {
+    // when an earlier read knew it by exactly these words, and they are still the
+    // nearest thing to read above it, with no other control in between.
+    function keptTitle(el: Element): string {
       const words = knownAs[el.getAttribute("data-co-field") ?? ""];
       if (!words) return "";
       const titles = 'label, legend, h1, h2, h3, h4, h5, h6, [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]';
-      const nodes = Array.from(document.querySelectorAll(`${titles}, input, textarea, select`));
-      for (const node of nodes.slice(0, nodes.indexOf(el)).reverse()) {
-        if (node.contains(el)) continue;
-        if (node.matches("input, textarea, select")) {
-          if (isEligibleControl(node)) return "";
+      // A react-select shows its value or placeholder ahead of its own input.
+      const widget = el.closest('[class*="select__control"], .select-shell');
+      const before = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      before.currentNode = el;
+      for (let node = before.previousNode(); node; node = before.previousNode()) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          if ((node as Element).matches("input, textarea, select") && isEligibleControl(node as Element)) return "";
           continue;
         }
+        if (widget?.contains(node)) continue;
+        const text = normalize(node.textContent);
+        // A star or a dash asks nothing.
+        if (!/[\p{L}\p{N}]/u.test(text) || !isVisibleNode(node.parentElement!)) continue;
         // Only a whole title counts, not a part such as the words without the star.
-        const whole = node.parentElement?.closest(titles);
-        if (whole && !whole.contains(el)) continue;
-        const text = pure(node);
-        if (text.length <= 2 || options.has(text.toLowerCase()) || !isVisibleNode(node)) continue;
-        return text === words ? text : "";
+        let title: Element | null = null;
+        for (let up = node.parentElement?.closest(titles); up && !up.contains(el); up = up.parentElement?.closest(titles)) title = up;
+        return pure(title) === words ? words : "";
       }
       return "";
     }
@@ -249,7 +253,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
           if (t && t.length > 2 && !optSet.has(t.toLowerCase()) && !isUuid(t) && !isGenericPh(t)) return t;
         }
       }
-      return keptTitle(firstRadio, optSet);
+      return keptTitle(firstRadio);
     }
 
     // Collected here: the tags are written once each question has its id.
