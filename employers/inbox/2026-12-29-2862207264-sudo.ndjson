@@ -46,3 +46,54 @@
 {"ats":"workday","board":"healthcare/wd1/Search","workday_host":"jobs","name":"IND KCI Medical"}
 {"ats":"workday","board":"hpe/wd5/jobsathpe","workday_host":"jobs","name":"Hewlett Packard Enterprise"}
 {"ats":"personio","board":"hystake","name":"HYSTAKE"}
+{"ats":"zoho-recruit","board":"icschools","name":"International Community Schools"}
+{"ats":"workday","board":"integritymarketing/wd1/Integrity","workday_host":"jobs","name":"Integrity Marketing Group"}
+{"ats":"zoho-recruit","board":"internationaldevelopmentgroup","name":"International Development Group"}
+{"ats":"bamboohr","board":"issgh","name":"ISS Group Holdings Limited"}
+{"ats":"greenhouse","region":"eu","board":"auto1group","name":"AUTO1 Group"}
+{"ats":"greenhouse","region":"us","board":"studentinternships","name":"ISO New England"}
+{"ats":"ashby","board":"austinsensing","name":"Austin Sensing Company"}
+{"ats":"jobvite","board":"barracuda-networks-inc","name":"Barracuda Networks Inc."}
+{"ats":"jobvite","board":"biomarin","name":"BioMarin Pharmaceutical Inc."}
+{"ats":"jobvite","board":"internetbrands","name":"Internet Brands"}
+{"ats":"jobvite","board":"nychdc","name":"New York City Housing Development Corporation"}
+{"ats":"jobvite","board":"premiertrailers-careers","name":"Premier Trailer Leasing"}
+{"ats":"lever","region":"us","board":"emersoncollective","name":"Emerson Collective"}
+{"ats":"join","board":"smalde","name":"Digital Experiences Group"}
+{"ats":"workday","board":"kla/wd1/Search","workday_host":"jobs","name":"KLA"}
+{"ats":"workday","board":"lighting/wd3/jobs-and-careers","workday_host":"jobs","name":"Signify"}
+{"ats":"varbi","board":"migrationsverket","name":"Migrationsverket"}
+{"ats":"pinpoint","board":"mooreireland","name":"Moore"}
+{"ats":"bamboohr","board":"morrisonexpress","name":"Morrison Express"}
+{"ats":"workday","board":"ms/wd5/private","workday_host":"jobs","name":"Morgan Stanley"}
+{"ats":"workday","board":"mtb/wd5/Campus","workday_host":"jobs","name":"M&T Bank"}
+{"ats":"zoho-recruit","region":"in","board":"mundheshaha","name":"Mundhe Shaha & Co"}
+{"ats":"workday","board":"mutualofomaha/wd108/External","workday_host":"jobs","name":"MOO Mutual of Omaha Insurance Co."}
+{"ats":"workday","board":"myhrabc/wd5/Global","workday_host":"jobs","name":"Cencora, Inc."}
+{"ats":"bamboohr","board":"nationalbank","name":"National Bank of the Virgin Islands"}
+{"ats":"zoho-recruit","board":"nexuspower","name":"Nexus Power"}
+{"ats":"teamtailor","board":"nomade","name":"Nômade Temple Madrid"}
+{"ats":"zoho-recruit","board":"offineeds","name":"OffiNeeds"}
+{"ats":"workday","board":"opella/wd103/OpellaCareers","workday_host":"jobs","name":"Opella Healthcare"}
+{"ats":"breezy","board":"prime-philippines","name":"PRIME Philippines"}
+{"ats":"workday","board":"pwc/wd3/Global_Experienced_Careers","workday_host":"jobs","name":"PwC"}
+{"ats":"workday","board":"pwc/wd3/global_strategyand_careers","workday_host":"jobs","name":"PricewaterhouseCoopers Services"}
+{"ats":"bamboohr","board":"ri","name":"Relief International"}
+{"ats":"zoho-recruit","region":"in","board":"riskprofiler","name":"RiskProfiler Cybersecurity Pvt"}
+{"ats":"workday","board":"salesforce/wd12/futureforce_internships","workday_host":"jobs","name":"Salesforce"}
+{"ats":"workday","board":"seaworldentertainment/wd1/SEA","workday_host":"jobs","name":"United Parks & Resorts Inc."}
+{"ats":"zoho-recruit","board":"selfserviceuat","name":"ICEA Lion Group"}
+{"ats":"personio","board":"semron","name":"Semron"}
+{"ats":"zoho-recruit","board":"sfhnigeria","name":"Society for Family Health"}
+{"ats":"workday","board":"slihrms/wd3/Careers","workday_host":"jobs","name":"AtkinsRéalis"}
+{"ats":"zoho-recruit","board":"smgeac","name":"SMG Engineering Automotive Company"}
+{"ats":"breezy","board":"ssg-philippines","name":"Support Services Group"}
+{"ats":"personio","board":"sungrow-emea","name":"Sungrow"}
+{"ats":"workday","board":"sunlife/wd3/experienced-jobs","workday_host":"jobs","name":"Sun Life"}
+{"ats":"pinpoint","board":"superiorgroup","name":"Superior"}
+{"ats":"workday","board":"synnex/wd5/tdsynnexcareers","workday_host":"jobs","name":"TD SYNNEX"}
+{"ats":"personio","board":"tectrex","name":"360X RE AG (tectrex)"}
+{"ats":"breezy","board":"univers","name":"Univers"}
+{"ats":"workday","board":"verisure/wd502/eQuest","workday_host":"jobs","name":"Verisure Argentina Monitoreo de Alarmas S.A.C"}
+{"ats":"recruitee","board":"westcoastsupplygroup","name":"West Coast Supply Group"}
+{"ats":"workday","board":"wfscorp/wd5/wfscareers","workday_host":"jobs","name":"World Kinect Corporation"}
