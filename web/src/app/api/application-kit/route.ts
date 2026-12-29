@@ -319,16 +319,21 @@ function firstSaveDay(additions: { date: string }[], today: string) {
 }
 
 /**
- * Whether the tracker has a row for this company that was evaluated after a day.
- * Names and dates are compared as merge-tracker does. It also takes "Acme Inc" for "Acme".
+ * Whether the tracker has a row for this job that was evaluated after a day.
+ * Names, titles and dates are compared as merge-tracker does, which also takes
+ * "Acme Inc" for "Acme". It checks more than that before it takes a row for the
+ * same job, so this can be true for a row it leaves alone.
  */
-async function evaluatedAfter(root: string, company: string, day: string) {
+async function evaluatedAfter(root: string, company: string, role: string, day: string) {
   const { normalizeCompany, companiesMatchIgnoringCorporateForm } =
     await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-utils")).href);
+  const { roleFuzzyMatch } =
+    await import(/* webpackIgnore: true */ pathToFileURL(rootScript("role-matcher")).href);
   // By form only, also as there: it orders 2026-02-30 too.
   return (await readTrackerRows(root)).some((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date) && row.date > day
     && (normalizeCompany(row.company) === normalizeCompany(company)
-      || companiesMatchIgnoringCorporateForm(row.company, company)));
+      || companiesMatchIgnoringCorporateForm(row.company, company))
+    && roleFuzzyMatch(role, row.role));
 }
 
 export async function syncKitToTracker(kit: any, kitFile?: string) {
@@ -461,7 +466,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   // merge-tracker sets an addition aside when the row it matches was evaluated
   // later. Dated with an earlier first click, this one might then never reach the
   // tracker, however often it is saved. The applied date stays that first day.
-  const additionDay = await evaluatedAfter(root, company, day) ? localISODate(now) : day;
+  const additionDay = await evaluatedAfter(root, company, role, day) ? localISODate(now) : day;
 
   // New row: allocate report number atomically via reserve-report-num.mjs
   const reserved = await runCoreCli("reserve-report-num", []);

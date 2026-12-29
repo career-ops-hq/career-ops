@@ -1322,7 +1322,10 @@ test("a file that cannot be read does not hide the day of the first click", asyn
 
 test("a kit saved under a new number keeps the day of its first click", async () => {
   const kit = { ...initialKit, id: "kit-late-new", company: "Retry Co", matchScore: 4 };
-  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, reports, rows }) => {
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath, reports, rows }) => {
+    // A later evaluation of another job there does not change that day.
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-02-10 | Retry Co | Accountant | 4.5/5 | Evaluated | ❌ | — | Mine |\n`);
     // The first addition was merged, and its row was deleted since.
     await mkdir(join(additionsDir, "merged"), { recursive: true });
     fs.renameSync(join(additionsDir, "001-retry-co.tsv"), join(additionsDir, "merged", "001-retry-co.tsv"));
@@ -1330,7 +1333,7 @@ test("a kit saved under a new number keeps the day of its first click", async ()
     assert.equal(saved.status, 200);
     assert.equal(saved.applied, "2026-02-03");
     assert.deepEqual(saved.ledger, ["2026-02-03"]);
-    assert.match((await rows())[0], /\| 2026-02-03 \|.*\| Applied \|/);
+    assert.match((await rows()).find((row) => row.includes("| Engineer |")) ?? "", /\| 2026-02-03 \|.*\| Applied \|/);
     assert.ok((await reports()).every((name) => name.endsWith("-2026-02-03.md")));
   });
 });
