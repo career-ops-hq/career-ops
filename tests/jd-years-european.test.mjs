@@ -43,6 +43,12 @@ const STATED = [
   ["Vous avez 5 ans d'expérience", '5+'],
   ["5 ans d'expérience requis mais diplôme non exigé", '5+'],
   ['5 Jahre Berufserfahrung erforderlich und Abschluss nicht erforderlich', '5+'],
+  ["5 ans d'expérience requis et diplômes non exigés", '5+'],
+  ["5 ans d'expérience et 2 ans d'études requis", '5+'],
+  ["5 ans d'expérience exigés, débutants non acceptés", '5+'],
+  ['5 Jahre Berufserfahrung, keine Berufseinsteiger', '5+'],
+  ["5 ans d'expérience avec un diplôme universitaire", '5+'],
+  ['5 Jahre Berufserfahrung mit einem Hochschulabschluss', '5+'],
   ["Profil recherché :\n- Qualifications en finance souhaitées\n- 5 ans d'expérience obligatoires", '5+'],
   ["Profil recherché :\n- Anglais souhaité\n- 5 ans d'expérience", '5+'],
   ["5 ans d'expérience obligatoires\nFormation :\nLicence\nOu diplôme équivalent", '5+'],
@@ -100,6 +106,17 @@ test('a bar with another way in is shown but never drops', () => {
     '5 Jahre Berufserfahrung anstelle eines Abschlusses', "5 ans d'expérience à défaut de diplôme", '5 años de experiencia en lugar de un título']) {
     assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 1, stretchYears: 0 }), 'out', text);
   }
+});
+
+test('the profile of the company is no requirement section', () => {
+  for (const text of ["Profil de l'entreprise :\n15 ans d'expérience dans le secteur.", 'Perfil de la empresa:\n15 años de experiencia en el sector.']) {
+    assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 3, stretchYears: 0 }), 'out', text);
+  }
+});
+
+test('a degree stands in for the bar of its own clause, whatever an earlier one says', () => {
+  const read = parseYearsRequirement("2 ans d'expérience en Python souhaités, diplôme ou 5 ans d'expérience professionnelle requis.");
+  assert.notEqual(classifyYears(read, { years: 3, stretchYears: 0 }), 'out');
 });
 
 test('a figure tied to one skill is not the overall bar', () => {
