@@ -35,7 +35,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -174,10 +174,41 @@ export function validateCredentialRef(raw) {
   return { scheme, ref, pointer: `${scheme}:${ref}` };
 }
 
+const SENSITIVE_URL_PARAM_RE = /^(?:access_?token|refresh_?token|id_?token|api_?key|apikey|token|secret|password|passwd|auth|authorization|sig|signature|x-amz-signature|x-amz-security-token)$/i;
+
+/**
+ * Strip embedded userinfo and redact sensitive query parameters from a URL
+ * before storing or rendering it in a packet. Returns null if unparseable.
+ * @param {string | null | undefined} rawUrl
+ * @returns {string | null}
+ */
+export function sanitizeUrlForPacket(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  parsed.username = '';
+  parsed.password = '';
+  let changed = false;
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (SENSITIVE_URL_PARAM_RE.test(key)) {
+      parsed.searchParams.set(key, '[REDACTED]');
+      changed = true;
+    }
+  }
+  if (!changed && parsed.hash && detectSecretLikeValue(parsed.hash)) {
+    parsed.hash = '';
+  }
+  return parsed.toString();
+}
+
 /**
  * Validate an application URL: https:// required for remote hosts; plain http://
  * is accepted only for loopback hosts (localhost, 127.0.0.1, ::1). Never allows
- * embedded credentials.
+ * embedded credentials or secret-bearing query parameters.
  * @param {string} rawUrl
  * @returns {string}
  */
@@ -186,15 +217,20 @@ export function validateApplyUrl(rawUrl) {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`Invalid apply URL: "${rawUrl}"`);
+    throw new Error('Invalid apply URL.');
   }
   if (parsed.username || parsed.password) {
     throw new Error('Refusing apply URL with embedded credentials.');
   }
+  for (const [key, val] of parsed.searchParams.entries()) {
+    if (SENSITIVE_URL_PARAM_RE.test(key) || detectSecretLikeValue(val)) {
+      throw new Error('Refusing apply URL containing secret-bearing query parameters.');
+    }
+  }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   if (parsed.protocol !== 'https:' && !(isLoopback && parsed.protocol === 'http:')) {
-    throw new Error(`Refusing non-HTTPS apply URL: "${rawUrl}"`);
+    throw new Error('Refusing non-HTTPS apply URL (plain http:// is allowed for loopback only).');
   }
   return parsed.toString();
 }
@@ -409,9 +445,13 @@ export function parseReportMetadata(markdown) {
   const url = String(yamlMeta.url ?? pickHeader(/^\*\*URL:\*\*\s*(https?:\/\/\S+)/mi) ?? '').trim();
 
   const sharedBlockH = parseDraftAnswersBlockH(text);
-  const rawAnswers = sharedBlockH?.freeText?.length
-    ? sharedBlockH.freeText
-    : parseSectionHBullets(text);
+  const bulletAnswers = parseSectionHBullets(text);
+  // Prefer the mixed-format-aware parser whenever bullet-style items are present
+  // so standalone-bold and `- **Q?** A` entries in one Section H stay distinct.
+  const hasBulletQuestion = /^[-*]\s+\*\*.+?\*\*/m.test(text.slice(0, Math.max(0, text.search(/^##[ \t]+(?:Job Description|JD\b|Posting\b).*$/mi) >>> 0)));
+  const rawAnswers = hasBulletQuestion || !sharedBlockH?.freeText?.length
+    ? bulletAnswers
+    : sharedBlockH.freeText;
   const draftAnswers = rawAnswers.map((item) => ({
     question: item.question,
     answer: item.answer,
@@ -522,17 +562,26 @@ export function buildMetaMusePacket({
   credentialRefs = [],
   blocklistResult = { status: 'absent', path: null },
   applicationsMarkdown = '',
+  trackerError = null,
   generatedAt = new Date().toISOString(),
 }) {
   const meta = parseReportMetadata(reportMarkdown);
-  const reportUrl = meta.url ? validateApplyUrl(meta.url) : null;
-  const applyUrl = applyUrlOverride ? validateApplyUrl(applyUrlOverride) : reportUrl;
+  // Keep sanitized report URL provenance separately so a secure --url override
+  // can repair an HTTP report URL without leaking query-string credentials.
+  const rawReportUrl = meta.url || null;
+  const reportUrl = rawReportUrl ? sanitizeUrlForPacket(rawReportUrl) : null;
+  const applyUrl = applyUrlOverride
+    ? validateApplyUrl(applyUrlOverride)
+    : (rawReportUrl ? validateApplyUrl(rawReportUrl) : null);
   const ats = detectAtsFromUrl(applyUrl);
   const validatedRefs = credentialRefs.map(validateCredentialRef);
   const tracker = checkTrackerDuplicates(meta.company, meta.role, applyUrl, applicationsMarkdown);
   const knockOutWarnings = detectKnockOutWarnings(reportMarkdown);
 
   const blockers = [];
+  if (trackerError) {
+    blockers.push(`tracker_unreadable: ${trackerError}`);
+  }
   if (blocklistResult.status === 'hit') {
     blockers.push(`blacklist_hit: ${blocklistResult.match}${blocklistResult.reason ? ` (${blocklistResult.reason})` : ''}`);
   } else if (blocklistResult.status === 'unreadable') {
@@ -731,6 +780,37 @@ function collectRepeatedFlag(args, flag) {
   return out;
 }
 
+/**
+ * Atomically write the JSON + Markdown packet pair, restoring the previous JSON
+ * (or deleting the newly created JSON) if the Markdown write fails.
+ * @param {string} jsonPath
+ * @param {string} mdPath
+ * @param {string} jsonText
+ * @param {string} mdText
+ * @param {(path: string, content: string) => void} [writer]
+ */
+export function writePacketPair(jsonPath, mdPath, jsonText, mdText, writer = writeFileAtomic) {
+  assertNotSymlinkIfExists(jsonPath, 'JSON packet');
+  assertNotSymlinkIfExists(mdPath, 'Markdown packet');
+  const hadJson = existsSync(jsonPath);
+  const priorJson = hadJson ? readFileSync(jsonPath, 'utf-8') : null;
+  writer(jsonPath, jsonText);
+  try {
+    writer(mdPath, mdText);
+  } catch (mdErr) {
+    try {
+      if (hadJson && priorJson !== null) {
+        writer(jsonPath, priorJson);
+      } else if (existsSync(jsonPath)) {
+        unlinkSync(jsonPath);
+      }
+    } catch (rollbackErr) {
+      throw new Error(`Markdown packet write failed (${mdErr.message}); rollback of JSON packet also failed (${rollbackErr.message}).`);
+    }
+    throw mdErr;
+  }
+}
+
 function runCli() {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, {
@@ -746,9 +826,10 @@ function runCli() {
   }
 
   const dataRoot = getCareerOpsRoot();
+  const realRoot = realpathSync(dataRoot);
   let absReport;
   try {
-    absReport = assertInsideDirCanonical(reportArg, dataRoot, '--report');
+    absReport = assertInsideDirCanonical(reportArg, realRoot, '--report');
   } catch (err) {
     console.error(`Error: ${err.message}`);
     process.exit(1);
@@ -761,10 +842,10 @@ function runCli() {
   const pdfArg = flagValue(args, '--pdf');
   let relPdf = null;
   if (pdfArg) {
-    const outputDir = join(dataRoot, 'output');
+    const outputDir = join(realRoot, 'output');
     let absPdf;
     try {
-      const checkedRoot = assertInsideDirCanonical(pdfArg, dataRoot, '--pdf');
+      const checkedRoot = assertInsideDirCanonical(pdfArg, realRoot, '--pdf');
       absPdf = assertInsideDirCanonical(checkedRoot, outputDir, '--pdf');
     } catch (err) {
       console.error(`Error: ${err.message}`);
@@ -774,7 +855,7 @@ function runCli() {
       console.error(`Error: PDF not found inside output/: ${pdfArg}`);
       process.exit(1);
     }
-    relPdf = relative(realpathSync(dataRoot), absPdf).replaceAll('\\', '/');
+    relPdf = relative(realRoot, absPdf).replaceAll('\\', '/');
   }
 
   const applyUrlOverride = flagValue(args, '--url') || null;
@@ -784,15 +865,25 @@ function runCli() {
 
   const reportMarkdown = readFileSync(absReport, 'utf-8');
   const metaPreview = parseReportMetadata(reportMarkdown);
-  const blocklistResolved = resolveBlocklistPath(dataRoot);
+  const blocklistResolved = resolveBlocklistPath(realRoot);
   const blocklistResult = checkBlocklist(metaPreview.company, applyUrlOverride || metaPreview.url, blocklistResolved);
 
-  const trackerPath = resolveTrackerPath(dataRoot);
-  const applicationsMarkdown = existsSync(trackerPath) ? readFileSync(trackerPath, 'utf-8') : '';
+  const explicitTracker = Boolean(process.env.CAREER_OPS_TRACKER?.trim());
+  const trackerPath = resolveTrackerPath(realRoot);
+  let applicationsMarkdown = '';
+  let trackerError = null;
+  if (existsSync(trackerPath)) {
+    try {
+      applicationsMarkdown = readFileSync(trackerPath, 'utf-8');
+    } catch {
+      trackerError = `Cannot read active tracker: ${trackerPath}`;
+    }
+  } else if (explicitTracker) {
+    trackerError = `Configured CAREER_OPS_TRACKER does not exist: ${trackerPath}`;
+  }
 
-  const cvAbs = join(dataRoot, 'cv.md');
-  const profileAbs = getProfilePath(dataRoot);
-  const realRoot = realpathSync(dataRoot);
+  const cvAbs = join(realRoot, 'cv.md');
+  const profileAbs = getProfilePath(realRoot);
   const relReport = relative(realRoot, absReport).replaceAll('\\', '/');
 
   let packet;
@@ -807,6 +898,7 @@ function runCli() {
       credentialRefs,
       blocklistResult,
       applicationsMarkdown,
+      trackerError,
     });
   } catch (err) {
     console.error(`Error: ${err.message}`);
@@ -825,9 +917,9 @@ function runCli() {
     const outDirArg = flagValue(args, '--out') || 'output/meta-muse-packets';
     let absOutDir;
     try {
-      absOutDir = assertInsideDirCanonical(outDirArg, dataRoot, '--out');
+      absOutDir = assertInsideDirCanonical(outDirArg, realRoot, '--out');
       mkdirSync(absOutDir, { recursive: true });
-      absOutDir = assertInsideDirCanonical(absOutDir, dataRoot, '--out');
+      absOutDir = assertInsideDirCanonical(absOutDir, realRoot, '--out');
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);
@@ -836,10 +928,7 @@ function runCli() {
     const jsonPath = join(absOutDir, `${stem}.meta-muse.json`);
     const mdPath = join(absOutDir, `${stem}.meta-muse.md`);
     try {
-      assertNotSymlinkIfExists(jsonPath, 'JSON packet');
-      assertNotSymlinkIfExists(mdPath, 'Markdown packet');
-      writeFileAtomic(jsonPath, JSON.stringify(packet, null, 2) + '\n');
-      writeFileAtomic(mdPath, renderMetaMusePacketMarkdown(packet));
+      writePacketPair(jsonPath, mdPath, JSON.stringify(packet, null, 2) + '\n', renderMetaMusePacketMarkdown(packet));
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);

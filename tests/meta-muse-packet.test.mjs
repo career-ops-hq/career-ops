@@ -15,6 +15,7 @@ import {
   renderMetaMusePacketMarkdown,
   validateApplyUrl,
   validateCredentialRef,
+  writePacketPair,
 } from '../meta-muse-packet.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -150,6 +151,23 @@ test('parseReportMetadata ignores forged archived Machine Summary and reads loca
   const parsedEs = parseReportMetadata(esReport);
   assert.equal(parsedEs.draftAnswers.length, 1);
   assert.equal(parsedEs.draftAnswers[0].question, '¿Por qué Beta Co?');
+
+  // Mixed standalone-bold and bullet-style questions in one Section H stay distinct.
+  const mixed = [
+    '# Evaluation: Gamma Co',
+    '',
+    '## H) Draft Application Answers',
+    '**Why here?**',
+    'Relevant experience.',
+    '- **Years?** 4 years.',
+    '',
+    '## Job Description (archived verbatim)',
+    '- **Fake?** Should be ignored.',
+  ].join('\n');
+  const parsedMixed = parseReportMetadata(mixed);
+  assert.equal(parsedMixed.draftAnswers.length, 2);
+  assert.equal(parsedMixed.draftAnswers[0].question, 'Why here?');
+  assert.equal(parsedMixed.draftAnswers[1].question, 'Years?');
 });
 
 test('checkTrackerDuplicates uses localized aliases, shared company normalization, and exact posting IDs', () => {
@@ -220,6 +238,31 @@ test('buildMetaMusePacket enforces safety rules, blocks unknown/confidential com
   assert.equal(mismatch.target.reportUrl, 'https://boards.greenhouse.io/acme/jobs/12345');
   assert.equal(mismatch.target.applyUrl, 'https://boards.greenhouse.io/acme/jobs/99999');
   assert.ok(mismatch.preflight.blockers.some((b) => b.startsWith('report_url_mismatch')));
+
+  // HTTP report URL with sensitive query param can be repaired by clean HTTPS --url override
+  // without leaking the query token into JSON or Markdown output.
+  const tokenReport = SAMPLE_REPORT.replace(
+    'url: "https://boards.greenhouse.io/acme/jobs/12345"',
+    'url: "http://boards.greenhouse.io/acme/jobs/12345?access_token=topsecret123"',
+  );
+  const repaired = buildMetaMusePacket({
+    reportMarkdown: tokenReport,
+    reportPath: 'reports/004-http.md',
+    applyUrlOverride: 'https://boards.greenhouse.io/acme/jobs/12345',
+  });
+  assert.equal(repaired.status, 'needs_review');
+  assert.equal(repaired.target.applyUrl, 'https://boards.greenhouse.io/acme/jobs/12345');
+  assert.ok(!JSON.stringify(repaired).includes('topsecret123'));
+  assert.ok(!renderMetaMusePacketMarkdown(repaired).includes('topsecret123'));
+
+  // Missing explicit tracker error blocks staging.
+  const missingTrackerPacket = buildMetaMusePacket({
+    reportMarkdown: SAMPLE_REPORT,
+    reportPath: 'reports/001-acme.md',
+    trackerError: 'Configured CAREER_OPS_TRACKER does not exist',
+  });
+  assert.equal(missingTrackerPacket.status, 'blocked');
+  assert.ok(missingTrackerPacket.preflight.blockers.some((b) => b.startsWith('tracker_unreadable')));
 });
 
 test('CLI writes uniquely identified atomic packets, honors CAREER_OPS_TRACKER, and refuses --submit and raw secrets', () => {
@@ -277,6 +320,37 @@ test('CLI writes uniquely identified atomic packets, honors CAREER_OPS_TRACKER, 
     }
     assert.ok(stderr.length > 0);
     assert.ok(!stderr.includes('sk-1234567890abcdef'));
+
+    // Second report produces a distinct packetId (no filename collision).
+    writeFileSync(join(dir, 'reports', '002-acme.md'), SAMPLE_REPORT.replace('/jobs/12345', '/jobs/67890'));
+    execFileSync(process.execPath, [
+      CLI,
+      '--report', 'reports/002-acme.md',
+      '--write',
+    ], { env, encoding: 'utf-8' });
+    const filesAfterTwo = readdirSync(outDir).filter((f) => f.endsWith('.meta-muse.json'));
+    assert.equal(filesAfterTwo.length, 2);
+
+    // Missing explicit CAREER_OPS_TRACKER must block staging instead of reading as empty.
+    const missingEnv = cleanEnv(dir, { CAREER_OPS_TRACKER: join(dir, 'does-not-exist.md') });
+    const missingOut = execFileSync(process.execPath, [
+      CLI,
+      '--report', 'reports/001-acme.md',
+      '--json',
+    ], { env: missingEnv, encoding: 'utf-8' });
+    const missingParsed = JSON.parse(missingOut);
+    assert.equal(missingParsed.status, 'blocked');
+    assert.ok(missingParsed.preflight.blockers.some((b) => b.startsWith('tracker_unreadable')));
+
+    // writePacketPair rolls back JSON when Markdown write fails.
+    const pairJson = join(outDir, 'rollback.meta-muse.json');
+    const pairMd = join(outDir, 'rollback.meta-muse.md');
+    writeFileSync(pairJson, '{"v":1}\n');
+    assert.throws(() => writePacketPair(pairJson, pairMd, '{"v":2}\n', '# md\n', (p, c) => {
+      if (p === pairMd) throw new Error('disk full');
+      writeFileSync(p, c);
+    }));
+    assert.equal(readFileSync(pairJson, 'utf-8'), '{"v":1}\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
