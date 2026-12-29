@@ -41,6 +41,7 @@ import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './pat
 import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { coerceId } from './providers/_ids.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -70,6 +71,10 @@ function sanitizeJob(job) {
   const out = { title, url };
   if (typeof job.company === 'string') out.company = job.company.trim();
   if (typeof job.location === 'string') out.location = job.location.trim();
+  // The company and title check tells two openings apart by these.
+  const requisitionId = coerceId(job.requisitionId);
+  if (requisitionId) out.requisitionId = requisitionId;
+  if (typeof job.language === 'string' && job.language.trim()) out.language = job.language.trim();
   if (job.salary !== undefined) out.salary = job.salary;
   return out;
 }

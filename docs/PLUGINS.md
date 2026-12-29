@@ -65,6 +65,9 @@ A plugin whose manifest sets `"jobPostings": true` also gets the scanner's
 discovery filters: `data/blacklist.md` and `portals.yml`'s `title_filter` /
 `location_filter`. A posting whose company and title are already known is dropped
 too, also under a new link, and what it admits is recorded in `data/scan-history.tsv`.
+Return the employer's job number as `requisitionId` when you have it: two openings
+with one title and different numbers then stay two jobs. A posting with a number
+also counts as new when the known job has none on record.
 Leave the flag out when your results are not job postings (interview events, for
 example). Reach the network **only** through `ctx.fetch` (your manifest
 `allowedHosts` is enforced, with SSRF protection). Keys arrive via `ctx.env`,

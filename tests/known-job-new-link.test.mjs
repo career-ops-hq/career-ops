@@ -197,7 +197,10 @@ test('openrouter-runner scan: requisition numbers, aggregators and nameless boar
   const job = (n, requisition_id) => ({ title: 'Nurse', absolute_url: `https://job-boards.greenhouse.io/x/jobs/${n}`, requisition_id });
   const jobs = { globex: [job(1, 'R-1001'), job(2, 'R-1002'), job(3, 'R-1001')], talentpool: [job(4), job(5)], one: [job(6)], two: [job(7)] };
   const preload = join(dir, 'preload.mjs');
-  writeFileSync(preload, `const JOBS = ${JSON.stringify(jobs)};
+  // The runner checks each address before its request, so the lookup is stubbed too.
+  writeFileSync(preload, `import { setHostResolver } from ${href('liveness-browser.mjs')};
+setHostResolver(async () => ['93.184.216.34']);
+const JOBS = ${JSON.stringify(jobs)};
 globalThis.fetch = async (url) => new Response(JSON.stringify({ jobs: JOBS[String(url).split('/').at(-2)] }), { status: 200 });\n`);
   const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'openrouter-runner.mjs'), 'scan']);
   assert.deepEqual(added(dir).map((url) => Number(url.split('/').pop())).sort(), [1, 2, 4, 5, 6, 7], result.stdout + result.stderr);
@@ -302,6 +305,22 @@ test('plugins: job postings get the check, interview events do not', (t) => {
   assert.deepEqual(JSON.parse(result.stdout), [0, 1, 1]);
 });
 
+test('plugins: two requisitions or two languages of one title are two jobs, as in scan.mjs', (t) => {
+  const dir = sandbox(t);
+  const result = run(dir, ['--input-type=module', '-e', `
+    import { admitPluginJobs } from ${href('plugins.mjs')};
+    let n = 0;
+    const nurse = (extra) => ({ title: 'Nurse', url: 'https://jobs.example/plugin/' + ++n, company: 'Globex', ...extra });
+    const admit = (rows, config) => admitPluginJobs(rows.map(nurse), { id: 'demo', jobPostings: true, config }).jobs.map((j) => j.requisitionId ?? j.language);
+    console.log(JSON.stringify([
+      admit([{ requisitionId: 'R-1001' }, { requisitionId: ' R-1002 ' }, { requisitionId: 'R-1001' }, { requisitionId: 1003 }]),
+      admit([{ language: 'de' }, { language: 'en' }, { language: 'de' }], { scan_history: { dedup_include_language: true } }),
+      admit([{ language: 'de' }, { language: 'en' }]),
+    ]));
+  `]);
+  assert.deepEqual(JSON.parse(result.stdout), [['R-1001', 'R-1002', '1003'], ['de', 'en'], ['de']]);
+});
+
 // ── Dayforce boards ──────────────────────────────────────────────────
 
 test('foldBoardResult: a known job is counted once and never recorded', () => {
@@ -388,8 +407,8 @@ globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url
 const SWEEP_JOBS = `const job = (title, n) => ({ title, url: 'https://jobs.example/sweep/' + n, company: 'acme', location: 'Remote', description: '', postedAt: Date.now() });
 const JOBS = [job('Data Engineer', 1), job('Platform Engineer', 2), job('Platform Engineer', 3)];`;
 
-test('the sweep: --liveness keeps the second link of a new job when the first one is dead', (t) => {
-  const { dir, result } = runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
+/** A --liveness run over the applied job and three links of a new one. `answer` is what goto does at `url`. */
+const livenessRun = (t, answer) => runCommand(t, 'scan-ats-full', `import provider from ${href('providers/greenhouse.mjs')};
 import { chromium } from ${JSON.stringify(import.meta.resolve('playwright'))};
 ${SWEEP_JOBS}
 JOBS.push(job('Platform Engineer', 4));
@@ -397,14 +416,28 @@ provider.fetchListing = undefined;
 provider.fetch = async () => JOBS;
 let at = '';
 const page = {
-  goto: async (url) => { at = url; return { status: () => (url.endsWith('/2') ? 404 : 200) }; },
+  goto: async (url) => { at = url; ${answer} },
   url: () => at, title: async () => '', route: async () => {}, waitForTimeout: async () => {}, waitForLoadState: async () => {}, close: async () => {},
-  evaluate: async (fn, args) => (args ? [] : 'Platform Engineer. Join the team and build the platform with us.'),
+  evaluate: async (fn, args) => (args ? ['Apply now'] : 'Platform Engineer. Join the team and build the platform with us.'),
 };
 chromium.launch = async () => ({ newContext: async () => ({ newPage: async () => page, close: async () => {} }), close: async () => {} });`, { args: ['--liveness', '--json'] });
+
+test('the sweep: --liveness keeps the second link of a new job when the first one is dead', (t) => {
+  const { dir, result } = livenessRun(t, "return { status: () => (url.endsWith('/2') ? 404 : 200) };");
   assert.match(result.stderr, /expired +acme \| Platform Engineer/, 'premise: the first link is dead');
   assert.deepEqual(added(dir), ['https://jobs.example/sweep/3'], result.stderr);
   assert.equal(JSON.parse(result.stdout).postingsDroppedKnownRole, 2, 'the applied job and the third link');
+});
+
+test('the sweep: --liveness keeps a link found open over one it could not check', (t) => {
+  const { dir, result } = livenessRun(t, "if (!url.endsWith('/3')) throw new Error('net::ERR_CONNECTION_RESET'); return { status: () => 200 };");
+  assert.match(result.stderr, /uncertain +acme \| Platform Engineer[^]*active +acme \| Platform Engineer/, 'premise: the first link could not be checked, the second is open');
+  assert.deepEqual(added(dir), ['https://jobs.example/sweep/3'], result.stderr);
+});
+
+test('the sweep: --liveness keeps one link when it could check none', (t) => {
+  const { dir, result } = livenessRun(t, "throw new Error('net::ERR_CONNECTION_RESET');");
+  assert.deepEqual(added(dir), ['https://jobs.example/sweep/2'], result.stderr);
 });
 
 test('the sweep: a --seeds pass gets the check too', (t) => {

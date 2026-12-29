@@ -3302,7 +3302,10 @@ async function main() {
     // Only verified matches claim a listing identity, and one per identity is
     // kept (an active one over an uncertain alias), as scan.mjs does.
     const statusByOffer = new Map();
-    offers = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer)
+    const verified = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer);
+    // The same for two links to one job: those found open claim it first.
+    const isActive = (o) => statusByOffer.get(o) === 'active';
+    offers = [...verified.filter(isActive), ...verified.filter((o) => !isActive(o))]
       .filter((o) => knownRoleGate.keepsVerified(o));
   }
   offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
