@@ -19,13 +19,10 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../src/lib/scheduled-scan-timeout.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
-export const MAX_ATTEMPTS = 3;
-export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
-const MIN_SCAN_TIMEOUT_MINUTES = 5;
-const MAX_SCAN_TIMEOUT_MINUTES = 600;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -310,23 +307,9 @@ export function completionOutput(claim, result) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
-/**
- * The scan's time limit: the job's own `scanTimeoutMinutes`, then
- * CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES, then 25 minutes.
- */
-export function scanTimeoutMs(job, env = process.env) {
-  for (const value of [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES]) {
-    if (value === undefined || value === null || String(value).trim() === "") continue;
-    const minutes = Number(value);
-    if (!Number.isFinite(minutes) || minutes <= 0) continue;
-    return Math.min(MAX_SCAN_TIMEOUT_MINUTES, Math.max(MIN_SCAN_TIMEOUT_MINUTES, Math.round(minutes))) * 60_000;
-  }
-  return SCAN_TIMEOUT_MS;
-}
-
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
-  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
+  const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -509,6 +492,11 @@ async function main() {
   const root = getCareerOpsRoot();
   const args = process.argv.slice(2);
   const manualJobId = requestedJobId(args);
+  const timeoutIndex = args.indexOf("--scan-timeout-minutes");
+  const scanTimeoutMinutes = timeoutIndex < 0 ? undefined : Number(args[timeoutIndex + 1]);
+  if (timeoutIndex >= 0 && (!manualJobId || !Number.isInteger(scanTimeoutMinutes) || scanTimeoutMinutes < 5 || scanTimeoutMinutes > 600)) {
+    throw new Error("Manual scan timeout must be an integer from 5 to 600 minutes.");
+  }
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
   // A start from the page's "Check due jobs now" is not the outside scheduler
@@ -545,7 +533,7 @@ async function main() {
 
       if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
+      const result = executeJob(root, claim.job, manualJobId ? { scanTimeoutMinutes } : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
       return completionOutput(claim, result);
     },
