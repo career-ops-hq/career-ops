@@ -200,7 +200,7 @@ export async function ReportView({
               <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
                 {app && <StatusSelect n={id} current={app.status} />}
                 {spend.generateCv && (
-                  <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
+                  <GeneratePdfButton n={id} reportNum={reportNum} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
                 {spend.checklist && applyHref && (
