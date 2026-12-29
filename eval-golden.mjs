@@ -57,6 +57,7 @@ const COST_PER_RUN_USD = {};
 const HELP = `eval-golden.mjs — golden-set eval harness (#1354)
 
   --replay         Replay recorded fixtures (default; offline, $0, deterministic)
+  --title-recall   Check the global title gate on hand-curated apply cases (offline)
   --live           Call the model live via openai-eval.mjs (needs key + cv.md)
   --model <id>     Candidate model id to evaluate (default: cheap-stub)
   --golden <dir>   Golden-set directory (default: evals/golden)
@@ -72,7 +73,7 @@ const args = process.argv.slice(2);
 // fixtures and could print PASS at exit 0 — a verdict on a model nobody asked
 // about. validateFlags also owns --help/-h (an unknown flag still errors even
 // when --help is present).
-validateFlags(args, ['--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--help', '-h'], HELP,
+validateFlags(args, ['--title-recall', '--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--help', '-h'], HELP,
   { valueFlags: ['--model', '--golden', '--fixtures'], requireOperand: true });
 
 const mode  = args.includes('--live') ? 'live' : 'replay';
@@ -201,6 +202,57 @@ function median(xs) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+async function reportTitleRecall(files) {
+  const conflict = ['--live', '--replay', '--model', '--fixtures', '--allow-missing'].find(flag => hasFlag(args, flag));
+  if (conflict) throw new Error(`--title-recall cannot be combined with ${conflict}`);
+
+  const titles = [];
+  let untitled = 0;
+  for (const file of files) {
+    const row = JSON.parse(readFileSync(join(goldenDir, file), 'utf8'));
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error(`invalid golden case ${file}: expected an object`);
+    }
+    const { label, title } = row;
+    if (label?.provenance !== 'hand-curated') continue;
+    if (!['apply', 'maybe', 'skip'].includes(label.decision)) {
+      throw new Error(`invalid golden case ${file}: label.decision must be apply, maybe or skip`);
+    }
+    if (label.decision !== 'apply') continue;
+    if (title === undefined) {
+      untitled++;
+      continue;
+    }
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new Error(`invalid golden case ${file}: expected a non-empty title`);
+    }
+    titles.push(title);
+  }
+  if (untitled) console.error(`Skipped ${untitled} apply case(s) without a title`);
+  if (!titles.length) {
+    console.log('Title recall: n/a (no hand-curated apply cases with a title)');
+    return;
+  }
+
+  const { PORTALS_PATH, buildTitleGate, buildContentFilter } = await import('./scan.mjs');
+  const { loadYaml } = await import('./lib/yaml-document.mjs');
+  const config = loadYaml(readFileSync(PORTALS_PATH, 'utf8'));
+  if (!config?.title_filter) throw new Error(`missing global title_filter in ${PORTALS_PATH}`);
+  const { validatePortalsConfig } = await import('./validate-portals.mjs');
+  const { errors, warnings } = await validatePortalsConfig({
+    title_filter: config.title_filter, content_filter: config.content_filter,
+  });
+  const problem = errors[0] ?? warnings.find(w => w.path.startsWith('title_filter.'));
+  if (problem) throw new Error(`${problem.path}: ${problem.message}`);
+  const gate = buildTitleGate(config.title_filter, buildContentFilter(config.content_filter));
+  const missed = titles.filter(title => gate(title) === 'reject');
+  const lines = [
+    `Title recall: ${titles.length - missed.length}/${titles.length} apply cases kept`,
+    ...missed.map(title => `  Missed: ${JSON.stringify(title)}`),
+  ];
+  await new Promise(resolve => process.stdout.write(lines.join('\n') + '\n', resolve));
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
@@ -211,8 +263,12 @@ if (!existsSync(goldenDir)) {
 
 let cases;
 try {
-  cases = readdirSync(goldenDir)
-    .filter((f) => f.endsWith('.json'))
+  const files = readdirSync(goldenDir).filter((f) => f.endsWith('.json'));
+  if (args.includes('--title-recall')) {
+    await reportTitleRecall(files);
+    process.exit(0);
+  }
+  cases = files
     .map((f) => {
       const parsed = JSON.parse(readFileSync(join(goldenDir, f), 'utf8'));
       if (typeof parsed?.id !== 'string' ||

@@ -102,6 +102,22 @@ no fixture for the requested model is listed as *not recorded* and left out of
 the agreement denominator, but it fails the gate unless `--allow-missing` asks
 for the recorded subset — so a plain pass always covers the whole set.
 
+### Check your title filter offline
+
+Run `node eval-golden.mjs --title-recall --golden /path/to/private/cases`.
+Keep your cases outside the checkout. Save one JSON object per file.
+
+```json
+{ "title": "Platform Engineer", "label": { "provenance": "hand-curated", "decision": "apply" } }
+```
+
+The report uses the global `title_filter` in `portals.yml`. It counts how many
+hand-curated `apply` titles reach content review and lists the titles it rejects.
+A rescue counts as kept. The report excludes `maybe`, `skip`, and unlabelled
+cases. It reports skipped `apply` cases without a title and prints `n/a` if
+none qualify. Employer overrides, model calls, fixtures, and scoring stay out
+of this check.
+
 ## Recording real Claude Code runs (v2)
 
 `evals/record-claude.mjs` records fixtures from the product's main path —
