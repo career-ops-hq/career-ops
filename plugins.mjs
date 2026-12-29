@@ -147,9 +147,11 @@ export function newPipelineJobs(found, pipelineUrls) {
  * normalized URL: checking the pipeline alone re-queued roles already applied
  * to. A plugin whose manifest declares `jobPostings: true` also gets the
  * scanner's discovery filters, data/blacklist.md and the title and location
- * filters. Other ingests (google-calendar and outlook-interviews return
- * interview events titled "Interview with Acme") would lose every row to a
- * title filter written for job titles, so they skip those filters.
+ * filters, and its company and title check, which drops a known job posted
+ * under a new link. Other ingests (google-calendar and outlook-interviews
+ * return interview events titled "Interview with Acme") would lose every row to
+ * a title filter written for job titles, and a second interview to the first,
+ * so they skip those checks.
  *
  * @param {Array<object>} found - Hook results, validated before admission.
  * @param {object} options
@@ -163,7 +165,7 @@ export function admitPluginJobs(found, { id, jobPostings = false, pipelineUrls =
   found = found.map(sanitizeJob).filter(Boolean);
   const discoveryFilters = jobPostings
     ? { config }
-    : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map() };
+    : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), roles: null };
   const gate = createAdmissionGate({ ...discoveryFilters, ...gateOptions });
   // Dedup against the pipeline entries the gate still holds as seen. A
   // checked-off entry whose scan-history rows the recheck window released is

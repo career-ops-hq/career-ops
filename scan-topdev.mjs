@@ -66,6 +66,8 @@ import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
 // ── Constants ────────────────────────────────────────────────────────
 
 export const ALLOWED_HOST = 'topdev.vn';
+/** Written as the company of a card that names none. */
+const UNNAMED_EMPLOYER = 'TopDev';
 const SEARCH_BASE_URL = 'https://topdev.vn/jobs/search';
 
 const DEFAULT_MAX_PAGES = 5;
@@ -535,7 +537,7 @@ export async function main({ argv = [] } = {}) {
     return 1;
   }
 
-  const gate = createAdmissionGate({ config });
+  const gate = createAdmissionGate({ config, unnamedEmployers: [UNNAMED_EMPLOYER] });
   const date = localToday();
 
   // No recency cutoff. An unseen posting older than the last run is still new
@@ -611,7 +613,7 @@ export async function main({ argv = [] } = {}) {
 
           const canonical = {
             url: job.url,
-            company: job.company || 'TopDev',
+            company: job.company || UNNAMED_EMPLOYER,
             title: job.title,
             location: job.location,
             source: 'topdev',
@@ -626,6 +628,9 @@ export async function main({ argv = [] } = {}) {
           if (reason === 'blacklisted') continue;
           if (reason === 'title') { titleSkipped.push(canonical); continue; }
           if (reason === 'location') { locationSkipped.push(canonical); continue; }
+          // Counted, with no history row: a skipped_dup row would keep this link
+          // out for good, also after the job it repeats is gone.
+          if (reason === 'duplicate-role') continue;
           newOffers.push(canonical);
         }
 
@@ -655,6 +660,7 @@ export async function main({ argv = [] } = {}) {
   console.log(`Filtered location:  ${locationSkipped.length}`);
   console.log(`Blacklisted:        ${gate.counts.blacklisted}`);
   console.log(`Duplicates:         ${dupeSkipped.length + newOffers.length - addedOffers.length}`);
+  console.log(`Same role known:    ${gate.counts.duplicateRole}`);
   console.log(`New offers:         ${addedOffers.length}`);
 
   if (errors.length > 0) {

@@ -53,6 +53,8 @@ import { browserLaunchOptions } from './lib/browser-launch.mjs';
 // poison the first one's dedup history.
 const SCAN_HISTORY    = SCAN_HISTORY_PATH;
 const DATA_ROOT       = getCareerOpsRoot();
+// Written as the company of a row that names no authority.
+const UNNAMED_EMPLOYER = 'Interamt';
 const INTERAMT_HOME   = 'https://interamt.de/koop/app/';
 // Direct offer URL — constructed from StellenangebotId.
 // Wicket adds a session version number (?28&id=...) during live navigation,
@@ -220,7 +222,7 @@ async function extractRows(page) {
 
       const title        = cell('Stellenbezeichnung');
       const id           = row.querySelector('td[data-field="StellenangebotId"] span')?.textContent?.trim() || '';
-      const company      = cell('Behoerde') || 'Interamt';
+      const company      = cell('Behoerde') || 'Interamt'; // UNNAMED_EMPLOYER; this runs in the page
       const modality     = cell('Dienstort');
       const city         = cell('PLZOrte');
       const publishedDate = cell('Von');
@@ -357,7 +359,7 @@ async function main() {
 
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
 
-  const gate = createAdmissionGate({ config });
+  const gate = createAdmissionGate({ config, unnamedEmployers: [UNNAMED_EMPLOYER] });
   const date = localToday();
 
   const lastScanDate = NO_DATE_FILTER ? null : loadLastScanDate();
@@ -422,16 +424,20 @@ async function main() {
 
           if (handledThisRun.has(canonical.url)) continue;
           handledThisRun.add(canonical.url);
-          const reason = gate.check(canonical);
+          const reason = gate.check(canonical, { claimRole: false });
           if (reason === 'seen') { dupeSkipped.push(canonical); continue; }
           // Blacklist skips are counted, not written to scan-history, as in
           // scan.mjs: removing the entry later lets the posting through again.
           if (reason === 'blacklisted') continue;
           if (reason === 'title') { titleSkipped.push(canonical); continue; }
           if (reason === 'location') { locationSkipped.push(canonical); continue; }
+          // Counted, with no history row: a skipped_dup row would keep this link
+          // out for good, also after the job it repeats is gone.
+          if (reason === 'duplicate-role') continue;
           // Same-day offers pass: lastScanDate is the day of the last run, and an
           // offer published later that same day should not be treated as stale.
           if (lastScanDate && pubDate && pubDate < lastScanDate) { dateSkipped.push(canonical); continue; }
+          gate.claimRole(canonical);
           newOffers.push(canonical);
         }
 
@@ -488,6 +494,7 @@ async function main() {
   console.log(`Blacklisted:        ${gate.counts.blacklisted}`);
   console.log(`Filtered by date:   ${dateSkipped.length}`);
   console.log(`Duplicates:         ${dupeSkipped.length + alreadyThere}`);
+  console.log(`Same role known:    ${gate.counts.duplicateRole}`);
   console.log(`New offers:         ${reported.length}`);
 
   if (errors.length > 0) {

@@ -1088,10 +1088,10 @@ export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath
 // DATA_ROOT-anchored, while the __dirname-relative paths here ignored it.
 //
 // Admission goes through the shared gate (#5478): the seen set compares
-// normalized URLs across scan-history, the pipeline and the tracker, and the
-// blacklist and location filter apply as they do in scan.mjs. The raw-URL sets
-// this built before re-queued a posting whose URL differed by a tracking
-// parameter, and nothing here read data/blacklist.md.
+// normalized URLs, and company with title, across scan-history, the pipeline
+// and the tracker, and the blacklist and location filter apply as they do in
+// scan.mjs. The raw-URL sets this built before re-queued a posting whose URL
+// differed by a tracking parameter, and nothing here read data/blacklist.md.
 export async function addToPipeline(entries, config = {}, gate = createAdmissionGate({ config })) {
   // The shared writers take {url, company, title, location}; this module calls
   // the title `role`.

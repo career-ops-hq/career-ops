@@ -87,7 +87,8 @@ export function decodeHtml(text) {
  * @param {Set<string>} [options.seenRoles] - Existing company+role keys (tests).
  */
 export function createLocalGate({ config = {}, gateOptions = {}, seenRoles } = {}) {
-  const gate = createAdmissionGate({ config, ...gateOptions });
+  // roles: null, because the same-role check below compares company names its own way.
+  const gate = createAdmissionGate({ config, roles: null, ...gateOptions });
   const includeLocation = resolveDedupIncludeLocation(config);
   let roles;
   let locatedBases;

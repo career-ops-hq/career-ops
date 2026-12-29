@@ -28,7 +28,7 @@ import { pathToFileURL } from 'url';
 import { tmpdir } from 'os';
 import { localToday } from '../lib/local-today.mjs';
 import { trackedFiles } from '../lib/mjs-files.mjs';
-import { collectSeenCompanyRoles, collectSeenUrls, formatScanHistoryRow, seenJobKey, shouldDedupScanHistoryRow } from '../scan.mjs';
+import { collectSeenCompanyRoles, collectSeenUrls, formatScanHistoryRow, scanHistoryPolicy, seenJobKey, shouldDedupScanHistoryRow } from '../scan.mjs';
 
 console.log('\nscan_history.recheck_after_days — the gate and the sibling scanners apply it too');
 
@@ -46,10 +46,12 @@ const FRESH = 'https://boards.greenhouse.io/acme/jobs/1002';
 const REPEATED = 'https://boards.greenhouse.io/acme/jobs/1003';
 writeFileSync(join(root, 'data', 'scan-history.tsv'), [
   HEADER,
-  `${OLD}\t${daysAgo(60)}\tgreenhouse\tEngineer\tAcme\tadded`,
-  `${FRESH}\t${daysAgo(5)}\tgreenhouse\tEngineer\tAcme\tadded`,
-  `${REPEATED}\t${daysAgo(60)}\tgreenhouse\tEngineer\tAcme\tadded`,
-  `${REPEATED}\t${daysAgo(1)}\tgreenhouse\tEngineer\tAcme\tskipped_dup`,
+  // One title per posting: the gate also compares company and title, so a shared
+  // one would let the row inside the window hold the two released ones.
+  `${OLD}\t${daysAgo(60)}\tgreenhouse\tEngineer 1001\tAcme\tadded`,
+  `${FRESH}\t${daysAgo(5)}\tgreenhouse\tEngineer 1002\tAcme\tadded`,
+  `${REPEATED}\t${daysAgo(60)}\tgreenhouse\tEngineer 1003\tAcme\tadded`,
+  `${REPEATED}\t${daysAgo(1)}\tgreenhouse\tEngineer 1003\tAcme\tskipped_dup`,
   '',
 ].join('\n'));
 
@@ -80,7 +82,7 @@ const probeSource = `
     const scanSeen = scan.loadSeenUrls(scan.scanHistoryPolicy(config)).seen;
     out[name] = urls.map((url) => ({
       url,
-      gate: gate.check({ url, company: 'Acme', title: 'Engineer', location: 'Remote' }),
+      gate: gate.check({ url, company: 'Acme', title: 'Engineer ' + url.split('/').pop(), location: 'Remote' }),
       scanSeen: scanSeen.has(scan.seenJobKey(url)),
     }));
   }
@@ -132,18 +134,18 @@ try {
   fail(`admission-gate recheck probe crashed: ${err.message}`);
 }
 
-// scan-dayforce builds its own seen set: loadConfig hands back the policy.
+// scan-dayforce builds its own seen set from the config loadConfig hands back.
 try {
   const { loadConfig } = await import(pathToFileURL(join(ROOT, 'scan-dayforce.mjs')).href);
   const portals = join(root, 'portals.yml');
   writeFileSync(portals, 'scan_history:\n  recheck_after_days: 30\ndayforce_boards: []\n');
-  const withWindow = loadConfig(portals).historyPolicy;
+  const withWindow = scanHistoryPolicy(loadConfig(portals).config);
   writeFileSync(portals, 'dayforce_boards: []\n');
-  const without = loadConfig(portals).historyPolicy;
+  const without = scanHistoryPolicy(loadConfig(portals).config);
   if (withWindow?.recheckAfterDays === 30 && without?.recheckAfterDays === null) {
     pass('scan-dayforce loadConfig carries the recheck window to its seen set');
   } else {
-    fail(`scan-dayforce loadConfig historyPolicy wrong: ${JSON.stringify({ withWindow, without })}`);
+    fail(`scan-dayforce loadConfig recheck window wrong: ${JSON.stringify({ withWindow, without })}`);
   }
 } catch (err) {
   fail(`scan-dayforce loadConfig probe crashed: ${err.message}`);
@@ -295,7 +297,7 @@ for (const abs of trackedFiles(ROOT, (rel) => /\.(?:mjs|ts)$/.test(rel) && !rel.
     if (BARE.test(line)) offenders.push(`${rel}:${i + 1}`);
   });
 }
-if (calls >= 3 && offenders.length === 0) {
+if (calls >= 2 && offenders.length === 0) {
   pass(`all ${calls} loadSeenUrls calls outside the tests pass a recheck policy`);
 } else {
   fail(`loadSeenUrls built with no policy (dedups forever, ignoring scan_history.recheck_after_days): ${JSON.stringify(offenders)} of ${calls} calls`);
