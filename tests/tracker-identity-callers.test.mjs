@@ -29,12 +29,19 @@ function workspace(t, rows, omit = [], reports = {}) {
   return { root, tracker };
 }
 
+/** An environment that keeps every path inside the workspace. An inherited
+ * override such as CAREER_OPS_FOLLOWUPS would send writes to the user's files. */
+function workspaceEnv(root, tracker) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('CAREER_OPS_')));
+  return { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker };
+}
+
 /** The tracker rows dedup-tracker leaves. */
 function dedupRows(t, rows, omit, reports) {
   const { root, tracker } = workspace(t, rows, omit, reports);
   execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker },
+    env: workspaceEnv(root, tracker),
   });
   return readFileSync(tracker, 'utf8').split('\n').filter(line => /^\| \d+ \|/.test(line));
 }
@@ -47,7 +54,7 @@ function verify(t, rows) {
   const { root, tracker } = workspace(t, rows);
   const { stdout } = spawnSync(process.execPath, [join(ROOT, 'verify-pipeline.mjs')], {
     cwd: ROOT, encoding: 'utf8', timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_REPORTS: join(root, 'reports') },
+    env: workspaceEnv(root, tracker),
   });
   assert.match(stdout, /Pipeline Health:/);
   return stdout;
