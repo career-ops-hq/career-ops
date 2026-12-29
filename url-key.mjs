@@ -430,6 +430,12 @@ const AGGREGATOR_POSTING_ID = {
   'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // remotehunter.com/apply-with-ai/{uuid}: the UUID names the listing. Any other
+  // path carries no posting id and stays UNKNOWN.
+  'remotehunter.com': (u) => /^\/apply-with-ai\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // haystackapp.io/jobs/{uuid}, plus the flow pages under it (/auto-apply/trial):
+  // the UUID names the listing on every one of them.
+  'haystackapp.io': (u) => /^\/jobs\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/[^?#]*)?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
