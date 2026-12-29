@@ -4040,7 +4040,7 @@ function bareNumberKey(raw) {
 }
 
 const COVERAGE_TERM = String.raw`(?:on[-‐‑– ]call|support|coverage|monitoring|availability|uptime)`;
-const COVERAGE_AMOUNT_PREFIX = String.raw`(?:\p{Sc}|\b(?:${CURRENCY_CODE_ALT}))\s?(?:\d[\d,.]*,)?`;
+const COVERAGE_AMOUNT_PREFIX = String.raw`(?:\p{Sc}|\b(?:${CURRENCY_CODE_ALT}))\s?(?:\d[\d,.]*,)?|(?<![\p{L}\p{N}])%(?:\d+,)?`;
 // Check for the slash first so a list like "24,24,24,..." never rescans each numeric prefix.
 const ROUND_THE_CLOCK = String.raw`\b(?=24[ \t]*\/)(?<![./]|${COVERAGE_AMOUNT_PREFIX})24[ \t]*\/[ \t]*7\b(?![./]\d)`;
 const COVERAGE_SCHEDULE_RE = new RegExp(
