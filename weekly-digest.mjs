@@ -57,6 +57,9 @@ const DEFAULT_QUESTION_BANK_PATH = join(DATA_ROOT, 'interview-prep', 'question-b
 
 const ROUND_ENUM = ['screen', 'hiring-manager', 'technical', 'system-design', 'behavioral', 'onsite', 'final'];
 
+// A session's competency annotation: `<!-- competency: tag[, tag...] -->`.
+const COMPETENCY_ANNOTATION_RE = /<!--\s*competency:\s*(.*?)\s*-->/g;
+
 // ── Date helpers ────────────────────────────────────────────────────
 
 function isValidDateStr(s) {
@@ -129,11 +132,28 @@ export function parseSessionFile(content) {
   const interviewerRole = String(front.interviewer_role ?? '').trim();
 
   const body = match[2] || '';
+  // One entry per competency per session. The digest counts interviews, so a
+  // tag a session names twice — in one annotation (`sql, SQL`) or in two — is
+  // still one competency of that interview; counting mentions put a single
+  // screen call under "Recurring competencies this week (2x)".
+  //
+  // An annotation inside a fenced code block is an example the notes quote, not
+  // an annotation: the debrief tool's README shows the syntax, and a session
+  // that pastes it would otherwise report the example as a competency. This is
+  // the rule extractGapsByCompany() already applies to its 🔴 lines.
   const competencyTags = [];
-  for (const m of body.matchAll(/<!--\s*competency:\s*(.*?)\s*-->/g)) {
+  const seenTags = new Set();
+  // Fenced lines are blanked rather than dropped, so an annotation whose tag
+  // list starts on the next line still reads as one annotation: the regex
+  // crosses newlines, and only the fenced regions are out of its reach.
+  const visibleOf = lineVisibility();
+  const visible = body.split('\n').map(visibleOf).join('\n');
+  for (const m of visible.matchAll(COMPETENCY_ANNOTATION_RE)) {
     for (const tag of m[1].split(',')) {
       const t = tag.trim().toLowerCase();
-      if (t) competencyTags.push(t);
+      if (!t || seenTags.has(t)) continue;
+      seenTags.add(t);
+      competencyTags.push(t);
     }
   }
 
@@ -207,41 +227,115 @@ function ruleColumn(line) {
 }
 
 /**
- * Returns a function that takes the lines of a Markdown text in order and tells
- * whether each one belongs to a fenced code block. A fence marker may be
- * indented at most 3 columns inside its container: the page, or the list item
- * the line is in.
+ * Returns a function that takes the lines of a Markdown text in order and gives
+ * back what that line contributes as content: '' for a line inside a fenced code
+ * block, '' for a line inside an ordinary HTML comment, and the readable part
+ * otherwise.
+ *
+ * An annotation is itself an HTML comment, so it needs the opposite treatment
+ * from a quoted example: a `<!-- competency: ... -->` keeps its own lines
+ * readable (the tag list may be on the next one), while any other comment is
+ * blanked, because what it quotes is an example rather than a gap or a
+ * competency. Text after a comment's `-->` on the same line is content again.
+ *
+ * Fences follow their containers. A fence opened inside a blockquote or a list
+ * item ends when that container does: an unquoted line after an unclosed quoted
+ * fence is ordinary text rather than the fence's content, a dedent out of the
+ * list item ends the fence inside it, and a literal `> ``` ` inside a top-level
+ * fence stays code instead of closing it. A marker may sit at most 3 columns
+ * inside its container, and a closing marker must be the same character and at
+ * least as long as the opener.
  */
-function fenceTracker() {
-  // Content columns of the list items the current line is in, outermost first.
+function lineVisibility() {
+  // Content columns of the list items still open, outermost first. They carry
+  // across lines; a line left of one ends it, and with it any fence inside it.
   const items = [];
   let fence = null;
+  let comment = null;
   return (rawLine) => {
-    const line = expandTabs(rawLine).trimEnd();
-    if (!line) return fence !== null;
-    let column = line.search(/\S/);
-    // A line left of the list item that holds the fence ends both.
-    if (fence && column < fence.base) fence = null;
+    const expanded = expandTabs(rawLine).trimEnd();
+    if (!expanded.trim()) return '';
+    const firstNonSpace = expanded.length - expanded.trimStart().length;
+    while (items.length && items[items.length - 1] > firstNonSpace) items.pop();
+
     if (fence) {
-      const text = line.slice(column);
-      if (/^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3) fence = null;
-      return true;
+      // The line has to still carry the containers the fence was opened in.
+      const quotesHold = fence.quotes.every((column) => expanded[column] === '>');
+      const itemsHold = fence.items.every((column) => firstNonSpace >= column);
+      if (quotesHold && itemsHold) {
+        // The closing marker sits at most 3 columns inside the container the
+        // fence was opened in; deeper is code, not a marker.
+        const base = fence.items.length ? fence.items[fence.items.length - 1] : 0;
+        const text = firstNonSpace - base <= 3 ? expanded.slice(firstNonSpace) : '';
+        const close = /^(`+|~+)$/.exec(text);
+        if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+        return '';
+      }
+      // The container that held the fence ended, so the fence did too; this
+      // line is read as content rather than as the fence's last line.
+      fence = null;
     }
-    while (items.length && items[items.length - 1] > column) items.pop();
-    const base = () => items[items.length - 1] ?? 0;
-    // "* * *" is a horizontal rule, not three list items.
-    const rule = ruleColumn(line);
-    for (let item; column < rule && column - base() <= 3 && (item = line.slice(column).match(/^([-*+]|\d{1,9}[.)])( +|$)/)); ) {
-      // The text starts one column after the marker if the item has none on
-      // this line, or if it is indented code (five or more spaces).
-      const spaces = item[2].length;
-      items.push(column + item[1].length + (spaces >= 1 && spaces <= 4 ? spaces : 1));
-      column += item[0].length;
+
+    if (comment) {
+      const end = expanded.indexOf('-->');
+      if (comment === 'annotation') {
+        if (end !== -1) comment = null;
+        return expanded;
+      }
+      if (end === -1) return '';
+      comment = null;
+      // Another comment may open on the same line; its backticks are text too.
+      const suffix = expanded.slice(end + 3).trim();
+      const opened = suffix.lastIndexOf('<!--');
+      if (opened !== -1 && opened > suffix.lastIndexOf('-->')) {
+        comment = /<!--\s*competency:/.test(suffix.slice(opened)) ? 'annotation' : 'other';
+      }
+      return suffix;
     }
-    const marker = line.slice(column).match(/^(`{3,}(?!.*`)|~{3,})/);
-    if (!marker || column - base() > 3) return false;
-    fence = { marker: marker[1], base: base() };
-    return true;
+
+    // Containers this line opens, in the order they are written: a list marker
+    // may hold a quote (`- > ``` `), and a quote may hold a list. A container
+    // marker sits at most 3 columns inside its parent; deeper is content, which
+    // is what keeps a 4-column-indented fence from opening one.
+    const quotes = [];
+    let i = 0;
+    for (;;) {
+      // Depth is measured from the list item the line is in, so a fence four
+      // columns in is valid inside an item whose content starts at column 2.
+      const base = items.length ? items[items.length - 1] : 0;
+      const indent = /^[ \t]*/.exec(expanded.slice(i))[0].length;
+      const at = i + indent;
+      if (at - base > 3) break;
+      if (expanded[at] === '>') {
+        quotes.push(at);
+        i = expanded[at + 1] === ' ' ? at + 2 : at + 1;
+        continue;
+      }
+      // "* * *" is a horizontal rule, not three list items.
+      const item = ruleColumn(expanded) !== at
+        ? /^([-*+]|\d{1,9}[.)])( +|$)/.exec(expanded.slice(at))
+        : null;
+      if (item) {
+        items.push(at + item[0].length);
+        i = at + item[0].length;
+        continue;
+      }
+      i = at;
+      break;
+    }
+    const content = expanded.slice(i);
+    const marker = /^(`{3,}(?!.*`)|~{3,})/.exec(content);
+    if (marker) {
+      fence = { char: marker[1][0], length: marker[1].length, quotes, items: [...items] };
+      return '';
+    }
+    // Backticks inside an HTML comment are text, not a fence opener. A line may
+    // close one comment and open another, so what matters is the last opener.
+    const opened = content.lastIndexOf('<!--');
+    if (opened !== -1 && opened > content.lastIndexOf('-->')) {
+      comment = /<!--\s*competency:/.test(content.slice(opened)) ? 'annotation' : 'other';
+    }
+    return expanded;
   };
 }
 
@@ -270,13 +364,13 @@ export function extractGapsByCompany(content, companyNames) {
   // The headings the current line sits under, outermost first.
   const open = [];
   let currentCompany = null;
-  const inFence = fenceTracker();
+  const visibleOf = lineVisibility();
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
     // "## install" inside a code block is a comment, not a heading, and a 🔴
-    // there is part of an example, not a gap.
-    if (inFence(rawLine)) continue;
+    // there is part of an example, not a gap; an ordinary HTML comment reads the
+    // same way, and only what follows its terminator counts.
+    const line = visibleOf(rawLine).trim();
+    if (!line) continue;
     const heading = line.match(/^(#{1,6})(?:\s+(.*))?$/);
     if (heading) {
       const level = heading[1].length;
@@ -317,7 +411,13 @@ export function buildDigest(sessionsInRange, gapsByCompany = new Map()) {
       byCompany.set(key, { company: s.company, role: s.role, rounds: [] });
     }
     byCompany.get(key).rounds.push({ round: s.round, date: s.date, source: s.source, competencyTags: s.competencyTags });
-    for (const tag of s.competencyTags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    // Counted per session, not per mention: the tally is how many interviews
+    // raised a competency, and "recurring" below means it came up in more than
+    // one. A caller that hands in a session's tags with a repeat in it (a
+    // hand-built session in a test, a file another writer produced) must not
+    // change that, so the set is taken here as well as in parseSessionFile.
+    const tags = new Set((s.competencyTags ?? []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean));
+    for (const tag of tags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
   }
 
   const companies = [...byCompany.values()]
@@ -561,8 +661,8 @@ async function runSelfTest() {
     check(parsed.round === 'behavioral' && ROUND_ENUM.includes(parsed.round), 'round extracted and in enum');
     check(parsed.date === '2026-07-21', 'date extracted');
     check(parsed.company === 'Acme Corp', 'optional format/tone front-matter keys do not break parsing');
-    check(parsed.competencyTags.length === 3, 'all competency tags collected across Q&A pairs');
-    check(parsed.competencyTags.filter((t) => t === 'stakeholder-management').length === 2, 'repeated tag counted once per occurrence');
+    check(parsed.competencyTags.length === 2, 'each competency of the interview is collected once, across Q&A pairs');
+    check(parsed.competencyTags.filter((t) => t === 'stakeholder-management').length === 1, 'a tag named in two answers is one competency of the interview');
   }
 
   // Malformed / missing front matter must not crash.
