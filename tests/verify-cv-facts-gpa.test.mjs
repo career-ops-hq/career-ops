@@ -39,10 +39,11 @@ test('a GPA the source states passes in another spelling', () => {
   assert.deepEqual(invented('GPA 3.9', 'BSc, 3.9 / 4.0'), []);
 });
 
-test('a score without the word is the same claim on a line about education', () => {
+test('a score without the word is the same claim in an entry about education', () => {
   for (const text of [
     'BSc Computer Science, 3.9/4.0', 'BS Computer Science | 3.9 / 4', 'B.Tech, Lakeside Institute, 3.9/5.0',
     'Lakeside High School (2027), 3.9/4.0', 'Universität Wien, 3,9/4,0', "Master's in Physics (3.9/4.0)", 'GPA in the major and overall: 3.9/4.0',
+    '<p>B.Sc. Computer Science, 3.9/4.0</p><p>Skills</p>', '<li><b>B.Tech.</b> Computer Science <span>3.9/4.0</span></li>',
   ]) assert.deepEqual(claims(text), ['gpa 3.9'], text);
   assert.deepEqual(invented('BSc Computer Science, 3.9/4.0', 'BSc Computer Science, 3.5/4.0'), ['gpa 3.9']);
   assert.deepEqual(invented('BSc Computer Science, 3.9/4.0', 'GPA: 3.90'), []);
@@ -51,7 +52,8 @@ test('a score without the word is the same claim on a line about education', () 
 
 test('versions and skill ratings are not a GPA', () => {
   for (const text of [
-    '.NET 3.5/4.0', 'PCIe 3.0/4.0', 'Python 4.5/5', 'MS Excel 4/5', 'BS Economics, passed 9/10 modules',
+    '.NET 3.5/4.0', 'PCIe 3.0/4.0', 'Python 4.5/5', 'MS Excel 4/5', 'MS Excel 4.0/5', 'BS Economics, passed 9/10 modules',
+    'BSc Computer Science\nPython 4.5/5', '<p>BSc Computer Science</p><p>Skills: Python 4.5/5</p>', 'BSc Computer Science \\\\ Python 4.5/5',
   ]) assert.ok(!claims(text).some((claim) => claim.startsWith('gpa ')), `${text}: ${claims(text)}`);
   // Neither does a rating in the source back one in the CV.
   assert.deepEqual(invented('GPA 4.0', 'Skills: Python 4/5'), ['gpa 4']);

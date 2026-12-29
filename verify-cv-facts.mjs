@@ -501,12 +501,16 @@ const GPA_CLAIM_PATTERNS = [
 ];
 // The same score without the word: "BSc Computer Science, 3.9/4.0". Skills and
 // versions are written that way too ("Python 4.5/5", ".NET 3.5/4.0"), so the
-// line has to name a degree, a school or a GPA. "MS" and "BA" only in capitals.
+// entry has to name a degree, a school or a GPA. "MS" and "BA" only in
+// capitals, and not the Microsoft in "MS Excel".
 const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
-const EDUCATION_LINE_RES = [
+const EDUCATION_RES = [
   new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${GPA_WORD}|[BM]\.?[^\S\n]?(?:Sc|Tech|Eng)|Ph\.?[^\S\n]?D|bachelor|master(?:['’]?s|[^\S\n]of)|degree|diploma|universi[td]\p{L}*|college|institute|school|academy)(?![\p{L}\p{N}])`, 'iu'),
-  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}])/u,
+  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}]|[^\S\n]+(?:Access|Azure|Dynamics|Excel|Office|Outlook|Power|Project|SQL|Teams|Visual|Windows|Word))/u,
 ];
+// Where an entry ends: a line break, or the sentence break stripMarkup() leaves
+// between two HTML blocks. The dot in "B.Sc." or "Univ." ends nothing.
+const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s/u;
 const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
 
 const SIMPLE_CLAIM_PATTERNS = [
@@ -4041,12 +4045,12 @@ function metricText(text) {
   );
 }
 
-/** Scores with decimals and no word next to them, on a line about education. */
+/** Scores with decimals and no word next to them, in an entry about education. */
 function gpaScores(clean) {
   return [...clean.matchAll(GPA_SCORE_RE)].filter(({ 0: score, index }) => {
-    const end = clean.indexOf('\n', index);
-    const line = clean.slice(clean.lastIndexOf('\n', index) + 1, end === -1 ? clean.length : end);
-    return /[.,]/.test(score) && EDUCATION_LINE_RES.some((pattern) => pattern.test(line));
+    const before = clean.slice(Math.max(0, index - 300), index).split(ENTRY_END_RE).at(-1);
+    const after = clean.slice(index + score.length, index + score.length + 300).split(ENTRY_END_RE, 1)[0];
+    return /[.,]/.test(score) && EDUCATION_RES.some((pattern) => pattern.test(`${before} ${after}`));
   });
 }
 
