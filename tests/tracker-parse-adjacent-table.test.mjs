@@ -59,3 +59,47 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     fail(`a stray separator row cut the table: ${JSON.stringify(rows)}`);
   }
 }
+
+// A table pasted under the tracker whose header starts with digits is still a
+// header: `parseTrackerRow` accepts it (it only needs a number cell `parseInt`
+// takes), so the boundary check used to let it and its rows join the tracker -
+// an adjacent quarter table was counted as applications, and the report-link
+// repair could rewrite one of its cells (coderabbit Major on #10433).
+{
+  const quarters = '| 2026 | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug |';
+  const lines = ['# Applications Tracker', '', HEADER, SEP, live, quarters, SEP, '| 2025 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 |', ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
+  if (table && table.endIdx === 5 && rows.length === 1 && rows[0] === live) {
+    pass('a numeric header below the tracker ends it instead of joining it');
+  } else {
+    fail(`a numeric-header table joined the tracker: endIdx=${table && table.endIdx} rows=${JSON.stringify(rows)}`);
+  }
+}
+
+// The same for a header whose first cell merely starts with digits.
+{
+  const target = '| 2026 target | Date | Company | Role | Salary | Status | PDF | Report | Notes |';
+  const lines = ['# Applications Tracker', '', HEADER, SEP, live, target, SEP, '| 2025 | 10 | 20 | 30 | 40 | 50 | ✅ | — | x |', ''];
+  const table = resolveTrackerTable(lines, { allowTabs: true, allowIndentation: true });
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true });
+  if (table && table.endIdx === 5 && rows.length === 1 && rows[0] === live) {
+    pass('a header that starts with digits is not an application row');
+  } else {
+    fail(`a "2026 target" header joined the tracker: endIdx=${table && table.endIdx} rows=${JSON.stringify(rows)}`);
+  }
+}
+
+// The evidence rule must not cost a row that carries it: a row with a plain
+// number and a date still keeps the scan going past a separator under it.
+{
+  const row1 = '| 1 | 2026-09-01 | Acme Corp | Fullstack Engineer | 4.0/5 | Evaluated | ✅ | [1](reports/1.md) |  |';
+  const row2 = '| 2 | 2026-09-02 | Beta Ltd | Fullstack Engineer | 3.9/5 | Applied | ✅ | [2](reports/2.md) |  |';
+  const lines = ['# Applications Tracker', '', HEADER, SEP, row1, SEP, row2, ''];
+  const rows = trackerRowLines(lines, { allowTabs: true, allowIndentation: true }).filter((l) => !l.includes('|---'));
+  if (rows.length === 2 && rows[0] === row1 && rows[1] === row2) {
+    pass('an application row with a number and a date still crosses a stray separator');
+  } else {
+    fail(`an application row before a stray separator was dropped: ${JSON.stringify(rows)}`);
+  }
+}
