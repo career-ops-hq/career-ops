@@ -734,7 +734,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // A lone word may still be the short name of this role ("the Analyst
       // position"), so against other rows it weighs as much as a title.
       const rivalScore = score + (isRoleMatch || isLoneWord ? 1.5 : 0);
-      if (isLoneWord) loneWordMatches.push({ applicationNum: app.num, score: rivalScore, inSubject: isLoneSubjectWord });
+      if (isLoneWord) loneWordMatches.push({ applicationNum: app.num, score: rivalScore });
 
       if (isRoleMatch) {
         score += isLoneWord ? 1 : 1.5;
@@ -794,12 +794,12 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
-    // A lone word gives way to a whole title: any lone word to a title in the
-    // subject, one outside the subject also to a title in the body.
-    const [titleInSubject, titleInBody] = messageFields.map(text => bestMatches.some(match =>
-      match.signals.includes('role-title') && checkRoleMatchExact(text, match.role_hint, { bounded: true })));
-    const rivals = [...possibleMatches, ...loneWordMatches.filter(({ inSubject }) =>
-      !titleInSubject && (inSubject || !titleInBody))];
+    // A lone word gives way to a whole title in the subject only. In the body
+    // the whole title can be the other job: "... for the Backend position. Other
+    // openings: Product Designer."
+    const titleInSubject = bestMatches.some(match => match.signals.includes('role-title')
+      && checkRoleMatchExact(cand.subject || '', match.role_hint, { bounded: true }));
+    const rivals = titleInSubject ? possibleMatches : [...possibleMatches, ...loneWordMatches];
     const competingApplication = rivals.some(possible => possible.score >= highestScore
       && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';

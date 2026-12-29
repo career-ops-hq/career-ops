@@ -37,15 +37,11 @@ test('a reply with no title word is still a company-wide rejection', () => {
   assert.deepEqual(result.signals, ['company-wide-rejection']);
 });
 
-test('a full title wins over a stray word of the other title', () => {
-  const footer = 'You can manage your data in your account.';
-  const inBody = match({ body_snippet: `Your application to Acme for Support Engineer was not successful. ${footer}` });
-  const inSubject = match({ subject: 'Acme: Support Engineer', body_snippet: `${REJECTION} ${footer}` });
-  for (const result of [inBody, inSubject]) {
-    assert.equal(result.application_num, 2);
-    assert.equal(result.confidence, 'high');
-    assert.ok(result.signals.includes('role-title'));
-  }
+test('a full title in the subject wins over a stray word of the other title', () => {
+  const result = match({ subject: 'Acme: Support Engineer', body_snippet: `${REJECTION} You can manage your data in your account.` });
+  assert.equal(result.application_num, 2);
+  assert.equal(result.confidence, 'high');
+  assert.ok(result.signals.includes('role-title'));
 });
 
 test('a full title in the subject wins over a word it shares with the other title', () => {
@@ -57,14 +53,28 @@ test('a full title in the subject wins over a word it shares with the other titl
   }
 });
 
-test('a full title in the body wins only as whole words, and not over a word in the subject', () => {
+test('a full title in the body picks its application only when no word of the other title is there', () => {
+  const named = match({ body_snippet: 'Your application to Acme for Support Engineer was not successful.' });
+  assert.equal(named.application_num, 2);
+  assert.equal(named.confidence, 'high');
+  // The full title can be the job the mail is not about.
+  const apps = [row(1, 'Senior Backend Engineer'), row(2, 'Product Designer')];
+  for (const body_snippet of [
+    `${REJECTION} It was for the Backend position. Other openings: Product Designer.`,
+    'Your application for Product Designer at Acme is still under review. We will not move forward with you for the Backend position.',
+  ]) assertAmbiguous(match({ body_snippet }, apps), body_snippet);
+  assertAmbiguous(match({ body_snippet: 'Your application to Acme for Support Engineer was not successful. You can manage your data in your account.' }));
+  assertAmbiguous(match({ subject: 'Acme Analyst application', body_snippet: `${REJECTION} We still hire a Support Engineer.` }));
+  // A word that both titles share is a word of the other title too.
+  assertAmbiguous(match({ body_snippet: 'Your application to Acme for Data Analyst was not successful.' }, [row(1, 'Data Engineer'), row(2, 'Data Analyst')]));
+});
+
+test('a title in the subject counts as whole words only', () => {
   // "Visit support" holds "IT Support" once the spaces are gone.
   const it = [row(1, 'Data Analyst'), row(2, 'IT Support')];
-  assertAmbiguous(match({ body_snippet: `${REJECTION} Visit support to manage your data.` }, it));
+  assertAmbiguous(match({ subject: 'Visit support', body_snippet: `${REJECTION} Manage your data.` }, it));
   // A sender's own title.
   assertAmbiguous(match({ from: 'Jo Doe, Support Engineer <jo@mail.example>', body_snippet: `${REJECTION} Manage your data.` }));
-  // The subject names the other role.
-  assertAmbiguous(match({ subject: 'Acme Analyst application', body_snippet: `${REJECTION} We still hire a Support Engineer.` }));
 });
 
 test('two title words in a row count like the title', () => {
