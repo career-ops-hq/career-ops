@@ -124,6 +124,15 @@ You can mix cases. Each reference metric counts only cases with its label.
 On hand-curated cases, `label.archetype` and `label.score` are independently
 optional. Without reference archetypes, the archetype gate does not run.
 
+The 95% bootstrap interval uses the 2.5th and 97.5th percentiles of 2,000
+seeded resamples of the decision pairs. The report excludes undefined
+estimates and shows how many remain. If both sides always choose the same
+single class, kappa and its interval are `n/a`.
+
+Add `--min-kappa 0.6` to require an unrounded kappa of at least 0.6. The
+threshold accepts values from -1 to 1. This optional gate fails if kappa
+is unavailable. It leaves the archetype and objective checks in effect.
+
 ### Check your title filter offline
 
 Run `node eval-golden.mjs --title-recall --golden /path/to/private/cases`.
@@ -135,6 +144,7 @@ Keep your cases outside the checkout. Save one JSON object per file.
 
 The report uses the global `title_filter` in `portals.yml`. It counts how many
 hand-curated `apply` titles reach content review and lists the titles it rejects.
+Without a global `title_filter`, the scanner keeps every title and the report says so.
 A rescue counts as kept. The report excludes `maybe`, `skip`, and unlabelled
 cases. It reports skipped `apply` cases without a title and prints `n/a` if
 none qualify. Employer overrides, model calls, fixtures, and scoring stay out

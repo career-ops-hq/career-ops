@@ -29,7 +29,7 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
-import { DECISIONS, decisionMetrics } from './evals/decision-metrics.mjs';
+import { DECISIONS, decisionMetrics, bootstrapKappa } from './evals/decision-metrics.mjs';
 import { bandForScore } from './lib/score-action.mjs';
 import { parseScoreSummary } from './lib/tracker-addition.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -61,6 +61,7 @@ const HELP = `eval-golden.mjs — golden-set eval harness (#1354)
 
   --replay         Replay recorded fixtures (default; offline, $0, deterministic)
   --title-recall   Check the global title gate on hand-curated apply cases (offline)
+  --min-kappa <n>  Require hand-curated decision kappa of at least n (-1 to 1)
   --live           Call the model live via openai-eval.mjs (needs key + cv.md)
   --model <id>     Candidate model id to evaluate (default: cheap-stub)
   --golden <dir>   Golden-set directory (default: evals/golden)
@@ -76,8 +77,16 @@ const args = process.argv.slice(2);
 // fixtures and could print PASS at exit 0 — a verdict on a model nobody asked
 // about. validateFlags also owns --help/-h (an unknown flag still errors even
 // when --help is present).
-validateFlags(args, ['--title-recall', '--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--help', '-h'], HELP,
-  { valueFlags: ['--model', '--golden', '--fixtures'], requireOperand: true });
+validateFlags(args, ['--title-recall', '--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--min-kappa', '--help', '-h'], HELP,
+  { valueFlags: ['--model', '--golden', '--fixtures', '--min-kappa'], requireOperand: true });
+
+const threshold = argValue('--min-kappa');
+const minKappa = threshold === undefined ? null : Number(threshold);
+if (threshold !== undefined && (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(threshold) ||
+    Math.abs(minKappa) > 1 || args.filter(arg => arg.split('=')[0] === '--min-kappa').length > 1)) {
+  console.error('❌  --min-kappa requires one number between -1 and 1');
+  process.exit(1);
+}
 
 const mode  = args.includes('--live') ? 'live' : 'replay';
 const model = argValue('--model') || 'cheap-stub';
@@ -143,12 +152,12 @@ function parseSummary(text, strictScore) {
     const m = block && block[1].match(new RegExp(`${key}:\\s*(.+)`));
     return m ? m[1].trim() : '';
   };
-  // Keep the original reference parser. For decisions, normalize Markdown and
-  // a trailing /5 before requiring the entire score to be numeric.
-  const summary = strictScore ? parseScoreSummary(text) : null;
+  const summary = strictScore ? parseScoreSummary(text, { keepScale: true }) : null;
   const score = summary?.score ?? field('SCORE');
   return {
-    score: strictScore && !/^\d+(?:\.\d+)?$/.test(score) ? NaN : parseFloat(score),
+    score: strictScore
+      ? Number(score.match(/^(\d+(?:[.,]\d+)?)(?:\s*\/\s*5)?$/)?.[1]?.replace(',', '.'))
+      : parseFloat(score),
     archetype: ((summary?.archetype ?? field('ARCHETYPE')) || 'unknown').toLowerCase(),
     expectFailures: field('EXPECT_FAILURES') === 'none' ? '' : field('EXPECT_FAILURES'),
   };
@@ -235,10 +244,15 @@ function reportDecisions(pairs) {
   console.log(`  apply precision     : ${ratio(matrix[0][0], columns[0])}`);
   console.log(`  apply recall        : ${ratio(matrix[0][0], rows[0])}`);
   console.log(`  linear-weighted kappa: ${kappa?.toFixed(3) ?? 'n/a'}`);
+  const ci = kappa === null ? null : bootstrapKappa(pairs);
+  console.log('  95% bootstrap CI    : ' + (ci
+    ? `[${ci.low.toFixed(3)}, ${ci.high.toFixed(3)}] (${ci.defined}/${ci.draws} defined)`
+    : 'n/a'));
+  return kappa;
 }
 
 async function reportTitleRecall(files) {
-  const conflict = ['--live', '--replay', '--model', '--fixtures', '--allow-missing'].find(flag => hasFlag(args, flag));
+  const conflict = ['--live', '--replay', '--model', '--fixtures', '--allow-missing', '--min-kappa'].find(flag => hasFlag(args, flag));
   if (conflict) throw new Error(`--title-recall cannot be combined with ${conflict}`);
 
   const titles = [];
@@ -264,13 +278,18 @@ async function reportTitleRecall(files) {
   const { PORTALS_PATH, buildTitleGate, buildContentFilter } = await import('./scan.mjs');
   const { loadYaml } = await import('./lib/yaml-document.mjs');
   const config = loadYaml(readFileSync(PORTALS_PATH, 'utf8'));
-  if (!config?.title_filter) throw new Error(`missing global title_filter in ${PORTALS_PATH}`);
-  const { validatePortalsConfig } = await import('./validate-portals.mjs');
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(`invalid portals config: ${PORTALS_PATH}`);
+  }
+  const { portalTopLevelTypos, validatePortalsConfig } = await import('./validate-portals.mjs');
+  const typo = portalTopLevelTypos(config)[0];
+  if (typo) throw new Error(`unknown ${typo.key} in ${PORTALS_PATH}, did you mean ${typo.suggestion}?`);
   const { errors, warnings } = await validatePortalsConfig({
     title_filter: config.title_filter, content_filter: config.content_filter,
   });
   const problem = errors[0] ?? warnings.find(w => w.path.startsWith('title_filter.'));
   if (problem) throw new Error(`${problem.path}: ${problem.message}`);
+  if (config.title_filter === undefined) console.error('No global title_filter configured. All titles pass.');
   const gate = buildTitleGate(config.title_filter, buildContentFilter(config.content_filter));
   const missed = titles.filter(title => gate(title) === 'reject');
   const lines = [
@@ -290,7 +309,7 @@ if (!existsSync(goldenDir)) {
 
 let cases;
 try {
-  const files = readdirSync(goldenDir).filter((f) => f.endsWith('.json'));
+  const files = readdirSync(goldenDir).filter((f) => f.endsWith('.json')).sort();
   if (args.includes('--title-recall')) {
     await reportTitleRecall(files);
     process.exit(0);
@@ -324,8 +343,13 @@ if (cases.length === 0) {
   process.exit(1);
 }
 
-console.log(`\ngolden-set eval — model "${model}" (${mode}), ${cases.length} case(s)`);
 const hasDecisions = cases.some(tc => tc.decision);
+if (minKappa !== null && !hasDecisions) {
+  console.error('❌  --min-kappa unavailable without hand-curated decisions');
+  process.exit(1);
+}
+
+console.log(`\ngolden-set eval — model "${model}" (${mode}), ${cases.length} case(s)`);
 if (hasDecisions) console.log('(row ✅ needs all supplied labels to match)\n');
 else console.log(`(row ✅ needs both archetype + score; the gate counts archetype agreement only)\n`);
 
@@ -418,9 +442,13 @@ if (expectMisses.length) console.log(`  expect checks       : ${expectMisses.len
 if (mode === 'live') console.log(`  median latency      : ${median(latencies)}ms`);
 console.log(`  est. $/run          : ${cost != null ? `$${cost}` : 'n/a — TODO(#1354)'}`);
 
-if (hasDecisions) reportDecisions(pairs);
+const kappa = hasDecisions ? reportDecisions(pairs) : null;
 
 const reasons = [];
+if (minKappa !== null) {
+  if (kappa === null) reasons.push('kappa unavailable for --min-kappa');
+  else if (kappa < minKappa) reasons.push(`kappa ${kappa} below --min-kappa ${minKappa}`);
+}
 if (graded === 0) {
   reasons.push(`nothing recorded for "${model}" — record fixtures first`);
 } else {
@@ -437,4 +465,4 @@ const verdict = passed
   ? `${success}${unrecorded.length ? ` over the ${graded} recorded case(s)` : ''}`
   : reasons.join('; ');
 console.log(`\n  ${passed ? '✅ PASS' : '❌ FAIL'} — ${verdict}\n`);
-process.exit(passed ? 0 : 1);
+process.exitCode = passed ? 0 : 1;

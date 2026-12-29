@@ -44,7 +44,6 @@ test('replay compares personal decisions with the full evaluation bands', t => {
   assert.match(stdout, /raw agreement.*3\/6/);
   assert.match(stdout, /apply precision.*1\/2/);
   assert.match(stdout, /apply recall.*1\/3/);
-  // Observed distance = 5, expected distance = 34/6.
   assert.match(stdout, /weighted kappa.*0\.118/);
   assert.doesNotMatch(stdout, /archetype agreement meets|undefined|NaN/);
 });
@@ -65,6 +64,7 @@ test('no apply calls or a constant shared decision leave some statistics undefin
   assert.match(stdout, /apply precision.*n\/a/);
   assert.match(stdout, /apply recall.*n\/a/);
   assert.match(stdout, /weighted kappa.*n\/a/);
+  assert.match(stdout, /95% bootstrap.*n\/a/);
 });
 
 test('replay still enforces objective checks and fixture coverage', t => {
@@ -80,7 +80,7 @@ test('replay still enforces objective checks and fixture coverage', t => {
 });
 
 test('a malformed or out-of-range prediction fails even with --allow-missing', t => {
-  for (const score of ['', 'NaN', '4oops', '4/10', -1, 5.1]) {
+  for (const score of ['', 'NaN', '4oops', '4/10', '0/5,4', '4/5/5', -1, 5.1]) {
     const { status, stdout } = replay(t, [human('apply', score)], '--allow-missing');
     assert.equal(status, 1);
     assert.match(stdout, /case-0.*invalid SCORE/);
@@ -96,5 +96,46 @@ test('decision labels require explicit provenance and valid optional references'
     const result = replay(t, [row]);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /invalid golden case case-0.json/);
+  }
+});
+
+test('the seeded interval repeats and the optional gate uses the unrounded kappa', t => {
+  const first = replay(t, sample, '--min-kappa', '.117');
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /95% bootstrap.*\[-0\.500, 0\.800\] \(1999\/2000 defined\)/);
+  assert.equal(first.stdout, replay(t, sample, '--min-kappa=.117').stdout);
+  const failed = replay(t, sample, '--min-kappa=.118');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /FAIL.*kappa.*below/);
+});
+
+test('the gate accepts equality and negative thresholds, and preserves the archetype gate', t => {
+  const perfect = [human('apply', 5), human('skip', 1)];
+  const result = replay(t, perfect, '--min-kappa=1');
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /95% bootstrap.*\[1\.000, 1\.000\]/);
+  assert.equal(replay(t, [...perfect, { ...reference, label: { score: 4, archetype: 'bad' } }], '--min-kappa=1').status, 1);
+  const reversed = [human('skip', 5), human('apply', 1)];
+  assert.equal(replay(t, reversed, '--min-kappa', '-1').status, 0);
+  assert.equal(replay(t, reversed, '--min-kappa=0').status, 1);
+});
+
+test('an unavailable kappa cannot satisfy an explicit gate', t => {
+  for (const rows of [[reference], [human('apply', 5)], [reference, human('skip')]]) {
+    const result = replay(t, rows, '--allow-missing', '--min-kappa=-1');
+    assert.equal(result.status, 1);
+    assert.match(result.stdout + result.stderr, /kappa.*unavailable/);
+  }
+});
+
+test('invalid or incompatible --min-kappa fails before grading', () => {
+  for (const args of [
+    ['--min-kappa'], ['--min-kappa=1.1'], ['--min-kappa', '-1.1'], ['--min-kappa=0bad'],
+    ['--min-kappa=NaN'], ['--min-kappa=0', '--min-kappa=1'], ['--title-recall', '--min-kappa=0'],
+  ]) {
+    const result = spawnSync(NODE, [join(ROOT, 'eval-golden.mjs'), ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--min-kappa/);
+    assert.equal(result.stdout, '');
   }
 });

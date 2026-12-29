@@ -52,12 +52,19 @@ test('no titled apply cases means recall is undefined', t => {
   assert.match(result.stderr, /Skipped 1 apply/);
 });
 
+test('no global title filter keeps all eligible titles, as in a scan', t => {
+  const result = run(t, [curated('Platform Engineer')], '{}');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\/1 apply cases kept/);
+  assert.match(result.stderr, /no global title_filter/i);
+});
+
 test('invalid inputs fail without grading cases', t => {
   for (const [row, yaml, args, message] of [
     [curated('Engineer'), '{}', ['--live'], /--live/],
     [curated('Engineer'), 'title_filter: { positive: engineer }', [], /title_filter.positive/],
     [curated('Engineer'), 'title_filter: {}\ncontent_filter: true', [], /content_filter/],
-    [curated('Engineer'), '{}', [], /title_filter/],
+    [curated('Engineer'), 'title_filte: {}', [], /title_filter/],
     [curated('Engineer'), undefined, [], /custom.yml/],
     [curated('  '), '{}', [], /0.json.*title/],
     [curated('Engineer', 'typo'), '{}', [], /0.json.*decision/],
