@@ -53,10 +53,22 @@ const floor = NODE_MIN.split('.').slice(0, 2).join('.');
     ok(nodeFloor(v).pass === true, `Node ${v} passes the floor`);
   }
 
-  for (const junk of ['', 'unknown', undefined, '22']) {
+  for (const junk of ['', 'unknown', undefined, '22', '22.20.foo', '22.19.abc', '22.19.0.', '22.19.0.1', 'vv22.20.0']) {
     const r = nodeFloor(junk);
-    ok(r.pass === false, `an unreadable version (${JSON.stringify(junk)}) fails closed instead of passing`);
+    ok(r.pass === false && /^Could not read/.test(r.label), `an unreadable version (${JSON.stringify(junk)}) fails closed instead of passing`);
   }
+
+  const buildMeta = nodeFloor('22.19.0+win-x64');
+  ok(buildMeta.pass === true && buildMeta.label === `Node.js >= ${floor} (v22.19.0+win-x64)`,
+    'build metadata with a hyphen is not treated as a pre-release');
+
+  const preWithBuild = nodeFloor('22.19.0-rc.1+win-x64');
+  ok(preWithBuild.pass === false && /pre-release/.test(preWithBuild.label),
+    'a pre-release with build metadata is still flagged as a pre-release');
+
+  ok(nodeFloor('v22.20.0').label === `Node.js >= ${floor} (v22.20.0)`, 'v-prefixed pass label does not double the v');
+  ok(nodeFloor('v24.1.0').label === `Node.js >= ${floor} (v24.1.0)`, 'v24.1.0 pass label does not double the v');
+  ok(nodeFloor('v22.12.0').label === `Node.js >= ${floor} required (found v22.12.0)`, 'v-prefixed fail label does not double the v');
 }
 
 // ── Every restatement matches ────────────────────────────────────────
