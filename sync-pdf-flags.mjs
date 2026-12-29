@@ -285,8 +285,13 @@ export async function syncTrackerPdfFlags(options = {}) {
     const lines = content.split('\n');
     const colmap = resolveColumns(lines);
 
-    for (let i = 0; i < lines.length; i++) {
-      const row = parseTrackerRow(lines[i], colmap);
+    // Bounded by the tracker's own table, so an indented example above it is not
+    // read with the tracker's columns and flagged in its place (coderabbit on
+    // #10426).
+    const scanStart = table && table.separatorIdx >= 0 ? table.separatorIdx + 1 : 0;
+    const scanEnd = table && table.endIdx > scanStart ? table.endIdx : lines.length;
+    for (let i = scanStart; i < scanEnd; i++) {
+      const row = parseTrackerRow(lines[i], colmap, parseOptions);
       if (!row) continue;
 
       // The flag answers "does this row's report have a rendered CV?", so it
