@@ -24,18 +24,16 @@ import {
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
-  MAX_ATTEMPTS,
   MAX_RUNS,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
   writeJobPortals,
-  SCAN_TIMEOUT_MS,
-  scanTimeoutMs,
   touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -840,6 +838,26 @@ test("a job or the environment sets the scan time limit, bounded to 5-600 minute
     });
     assert.equal(timeout, 90 * 60_000);
     assert.equal(result.message, "Scanner timed out after 90 minutes.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a manual timeout snapshot overrides an edited job for every worker attempt", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-manual-snapshot-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    const timeouts = [];
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 25 }, {
+      scanTimeoutMinutes: 5,
+      env: { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" },
+      spawnFn: (_command, _args, options) => {
+        timeouts.push(options.timeout);
+        return { status: 1, stdout: "", stderr: "Synthetic failure" };
+      },
+    });
+    assert.deepEqual(timeouts, [300_000, 300_000, 300_000]);
+    assert.equal(result.state, "failed");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

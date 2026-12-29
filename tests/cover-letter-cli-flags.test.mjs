@@ -97,15 +97,15 @@ test('an overflowing cover letter is reported as a cover letter, not a CV', () =
   assert.throws(() => enforcePageBudget(3, { maxPages: 2, strictPages: true }), (err) => err.message.startsWith('CV is 3 pages'));
 });
 
-function runCover(flags, extraEnv = {}) {
+function runCover(flags, extraEnv = {}, { cv = 'Avery Quinn builds ledger services.\n', opening = 'Opening line.' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-cover-flags-'));
   mkdirSync(join(dir, 'output'));
-  writeFileSync(join(dir, 'cv.md'), 'Avery Quinn builds ledger services.\n');
+  writeFileSync(join(dir, 'cv.md'), cv);
   const payloadPath = join(dir, 'payload.json');
   const capture = join(dir, 'capture.json');
   writeFileSync(payloadPath, JSON.stringify({
     candidate: { name: 'Avery Quinn', email: 'avery.quinn@example.com' },
-    letter: { role_title: 'Engineer', opening: 'Opening line.', profile_intro: 'Profile intro.' },
+    letter: { role_title: 'Engineer', opening, profile_intro: 'Profile intro.' },
     output_path: 'output/letter.pdf',
   }));
   const res = spawnSync(process.execPath, [
@@ -117,13 +117,31 @@ function runCover(flags, extraEnv = {}) {
     cwd: dir,
     encoding: 'utf-8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', COVER_PDF_CAPTURE: capture, ...extraEnv },
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', COVER_PDF_CAPTURE: capture, ...extraEnv },
   });
   const captured = existsSync(capture) ? JSON.parse(readFileSync(capture, 'utf-8')) : null;
   const outputFiles = readdirSync(join(dir, 'output'));
   rmSync(dir, { recursive: true, force: true });
   return { ...res, captured, outputFiles };
 }
+
+test('CLI: ask-first approval applies only to the named entry in this document', () => {
+  const source = {
+    cv: '## Projects\n### Pantry Jar\n<!-- visibility: ask -->\nTracks 3 sensors\n### Hidden Project\n<!-- visibility: hidden -->\nPrivate work\n',
+    opening: 'Pantry Jar: Tracks 3 sensors',
+  };
+  for (const flags of [[], ['--allow-ask=wrong'], ['--allow-ask=hidden-project']]) {
+    const result = runCover(flags, {}, source);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.captured, null);
+  }
+  const approved = runCover(['--allow-ask=pantry-jar'], {}, source);
+  assert.equal(approved.status, 0, approved.stdout + approved.stderr);
+  assert.ok(approved.captured);
+  const again = runCover([], {}, source);
+  assert.equal(again.status, 1);
+  assert.equal(again.captured, null);
+});
 
 test('CLI: a bad flag exits 1 before rendering anything', () => {
   for (const flags of [['--reprot', '42'], ['--report', '--out', 'x.pdf'], ['--out']]) {
