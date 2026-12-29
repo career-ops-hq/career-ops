@@ -74,7 +74,7 @@ import {
   resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator, normalizeTextKey,
 } from './tracker-parse.mjs';
 import {
-  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
+  loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, readUserText, appendLedgerRows, cell,
   companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -495,7 +495,7 @@ if (isMainModule(import.meta.url)) {
     }
     try {
       // Read inside the try so a read failure still releases the lock.
-      content = confirm ? tx.read() : readFileSync(trackerPath, 'utf-8');
+      content = confirm ? tx.read() : readUserText(trackerPath);
       // Signals are read INSIDE the lock window on --confirm, so a status-log
       // line a concurrent set-status appends cannot be missed.
       const ctx = loadContext({ dataRoot, trackerPath, today, days, states });
