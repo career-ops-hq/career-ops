@@ -290,7 +290,7 @@ function fieldLabel(field) {
 /** These fields as questions of the controls with their DOM ids, for askingElse. An id that
  *  several share is none. */
 const byNativeId = (fields) => [...uniqueIndex(fields, (field) => field?.nativeId || "").values()].map((field) => ({
-  id: field.nativeId, tag: field.nativeId, type: field.type, name: field.nativeName || field.nativeId, label: fieldLabel(field), site: "",
+  id: field.nativeId, tag: field.nativeId, type: field.type, name: field.nativeName || field.nativeId, label: fieldLabel(field), site: "", asks: field.asks,
 }));
 
 /**

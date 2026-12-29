@@ -97,6 +97,8 @@ function wordsMoved({ was, q }, before, after) {
  * @returns {Set<string>}
  */
 export function askingElse(known, now, answers = {}) {
+  const bare = (list) => list.map((q) => ({ ...q, label: q.asks ?? q.label }));
+  [known, now] = [bare(known), bare(now)];
   const boxes = known.flatMap((was) => now.filter((q) => q.tag === was.id).map((q) => ({ was, q })));
   const sameControl = ({ was, q }) => was.site === q.site && was.type === q.type && was.name === q.name;
   const changed = boxes.filter((box) => !sameControl(box) || plain(box.was.label) !== plain(box.q.label));

@@ -46,7 +46,7 @@ const HELPERS = `<script>
     then();
   });
 </script>`;
-const ANSWERS = { "First name": "Jane", "Last name": "Doe", Email: "jane@example.test", Phone: "5550100", City: "Springfield", "City of birth": "Oslo", Website: "jane.example.test", Country: "Norway", Town: "Oslo", Remote: "Yes", "* Remote": "Yes", "About you 0/500": "Hello", "City *": "Springfield" };
+const ANSWERS = { "First name": "Jane", "Last name": "Doe", Email: "jane@example.test", Phone: "5550100", City: "Springfield", "City of birth": "Oslo", Website: "jane.example.test", Country: "Norway", Town: "Oslo", Remote: "Yes", "* Remote": "Yes", "Required Remote": "Yes", "Remote Select...": "Yes", "About you 0/500": "Hello", "City *": "Springfield" };
 
 test("an answer only goes into a box that still asks its question", { concurrency: 6, timeout: 120_000 }, async (t) => {
   let browser;
@@ -65,8 +65,9 @@ test("an answer only goes into a box that still asks its question", { concurrenc
   const pdf = join(root, "jane-doe.pdf");
   writeFileSync(pdf, "%PDF-1.4\nfictional fixture\n");
 
-  /** Fills a form, read by the page reader or (`ai`) in the words the AI's reader goes by. */
-  async function fill(body, { ai = false, cv = false } = {}) {
+  /** Fills a form, read by the page reader or (`ai`) in the words the AI's reader goes by.
+   *  `between` runs in the page after the read. */
+  async function fill(body, { ai = false, cv = false, between = "" } = {}) {
     const context = await browser.newContext();
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -91,6 +92,7 @@ test("an answer only goes into a box that still asks its question", { concurrenc
       session.asked = form.asked;
     }
     globalThis.__coApplySessions.set(session.id, session);
+    await page.evaluate(between);
     try {
       const answers = Object.fromEntries(fields.filter((f) => ANSWERS[f.label]).map((f) => [f.id, ANSWERS[f.label]]));
       let result;
@@ -257,15 +259,22 @@ test("an answer only goes into a box that still asks its question", { concurrenc
     const asks = (when) => `<script>window.${when} = (words) => { words.textContent = "Remote work: do you object?"; };</script>`;
     const [same, opened, picked] = await Promise.all(["", asks("opened"), asks("picked")].map((more) => fill(`${list}${box("Email")}${WIDGET}${more}`, { ai })));
     assert.deepEqual([same.left, same.named, same.picks], [[], "", ["Yes"]]);
-    assert.deepEqual([opened.named, opened.picks, opened.ready], ["Remote.", [], false]);
-    assert.deepEqual([picked.named, picked.ready], ["Remote.", false]);
+    assert.deepEqual([opened.named, opened.picks, opened.ready], ["Remote Select....", [], false]);
+    assert.deepEqual([picked.named, picked.ready], ["Remote Select....", false]);
   });
 
+  const asPlaceholder = (more) => `<label class="field list">${more}<div class="select__control"><div class="shows">Remote</div><input role="combobox"></div>${MENU}</label>${WIDGET}`;
   add("a search list that shows its question as its placeholder", async () => {
     for (const star of ["", "* "]) {
-      const form = await fill(`<label class="field list">${star}<div class="select__control"><div class="shows">Remote</div><input role="combobox"></div>${MENU}</label>${WIDGET}`);
+      const form = await fill(asPlaceholder(star));
       assert.deepEqual(form.picks, ["Yes"], star);
     }
+    // The page uses the list for another question before the fill.
+    const between = `document.querySelector(".shows").textContent = "Do you object?"`;
+    await Promise.all(["* ", "Required "].flatMap((more) => [false, true].map(async (ai) => {
+      const form = await fill(asPlaceholder(more), { ai, between });
+      assert.deepEqual([form.picks, form.ready], [[], false], `${more}${ai}`);
+    })));
   });
 
   add("an upload that asks for another document after the first one", async () => {

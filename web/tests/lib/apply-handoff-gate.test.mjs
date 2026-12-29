@@ -282,6 +282,9 @@ test("an answer does not follow a DOM id that the page gave to another question"
   assert.deepEqual(answersForRefreshedFields(cities, drawnAgain, [{ id: "co1", label: "City", value: "Oslo" }]), { answers: {}, dropped: ["City"] });
   const phone = (id, label) => [{ id, label, type: "select", combobox: true, nativeId: "p1" }];
   assert.deepEqual(answersForRefreshedFields(phone("co1", "Phone type"), phone("co3", "Phone number"), [{ id: "co1", label: "Phone type", value: "Mobile" }]), { answers: {}, dropped: ["Phone type"] });
+  // A search list goes by its question, not by what the list shows.
+  const list = (id, label) => [{ id, label, asks: "Country", type: "select", combobox: true, nativeId: "c1" }];
+  assert.deepEqual(answersForRefreshedFields(list("co1", "Country Select..."), list("co3", "Country Norway"), [{ id: "co1", label: "Country Select...", value: "Norway" }]), { answers: { co3: "Norway" }, dropped: [] });
   // A DOM id that two controls share says nothing about the others.
   const phones = ["Home phone", "Work phone"].map((label, i) => ({ id: `co${i}`, label, nativeId: "p" }));
   const count = (id, label) => [...phones, { id, label, nativeId: "s" }];
