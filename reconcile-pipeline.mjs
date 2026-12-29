@@ -103,7 +103,7 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
 const pipelineFlag = flagValue(args, '--pipeline');
 const PIPELINE_FILE = !pipelineFlag && pipelineOverride()
   ? resolvePipelinePath(CAREER_OPS)
-  : resolveInsideRepo(pipelineFlag, defaultPipelinePath(CAREER_OPS), '--pipeline');
+  : resolveInsideRepo(pipelineFlag, pipelineFlag ? null : defaultPipelinePath(CAREER_OPS), '--pipeline');
 const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 

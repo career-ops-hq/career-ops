@@ -420,18 +420,24 @@ export function contactsPath(rootDir) {
  * beside a legacy root-level applications.md. Nothing merges them, since a
  * stray file may belong to another tracker; doctor and verify-pipeline name
  * each one next to the file now read. An explicit CAREER_OPS_FOLLOWUPS is a
- * lane's own choice, so it reports no stray follow-up log.
+ * lane's own choice, so it reports no stray follow-up log. A folder that cannot
+ * be read throws: "no stray ledger" would be a guess there.
  *
  * @param {string} rootDir The career-ops data root directory
+ * @param {{ignoreOverrides?: boolean}} [options] ignoreOverrides: rootDir is
+ *   another checkout (doctor --target), which this shell's CAREER_OPS_TRACKER
+ *   and CAREER_OPS_FOLLOWUPS say nothing about
  * @returns {{name: string, stray: string, resolved: string}[]} Absolute paths
  */
-export function strayLedgers(rootDir) {
-  const ledgers = [['contacts.tsv', contactsPath(rootDir)]];
-  if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followupsPath(rootDir)]);
+export function strayLedgers(rootDir, { ignoreOverrides = false } = {}) {
+  const ownLedger = (name) => resolve(rootDir, 'data', name);
+  const ledgers = [['contacts.tsv', ignoreOverrides ? ownLedger('contacts.tsv') : contactsPath(rootDir)]];
+  if (ignoreOverrides) ledgers.push(['follow-ups.md', ownLedger('follow-ups.md')]);
+  else if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followupsPath(rootDir)]);
   // Compared by real spelling: a symlinked data/ names the resolved file too.
   return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
     .map((candidate) => resolve(candidate))
-    .filter((candidate) => existsSync(candidate) && realSpelling(candidate) !== realSpelling(resolved))
+    .filter((candidate) => !isMissing(candidate) && realSpelling(candidate) !== realSpelling(resolved))
     .map((stray) => ({ name, stray, resolved })));
 }
 

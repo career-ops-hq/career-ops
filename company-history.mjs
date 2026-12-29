@@ -1201,10 +1201,10 @@ async function runSelfTest() {
     const tracker = loadTrackerRows(bogusRoot);
     check(tracker.loaded === false && tracker.rows.length === 0, 'loadTrackerRows against a nonexistent root degrades gracefully');
 
-    const followups = loadFollowupRows(bogusRoot);
+    const followups = loadFollowupRows(bogusRoot, join(bogusRoot, 'absent.md'));
     check(followups.loaded === false && followups.rows.length === 0, 'loadFollowupRows against a nonexistent root degrades gracefully');
 
-    const scanHistory = loadRepostClusters(bogusRoot);
+    const scanHistory = loadRepostClusters(bogusRoot, join(bogusRoot, 'absent.tsv'));
     check(scanHistory.loaded === false && scanHistory.clusters.length === 0, 'loadRepostClusters against a nonexistent root degrades gracefully');
 
     const result = buildCompanyCards(

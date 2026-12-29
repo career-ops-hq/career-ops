@@ -957,13 +957,18 @@ if (urlMatchResult.mismatches.length === 0) {
 // Follow-ups and contacts follow the tracker's folder, so a file in data/ (or
 // beside a legacy root-level tracker) goes unread. It may belong to another
 // tracker, so the user decides whether to merge it.
-const stray = strayLedgers(CAREER_OPS);
-for (const { name, stray: file, resolved } of stray) {
+let stray = null;
+try {
+  stray = strayLedgers(CAREER_OPS);
+} catch (err) {
+  warn(`could not look for unread follow-up or contacts ledgers: ${err.message}`, 'make that path readable, then run verify-pipeline again');
+}
+for (const { name, stray: file, resolved } of stray ?? []) {
   warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
     `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
     + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
 }
-if (stray.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
+if (stray?.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 
 // --- Summary ---
 console.log('\n' + '='.repeat(50));

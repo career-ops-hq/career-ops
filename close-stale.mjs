@@ -481,7 +481,14 @@ if (isMainModule(import.meta.url)) {
   const warnings = [];
   // A follow-up log an older layout left unread may hold the pins that protect
   // a row (#9088), so a write waits until the user merges or relocates it.
-  const strayLog = strayLedgers(dataRoot).find((l) => l.name === 'follow-ups.md');
+  let strayLog;
+  try {
+    strayLog = strayLedgers(dataRoot).find((l) => l.name === 'follow-ups.md');
+  } catch (err) {
+    const why = `Cannot tell whether an unread follow-up log still protects a row: ${err.message}. Make that path readable, then run this again.`;
+    if (confirm) fail(`--confirm refused: ${why}`, 2);
+    warnings.push(why);
+  }
   if (strayLog) {
     const why = `${strayLog.stray} is no longer read, so its follow-up pins do not protect any row; this tracker's log is ${strayLog.resolved}. `
       + 'Merge its rows there and delete it if they belong to this tracker, or set CAREER_OPS_FOLLOWUPS if it is another tracker\'s log.';

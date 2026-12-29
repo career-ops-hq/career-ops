@@ -1724,7 +1724,16 @@ function checkUserTemplates(root) {
 // unread once the ledgers follow the tracker's folder (#9088). Nothing merges
 // it, since it may belong to another tracker.
 function checkStrayLedgers(root) {
-  const stray = strayLedgers(root);
+  let stray;
+  try {
+    stray = strayLedgers(root, { ignoreOverrides: Boolean(explicitTarget) });
+  } catch (err) {
+    return {
+      warn: true,
+      label: `Could not look for unread follow-up or contacts ledgers: ${err.message}`,
+      fix: 'Make that path readable, then run doctor again',
+    };
+  }
   if (stray.length === 0) return null;
   return {
     warn: true,

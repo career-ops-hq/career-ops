@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, NODE } from './helpers.mjs';
@@ -145,15 +145,69 @@ test('dedup-tracker keeps follow-up and contact moves pending while stray ledger
     '| 9 | 2026-01-02 | Acme | Platform Engineer | 4.0/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
     ''].join('\n'));
   const resolvedLog = join(root, 'elsewhere', 'follow-ups.md');
+  const resolvedContacts = join(root, 'elsewhere', 'contacts.tsv');
+  const contact = (num) => `Ada\tAcme\tRecruiter\t\t\t\t\t${num}\t\n`;
   writeFileSync(resolvedLog, '# Follow-ups\n');
+  writeFileSync(resolvedContacts, contact(9));
   try {
     const r = run('dedup-tracker.mjs', [], root, { CAREER_OPS_TRACKER: tracker });
     assert.equal(r.status, 0, `dedup-tracker exited ${r.status}: ${r.stderr}`);
-    assert.doesNotMatch(readFileSync(resolvedLog, 'utf8'), /moved #9/, 'the redirect went to the resolved log');
+    assert.doesNotMatch(readFileSync(resolvedLog, 'utf8'), /moved #9/, 'a redirect was recorded for a row with no entries');
+    assert.equal(readFileSync(resolvedContacts, 'utf8'), contact(7), 'the ledger in use still names the removed row');
+    assert.doesNotMatch(readFileSync(resolvedLog, 'utf8'), /next #7/, 'a pin was seeded over the history still to come');
+    assert.match(r.stderr, /no follow-up was scheduled for #7/);
     const pendingPath = join(root, 'elsewhere', '.dedup-pending-moves.json');
     assert.ok(existsSync(pendingPath), `no pending moves kept: ${r.stderr}`);
     const pending = JSON.parse(readFileSync(pendingPath, 'utf8'));
     assert.deepEqual(pending.followups, [{ from: 9, to: 7 }]);
     assert.deepEqual(pending.contacts, [{ from: 9, to: 7 }], 'the contact move was dropped');
+
+    // The user merges the old log and deletes both: the next run finishes the
+    // move, and the kept row has the removed row's pin.
+    writeFileSync(resolvedLog, '# Follow-ups\n- next #9 2026-10-20 (set 2026-10-13)\n');
+    rmSync(join(root, 'data', 'follow-ups.md'));
+    rmSync(join(root, 'data', 'contacts.tsv'));
+    const again = run('dedup-tracker.mjs', [], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(readFileSync(resolvedLog, 'utf8'), /moved #9 → #7/);
+    assert.ok(!existsSync(pendingPath), 'the finished moves are still pending');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('doctor --target reads the named checkout, not this shell\'s tracker', () => {
+  const root = movedTracker();
+  try {
+    const r = run('doctor.mjs', ['--json', '--target', root], root, { CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') });
+    const { warnings } = JSON.parse(r.stdout);
+    assert.ok(!warnings.some((w) => /no longer read/.test(w)), JSON.stringify(warnings));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// chmod does not bind root, and Windows has no such mode.
+const noModes = process.platform === 'win32' || process.getuid?.() === 0;
+
+test('an unreadable data/ is an error, not "no stray ledger"', { skip: noModes }, () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  const lane = join(root, 'lane.md');
+  const state = join(root, 'elsewhere', 'state.tsv');
+  writeFileSync(tracker, TRACKER.replace('| Evaluated |', '| Applied |').replace('2026-10-01', '2026-01-01'));
+  writeFileSync(lane, '# Pipeline\n\n## Pending\n');
+  writeFileSync(state, '');
+  chmodSync(join(root, 'data'), 0o000);
+  try {
+    const before = readFileSync(tracker, 'utf8');
+    const closed = run('close-stale.mjs', ['--confirm', '--today', '2026-10-24'], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(closed.status, 2, closed.stderr);
+    assert.match(closed.stderr, /--confirm refused: .*EACCES/);
+    assert.equal(readFileSync(tracker, 'utf8'), before, 'the tracker was written');
+
+    // A named inbox never needs data/.
+    const synced = run('sync-batch-input.mjs', ['--dry-run', '--input', join(root, 'input.tsv'), '--state', state], root, { CAREER_OPS_PIPELINE: lane });
+    assert.doesNotMatch(synced.stderr, /EACCES/);
+    assert.equal(synced.status, 0, synced.stderr);
+  } finally {
+    chmodSync(join(root, 'data'), 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
