@@ -66,6 +66,11 @@ test("a done event carries the completed report number through to the client", a
   assert.deepEqual(result, { status: "done", tokens: 10, costUsd: 0.01, reportN: 21 });
 });
 
+test("a done event carries the kept report's verdict through to the client", async () => {
+  const { result } = await read([record({ type: "done", reportN: 1, verdict: "VERDICT: 4.2/5 — Kept" })]);
+  assert.deepEqual(result, { status: "done", reportN: 1, verdict: "VERDICT: 4.2/5 — Kept" });
+});
+
 test("the final done record is accepted without a trailing newline", async () => {
   const { result } = await read([JSON.stringify({ type: "done", tokens: 0, costUsd: 0 })]);
   assert.deepEqual(result, { status: "done", tokens: 0, costUsd: 0 });

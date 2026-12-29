@@ -17,6 +17,7 @@ const expected = {
   RESPONDED: [1, 1, 1, 0, 0], ASSESSMENT: [1, 1, 1, 0, 0],
   INTERVIEW: [1, 1, 1, 1, 0], OFFER: [1, 1, 1, 1, 1],
   HIRED: [1, 1, 1, 1, 1], REJECTED: [1, 1, 1, 0, 0],
+  TIMEOUT: [1, 1, 0, 0, 0], OFFLINE: [1, 1, 0, 0, 0],
   DISCARDED: [1, 0, 0, 0, 0], SKIP: [1, 0, 0, 0, 0],
 };
 
