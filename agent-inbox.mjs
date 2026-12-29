@@ -141,6 +141,26 @@ function parseItems() {
   return items;
 }
 
+// How many queue lines carry this item's stamp and request. Matched on that
+// marker rather than the whole line, because `resolve` rewrites the line to
+// `- [x] ... -> result: ...` and the item is still there afterwards. A count,
+// not "the file ends with it": under concurrent adds another process appends
+// after this one legitimately, and an ends-with read-back called a landed write
+// lost and put the item in twice (#10415 kept 31 items for 30 adds on
+// ubuntu-latest). The count is taken under the lock that does the write, so a
+// lost append shows up as the count not rising.
+function countItem(marker) {
+  if (!existsSync(PATH)) return 0;
+  return readFileSync(PATH, 'utf8').split(/\r?\n/).filter((l) => l.includes(marker)).length;
+}
+
+// The queue's last non-empty lines, for the message an add that did not land
+// prints. Bounded: a long queue should not turn a failure into a wall of text.
+function queueTail(n = 3) {
+  if (!existsSync(PATH)) return '';
+  return readFileSync(PATH, 'utf8').split(/\r?\n/).filter((l) => l.trim() !== '').slice(-n).join('\n');
+}
+
 // Replace the queue file with `lines` (see the long note in resolve() for why a
 // same-directory temp file and rename, through a symlink, keeping the mode).
 // MUST be called with the queue lock held.
@@ -273,11 +293,17 @@ async function add() {
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
+  const marker = `${stamp()} — ${text}`;
+  const item = `- [ ] ${marker}`;
+  let lost = false;
   await withPipelineLock(PATH, () => {
     ensureFile();
+    // Counted right before the write, under the lock that does it, so the
+    // read-back below can tell "my write landed" from "someone else's did".
+    const before = countItem(marker);
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
     const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
-    const item = `- [ ] ${stamp()} — ${text}`;
+    let written = false;
     if (supersede !== null) {
       const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
@@ -292,11 +318,24 @@ async function add() {
         if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
         lines.push(item + eol);
         writeQueue(lines);
-        return;
+        written = true;
       }
     }
+    if (!written) appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
+    // The write was acknowledged, so the queue has to hold it. A lost write used
+    // to exit 0 with the item simply gone (#3035: 29 of 30 concurrent adds on
+    // macos-latest, every process clean), which the caller cannot tell apart
+    // from a queued item. Both the check and the one retry stay inside this
+    // lock: another add or a resolve cannot slip in between, so the retry cannot
+    // duplicate a landed item or bring a resolved one back as pending.
+    if (countItem(marker) >= before + 1) return;
     appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
+    lost = countItem(marker) < before + 1;
   }, { timeoutMs: 30_000 });
+  // An add that did not land must never report success.
+  if (lost) {
+    fail(`the item was written twice and the queue still does not hold it.\n  wrote: ${item}\n  queue ends: ${queueTail() || '(empty)'}`);
+  }
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
 }
