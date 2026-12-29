@@ -252,8 +252,19 @@ test('HTML comment markers inside fenced code blocks do not erase real stories',
   const unclosedRealComment = ['<!-- unclosed', '', SHORT_LABELS].join('\n');
   assert.deepEqual(parseStories(unclosedRealComment).map((s) => [s.title, s.line]), [['Plain title, no theme', 3]]);
 
-  const unclosedBeforeFencedClose = ['<!-- unclosed', '', SHORT_LABELS, '', '```html', 'example -->', '```'].join('\n');
-  assert.deepEqual(parseStories(unclosedBeforeFencedClose).map((s) => [s.title, s.line]), [['Plain title, no theme', 3]]);
+  // Regression: a fence opener inside an HTML comment must not pair with a
+  // later fence and mask the closing "-->".
+  const commentedFenceBeforeLaterFence = [
+    '<!--',
+    '```html',
+    '-->',
+    '### [Ops] Real story',
+    '**Action:** Did work',
+    '```js',
+    'example',
+    '```',
+  ].join('\n');
+  assert.deepEqual(parseStories(commentedFenceBeforeLaterFence).map((s) => [s.title, s.line]), [['Real story', 4]]);
 
   const fenceInsideComment = ['<!--', '```html', '-->', '', SHORT_LABELS].join('\n');
   assert.deepEqual(parseStories(fenceInsideComment).map((s) => [s.title, s.line]), [['Plain title, no theme', 5]]);
