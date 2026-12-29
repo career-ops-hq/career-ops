@@ -105,7 +105,8 @@ tracked_companies:
 }
 
 // The rejection binds the posting, so another spelling of its URL is vetoed too.
-if (process.platform !== 'win32') {
+// The first pass, with no employer to reject it, proves the search hit is queued.
+if (process.platform !== 'win32') for (const employer of [false, true]) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-search-respelled-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -121,13 +122,13 @@ search_queries:
   - name: Lever Platform
     query: 'site:jobs.lever.co "Platform"'
     enabled: true
-tracked_companies:
+${employer ? `tracked_companies:
   - name: Acme Co
     careers_url: https://acme.example/careers
     parser:
       command: node
       script: tests/fixtures/slow-native-employer.mjs
-`);
+` : ''}`);
     const childEnv = { ...process.env };
     for (const k of Object.keys(childEnv)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[k];
     execFileSync(NODE, [join(ROOT, 'scan.mjs'), '--search-queries'], {
@@ -139,7 +140,10 @@ tracked_companies:
     });
     const queued = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split('\n')
       .filter((l) => l.startsWith('- [ ] ')).map((l) => l.split(' ')[3]);
-    if (!queued.some((url) => url.endsWith('/acme/jobs/123'))) pass('an employer location rejection holds for another spelling of the posting URL');
+    if (!employer) {
+      if (queued.includes('https://job-boards.greenhouse.io/acme/jobs/123')) pass('the respelled search hit is queued when no employer rejects it');
+      else fail(`the respelled search hit was not queued on its own: ${JSON.stringify(queued)}`);
+    } else if (!queued.some((url) => url.endsWith('/acme/jobs/123'))) pass('an employer location rejection holds for another spelling of the posting URL');
     else fail(`a respelled posting the employer location rejected was queued: ${JSON.stringify(queued)}`);
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}`);
