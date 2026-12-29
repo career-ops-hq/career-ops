@@ -23,7 +23,7 @@
 import { readFileSync, existsSync, statSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor, writeFileAtomic } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
+import { resolveColumns, resolveTrackerTable, parseTrackerRow, replaceTrackerCell, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -39,8 +39,15 @@ const NO_REPORT = '—';
  * @param {{stat?: Function}} [options] - Test seam for filesystem inspection.
  * @returns {{lines: string[], changed: object[], skipped: object[], inspectionErrors: object[], hasReportColumn: boolean}}
  */
+const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+
 export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
-  const COLS = resolveColumns(lines);
+  // The tracker's own table and the row layout it is written in: a tracker with
+  // a tab-separated or indented row is repaired like any other, and the map is
+  // the one the tracker's header gives, not an example's above it (coderabbit on
+  // #10433).
+  const table = resolveTrackerTable(lines, PARSE_OPTIONS);
+  const COLS = table?.map ?? resolveColumns(lines, PARSE_OPTIONS);
   if (COLS.report == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
 
   const out = lines.slice();
@@ -48,7 +55,7 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   const skipped = [];
   const inspectionErrors = [];
   for (let i = 0; i < lines.length; i++) {
-    const row = parseTrackerRow(lines[i], COLS);
+    const row = parseTrackerRow(lines[i], COLS, PARSE_OPTIONS);
     if (!row) continue; // header, separator, non-row, or a row missing cells
 
     const firstLink = firstLinkTarget(row.report);
@@ -79,14 +86,21 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     const info = { num: row.num, company: row.company, role: row.role, link, cell: row.report, line: i + 1 };
 
-    // Replace just this cell in the raw (untrimmed) split, keeping its padding,
-    // so no other byte of the line moves. parseTrackerRow trims the same split.
-    const parts = lines[i].split('|');
-    const raw = parts[COLS.report];
-    const lead = raw.match(/^\s*/)[0];
-    const trail = raw.match(/\s*$/)[0];
-    parts[COLS.report] = `${lead}${NO_REPORT}${trail}`;
-    out[i] = parts.join('|');
+    // Replace one cell in the reader's own index space. The raw split is not that
+    // space: a pipe typed into Notes is folded into the cell before it by the
+    // reader, so indexing the raw parts wrote `—` into the tail of a note and left
+    // the dead Report link in place (coderabbit on #10433). Everything else on the
+    // line - indentation, padding, the row's separator, its closing-pipe style -
+    // comes back as it was.
+    const rebuilt = replaceTrackerCell(lines[i], COLS, COLS.report, NO_REPORT, PARSE_OPTIONS);
+    if (rebuilt === null) {
+      inspectionErrors.push({
+        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1,
+        errors: [{ path: `line ${i + 1}`, error: { code: 'row-unreadable', message: 'the row could not be read back in this layout' } }],
+      });
+      continue;
+    }
+    out[i] = rebuilt;
     changed.push(info);
   }
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };

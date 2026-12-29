@@ -380,3 +380,28 @@ test('a symlinked tracker FILE: links resolve from the link\'s own folder, not o
   assert.doesNotMatch(v.out, /Report not found/, v.out);
   assert.match(v.out, /All report links valid/, v.out);
 }));
+
+// A row written with tabs, and one whose Notes carry a pipe: the repair has to
+// reach the Report cell in the reader's own index space, not the raw split
+// (coderabbit on #10433).
+test('a tab row and a note holding a pipe are repaired in place', () => {
+  const root = makeRoot();
+  try {
+    const lines = [
+      '# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|------|---------|------|-------|--------|-----|--------|-------|',
+      '| 1\t2026-06-01\tAcme\tEng\t4/5\tEvaluated\t❌\t[1](reports/gone-one.md)\tfit',
+      '| 2 | 2026-07-01 | Beta | Eng | 4/5 | Evaluated | ❌ | [2](reports/gone-two.md) | asked about C|C++ |',
+    ];
+    writeTracker(root, lines);
+    const result = fixReportLinks(lines, join(root, 'data'), root, {
+      stat: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    });
+    assert.equal(result.changed.length, 2, 'both rows are repaired');
+    assert.match(result.lines[4], /❌\t—\tfit$/, 'the tab row keeps its separator and gets the placeholder');
+    assert.match(result.lines[5], /\| — \| asked about C\|C\+\+ \|$/, 'the note keeps its pipe and the link becomes the placeholder');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -28,7 +28,7 @@ import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
-  openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
+  openTrackerTransaction, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
@@ -37,6 +37,7 @@ import {
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
   extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
+  trackerRowCells, replaceTrackerCell, resolveTrackerTable,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -513,9 +514,17 @@ function roleMatch(a, b) {
  * @param {string} line - One line from applications.md.
  * @returns {object|null} Parsed tracker row, or null for non-application lines.
  */
+// A row whose cells are tab-separated, or that is indented, is a live
+// application: set-status.mjs, followup-cadence.mjs, close-stale.mjs and the
+// dashboard all read one. Reading without these options made a duplicate pair
+// involving such a row invisible here, so a run reported "0 duplicates removed"
+// over a tracker that held one.
+const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+
 function parseAppLine(line) {
-  return parseTrackerRow(line, COLMAP);
+  return parseTrackerRow(line, COLMAP, PARSE_OPTIONS);
 }
+
 
 // Read
 // A linked tracker is followed on read: `main` supports data/applications.md
@@ -583,14 +592,61 @@ const content = trackerTransaction
   ? trackerTransaction.read()
   : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
-// Only the header can use a legacy layout. This writer still rebuilds pipe rows.
-COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
+// Only the header can use a legacy layout, and it is still resolved the way it
+// always was: an indented or tab-separated example table above the tracker must
+// not be taken for its header (tests/dedup-tracker-custom-header.test.mjs pins
+// that). Only the ROWS opt into those layouts, and every write keeps the row's
+// own separator and closing-pipe style (setRowCell), so a tab-separated or
+// indented row is merged in place instead of being skipped or rewritten.
+// Which table is the tracker, and which header describes it, come from the same
+// resolver. Reading the columns with `resolveColumns` - the FIRST header in the
+// file that resolves - while the rows come from the table this resolver picked
+// is how a flush-left example above the tracker that ordered `Status | Score`
+// made every live row read `status="4.1/5"`, and a status promotion then
+// overwrote the live Score cell (coderabbit Major on #10432).
+//
+// dedup keeps its own exclusion: an indented or tab-separated header is not the
+// tracker's header for this writer even though the row readers accept those
+// layouts (tests/dedup-tracker-custom-header.test.mjs pins that), so the
+// resolver's map is used only for a flush-left pipe header.
+const trackerTable = resolveTrackerTable(lines, PARSE_OPTIONS);
+function dedupColumns(table) {
+  const header = table && table.headerIdx != null ? lines[table.headerIdx] : null;
+  if (!table || !table.map || typeof header !== 'string') return resolveColumns(lines, { allowLegacyHeader: true });
+  if (header !== header.trimStart() || header.includes('\t')) return resolveColumns(lines, { allowLegacyHeader: true });
+  return table.map;
+}
+COLMAP = dedupColumns(trackerTable);
+/**
+ * Set one cell of a tracker row, in the layout that row already uses.
+ *
+ * The reader folds a stray pipe in Notes back into Notes, so a raw
+ * `line.split('|')` indexes a different cell than the reader did, and a rebuild
+ * that always emits pipes turns a tab-separated row into another layout. Both
+ * come from tracker-parse, so a write lands where the read was.
+ */
+function setRowCell(lineIdx, colIndex, value) {
+  const line = lines[lineIdx];
+  const next = replaceTrackerCell(line, COLMAP, colIndex, value, PARSE_OPTIONS);
+  if (next === null) throw new Error(`Row ${lineIdx + 1} could not be read back in this tracker's layout`);
+  lines[lineIdx] = next;
+  return next;
+}
 
 // Parse all entries
 const entries = [];
 
-for (let i = 0; i < lines.length; i++) {
-  if (!lines[i].startsWith('|')) continue;
+// Rows start after the separator of the table the tracker actually is, not the
+// first separator in the file, and stop where that table ends: an example table
+// above OR below the real header is not part of the tracker, and reading one as a
+// row let a merge keep the example and delete the application it matched. The
+// scan used to skip anything that was not a row and run to the end of the file, so
+// a second table pasted under the tracker was read as more applications
+// (coderabbit Major on #10432).
+const rowStart = trackerTable && trackerTable.separatorIdx >= 0 ? trackerTable.separatorIdx + 1 : 0;
+const rowEnd = trackerTable && trackerTable.endIdx > rowStart ? trackerTable.endIdx : lines.length;
+for (let i = rowStart; i < rowEnd; i++) {
+  if (!lines[i].trimStart().startsWith('|')) continue;
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {
     app.lineIdx = i;
@@ -735,6 +791,20 @@ for (const [company, companyEntries] of groups) {
     // Keep the one with highest score
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
+    // The row as it is now, before this cluster writes anything: the status
+    // promotion below happens first, so a snapshot taken later would keep it and
+    // restore a row the merge never validated.
+    const keeperBefore = keeper.lineIdx !== undefined ? lines[keeper.lineIdx] : null;
+    // What a rewrite of this row must not change: the identity the cluster was
+    // built on, plus the fields the merge sets itself.
+    const identityOf = (row) => (row ? [row.num, row.company, row.role].join('\u0000') : null);
+    const keeperIdentity = identityOf(keeper);
+    const rowStillReads = (lineIdx, expect) => {
+      const parsed = parseAppLine(lines[lineIdx]);
+      if (!parsed) return false;
+      if (identityOf(parsed) !== keeperIdentity) return false;
+      return Object.entries(expect).every(([key, value]) => String(parsed[key] ?? '') === String(value ?? ''));
+    };
 
     // A second report belongs in Notes. Without that column, keep the group
     // intact before promoting status or redirecting the removed rows' history.
@@ -785,7 +855,12 @@ for (const [company, companyEntries] of groups) {
       continue;
     }
 
-    // Update keeper's status if a removed entry had a more advanced one
+    // Update keeper's status if a removed entry had a more advanced one.
+    // The promotion is only recorded once this cluster's merge is complete: a
+    // merge abandoned below puts the row back as it was, and a promotion left
+    // in the list would then write a status-log line, and run the hooks, for a
+    // change that never happened.
+    let promotion = null;
     if (bestStatus !== keeper.status) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
@@ -797,12 +872,10 @@ for (const [company, companyEntries] of groups) {
         // the row's last real transition, and the Applied/Interview hooks below
         // never ran.
         const promoted = stripStatusDecoration(bestStatus);
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.status] = promoted;
-        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
+        setRowCell(lineIdx, COLMAP.status, promoted);
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
-        promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
+        promotion = { keeper, from: keeper.status, to: promoted, donorNum };
       }
     }
 
@@ -886,9 +959,18 @@ for (const [company, companyEntries] of groups) {
     if (mergedNotes !== originalNotes) {
       const lineIdx = keeper.lineIdx;
       if (lineIdx !== undefined) {
-        const parts = lines[lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.notes] = mergedNotes;
-        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
+        setRowCell(lineIdx, COLMAP.notes, mergedNotes);
+        // The merged Notes can carry pipes of their own, and a row whose pipes
+        // outnumber its cells stops reading as a tab row on the next read - or
+        // reads with its other cells shifted. The donor is removed a few lines
+        // below, so a keeper that no longer says who it is would take the
+        // application with it: put the row back as it was before this cluster and
+        // leave both rows alone.
+        if (!rowStillReads(lineIdx, { notes: mergedNotes })) {
+          if (keeperBefore !== null) lines[lineIdx] = keeperBefore;
+          console.warn(`⚠️  Skipping merge into #${keeper.num}: the merged Notes would not read back in this row's layout`);
+          continue;
+        }
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
@@ -904,9 +986,17 @@ for (const [company, companyEntries] of groups) {
     if (COLMAP.url != null && !normalizeUrl(keeper.url) && keeper.lineIdx !== undefined) {
       const donor = cluster.slice(1).find(e => e.lineIdx !== undefined && normalizeUrl(e.url));
       if (donor) {
-        const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
-        parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
-        lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
+        const donorCells = trackerRowCells(lines[donor.lineIdx], COLMAP, PARSE_OPTIONS);
+        const donorCell = donorCells ? (donorCells.cells[COLMAP.url] ?? '') : '';
+        const keeperLineBefore = lines[keeper.lineIdx];
+        setRowCell(keeper.lineIdx, COLMAP.url, donorCell);
+        // A URL carrying a pipe changes how the row splits, so the keeper is read
+        // back before its donor is removed.
+        if (!rowStillReads(keeper.lineIdx, { url: donor.url })) {
+          lines[keeper.lineIdx] = keeperLineBefore;
+          console.warn(`⚠️  Not copying the posting URL from #${donor.num}: it would not read back in #${keeper.num}'s layout`);
+          continue;
+        }
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }
@@ -923,6 +1013,9 @@ for (const [company, companyEntries] of groups) {
         console.log(`🗑️  Remove #${dup.num} (${dup.company} — ${dup.role}, ${dup.score}) → kept #${keeper.num} (${keeper.score})`);
       }
     }
+
+    // Nothing below this point abandons the cluster, so the promotion is real.
+    if (promotion) promotions.push(promotion);
   }
 }
 
