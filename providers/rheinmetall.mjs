@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { sleep } from './_http.mjs';
 
@@ -128,6 +129,9 @@ export default {
     const maxPages = Math.min(resolveMaxPages(entry), probeCap);
     const jobs = [];
     const seen = new Set();
+    // The cap is a request-count safety net; reaching it means postings are
+    // still unread. A clamped or empty page is the real end of the list.
+    let atCap = maxPages > 0;
 
     for (let page = 1; page <= maxPages; page++) {
       if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
@@ -138,6 +142,7 @@ export default {
       const rows = parseVacancies(html, origin);
       if (rows.length === 0) {
         if (page === 1) console.warn(`rheinmetall: page 1 returned no vacancy cards for ${company || '(unnamed)'} — markup may have changed`);
+        atCap = false;
         break; // past the last page
       }
 
@@ -149,9 +154,14 @@ export default {
         jobs.push({ title: row.title, url: row.url, company, location: row.location });
       }
       // No new ids → the server clamped ?page= to the last page (or looped). Stop.
-      if (fresh === 0) break;
+      if (fresh === 0) { atCap = false; break; }
       if (jobs.length >= MAX_JOBS) break;
     }
-    return jobs.slice(0, MAX_JOBS);
+    const out = jobs.slice(0, MAX_JOBS);
+    // A probe (verify-portals passes maxPages) reads one page on purpose.
+    if (atCap && !(Number(ctx?.maxPages) > 0)) {
+      return markTruncated(out, jobs.length >= MAX_JOBS ? 'job-cap' : 'page-cap', { fetched: out.length });
+    }
+    return out;
   },
 };
