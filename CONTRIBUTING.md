@@ -284,8 +284,7 @@ condition (from `tests/required-tools.mjs`), or `toolUnavailable('browser', …)
 in place of `warn()` (from `tests/helpers.mjs`); `'latex'` for a TeX engine. The
 `tool-suites` CI job runs `node test-all.mjs --needs browser,latex` in the
 cv-visual Docker image, where a missing tool fails the run instead of skipping
-it. Web CI does the same for `web/tests/`, where a `*.browser.test.mjs` suite
-calls `liveServerSkip(...)` instead.
+it. Web CI does the same for `web/tests/`: suites directly in `web/tests/lib/` named `*.browser.test.mjs` call `liveServerSkip(...)`, and other `web/tests/` suites call `toolRequired('browser')` instead.
 `tests/required-tools-declared.test.mjs` fails a suite that launches Chromium
 without declaring it.
 
