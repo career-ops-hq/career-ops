@@ -383,7 +383,15 @@ function resolveTrackerHeaderTable(lines, options = {}) {
       // separator row pasted into the middle of the table (`row1, row2, SEP,
       // row3`) used to end the scan at row2, dropping it and everything after it
       // from every reader (coderabbit Minor on #10433).
-      if (headerWithSeparatorAt(lines, j, options) && parseTrackerRow(lines[j], map, options) === null) break;
+      // "Parses as a row" is not the test: `parseTrackerRow` only wants a number
+      // cell `parseInt` accepts, so a header that starts with digits -
+      // `| 2026 | Jan | Feb | ... |`, `| 2026 target | Date | Company | ... |` -
+      // parses too, and an adjacent numeric table was then read as part of the
+      // tracker: its rows counted as applications and its cells rewritten by the
+      // report-link repair (coderabbit Minor on #10426 and #10434, Major on
+      // #10433). `isApplicationRow` asks for the evidence a row carries and a
+      // header does not.
+      if (headerWithSeparatorAt(lines, j, options) && !isApplicationRow(lines[j], map, options)) break;
       // A row that cannot be read is skipped, not treated as the end: one
       // incomplete row (`| 8 | incomplete |`) between two applications must not
       // hide the applications after it from the readers that slice by this
@@ -442,6 +450,25 @@ export function trackerRowLines(lines, options = {}) {
 // the tracker above it: on a tracker holding one live row and an example row
 // scored 9.9/5, the scan returned both and dedup kept the example
 // (coderabbit Major on #10432).
+// isApplicationRow reports whether a line is one of the tracker's own rows rather
+// than the header of a table pasted under it. A row carries a plain integer in
+// the row-number cell and, when the layout has a date column, a calendar date in
+// it; a header cell says `2026 target`, `Q1` or `Jan`, and none of those is a
+// date. An empty date still counts as a row, so an application someone left
+// undated is not mistaken for a header.
+function isApplicationRow(line, map, options = {}) {
+  if (parseTrackerRow(line, map, options) === null) return false;
+  const layout = trackerRowCells(line, map, options);
+  if (!layout) return false;
+  const num = String(layout.cells[map.num] ?? '').trim();
+  if (!/^\d+$/.test(num)) return false;
+  if (map.date != null) {
+    const date = String(layout.cells[map.date] ?? '').trim();
+    if (date !== '' && !ISO_DATE_RE.test(date)) return false;
+  }
+  return true;
+}
+
 function headerWithSeparatorAt(lines, index, options = {}) {
   const { allowTabs = false, allowIndentation = false } = options;
   if (index + 1 >= lines.length) return false;
