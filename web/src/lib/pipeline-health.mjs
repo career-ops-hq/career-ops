@@ -349,6 +349,17 @@ export function readBatchStates(files, read) {
 }
 
 /**
+ * A browser hold ends once a newer batch attempt exists. The row's chip and its
+ * Save and score controls must agree on that.
+ *
+ * @param {{needsReview?: boolean, startedAt?: number} | null | undefined} browser
+ * @param {{startedAt?: string} | null | undefined} batch
+ */
+export function browserHoldStands(browser, batch) {
+  return Boolean(browser?.needsReview) && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt);
+}
+
+/**
  * The state one inbox row shows. A browser evaluation that is running,
  * stopped at a gate, or failed is newer than what the batch ledger says. `detail` belongs
  * to the attempt that won, so a browser hold never shows a batch question.

@@ -19,6 +19,7 @@ import {
   healthLine,
   mergeBatchStates,
   rowScoreState,
+  browserHoldStands,
   scoringFact,
   countsWithBrowser,
   browserEvaluations,
@@ -390,6 +391,17 @@ test('a completed batch attempt newer than the browser hold ends the hold', () =
   assert.equal(counts.unscored, 1);
   assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-01T00:00:00Z') }, byUrl[url]).state, 'unscored');
   assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-03T00:00:00Z') }, byUrl[url]).state, 'held');
+});
+
+test('a newer batch attempt frees the row for scoring, not only its chip', () => {
+  const held = { needsReview: true, startedAt: Date.parse('2026-12-02T00:00:00Z') };
+  const at = (startedAt) => ({ state: 'failed', startedAt });
+  assert.equal(browserHoldStands(held, at('2026-12-03T00:00:00Z')), false);
+  assert.equal(browserHoldStands(held, at('2026-12-01T00:00:00Z')), true);
+  assert.equal(browserHoldStands(held, undefined), true);
+  assert.equal(browserHoldStands({ ...held, needsReview: false }, undefined), false);
+  const triage = readFileSync(new URL('../../src/components/inbox/inbox-triage.tsx', import.meta.url), 'utf8');
+  assert.match(triage, /needsReview: browserHoldStands\(/, 'the row and its Save button read the same hold');
 });
 
 test('the inbox re-reads scoring state on a timer and on return, only while visible', (t) => {
