@@ -192,15 +192,19 @@ type Session = { id: string; url: string; title: string; fields: ApplyField[]; c
 // the page may still hold the fields of an earlier read. One list per reader.
 type ReadAs = { asked?: Asked[]; agentAsked?: Asked[] };
 
+// What prune goes by: when a route last worked on the form (its opening counts as
+// the first time), and whether its window was handed to the human.
+type Use = { usedAt?: number; handedOver?: boolean };
+
 declare global {
   // eslint-disable-next-line no-var
-  var __coApplySessions: Map<string, Session & ReadAs> | undefined;
+  var __coApplySessions: Map<string, Session & ReadAs & Use> | undefined;
   // eslint-disable-next-line no-var
   var __coHeadedBrowser: Browser | undefined;
   // eslint-disable-next-line no-var
   var __coIdleTimer: ReturnType<typeof setTimeout> | undefined;
 }
-const SESSIONS: Map<string, Session & ReadAs> = (globalThis.__coApplySessions ??= new Map());
+const SESSIONS: Map<string, Session & ReadAs & Use> = (globalThis.__coApplySessions ??= new Map());
 
 async function headedBrowser(): Promise<Browser> {
   const b = globalThis.__coHeadedBrowser;
@@ -235,9 +239,19 @@ function scheduleIdleClose() {
   }, 5 * 60_000);
 }
 
+/** How long a form that was not handed over may go unused. Answers typed on the
+ *  apply page reach the server only with the fill, so this leaves time to write them. */
+const UNUSED_LIMIT_MS = 2 * 60 * 60_000;
+
+/** Close the forms nobody is coming back to, before another one opens. A window that
+ *  was handed over is the human's: it is left alone until they have closed it. */
 function prune() {
   const now = Date.now();
-  for (const [id, s] of SESSIONS) if (now - s.createdAt > 15 * 60_000) void closeSession(id);
+  for (const [id, s] of SESSIONS) {
+    const closedByHuman = s.context.pages().length === 0;
+    const unused = !s.handedOver && now - (s.usedAt ?? s.createdAt) > UNUSED_LIMIT_MS;
+    if (closedByHuman || unused) void closeSession(id);
+  }
 }
 
 /** Bounded scroll pass to trigger lazy/virtualized forms that only render their
@@ -477,8 +491,11 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   return { id, title: form.title, fields: form.fields, shots, issues };
 }
 
+/** The session a route is about to work on. Asking for it counts as using it. */
 export function getSession(id: string): Session | undefined {
-  return SESSIONS.get(id);
+  const s = SESSIONS.get(id);
+  if (s) s.usedAt = Date.now();
+  return s;
 }
 
 /** Put the ids of these fields on the controls that ask their questions now. The
@@ -926,6 +943,7 @@ export async function handoffSession(id: string): Promise<boolean> {
     } catch {
       /* CDP unavailable → bringToFront still raises it */
     }
+    s.handedOver = true;
     await s.page.bringToFront().catch(() => {});
   });
 }
