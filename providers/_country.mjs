@@ -110,7 +110,14 @@ const fold = (v) => typeof v === 'string' ? v.normalize('NFKD').replace(/\p{M}/g
 const list = (v) => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(fold) : [];
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (s) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(s)}(?![\\p{L}\\p{N}])`, 'u');
-const has = (text, values) => values.some(v => word(v).test(text));
+// The same whole-word match, compiled the first time a text contains the word.
+// Building a \p{L} pattern takes about 0.4 ms, and the tables below hold several
+// hundred names, most of which never occur in the text a process reads.
+const wordMatcher = (s) => {
+  let re;
+  return { test: (text) => text.includes(s) && (re ??= word(s)).test(text) };
+};
+const has = (text, values) => values.some(v => text.includes(v) && word(v).test(text));
 
 /**
  * Case-insensitive whole-word match for raw board text. Providers pass titles
@@ -126,7 +133,7 @@ export function hasWholeWord(text, needle) {
 const COUNTRY_NAMES = [];
 for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
   const code = String.fromCharCode(a, b), name = countryName(code);
-  if (name && name !== 'Unknown Region' && !['EU', 'EZ', 'UN'].includes(code)) COUNTRY_NAMES.push({ code, name: fold(name), match: word(fold(name)) });
+  if (name && name !== 'Unknown Region' && !['EU', 'EZ', 'UN'].includes(code)) COUNTRY_NAMES.push({ code, name: fold(name), match: wordMatcher(fold(name)) });
 }
 const COUNTRY_ALIASES = [
   ['US', 'usa'], ['US', 'u.s.'], ['US', 'u.s.a.'], ['US', 'united states of america'],
@@ -163,7 +170,7 @@ const COUNTRY_ALIASES = [
     RO: 'rumanien|rumania|roumanie|romenia|roemenie|rumunia',
     BR: 'brasilien|brasil|bresil|brasile|brazilie|brazylia',
   }).flatMap(([code, names]) => names.split('|').map((name) => [code, name])),
-].map(([code, name]) => ({ code, name, match: word(name) }));
+].map(([code, name]) => ({ code, name, match: wordMatcher(name) }));
 // A few alias spellings are everyday words in another language: "franca" is
 // Portugal's spelling of France, but "lingua franca" is English prose that
 // names no country. They still resolve a country label of their own (a config
@@ -398,11 +405,36 @@ const usTownPlace = (segment, found) => {
   if (!recognizedStateCodes(segment).has(state)) return false;
   return !found.has(isoCountryCode(state));
 };
+// A listed town's own short words are not countries: "de" in "palma de mallorca"
+// is not Germany. #6871 fixed the same misreading for US state codes. So a short
+// word before the next word of a listed name becomes "x": no code, but still a
+// town word, so "LA Office, CA" stays in California.
+// An allowed country's code is kept, or "Stuttgart, DE-BW" would be left with
+// BW, Botswana. The longest name goes first, so a shorter one inside it does
+// not break it up.
+// Limits: onsite roles and names as listed only. A code that ends the entry, or
+// stands before a comma or postcode, still counts. A foreign code before another
+// word of the entry does not ("DE Berlin" for Spain). Once "la" is no country,
+// "La Crosse, AK 12345" passes for Germany, as "Springfield, AK 12345" does.
+const withoutTownCodes = (place, towns, allowed) => towns.filter(town => place.includes(town)).sort((a, b) => b.length - a.length).reduce((text, town) => (
+  text.replace(new RegExp(word(town), 'gu'), name => name.replace(/(?<![\p{L}\p{N}])[a-z]{2,3}(?=[ -]\p{L})/gu, part => {
+    const code = isoCountryCode(part);
+    return code && !allowed.has(code) ? 'x' : part;
+  }))
+), place);
 const segmentOnsiteAllowed = (segment, onsite, allowed) => {
   if (!has(segment, onsite)) return false;
   let found = countries(segment, true);
+  const onlyElsewhere = () => found.size > 0 && ![...found].some(code => allowed.has(code));
+  // Asked about the place as written: "La Crosse, Wisconsin" is in the US.
   if (usTownPlace(segment, found)) found = new Set(['US']);
-  if (found.size && ![...found].some(code => allowed.has(code))) return false;
+  else if (onlyElsewhere()) {
+    // Read the countries again only when a short word was replaced.
+    const place = withoutTownCodes(segment, onsite, allowed);
+    if (place === segment) return false;
+    found = countries(place, true);
+  }
+  if (onlyElsewhere()) return false;
   return !stateOutsideAllowedCountries(segment, allowed, found);
 };
 // Config country lists and structured applicant-country fields have an exact
@@ -471,20 +503,24 @@ PLACE_ALIASES.push(
   }).flatMap(([code, names]) => names.split('|').map((name) => [code, name])),
 );
 const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], ['DE', 'berlin'], ['GB', 'manchester'], ['GB', 'birmingham'], ['GB', 'cambridge'], ['AU', 'perth'], ['AU CA', 'victoria'], ['AT', 'vienna'], ['IT', 'rome'], ['RU', 'moscow'], ['PE', 'lima'], ['EG', 'cairo'], ['GR', 'athens']]
-  .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
+  .map(([codes, name]) => ({ codes: codes.split(' '), match: wordMatcher(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
-  .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
+  .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: wordMatcher(name) })));
 // A country's well-known cities in every spelling boards print, as a pattern:
 // "Muenchen" and "Munchen" are Munich too.
 const citySpellings = (code) => [...new Set(PLACE_ALIASES.filter(([c]) => c === code)
   .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name))))].join('|');
 // Per country code, its known cities followed right there by that code: "Pune, IN",
 // "pune in". In "Pune or Indianapolis, IN" the IN belongs to Indianapolis.
-const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+// Built on first use, like citiesOfCountry below: most processes that import
+// this module never read a location.
+/** @type {Map<string, RegExp> | undefined} */
+let cityBeforeOwnCodeMap;
+const cityBeforeOwnCode = () => (cityBeforeOwnCodeMap ??= new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
   const cities = citySpellings(code);
   const own = `(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`;
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(${cities})(?:${own})+`, 'gu')];
-}));
+})));
 
 /**
  * The location without a two-letter code that is the country of the well-known
@@ -501,7 +537,7 @@ const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => c
  *   when it has none
  */
 export function withoutCityCountryCode(location, code) {
-  const pairs = CITY_BEFORE_OWN_CODE.get(code.toUpperCase());
+  const pairs = cityBeforeOwnCode().get(code.toUpperCase());
   if (!pairs) return location;
   const text = fold(location);
   const rest = text.replace(pairs, '$1');
@@ -528,10 +564,12 @@ export function withoutCityCountryCode(location, code) {
  * @returns {string[]}
  */
 // Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
-const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+/** @type {Map<string, RegExp> | undefined} */
+let citiesOfCountryMap;
+const citiesOfCountry = () => (citiesOfCountryMap ??= new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
   const cities = citySpellings(code);
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
-}));
+})));
 // Region codes that boards print before a slot that is also a US state code, and
 // that are no US code themselves ("Toronto, ON, CA", "München, BY, DE",
 // "Bengaluru, KA, IN"). DC, US and SF are not here: "Remote - NY, DC, CA" is US.
@@ -543,13 +581,98 @@ const SLOT_REGIONS = new Map(Object.entries({
 // A part that is only a postcode: digits ("600001", "560 001"), or the Canadian
 // ("M5V 2T6") or British ("SW1A 1AA") shape.
 const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
-function foreignSlotEvidence(slot, code) {
-  // Work-mode words come off each part before the postcode test, so "600001
-  // (Hybrid)" is a postcode too; the city test reads the part as written.
-  const head = slot.head.split(',').filter((part) => {
-    const bare = withoutWorkModeWords(part);
-    return bare && !POSTCODE_PART.test(bare);
+// The parts of the text before a code that name a place. Work-mode words come off
+// each part before the postcode test, so "600001 (Hybrid)" is a postcode too; the
+// parts themselves stay as written.
+const placeParts = (head) => head.split(',').filter((part) => {
+  const bare = withoutWorkModeWords(part);
+  return bare && !POSTCODE_PART.test(bare);
+});
+// Italian provinces, Swiss cantons and Brazilian states whose code is also another
+// country's, each with the city it is written after: "Firenze, FI" is no Finland,
+// "Bern, BE" no Belgium and "Salvador, BA" no Bosnia. Only that city's own code is
+// its region, so "Ghent, BE" is still Belgium. Codes that are also US states are left
+// out (foreignSlotEvidence reads those), and so is Vitória, ES: Vitoria is in Spain too.
+const REGION_SEATS = [
+  { // Italy
+    AG: 'agrigento', AO: 'aosta', AQ: "l'aquila|aquila", AT: 'asti', BA: 'bari', BG: 'bergamo', BI: 'biella',
+    BL: 'belluno', BN: 'benevento', BO: 'bologna', BR: 'brindisi', BS: 'brescia', BT: 'barletta|andria|trani',
+    BZ: 'bolzano|bozen', CH: 'chieti', CL: 'caltanissetta', CN: 'cuneo', CR: 'cremona', CZ: 'catanzaro',
+    FI: 'firenze', FM: 'fermo', FR: 'frosinone', GE: 'genova|genoa|genua', GR: 'grosseto', IM: 'imperia',
+    IS: 'isernia', KR: 'crotone', LC: 'lecco', LI: 'livorno', LT: 'latina', LU: 'lucca', MC: 'macerata',
+    NA: 'napoli|naples|neapel', NO: 'novara', NU: 'nuoro', PE: 'pescara', PG: 'perugia', PN: 'pordenone',
+    PR: 'parma', PT: 'pistoia', RE: "reggio emilia|reggio nell'emilia", RO: 'rovigo', SA: 'salerno', SI: 'siena',
+    SO: 'sondrio', SR: 'siracusa|syracuse', SS: 'sassari', SV: 'savona', TO: 'torino', TR: 'terni',
+    TV: 'treviso', VC: 'vercelli', VE: 'venezia|venice|venedig', VI: 'vicenza',
+  },
+  { // Switzerland
+    AG: 'aarau', AI: 'appenzell', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
+    FR: 'fribourg|freiburg', GE: 'geneve', GL: 'glarus', GR: 'chur', LU: 'luzern|lucerne|lucerna',
+    SG: 'st gallen|sankt gallen|saint gallen', SH: 'schaffhausen', SO: 'solothurn|soleure',
+    SZ: 'schwyz', TG: 'frauenfeld',
+  },
+  { // Brazil
+    AM: 'manaus', BA: 'salvador', MG: 'belo horizonte', PE: 'recife', PR: 'curitiba', RO: 'porto velho',
+    RS: 'porto alegre', SE: 'aracaju', TO: 'palmas',
+  },
+];
+// The names of each country's regions, in the order of REGION_SEATS, as a board prints
+// them between the city and the code: "Firenze, Toscana, FI", "Aarau, Kanton Aargau,
+// AG". A canton with its city's own name needs no entry; one that adds a word to it
+// ("Basel-Stadt", "Appenzell Innerrhoden") does.
+const SEAT_REGION_NAMES = [
+  'abruzzo|basilicata|calabria|campania|emilia romagna|friuli venezia giulia|lazio|latium|liguria|lombardia'
+  + '|lombardy|marche|molise|piemonte|piedmont|puglia|apulia|sardegna|sardinia|sicilia|sicily|toscana|tuscany'
+  + '|trentino|alto adige|south tyrol|sudtirol|suedtirol|umbria|valle d aosta|aosta valley|veneto',
+  'aargau|argovie|argovia|appenzell innerrhoden|appenzell inner rhodes|appenzell rhodes interieures|appenzello interno'
+  + '|basel stadt|bale ville|basel landschaft|baselland|basel land|basel country|bale campagne|basilea campagna'
+  + '|glaris|glarona|graubunden|graubuenden|grisons|grigioni|grischun|saint gall|st gall|san gallo|schaffhouse|sciaffusa'
+  + '|schwytz|svitto|soletta|thurgau|thurgovie|turgovia',
+  'amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins',
+].map((names) => names.split('|'));
+// The words a board writes around a region's name: "Canton of Geneva", "Provincia di Firenze".
+const REGION_WORDS = 'canton|kanton|cantone|state|estado|region|regione|regiao|province|provincia|prov|metropolitan|metropolitana|citta'
+  + '|city|area|autonomous|autonoma|of|de|di|do|da|della|del';
+// "St.Gallen", "Saint-Gallen" and "L’Aquila" without their punctuation.
+const plainName = (text) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// The same for a part of an address, without its work mode and postcode: "50123
+// Firenze (Hybrid)", "CH-3011 Bern", "40010-000 Salvador".
+const plainPlace = (part) => plainName(withoutWorkModeWords(part)).replace(/^(?:[a-z]{1,2} )?\d{4,5}(?: \d{3})? | \d{4,5}(?: \d{3})?$/g, '');
+// Each code's cities, one entry per country: FR is Frosinone in Italy and Fribourg in
+// Switzerland, and neither city is a region of the other's. Built on first use, like
+// cityBeforeOwnCode above.
+/** @type {Map<string, { cities: string[], region: RegExp }[]> | undefined} */
+let seatsByCodeMap;
+const seatsByCode = () => (seatsByCodeMap ??= buildSeatsByCode());
+function buildSeatsByCode() {
+  const seats = new Map();
+  REGION_SEATS.forEach((codes, country) => {
+    for (const [code, names] of Object.entries(codes)) {
+      const cities = names.split('|').flatMap(locationNameVariants).map(plainName);
+      // A label is region names and those words only, "Trentino-Alto Adige" with two names
+      // included. "Rue de Frosinone" is a street that has the name in it.
+      // Two spellings of a city can fold to one name. Each is in the pattern once, so a long
+      // label that repeats it cannot make the match slow.
+      const regions = [...new Set([...cities, ...SEAT_REGION_NAMES[country]])].join('|');
+      const entry = { cities, region: new RegExp(`^(?:(?:${REGION_WORDS}) )*(?:${regions})(?: (?:${regions}|${REGION_WORDS}))*$`) };
+      seats.set(code, [...(seats.get(code) ?? []), entry]);
+    }
   });
+  return seats;
+}
+// Whether the code after this text is the region of the city it names: "Firenze, FI",
+// "Firenze, Toscana, FI", "Genève, Canton of Geneva, GE". The city has to be the whole
+// address. With another place beside it ("Helsinki, FI, Firenze, FI", "Bern, Ghent, BE")
+// the code can be the country, and it stays one.
+function isOwnRegionCode(head, code) {
+  const entries = seatsByCode().get(code);
+  if (!entries) return false;
+  const [city, region = '', ...more] = placeParts(head).map(plainPlace);
+  if (more.length) return false;
+  return entries.some((entry) => entry.cities.includes(city) && (!region || entry.region.test(region)));
+}
+function foreignSlotEvidence(slot, code) {
+  const head = placeParts(slot.head);
   const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
   // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA" or "Vancouver, Washington, CA",
@@ -559,14 +682,15 @@ function foreignSlotEvidence(slot, code) {
   // Only the address the slot ends: the city and its region, the two parts
   // before the code once a postcode is set aside. "Vancouver, WA, San
   // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
-  return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
+  return citiesOfCountry().get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
 }
 // The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
 // "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
 // that is also a region is read only when it is clearly the country. "St. John's, NL"
 // and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
-// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
-// known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
+// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium, and
+// "Firenze, FI" the city's own province, not Finland (REGION_SEATS). A
+// known city's own code ("Amsterdam, NL") is read by cityBeforeOwnCode.
 // A work mode can stand for the city ("Remote, FR"), except after a dash, where the
 // code belongs to the country before it: "Australia - Remote, VC" is Victoria.
 // "Remote, US" is left to scan.mjs, which reads it with the posting's work mode.
@@ -580,9 +704,10 @@ function cityCountryCode(segment, afterDash) {
   const code = token === 'uk' ? 'GB' : token.toUpperCase();
   if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
   if (workModeOnly) return code === 'US' ? '' : code;
+  if (isOwnRegionCode(parts[0], code)) return '';
   const city = fold(parts[0]);
   for (const [country, regions] of SLOT_REGIONS) {
-    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country).test(city)
+    if (regions.has(token) && (citiesOfCountry().get(country).test(city)
       || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
   }
   return code;
@@ -605,10 +730,11 @@ export function placeCountryCodes(location) {
     const code = slot.code === 'uk' ? 'GB' : slot.code.toUpperCase();
     if (!isAssignedCountryCode(code)) continue;
     if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
+    if (isOwnRegionCode(slot.head, code)) continue;
     codes.add(code);
   }
   const text = fold(location);
-  for (const [code, cities] of CITY_BEFORE_OWN_CODE) {
+  for (const [code, cities] of cityBeforeOwnCode()) {
     if (text.search(cities) !== -1) codes.add(code);
   }
   return [...codes];
@@ -707,6 +833,22 @@ export function withUsStateComma(hint) {
 
 // What is left of a place part once its work mode goes: "IN (Remote)" is "in", "Hybrid" is "".
 const withoutWorkModeWords = (part) => stripWorkMode(fold(part)).replace(/[()[\]|/-]+/g, ' ').trim();
+
+/**
+ * The comma parts of one place without the work mode at its end: "Madrid, MD,
+ * Spain, Remote" and "Madrid, MD, Spain (Remote)" both end in "spain". A last
+ * part with no work mode is returned as written.
+ * @param {string[]} parts - the parts of one place, in lower case
+ * @returns {string[]}
+ */
+export function withoutEndingWorkMode(parts) {
+  const kept = parts.slice();
+  while (kept.length > 1 && !withoutWorkModeWords(kept.at(-1))) kept.pop();
+  const last = kept.at(-1).trim();
+  const bare = stripWorkMode(last);
+  if (bare !== last) kept[kept.length - 1] = bare.replace(/[\s()[\]\u2013\u2014-]+$/u, '');
+  return kept;
+}
 
 /**
  * The country code that ends one place, and the text before it. Several ISO

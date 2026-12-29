@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   SHIFT_FIELDS, NOT_STATED, parseShiftFields, writeShiftFields, readShiftFields, shiftDealbreaker, gateNote,
 } from '../lib/shift-fields.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const pick = (r) => [r.shift_class, r.shift_start, r.shift_end, r.shift_weekend, r.shift_employment, r.shift_fte];
@@ -198,6 +199,42 @@ test('an empty Machine Summary fence takes the fields inside it', () => {
   const fields = parseShiftFields('Day shift');
   const out = writeShiftFields(md, fields);
   assert.match(out, /```yaml\n[^`]*shift_class: "day"[^`]*\n```/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a fence that closes on the next line stays closed', () => {
+  const fields = parseShiftFields('Day shift');
+  for (const nl of ['\n', '\r\n']) {
+    const md = '# R\n\n## Machine Summary\n\n```yaml\n```\n'.replace(/\n/g, nl);
+    const out = writeShiftFields(md, fields);
+    assert.ok(out.endsWith(`shift_raw: "Day shift"${nl}\`\`\`${nl}`), JSON.stringify(out.slice(-40)));
+    assert.deepEqual(readShiftFields(out), fields);
+    assert.deepEqual(readShiftFields(writeShiftFields(out, fields)), fields, 'a second write reads back');
+  }
+});
+
+test('an indented mapping takes the fields at its own indent', () => {
+  const md = '# R\n\n## Machine Summary\n\n  ```yaml\n  company: "Acme"\n  advertised_comp: null\n  ```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  advertised_comp: null\n  shift_class: "day"\n/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a multi-line advertised_comp keeps its continuation lines', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\ncompany: Acme\nadvertised_comp: >-\n  $100K to\n  $120K\ncomp_source: none\n```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.equal(loadMachineSummary(out)?.advertised_comp, '$100K to $120K');
+  assert.match(out, /\ncomp_source: none\nshift_class: "day"\n/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
+test('a document marker does not set the indent of an indented mapping', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\n---\n  company: "Acme"\n```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  shift_class: "day"\n/);
   assert.deepEqual(readShiftFields(out), fields);
 });
 
