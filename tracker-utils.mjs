@@ -561,6 +561,7 @@ export function resolveWorkspaceRootFor(rootDir) {
   return resolveWorkspaceRoot(resolve(rawTrackerPath(rootDir)));
 }
 
+
 /**
  * Directories a tracker's relative links can be resolved from, for
  * findDeadReportLink(). The realpathed tracker's folder comes first, then the
@@ -597,6 +598,102 @@ export function trackerLinkDirsFor(rootDir) {
 export function resolvePdfIndexPath(trackerPath) {
   return process.env.CAREER_OPS_PDF_INDEX
     || join(resolveWorkspaceRoot(trackerPath), 'data', 'pdf-index.tsv');
+}
+
+/**
+ * Resolve the PDF manifest for the workspace a data root owns.
+ *
+ * Same root as `livePdfIndex()` uses for the PDF paths the manifest names, so
+ * the two always agree. `resolvePdfIndexPath(trackerPath)` cannot: it takes the
+ * tracker path as given, and every reader passes the canonical one, so a
+ * tracker that is a symlinked FILE — `data/applications.md` linked into a
+ * private repo while `reports/` and `output/` stay in the checkout (#5374) —
+ * looked for the manifest beside the link's target instead of beside the link.
+ * The manifest was then missing, or another workspace's, and the readers said
+ * nothing: `sync-pdf-flags` synced zero rows, `find` reported no CV and
+ * `attach-pdf --missing` listed every row, all with a live PDF in the checkout.
+ *
+ * The raw tracker spelling is the one that resolves to the workspace the user
+ * ran the command in, which is the same choice `resolveWorkspaceRootFor()`
+ * documents for #3169 and #2471. `CAREER_OPS_PDF_INDEX` still overrides it.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @returns {string} Absolute path to the PDF manifest.
+ */
+export function resolvePdfIndexPathFor(rootDir) {
+  return process.env.CAREER_OPS_PDF_INDEX
+    || join(resolveWorkspaceRootFor(rootDir), 'data', 'pdf-index.tsv');
+}
+
+/**
+ * Whether two paths name the same file on disk, following links. False when
+ * either side is missing: a manifest that is not there is never the other one.
+ *
+ * @param {string} a - First path.
+ * @param {string} b - Second path.
+ * @returns {boolean} True when both resolve to one inode.
+ */
+function sameFile(a, b) {
+  try {
+    const left = statSync(a);
+    const right = statSync(b);
+    return left.ino === right.ino && left.dev === right.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An older `data/pdf-index.tsv` sitting beside the tracker link's TARGET.
+ *
+ * Before #5374 every reader looked for the manifest beside the canonical
+ * tracker path, so a checkout whose `data/applications.md` links into a private
+ * repo recorded its rows in the target's `data/` directory. Those rows are the
+ * record of which CVs were marked, and the live manifest beside the link knows
+ * nothing about them: a user who upgrades quietly loses the marks. Returning
+ * the old path lets each command say so, instead of leaving a silent gap.
+ *
+ * Null when there is nothing to report: an explicit CAREER_OPS_PDF_INDEX, a
+ * tracker that is not a link (both spellings name one file), or no non-empty
+ * manifest at the old location.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @returns {string|null} The stale manifest path, when one holds rows.
+ */
+export function staleLinkedPdfIndexPath(rootDir) {
+  if (process.env.CAREER_OPS_PDF_INDEX) return null;
+  const live = resolvePdfIndexPathFor(rootDir);
+  const besideTarget = resolvePdfIndexPath(canonicalizeTrackerPath(rawTrackerPath(rootDir)));
+  // Same file through two paths is not a stale copy: `data/` can itself be a
+  // link into the other workspace, in which case both spellings name one
+  // manifest and there is nothing to warn about.
+  if (sameFile(besideTarget, live)) return null;
+  try {
+    const stat = statSync(besideTarget);
+    if (!stat.isFile() || stat.size === 0) return null;
+    const rows = readFileSync(besideTarget, 'utf-8').split('\n').filter((line) => line.trim() && !line.startsWith('#')).length;
+    if (rows === 0) return null;
+  } catch {
+    return null;
+  }
+  return besideTarget;
+}
+
+/**
+ * Warn on stderr about a stale manifest beside the tracker link's target.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @param {(line: string) => void} [log] - Where the warning goes; stderr by default.
+ * @returns {string|null} The stale path that was reported.
+ */
+export function warnStaleLinkedPdfIndex(rootDir, log = (line) => console.error(line)) {
+  const stale = staleLinkedPdfIndexPath(rootDir);
+  if (!stale) return null;
+  const live = resolvePdfIndexPathFor(rootDir);
+  log(`⚠ data/pdf-index.tsv with marked CVs sits beside the tracker link's target: ${stale}`);
+  log(`  The live manifest is ${live}. Rows left only in the old file are not seen here, so those CVs would look unmarked.`);
+  log(`  Move the rows you still need into the live manifest (keeping its header), or delete the old file once you have.`);
+  return stale;
 }
 
 /**

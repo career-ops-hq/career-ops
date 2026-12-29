@@ -98,15 +98,18 @@ func pdfWorkspaceRootForTracker(tracker string) string {
 
 // resolvePDFIndexPath mirrors tracker-utils.mjs: an explicit override wins
 // (relative to cwd), otherwise the index follows the tracker workspace.
+//
+// The tracker is used as resolved, not canonicalised. The writers keep
+// data/pdf-index.tsv beside the tracker they were pointed at, so a symlinked
+// data/applications.md has its manifest beside the link in the checkout;
+// following the link here looked in the target's data directory instead and a
+// CV the scripts had just recorded never appeared (santifer on #8898). It is
+// what resolvePdfIndexPathFor(rootDir) does in the core.
 func resolvePDFIndexPath(careerOpsPath string) string {
 	if override := os.Getenv("CAREER_OPS_PDF_INDEX"); override != "" {
 		return override
 	}
-	tracker := resolveTrackerPath(careerOpsPath)
-	if canonical, err := canonicalPath(tracker); err == nil {
-		tracker = canonical
-	}
-	return filepath.Join(pdfWorkspaceRootForTracker(tracker), "data", "pdf-index.tsv")
+	return filepath.Join(pdfWorkspaceRootForTracker(resolveTrackerPath(careerOpsPath)), "data", "pdf-index.tsv")
 }
 
 // LoadPDFEntriesByPath reads the selected PDF index and returns CV entries indexed
