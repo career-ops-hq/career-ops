@@ -130,7 +130,7 @@ if (colmap.pdf == null) {
 
 const rows = [];
 for (let i = 0; i < lines.length; i++) {
-  const row = parseTrackerRow(lines[i], colmap, PARSE_OPTIONS);
+  const row = parseTrackerRow(lines[i], colmap);
   if (row) rows.push({ ...row, lineIdx: i });
 }
 if (rows.length === 0) {

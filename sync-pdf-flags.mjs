@@ -286,7 +286,7 @@ export async function syncTrackerPdfFlags(options = {}) {
     const colmap = resolveColumns(lines);
 
     for (let i = 0; i < lines.length; i++) {
-      const row = parseTrackerRow(lines[i], colmap, parseOptions);
+      const row = parseTrackerRow(lines[i], colmap);
       if (!row) continue;
 
       // The flag answers "does this row's report have a rendered CV?", so it
