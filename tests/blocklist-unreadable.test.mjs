@@ -115,6 +115,7 @@ function runScript(root, script, args) {
 for (const [script, ...args] of [
   ['scan.mjs'],
   ['discover-new-companies.mjs', '--min-rows', '1'],
+  ['discover-ats.mjs', '--write', 'Fabrikam'],
   ['reconcile-pipeline.mjs', '--refilter'],
   ['openrouter-runner.mjs', 'scan'],
   ['employers-pick.mjs', '--ats', 'ashby', '--name', 'open', '--write'],
