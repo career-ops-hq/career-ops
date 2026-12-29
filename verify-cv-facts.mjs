@@ -490,16 +490,23 @@ const PERCENT_CLAIM_PATTERNS = [
 
 // A grade point average: "GPA 3.9", "GPA: 3.9/4.0", "3.9 GPA". No pattern read
 // one, so a CV that said 4.0 passed against a source that says 3.9. A figure in
-// front of the word needs its decimals, because "Top 10 GPA" is a rank. The
-// scale is not compared: a CV may state one that the source leaves out.
+// front of the word needs its decimals, because "Top 10 GPA" is a rank, and so
+// does one with only a line break in between ("GPA\n3 projects"). The scale is
+// not compared: a CV may state one that the source leaves out.
 const GPA_WORD = String.raw`(?:C?GPA|grade[^\S\n]point[^\S\n]average)`;
 const GPA_KIND = String.raw`(?:(?:cumulative|overall|major|weighted|unweighted|undergraduate|graduate)[^\S\n]+)?`;
 const GPA_CLAIM_PATTERNS = [
-  new RegExp(String.raw`(?<![\p{L}\p{N}])${GPA_WORD}(?:[^\S\n]*\([^()\n]{1,30}\))?[^\S\n]*(?:[:=|–—-][^\S\n]*|of[^\S\n]+)?\d{1,2}(?:[.,]\d{1,3})?(?![.,]?\p{N}|\p{L}|%)`, 'giu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])${GPA_WORD}(?:[^\S\n]*\([^()\n]{1,30}\))?(?:[^\S\n]*(?:[|–—-][^\S\n]*|(?:[:=]|(?:of|is|was)(?=\s))[^\S\n]*\n?[^\S\n]*)?\d{1,2}(?:[.,]\d{1,3})?|[^\S\n]*\n[^\S\n]*\d{1,2}[.,]\d{1,3})(?![.,]?\p{N}|\p{L}|%)`, 'giu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,/])\d{1,2}[.,]\d{1,3}(?:[^\S\n]?/[^\S\n]?\d{1,3}(?:[.,]\d{1,2})?)?[^\S\n]+${GPA_KIND}${GPA_WORD}(?![\p{L}\p{N}])`, 'giu'),
 ];
-// The same score in a source that leaves the word out: "BSc, 3.9/4.0".
-const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(?:4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
+// The same score without the word: "BSc Computer Science, 3.9/4.0". Skills and
+// versions are written that way too ("Python 4.5/5", ".NET 3.5/4.0"), so the
+// line has to name a degree, a school or a GPA. "MS" and "BA" only in capitals.
+const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
+const EDUCATION_LINE_RES = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${GPA_WORD}|[BM]\.?[^\S\n]?(?:Sc|Tech|Eng)|Ph\.?[^\S\n]?D|bachelor|master(?:['’]?s|[^\S\n]of)|degree|diploma|universi[td]\p{L}*|college|institute|school|academy)(?![\p{L}\p{N}])`, 'iu'),
+  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}])/u,
+];
 const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
 
 const SIMPLE_CLAIM_PATTERNS = [
@@ -4034,16 +4041,36 @@ function metricText(text) {
   );
 }
 
+/** Scores with decimals and no word next to them, on a line about education. */
+function gpaScores(clean) {
+  return [...clean.matchAll(GPA_SCORE_RE)].filter(({ 0: score, index }) => {
+    const end = clean.indexOf('\n', index);
+    const line = clean.slice(clean.lastIndexOf('\n', index) + 1, end === -1 ? clean.length : end);
+    return /[.,]/.test(score) && EDUCATION_LINE_RES.some((pattern) => pattern.test(line));
+  });
+}
+
 /** Unit-bearing claims in `clean`, with where each one starts. */
 function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const found = [];
+  const worded = GPA_CLAIM_PATTERNS.flatMap((pattern) => [...clean.matchAll(pattern)]);
+  const scores = gpaScores(clean).filter(({ index }) => !worded.some((match) => index >= match.index && index < match.index + match[0].length));
+  // "This role requires a 3.5 GPA" cites the posting. Counts go in the list too,
+  // because a citation binds to one number among all those in its clause.
+  const gpas = [...worded, ...scores];
+  const numbers = gpas.length ? [...gpas, ...clean.matchAll(COUNT_CLAIM_RE)].sort((a, b) => a.index - b.index) : [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
       if (isEmployerSubjectFigure(clean, match)) continue;
+      if (GPA_CLAIM_PATTERNS.includes(pattern) && isDisclosedRequirement(clean, match, numbers)) continue;
       found.push({ index: match.index, claim: canonicalMetric(match[0]) });
     }
+  }
+  for (const match of scores) {
+    if (isEmployerSubjectFigure(clean, match) || isDisclosedRequirement(clean, match, numbers)) continue;
+    found.push({ index: match.index, claim: gpaKey(match[1]) });
   }
   for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
@@ -4517,7 +4544,11 @@ export function sourceMetricClaims(text, options) {
   // spells it out; the document side is left as it was.
   for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
   for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
-  for (const match of metricText(text).matchAll(GPA_SCORE_RE)) claims.add(gpaKey(match[1]));
+  // Out of 4 a score with decimals is a GPA on any line, so a source that gives
+  // it a line of its own still backs one. Out of 5 or 10 it may rate a skill.
+  for (const match of metricText(text).matchAll(GPA_SCORE_RE)) {
+    if (match[2].startsWith('4') && /[.,]/.test(match[0])) claims.add(gpaKey(match[1]));
+  }
   return claims;
 }
 
