@@ -35,7 +35,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -531,7 +531,7 @@ export function checkTrackerDuplicates(company, role, applyUrl, applicationsMark
         role: row.role,
         status: row.status,
         via: row.via || 'direct',
-        url: row.url,
+        url: row.url ? (sanitizeUrlForPacket(row.url) || '') : '',
         reason: sameUrl ? 'same_posting_url' : 'same_company_and_role',
       });
     }
@@ -811,19 +811,57 @@ function collectRepeatedFlag(args, flag) {
  * @param {string} mdText
  * @param {(path: string, content: string) => void} [writer]
  */
+function acquirePacketLock(lockPath) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      try {
+        writeSync(fd, `${process.pid}\n`);
+      } catch {
+        // Non-fatal; lockfile creation itself owns the lock.
+      }
+      return fd;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      if (attempt === 0 && isStalePacketLock(lockPath)) {
+        try { unlinkSync(lockPath); } catch { /* raced with another cleaner */ }
+        continue;
+      }
+      throw new Error(`Packet write already in progress (lock exists): ${basename(lockPath)}`);
+    }
+  }
+  throw new Error(`Packet write already in progress (lock exists): ${basename(lockPath)}`);
+}
+
+function isStalePacketLock(lockPath) {
+  let raw = '';
+  try {
+    raw = readFileSync(lockPath, 'utf-8').trim();
+  } catch (err) {
+    return err?.code === 'ENOENT';
+  }
+  const pid = Number.parseInt(raw, 10);
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
+  }
+  // Empty/unparseable lockfile: only reclaim if clearly abandoned (>30s old).
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs > 30_000;
+  } catch {
+    return false;
+  }
+}
+
 export function writePacketPair(jsonPath, mdPath, jsonText, mdText, writer = writeFileAtomic) {
   assertNotSymlinkIfExists(jsonPath, 'JSON packet');
   assertNotSymlinkIfExists(mdPath, 'Markdown packet');
   const lockPath = `${jsonPath}.lock`;
-  let lockFd;
-  try {
-    lockFd = openSync(lockPath, 'wx');
-  } catch (err) {
-    if (err?.code === 'EEXIST') {
-      throw new Error(`Packet write already in progress (lock exists): ${basename(lockPath)}`);
-    }
-    throw err;
-  }
+  const lockFd = acquirePacketLock(lockPath);
   try {
     const hadJson = existsSync(jsonPath);
     const priorJson = hadJson ? readFileSync(jsonPath, 'utf-8') : null;
@@ -973,9 +1011,9 @@ function runCli() {
     const outDirArg = flagValue(args, '--out') || 'output/meta-muse-packets';
     let absOutDir;
     try {
-      absOutDir = assertInsideDirCanonical(outDirArg, realRoot, '--out');
+      absOutDir = assertInsideDirCanonical(outDirArg, realRoot, '--out', dataRoot);
       mkdirSync(absOutDir, { recursive: true });
-      absOutDir = assertInsideDirCanonical(absOutDir, realRoot, '--out');
+      absOutDir = assertInsideDirCanonical(absOutDir, realRoot, '--out', dataRoot);
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);

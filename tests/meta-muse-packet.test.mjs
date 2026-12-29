@@ -212,6 +212,17 @@ test('checkTrackerDuplicates uses localized aliases, shared company normalizatio
   const exactUrl = checkTrackerDuplicates('Acme Corp', 'Staff SRE', 'https://boards.greenhouse.io/acme/jobs/1234', localized);
   assert.equal(exactUrl.duplicates.length, 1);
   assert.equal(exactUrl.duplicates[0].reason, 'same_posting_url');
+
+  // Sensitive query/fragment values in tracker URLs must be sanitized before export.
+  const tokenTracker = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | URL |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 2 | 2026-10-02 | Acme Corp | Staff SRE | 4.0/5 | Applied | ❌ | - | https://boards.greenhouse.io/acme/jobs/555?access_token=tracker_secret#token=frag_secret |',
+  ].join('\n');
+  const sanitizedDup = checkTrackerDuplicates('Acme Corp', 'Staff SRE', null, tokenTracker);
+  assert.equal(sanitizedDup.duplicates.length, 1);
+  assert.ok(!sanitizedDup.duplicates[0].url.includes('tracker_secret'));
+  assert.ok(!sanitizedDup.duplicates[0].url.includes('frag_secret'));
 });
 
 test('buildMetaMusePacket enforces safety rules, blocks unknown/confidential company, redacts secrets, and checks URL mismatch', () => {
@@ -374,6 +385,12 @@ test('CLI writes uniquely identified atomic packets, honors CAREER_OPS_TRACKER, 
       writeFileSync(p, c);
     }));
     assert.equal(readFileSync(pairJson, 'utf-8'), '{"v":1}\n');
+
+    // Stale lockfile from an exited PID is recovered automatically.
+    writeFileSync(`${pairJson}.lock`, '999999\n');
+    writePacketPair(pairJson, pairMd, '{"v":3}\n', '# md3\n');
+    assert.equal(readFileSync(pairJson, 'utf-8'), '{"v":3}\n');
+    assert.equal(existsSync(`${pairJson}.lock`), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
