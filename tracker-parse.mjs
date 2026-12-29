@@ -418,7 +418,11 @@ function resolveTrackerHeaderTable(lines, options = {}) {
     // only when there is no pipe table to prefer: a tracker written in tabs with
     // nothing else in the file is still the tracker.
     const indented = line !== line.trimStart();
-    const rank = (indented ? 2 : 0) + (line.includes('\t') ? 1 : 0);
+    // The separator the row actually parses with, not the presence of a tab: a
+    // pipe header with tab padding (`|\tDate |`) is a pipe row, and ranking it as
+    // a tab table let a one-row example displace the two-row tracker (coderabbit
+    // on #10426).
+    const rank = (indented ? 2 : 0) + (trackerRowSeparator(line) === '\t' ? 1 : 0);
     const better = !best
       || (best.rank === rank ? rows >= best.rows : rank < best.rank);
     if (better) {
