@@ -390,3 +390,54 @@ test('a failed worker whose log only contains 429 inside a longer number neither
     assert.match(out, /END:1:0:false:1/, `cap ${cap}`);
   }
 }));
+
+test('Claude Code overload lines count as a rate limit', () => fixture(({ dir, invoke }) => {
+  const cases = [
+    ['API Error: Repeated 529 Overloaded errors. The API is at capacity \u2014 this is usually temporary. Try again in a moment. If it persists, check https://status.claude.com.', true],
+    ['Opus is experiencing high load. Switch to Sonnet.', true],
+    ['Fable is experiencing high load. Switch to Sonnet.\r', true],
+    ['Opus is experiencing high load, please use /model to switch to Sonnet', true],
+    ['Fable is experiencing high load, please use /model to switch to Sonnet', true],
+    ['API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', true],
+    ['API Error: 529 status code (no body). This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: 529 upstream at capacity. This is a server-side issue, usually temporary \u2014 try again in a moment.', true],
+    ['API Error: Overloaded', true],
+    ['API Error: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', true],
+    ['The support team is experiencing high load during launches.', false],
+    ['Kubernetes is experiencing high load at peak hours.', false],
+    ['The posting says Opus is experiencing high load. Switch to Sonnet.', false],
+    ['The posting quotes "API Error: 529 Overloaded" from an outage.', false],
+    ['Error: request #1529 overloaded the parser', false],
+    ['The role: "map overloaded_error to retries, handle HTTP 529 Overloaded responses"', false],
+    ['API Error: 5290 Overloaded', false],
+    ['API Error: 500 Internal server error. This is a server-side issue, usually temporary \u2014 try again in a moment.', false],
+  ];
+  cases.forEach(([log], i) => writeFileSync(join(dir, `case-${i}.log`), log));
+  const output = invoke(`${functions}
+    for (( i = 0; i < ${cases.length}; i++ )); do
+      if is_rate_limit_log "case-$i.log"; then echo yes; else echo no; fi
+    done`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a worker that stops on overload waits and retries, or pauses at --rate-limit-sleep 0', () => fixture(ctx => {
+  for (const log of [
+    'API Error: Repeated 529 Overloaded errors. The API is at capacity \u2014 this is usually temporary. Try again in a moment.',
+    'Opus is experiencing high load. Switch to Sonnet.',
+  ]) {
+    rmSync(join(ctx.dir, 'throttle.marker'), { force: true });
+    const retried = runLoop(ctx, { log });
+    assert.ok(existsSync(join(ctx.dir, 'throttle.marker')), `a parallel run drops to one worker: ${log}`);
+    assert.match(retried, /Rate limited \(attempt 1\/2\)/, log);
+    assert.match(retried, /SLEEP:\d+/, log);
+    assert.match(retried, /END:3:2:false:1/, log);
+    const paused = runLoop(ctx, { cap: 0, log });
+    assert.doesNotMatch(paused, /SLEEP:/, log);
+    assert.match(paused, /Rate limited and --rate-limit-sleep is 0/, log);
+    assert.match(paused, /END:1:0:true:1/, log);
+  }
+}));

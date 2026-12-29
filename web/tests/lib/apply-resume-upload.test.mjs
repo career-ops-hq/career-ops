@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 
 // Node strips types, but the session's imports use Next aliases and omit .ts.
 const src = join(dirname(fileURLToPath(import.meta.url)), "../../src");
@@ -53,7 +54,7 @@ for (const exactFails of [false, true]) {
       }),
       evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
     };
-    const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+    const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
     const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], "/fixture/cv.pdf"));
     assert.deepEqual(uploads, exactFails ? [] : [{ selector: '[data-co-field="resume"]', file: "/fixture/cv.pdf" }]);
     assert.equal(result.steps.length, 1);
@@ -80,7 +81,7 @@ test("CV upload carries the display name and leaves the file on disk as it was",
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   const result = await withSession(frame, page, (id) => fillSession(id, {}, [resume], onDisk, "Jane-Doe-Data-Engineer-CV.pdf"));
   assert.equal(result.steps[0].ok, true);
   assert.equal(uploads.length, 1);
@@ -102,19 +103,28 @@ test("CV upload without a display name still sends the path", async () => {
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
   assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
 });
 
-// Opt-in browser proof: only local DOM and disposable documents; no ATS or CLI.
-test("a re-rendered resume field never receives its CV through the cover input", { skip: !process.env.APPLY_UPLOAD_BROWSER_TEST }, async (t) => {
+// Browser proof: only local DOM and disposable documents; no ATS or CLI.
+test("a re-rendered resume field never receives its CV through the cover input", async (t) => {
   const { chromium } = await import("playwright-core");
   const { extractForm } = await import("../../src/lib/apply/extract.ts");
-  const browser = await chromium.launch({ headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (err) {
+    if (toolRequired("browser")) throw err;
+    t.skip(`system Chrome did not launch (${err instanceof Error ? err.message : err})`);
+    return;
+  }
   t.after(() => browser.close());
   const page = await browser.newPage();
-  page.setDefaultTimeout(200);
+  // The replaced-input fill below waits this long for a field that is gone, so
+  // keep it under Playwright's 30s, but not so short that a busy runner trips it.
+  page.setDefaultTimeout(5_000);
   await page.setContent('<label for="cover">Cover letter</label><input id="cover" type="file"><label for="resume">Resume</label><input id="resume" type="file">');
   const form = await extractForm(page.mainFrame());
   assert.equal(form.fields.length, 2);

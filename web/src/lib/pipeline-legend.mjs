@@ -1,4 +1,5 @@
 import { PIPELINE_TABS } from "./pipeline-navigation.mjs";
+import { scoreNum } from "./report-sections.mjs";
 import { scoreLegend } from "./score-claims.mjs";
 
 /**
@@ -18,6 +19,8 @@ export const TAB_MEANING = Object.freeze({
   OFFER: "You have an offer.",
   HIRED: "You took the job.",
   REJECTED: "The company said no.",
+  TIMEOUT: "No response for over 6 months after applying.",
+  OFFLINE: "The posting went offline or closed after applying.",
   DISCARDED: "You passed on it, or the posting closed.",
   SKIP: "The evaluation found it does not fit, often on a dealbreaker. No action needed.",
   OTHER: "Rows whose status is not one of the standard words.",
@@ -56,7 +59,7 @@ export function scoreLegendSentence() {
  */
 export function scoreCell(score) {
   const text = String(score ?? "").trim();
-  if (/\d/.test(text) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
+  if (!Number.isNaN(scoreNum(text)) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
   return { scored: false, text: "No score" };
 }
 

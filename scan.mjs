@@ -62,6 +62,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
@@ -81,7 +82,7 @@ import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
+import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -97,6 +98,7 @@ import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, la
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -254,7 +256,10 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
     || (platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code));
 }
 
-export function atomicWriteFile(filePath, text) {
+// `onReplaced` runs once the new text is in place. The call can still throw
+// after that, when the folder cannot be flushed. An error from `onReplaced`
+// itself is thrown after the flush, so the new text is on disk either way.
+export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
@@ -269,15 +274,22 @@ export function atomicWriteFile(filePath, text) {
     closeSync(fd);
     fd = null;
     renameSyncWithRetry(tempPath, targetPath);
+    let replacedError = null;
+    try {
+      onReplaced?.();
+    } catch (err) {
+      replacedError = { err };
+    }
     try {
       directoryFd = openSync(path.dirname(targetPath), 'r');
       fsyncSync(directoryFd);
     } catch (err) {
-      if (!isIgnorableDirectoryFsyncError(err)) throw err;
+      if (!replacedError && !isIgnorableDirectoryFsyncError(err)) throw err;
     } finally {
       if (directoryFd !== null) closeSync(directoryFd);
       directoryFd = null;
     }
+    if (replacedError) throw replacedError.err;
   } catch (err) {
     if (fd !== null) closeSync(fd);
     if (directoryFd !== null) closeSync(directoryFd);
@@ -556,7 +568,32 @@ const needsLocationBoundary = (cp) => LOCATION_WORD_CP.test(cp ?? '') && !UNSPAC
 // are matched against the original-case location (#6605).
 const foldLocationWhitespace = (s) => s.replace(/\s+/g, ' ');
 
-function compileLocationKeyword(keyword) {
+// Boards and users disagree on accents in place names: kariyer.net prints
+// "İstanbul" where Lever boards print "Istanbul", and "São Paulo", "Málaga"
+// and "Łódź" are written both ways too. The keyword and the location are both
+// folded, as foldTitle does for the title filter, so either spelling matches
+// the other in every tier. Only the keyword matchers read the folded text. The
+// USPS code matchers keep the accents, or "Ål, Norway" would name Alabama.
+// The text is recomposed afterwards: kana take no word boundary, and a
+// decomposed "ナゴヤ" would contain "ナコ".
+const foldPlaceName = (lower) => foldAccents(lower).normalize('NFC');
+
+// Every matcher of a filter gets the same location in turn, so the last result
+// is kept.
+let lastFoldInput = '';
+let lastFoldOutput = '';
+function foldLocationAccents(lower) {
+  if (lower !== lastFoldInput) {
+    lastFoldOutput = foldPlaceName(lower);
+    lastFoldInput = lower;
+  }
+  return lastFoldOutput;
+}
+
+function compileLocationKeyword(rawKeyword) {
+  const keyword = foldPlaceName(rawKeyword);
+  // Nothing but combining marks: '' would match every location.
+  if (!keyword) return () => false;
   const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const codePoints = [...keyword];
   const startsWord = needsLocationBoundary(codePoints[0]);
@@ -566,8 +603,11 @@ function compileLocationKeyword(keyword) {
   // Compiled on the first location that contains the keyword: the US state table
   // below builds about 100 matchers at import, and most never see a match.
   let re;
-  return (lower) => lower.includes(keyword)
-    && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(lower);
+  return (lower) => {
+    const folded = foldLocationAccents(lower);
+    return folded.includes(keyword)
+      && (re ??= new RegExp(`${prefix}${escaped}${suffix}`, 'u')).test(folded);
+  };
 }
 
 // Washington, DC is written "DC", "D.C." and "District of Columbia", and its
@@ -608,18 +648,18 @@ const hintWithoutDcCity = (hint, display) => (typeof display === 'string' && DC_
 // "San Francisco, CA, United States", so a config that wants remote and home
 // metro roles only has no way to accept an employer that writes just the
 // country. `allow: ["exact:United States"]` accepts the bare country and
-// nothing more. Case, surrounding whitespace and trailing punctuation are
-// ignored. Only the posting's own location is compared: the URL hint is a
+// nothing more. Case, accents, surrounding whitespace and trailing punctuation
+// are ignored. Only the posting's own location is compared: the URL hint is a
 // fragment of a path, so it is never an exact location.
 const EXACT_LOCATION_PREFIX = /^exact:\s*(.*)$/i;
 const exactLocationValue = (s) => foldLocationWhitespace(s).toLowerCase().trim().replace(/[\s.,;:!-]+$/u, '');
 
 function compileExactLocation(value) {
-  const target = exactLocationValue(value);
+  const target = foldPlaceName(exactLocationValue(value));
   // A bare `exact:` names nothing. Matching '' would admit every posting whose
   // location trims to nothing, so it matches nothing instead.
   if (!target) return () => false;
-  const matcher = (_lower, original) => typeof original === 'string' && exactLocationValue(original) === target;
+  const matcher = (_lower, original) => typeof original === 'string' && foldPlaceName(exactLocationValue(original)) === target;
   // Metro expansion hands a matcher the metro's name ("Austin, TX") in place of
   // the posting's location ("Round Rock, TX"). That is a widening, so it skips
   // exact matchers: see the `isExact` filter where matchesMetro is called.
@@ -886,7 +926,7 @@ function isRemoteUsLabel(lower) {
   return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
 }
 
-const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
+const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')].map(foldPlaceName));
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
 
@@ -944,7 +984,7 @@ export function buildLocationFilter(locationFilter) {
   // the lists also name a home country, it cannot admit a location that names
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
-  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
+  const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(foldPlaceName(allowKeywords[i]))));
   // `exact:United States` still names the home country, so read through the
   // prefix here. usExpansion above does not: adding the state matchers would
   // admit the "City, ST" locations `exact:` is there to leave out.
@@ -1886,11 +1926,14 @@ export function buildSalaryFilter(salaryFilter) {
   // Coerce and validate bounds — malformed YAML must not silently mis-filter
   const min = Number(salaryFilter.min ?? 0);
   const max = Number(salaryFilter.max ?? 0);
-  if (salaryFilter.currency && typeof salaryFilter.currency !== 'string') {
-    console.error('Warning: salary_filter.currency must be one currency code (use min_by_currency for several) — salary filter disabled');
+  const currency = salaryFilter.currency || '';
+  const filterCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  // Jobs carry one code, so any other text ("USD, EUR", "US Dollar") would drop
+  // nearly every job that states a currency.
+  if (filterCurrency !== '' && !/^[A-Z]{3}$/.test(filterCurrency ?? '')) {
+    console.error('Warning: salary_filter.currency must be one three-letter currency code such as USD (use min_by_currency for several) — salary filter disabled');
     return () => true;
   }
-  const filterCurrency = (salaryFilter.currency || '').trim().toUpperCase();
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max < 0) {
     console.error('Warning: salary_filter.min/max must be non-negative numbers — salary filter disabled');
@@ -3804,6 +3847,10 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
   for (const row of trackerRoleRows(applicationsText)) {
+    // A Telegram post permalink is the channel provider's opt-in fallback url,
+    // not an employer posting: it must not suppress the employer's own listing
+    // of the same role. URL dedup still tracks the permalink itself.
+    if (isTelegramPostPermalink(row.url)) continue;
     const attributes = attributesFor(row.url);
     add(row.company, row.role, row.location,
       requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
@@ -3826,6 +3873,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
+    if (isTelegramPostPermalink(row.url)) continue;
     if (status !== 'added') continue;
     if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
@@ -3856,6 +3904,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
   for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+    if (isTelegramPostPermalink(postingUrl)) continue;
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -4171,6 +4220,25 @@ function offerWorkMode(offer) {
   const type = normalizeWorkplaceType(offer?.workplaceType);
   if (type) return type;
   return offer?.isRemote === true ? 'remote' : '';
+}
+
+/**
+ * What a filtered-out posting keeps until the scan ends and its scan-history
+ * row is written: the job without its body. A big scan filters out hundreds of
+ * thousands of postings, and holding every description until then took more
+ * memory than Node's default heap. The row needs only the body's fingerprint,
+ * so that is taken here, while the body is still at hand.
+ *
+ * The JSON round trip copies the strings: a title cut out of a page's HTML can
+ * otherwise keep the whole page in memory.
+ *
+ * @param {Record<string, any>} job
+ * @param {string} source
+ * @returns {Record<string, any>}
+ */
+export function filteredOfferRecord(job, source) {
+  const { description, ...rest } = job;
+  return JSON.parse(JSON.stringify({ ...rest, source, fingerprint: job.fingerprint ?? fingerprintText(description) }));
 }
 
 export function formatScanHistoryRow(offer, date, status = 'added') {
@@ -4713,8 +4781,7 @@ export async function appendToPipeline(offers, {
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
-    atomicWriteFile(pipelinePath, text);
-    onWritten?.(written);
+    atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
   });
 }
@@ -5749,7 +5816,12 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
-    writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    try {
+      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    } catch (err) {
+      console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
+      process.exit(1);
+    }
     console.error(indexAnswerLine(parsed.answer));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
@@ -5810,6 +5882,11 @@ async function main() {
   // retry for boards that were rate-limited anyway. See
   // providers/_host-pacing.mjs and lib/deferred-board-retry.mjs.
   // CAREER_OPS_HOST_PACING=0 turns pacing off (tests, a one-board debug run).
+  if (isFakeIpAllowed()) {
+    process.stderr.write(
+      `scan: ${FAKE_IP_ENV}=1 is enabled — allowing 198.18.0.0/15 (Fake-IP TUN proxies). Only use this when the proxy itself blocks private, loopback and metadata addresses; career-ops cannot verify the real destination behind Fake-IP.\n`,
+    );
+  }
   if (process.env.CAREER_OPS_HOST_PACING !== '0') {
     configureHostPacing(config.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
   }
@@ -5977,7 +6054,8 @@ async function main() {
   if (filterCompanyRaw == null && indexDecision.ask) {
     indexDecision = { ...indexDecision, ...(await settleIndexUse({ setting: indexSetting.setting, dataRoot: DATA_ROOT, interactive: indexInteractive, dryRun })) };
     // Once, right after the answer is given and saved: how to change it.
-    if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
+    else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -6512,7 +6590,7 @@ async function main() {
         if (failedField === 'title') {
           totalFilteredTitle++;
           st.title++;
-          if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (failedField !== null) {
@@ -6535,7 +6613,7 @@ async function main() {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
-          if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) locationFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
@@ -6551,7 +6629,7 @@ async function main() {
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
-          if (!dryRun) ageFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) ageFilteredOffers.push(filteredOfferRecord(job, sourceName));
           continue;
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
@@ -6592,7 +6670,7 @@ async function main() {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
             st.title++;
-            if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+            if (!dryRun) titleFilteredOffers.push(filteredOfferRecord(job, sourceName));
             continue;
           }
           totalRescuedByContent++;
@@ -6644,7 +6722,11 @@ async function main() {
         // duplicate of the first. Seeding already skips such rows
         // (collectSeenCompanyRoles), so they dedup by URL only, as an
         // aggregator's do.
-        const key = company.aggregator === true || !canonicalizeCompany(job.company)
+        // A Telegram post permalink (opt-in post_link_fallback) is a message
+        // page, not the employer's posting: dedup it by URL only, so it never
+        // suppresses the employer's own listing or an updated post carrying an
+        // employer link for the same role.
+        const key = company.aggregator === true || isTelegramPostPermalink(job.url) || !canonicalizeCompany(job.company)
           ? null
           : (dedupIncludeLocation
             ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)
@@ -7104,22 +7186,23 @@ async function main() {
       // file holds a limited number and keeps the first ones.
       // One date for all searches covers these, unless it was ahead of the clock
       // when this scan started, and so not used. The clock may have passed it since.
-      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
-      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
-      const stored = { ...searches };
-      for (const search of indexPlan.searches) {
-        const key = indexSearchKey(search);
-        const read = indexState.searches?.[key];
-        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
-      }
-      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      await writeIndexState(DATA_ROOT, ({ searches, lastBuiltAt }) => {
+        const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
+        const stored = { ...searches };
+        for (const search of indexPlan.searches) {
+          const key = indexSearchKey(search);
+          const read = indexState.searches?.[key];
+          if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+        }
+        const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+        return (searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key]) ? { searches: { ...kept, ...stored } } : null;
+      });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      writeIndexState(DATA_ROOT, {
+      await writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });
@@ -7278,11 +7361,11 @@ async function main() {
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped. A busy Map
-  // has its own line above, which says whether the next scan goes on.
+  // Searches with more than one scan reads. The next scan goes on from there
+  // only if this one saved the place. A busy Map has its own line above.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
-    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${indexContinues ? '; the next scan goes on from where it stopped' : ''}.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);

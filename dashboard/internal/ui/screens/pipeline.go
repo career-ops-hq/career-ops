@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -275,6 +276,8 @@ func getStatusPairs(currentNormalized string) []StatusPair {
 		{i18n.Current.StatusOffer, "Offer"},
 		{i18n.Current.StatusHired, "Hired"},
 		{i18n.Current.StatusRejected, "Rejected"},
+		{"Timeout", "Timeout"},
+		{"Offline", "Offline"},
 		{i18n.Current.StatusDiscarded, "Discarded"},
 		{i18n.Current.StatusSkip, "Skip"},
 	}
@@ -1182,7 +1185,10 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 			m.discardCustomText = ""
 		case "backspace", "ctrl+h":
 			if len(m.discardCustomText) > 0 {
-				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-1]
+				// Drop one rune, not one user-perceived character: decomposed
+				// text, ZWJ emoji and flags take one press per cluster component.
+				_, size := utf8.DecodeLastRuneInString(m.discardCustomText)
+				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-size]
 			}
 		default:
 			if len(msg.Runes) > 0 {
@@ -1504,6 +1510,10 @@ func (m *PipelineModel) applyFilterAndSort() {
 			}
 		case filterOther:
 			if !data.IsCanonicalStatusName(norm) {
+				filtered = append(filtered, app)
+			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
 				filtered = append(filtered, app)
 			}
 		default:
@@ -1953,6 +1963,10 @@ func (m PipelineModel) countForFilter(filter string) int {
 			if !data.IsCanonicalStatusName(norm) {
 				count++
 			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
+				count++
+			}
 		default:
 			if norm == filter {
 				count++
@@ -1975,6 +1989,10 @@ func (m PipelineModel) renderMetrics() string {
 
 	for _, status := range statusGroupOrder {
 		count, ok := m.metrics.ByStatus[status]
+		if status == "rejected" {
+			count += m.metrics.ByStatus["timeout"] + m.metrics.ByStatus["offline"]
+			ok = count > 0
+		}
 		if !ok || count == 0 {
 			continue
 		}

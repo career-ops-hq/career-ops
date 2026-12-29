@@ -92,15 +92,17 @@ There's a clear path here, written down in one place: [GOVERNANCE.md](GOVERNANCE
 
 ## Adopting an abandoned PR
 
-Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead it goes through a public, predictable ladder:
+Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead you get one clear date:
 
-1. **Two weeks of silence** after a review round, and a maintainer opts the PR into the ladder (`adoption/track`). You get a friendly ping: still yours, no rush.
-2. **Two more weeks**, a second check-in with the plan spelled out: two further weeks of silence and the work opens up for adoption.
-3. **Only then** a maintainer (never a bot) closes the PR with thanks and opens a companion issue labeled **`adoptable`**, pointing at the branch and listing exactly what's left to do.
+1. **Two weeks of silence** after we asked for changes (a month for a draft), and a maintainer posts a single note on the PR with a date: two weeks from that note, or three weeks if you have fewer than three merged PRs here. The PR gets the `adoption/notice` label.
+2. **Any comment or push from you before that date** stops the clock. Nothing else is needed: the label comes off within a day, and the count starts again, from zero, only if the PR goes quiet again.
+3. **Only after the date**, a maintainer (never a bot) looks at your PR on its own and decides whether to close it. A close always comes with thanks, and it is about time, not about the quality of your work. If the work is close to done, they open a companion issue labeled **`adoptable`**, pointing at the branch and listing what's left to do. A closed PR can be reopened: comment on it, or open a new PR from the same branch.
+
+PRs already in the earlier two-step ladder (`adoption/track`, `adoption/pinged`, `adoption/warned`) finish on that ladder. Nothing that waits on us counts as silence: a review we owe, a promise we made in the thread, or CI that is broken for everyone.
 
 **Adopting one** is one of the highest-value first contributions you can make: the diff is mostly done, the review is already written, and the remaining work is scoped. Open a *new* PR that carries the original commits (git preserves the author's credit), or add a `Co-authored-by:` trailer for them. Both of you end up credited: the original author for the work, you for landing it.
 
-**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any ladder step resets the clock completely.
+**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any step stops the clock.
 
 ## Someone else's open PR stays theirs
 
@@ -187,6 +189,19 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 - Changes to `dashboard/` or `templates/states.yml` need `go test ./...` run from `dashboard/`: CI runs it on every pull request, and it is the only check that the dashboard accepts every state in `templates/states.yml`; `node test-all.mjs` does not run it
 - Don't commit personal data (cv.md, profile.yml, applications.md, reports/)
 - An English doc change and its mechanical updates to the languages that already have that file go in the same PR, not one PR per language. A new language or market mode stays its own PR, since it usually brings prompts and core changes of its own.
+
+### Hosted model endpoints in the budget guide
+
+`openai-eval.mjs` already works with any OpenAI-compatible endpoint, so an entry in `docs/RUNNING_ON_A_BUDGET.md` is documentation, not a recommendation. Listing is free, every entry has the same format, and position cannot be bought: new entries go at the end of the list, in the order they are merged. Sponsorship is separate and always labeled. It never appears in that guide and never changes an entry.
+
+An entry needs all of these:
+
+1. **Someone answers for it.** The service names the company or person that runs it, and has public terms and a privacy policy. Link both.
+2. **The access is explained.** A public page says where the models come from: its own hardware, a named hosting provider, or the model provider's official API under terms that allow reselling it. Shared or pooled accounts and resold personal subscriptions do not qualify.
+3. **The user knows where the CV goes.** The entry says that the CV and the job description leave the machine, and who receives them.
+4. **No referral links or codes.** If you work for the service, say so in the PR.
+
+Entries already in the guide have 30 days to meet this list. One that does not is removed, with the reason in the PR.
 
 ## What we do NOT accept
 

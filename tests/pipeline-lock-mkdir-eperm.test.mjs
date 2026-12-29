@@ -14,13 +14,15 @@
 // a writer killed by EPERM both surface as `kept=29 of 30` and only the second
 // one is a crash.
 //
-// Exercised here with a real refusal rather than a stubbed one: a parent
-// directory with no write permission makes mkdir answer EACCES, which travels
-// the same branch. The contract is that acquisition RETRIES and eventually
+// Exercised here with an injected refusal in a folder that can be written, which
+// is what the Windows one looks like: nothing is wrong with the folder, only
+// with this moment. The contract is that acquisition RETRIES and eventually
 // reports a LockTimeoutError naming what it kept hitting, instead of throwing
-// the raw errno straight at the caller on the first attempt.
+// the raw errno straight at the caller on the first attempt. A folder that
+// really refuses writing is the other case, in tests/dir-lock.test.mjs.
 
-import { mkdtempSync, mkdirSync, chmodSync, rmSync } from 'fs';
+import fs, { mkdtempSync, realpathSync, rmSync } from 'fs';
+import { syncBuiltinESMExports } from 'module';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pass, fail } from './helpers.mjs';
@@ -28,61 +30,45 @@ import { acquirePipelineLock, LockTimeoutError } from '../pipeline-lock.mjs';
 
 console.log('\n🔒 pipeline-lock: a non-EEXIST mkdir refusal is contention, not fatal');
 
-// Two environments cannot produce the refusal this case needs, and in both a
-// green result would mean nothing. Skipping loudly beats asserting nothing
-// quietly.
-//
-//   - root: permission bits do not apply, so mkdir simply succeeds.
-//   - win32: a POSIX mode of 0o500 does not stop directory creation there.
-//     Windows uses ACLs, `chmod` maps onto the read-only attribute, and that
-//     attribute does not deny mkdir inside the directory, so acquisition
-//     succeeds and no error is thrown at all. Measured, not assumed: this
-//     case failed on windows-latest with `got undefined` while the real
-//     Windows EPERM it defends against was already gone from the same run.
-//
-// The bug is Windows-only and the test is POSIX-only, which reads as a
-// contradiction and is not one: EACCES and EPERM meet in the same branch of
-// isMkdirContention(), so exercising either one covers the code path. What
-// cannot be reproduced anywhere on demand is Windows' *timing* window, which
-// is why this test manufactures a deterministic refusal instead of waiting
-// for a race.
-const cannotRefuse = (typeof process.getuid === 'function' && process.getuid() === 0)
-  ? 'running as root, permission bits do not apply'
-  : (process.platform === 'win32' ? 'win32: a POSIX mode cannot deny mkdir, so the refusal never happens' : null);
-
-if (cannotRefuse) {
-  console.log(`  ⏭  skipped: ${cannotRefuse}`);
-} else {
-  const base = mkdtempSync(join(tmpdir(), 'co-lock-eperm-'));
-  const sealed = join(base, 'sealed');
-  mkdirSync(sealed);
-  const pipelinePath = join(sealed, 'pipeline.md');
-  chmodSync(sealed, 0o500); // r-x: mkdir inside is refused with EACCES
+const realMkdir = fs.mkdirSync;
+for (const code of ['EPERM', 'EACCES']) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'co-lock-eperm-')));
+  const pipelinePath = join(base, 'pipeline.md');
+  let refused = 0;
+  fs.mkdirSync = (dir, ...rest) => {
+    if (!String(dir).startsWith(`${pipelinePath}.lock`)) return realMkdir(dir, ...rest);
+    refused++;
+    throw Object.assign(new Error(`${code}: operation not permitted, mkdir '${dir}'`), { code, path: String(dir) });
+  };
+  syncBuiltinESMExports();
 
   try {
     let thrown = null;
     try {
-      await acquirePipelineLock(pipelinePath, { timeoutMs: 300, retryMs: 20 });
+      await acquirePipelineLock(pipelinePath, { timeoutMs: 300, retryMs: 20, maxWaitMs: 1_500 });
     } catch (err) {
       thrown = err;
     }
 
-    if (thrown instanceof LockTimeoutError) {
-      pass('a refused mkdir is retried and reported as a lock timeout, not rethrown raw');
+    // Two mkdirs are one attempt: the lock and its recover guard.
+    if (thrown instanceof LockTimeoutError && refused > 2) {
+      pass(`a mkdir refused with ${code} is retried and reported as a lock timeout, not rethrown raw`);
     } else {
-      fail(`expected LockTimeoutError after retrying, got ${thrown?.name}: ${thrown?.code ?? ''} ${thrown?.message ?? ''}`);
+      fail(`expected LockTimeoutError after retrying, got ${thrown?.name}: ${thrown?.code ?? ''} ${thrown?.message ?? ''} (${refused} refusals)`);
     }
 
-    // The trade this makes is that a genuine permissions problem stops failing
-    // fast, so the timeout has to carry the reason or it becomes an unexplained
-    // hang. Without this the fix would swap one silent failure for another.
-    if (thrown?.lastMkdirError === 'EACCES' || thrown?.lastMkdirError === 'EPERM') {
-      pass(`the timeout names the refusal it kept hitting (${thrown.lastMkdirError})`);
+    // The trade this makes is that a genuine permissions problem on Windows
+    // stops failing fast, so the timeout has to carry the reason or it becomes
+    // an unexplained hang. Without this the fix would swap one silent failure
+    // for another.
+    if (thrown?.lastMkdirError === code) {
+      pass(`the timeout names the refusal it kept hitting (${code})`);
     } else {
       fail(`timeout did not carry the mkdir errno: lastMkdirError=${JSON.stringify(thrown?.lastMkdirError)}`);
     }
   } finally {
-    chmodSync(sealed, 0o700);
+    fs.mkdirSync = realMkdir;
+    syncBuiltinESMExports();
     rmSync(base, { recursive: true, force: true });
   }
 }

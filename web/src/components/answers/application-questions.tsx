@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Plus, Sparkles, Trash2, Check } from "lucide-react";
 import { splitQuestions, wordCapFrom } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
-import { canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "@/lib/apply/answer-sync.mjs";
+import { canDraftAnswers, canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "@/lib/apply/answer-sync.mjs";
 
 // Application follow-up questions, on the job page.
 //
@@ -70,6 +70,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
   // been written. "Saved" is then a comparison rather than a flag, so no edit
   // path can forget to clear it and an edit typed and undone goes back to saved.
   const [onDisk, setOnDisk] = useState<Q[] | null>(null);
+  // Which saved answers this page started from. The route refuses a save when
+  // another tab or the CLI has changed them since.
+  const base = useRef<string | undefined>(undefined);
 
   const load = useCallback(async () => {
     try {
@@ -83,6 +86,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
         if (j.source === "saved") setOnDisk(j.freeText);
       }
       if (j.source === "saved" || j.source === "block-h") setSource(j.source);
+      base.current = typeof j.revision === "string" ? j.revision : undefined;
       setLoadedOk(true);
       setError(null);
     } catch {
@@ -109,6 +113,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
    * including ones landed after this function started.
    */
   const post = async (body: Record<string, unknown>, as: "save" | "draft") => {
+    const clear = as === "save" && questions.length === 0 && (onDisk?.length ?? 0) > 0;
+    const gate = { loaded: loadedOk, busy, count: questions.length };
+    if (as === "draft" ? !canDraftAnswers(gate) : !canSaveAnswers({ ...gate, clear, base: base.current })) return;
     const sent = questions;
     setBusy(as);
     setError(null);
@@ -116,11 +123,13 @@ export function ApplicationQuestions({ n }: { n: string }) {
       const r = await fetch("/api/answers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, questions: sent, ...body }),
+        body: JSON.stringify({ n, questions: sent, base: base.current, ...body, ...(clear ? { clear: true } : {}) }),
       });
       const j = await r.json();
       if (!r.ok || j.error) {
         setError(typeof j.error === "string" ? j.error : "That did not work.");
+        // Drafts that could not be saved are still shown, so they can be copied.
+        if (Array.isArray(j.questions)) setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming: j.questions }) as Q[]);
         return;
       }
       if (!Array.isArray(j.questions)) return;
@@ -128,6 +137,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
       // What the route wrote is what the report now holds, whether or not the
       // screen has moved past it.
       setOnDisk(incoming);
+      if (typeof j.revision === "string") base.current = j.revision;
       setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming }) as Q[]);
       setSource("saved");
     } catch {
@@ -162,6 +172,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
   if (loading) return null;
 
   const saved = sameAnswers(onDisk, questions);
+  const clear = questions.length === 0 && (onDisk?.length ?? 0) > 0;
   const unanswered = questions.filter((q) => !q.answer.trim()).length;
   // What the Draft button will actually attempt. Sensitive questions are never
   // sent to the planner, so counting them here would promise drafts the route is
@@ -259,7 +270,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({ draft: true, cliId: cli }, "draft")}
-            disabled={!loadedOk || busy !== null || draftable === 0 || !cli}
+            disabled={!canDraftAnswers({ loaded: loadedOk, busy, count: draftable }) || !cli}
             title={
               !cli
                 ? "Choose an AI tool in Config first"
@@ -278,11 +289,11 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({}, "save")}
-            disabled={!canSaveAnswers({ loaded: loadedOk, busy, count: questions.length })}
+            disabled={!canSaveAnswers({ loaded: loadedOk, busy, count: questions.length, clear, base: base.current })}
             className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
           >
             {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : null}
-            {saved && busy === null ? "Saved" : "Save"}
+            {saved && busy === null ? "Saved" : clear ? "Save removal" : "Save"}
           </button>
         </div>
         {!cli && (

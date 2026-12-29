@@ -201,6 +201,7 @@ function runScanner(
   roleTargets: string[],
   signal?: AbortSignal,
 ): Promise<ScannerRun> {
+  if (signal?.aborted) return Promise.resolve({ json: null, timedOut: false });
   return new Promise((resolve) => {
     const args = [
       rootScript("scan-ats-full"),
@@ -319,6 +320,7 @@ function runScanner(
     };
 
     child.stdout.on("data", (d: Buffer) => {
+      if (settled || signal?.aborted) return;
       if (useJson) {
         jsonOut += d.toString(); // one JSON object — parsed at close
         return;
@@ -329,6 +331,7 @@ function runScanner(
       for (const p of parts) handleLine(p);
     });
     child.stderr.on("data", (d: Buffer) => {
+      if (settled || signal?.aborted) return;
       errBuf += d.toString();
       const parts = errBuf.split(/\r?\n/);
       errBuf = parts.pop() ?? "";
@@ -345,7 +348,12 @@ function runScanner(
     child.on("error", (e) => {
       settle({ json: null, timedOut: guard.timedOut(), failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
-    child.on("close", () => {
+    const finalize = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        settle({ json: null, timedOut });
+        return;
+      }
       if (useJson) {
         const j = parseScanJsonStdout(jsonOut) as ScanJson | null;
         settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut: guard.timedOut() });
@@ -392,6 +400,7 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
     const runs = await Promise.all(
       ats.map((a) => runScanner([a], true, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal)),
     );
+    signal?.throwIfAborted();
 
     const { offers, seen } = sink;
     const finished: ScanJson[] = [];
