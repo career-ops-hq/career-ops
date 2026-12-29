@@ -454,12 +454,12 @@ test("lock creation cleans directories when owner metadata writes fail", async (
 // This store used to classify that answer by platform: contention on win32, an
 // immediate throw elsewhere, with a `platform` option so both halves ran on
 // every runner. The shared protocol classifies by error code alone
-// (isMkdirContention), on every platform, and these tests follow it. POSIX
-// never answers mkdir with EPERM for contention, so the cost there is only
-// this: a genuine permissions failure waits out the lock budget instead of
-// throwing at once, and then surfaces as a timeout that names the EPERM (the
-// "persistent" test below). The core took that trade for #2777 because the
-// alternative on Windows was a writer killed mid-contention and its item lost.
+// (isMkdirContention), on every platform, and these tests follow it: a refusal
+// that lasts waits out the lock budget and then surfaces as a timeout that names
+// the EPERM (the "persistent" test below). The core took that trade for #2777
+// because the alternative on Windows was a writer killed mid-contention and its
+// item lost. The exception, off Windows, is a folder that cannot be written to:
+// that throws at once (tests/dir-lock.test.mjs). The folder here can be.
 function injectMkdirFailures(target, code, failures = Number.POSITIVE_INFINITY) {
   const state = { attempts: 0 };
   state.restore = patchFs("mkdirSync", (original) => (dir, ...args) => {

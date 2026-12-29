@@ -101,6 +101,26 @@ try {
     fail(`teaserLocationClause wrong: ${JSON.stringify(clauseWrong.map(([rest]) => teaserLocationClause(teaser(rest))))}`);
   }
 
+  // The teaser is feed text, entity-decoded but not whitespace-collapsed. A
+  // long whitespace run inside the clause made the lazy capture backtrack in
+  // cubic time: 2,000 spaces took about 1 s for one item on main. The same
+  // run through the parser covers every <description> a scan reads.
+  const run = ' '.repeat(2000);
+  const slowTeaser = teaser(`This is a full-time position that is based in${run}New York NY .`);
+  const slowStarted = performance.now();
+  const slowClause = teaserLocationClause(slowTeaser);
+  const slowJobs = parseCryptocurrencyJobsRss(
+    `<rss><channel><item><title>Rust Engineer at Acme</title><link>https://cryptocurrencyjobs.co/x/</link><description><![CDATA[${slowTeaser}]]></description></item></channel></rss>`,
+  );
+  const slowMs = performance.now() - slowStarted;
+  if (slowMs < 500) pass(`teaserLocationClause stays linear on a long whitespace run (${Math.round(slowMs)} ms)`);
+  else fail(`teaserLocationClause took ${Math.round(slowMs)} ms on a long whitespace run, expected < 500`);
+  if (slowClause === 'is based in New York NY' && slowJobs[0]?.location === 'New York, NY') {
+    pass('teaserLocationClause collapses a long whitespace run and drops the final period');
+  } else {
+    fail(`teaserLocationClause on a long whitespace run = ${JSON.stringify(slowClause)}, location ${JSON.stringify(slowJobs[0]?.location)}`);
+  }
+
   // `location` comes from the same clause. One case per live clause shape
   // (2026-11-09 and 2026-11-12) through both helpers, the way
   // parseCryptocurrencyJobsRss chains them.

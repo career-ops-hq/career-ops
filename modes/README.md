@@ -21,6 +21,7 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `capture.md` | `capture` | Record a posting in the inbox without evaluating it |
 | `scan.md` | `scan` | Portal scanner (job discovery) |
 | `discover.md` | `discover` | Resolve company names to scannable ATS boards for `portals.yml` |
+| `cv-ingest.md` | (web onboarding) | Convert a pasted or uploaded CV into a proposed `cv.md` (proposer only, never writes); read headless by the web's CV import |
 | `triage.md` | `triage` | Fast first-pass quick score before full evaluation |
 | `batch.md` | `batch` | Mass processing with headless workers |
 | `apply.md` | `apply` | Live application assistant (form filling; never submits) |
@@ -89,7 +90,7 @@ and never touched by `update-system.mjs` (see
 | `oferta-signals/` | Block G posting-legitimacy signal checks that `oferta.md` reads on demand, not routable modes |
 | `pdf/` | Opt-in passes inside the `pdf` flow, not routable modes — `hm-audit.md` is the hiring-manager read of a tailored CV, run between the fact gate and PDF render when `--hm-audit` is passed |
 | `regional/` | Market calibration modes — `eu-swe.md` (routed as `eu-swe`) calibrates applications for European SWE roles (advisory only) |
-| `ar/ at/ da/ de/ es/ fr/ hi/ id/ in/ it/ ja/ ko/ nb/ nl/ pl/ pt/ ru/ sg/ tr/ ua/ vi/ zh/ zh-TW/` | Language and market modes: the core modes translated or adapted for a market (`sg/` is English for Singapore, `at/` English for Austria, `in/` English for India), with market-specific vocabulary; each has its own README |
+| `ar/ at/ da/ de/ es/ fr/ hi/ id/ in/ it/ ja/ ko/ nb/ nl/ pl/ pt/ ru/ sg/ sv/ tr/ ua/ vi/ zh/ zh-TW/` | Language and market modes: the core modes translated or adapted for a market (`sg/` is English for Singapore, `at/` English for Austria, `in/` English for India), with market-specific vocabulary; each has its own README |
 
 ## Conventions
 

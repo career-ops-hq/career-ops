@@ -121,6 +121,51 @@ test('a filled role described by what fills it is live copy', () => {
   assert.equal(classify('This role is filled with a great… Candidates should apply.'), 'active');
 });
 
+test('"is filled by" describes who does the job, not a closure', () => {
+  // A live Twilio posting (Greenhouse, 2026-12-23) says "This position is filled
+  // by a passionate engineer with customer facing experience ...", and
+  // fetch-jd.mjs answered CLOSED_POSTING for it.
+  for (const body of [
+    'This position is filled by a passionate engineer with customer facing experience.',
+    'The role is filled by someone who enjoys working with partners.',
+    'The role is filled by an engineer who interviews candidates.',
+    'This role is filled by a senior engineer\nCandidates should know Go.',
+    'This opening is filled by a passionate engineer with customer facing experience.',
+    'This vacancy is filled by a nurse who works nights.',
+    'The role is filled by a person who enjoys working with partners.',
+    'This position is filled by the person responsible for payroll.',
+    // A "who" clause about the work is not a hire (review on #10174).
+    'The role is filled by the person who handles payroll for our team.',
+    'The role is filled by the person who owns our design reviews.',
+    'This role is filled by a person who accepted responsibility early in a career.',
+    'This role is filled by people who joined us straight from university.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
+  }
+  // A completed hire still closes the posting.
+  for (const body of [
+    'This position is filled by an internal candidate.',
+    'The position is filled by another applicant.',
+    'This position is filled by the candidate who accepted our offer.',
+    'This vacancy is filled by the applicant we interviewed first.',
+    'This position is filled by the person who accepted our offer.',
+    'This position is filled by a person who accepted our offer.',
+    'This position is filled by the people who accepted our offer.',
+    'The position is filled by the person that has accepted the offer.',
+    'The position is filled by the individual who signed our contract.',
+    'The role is filled by someone we hired last week.',
+    'This opening is filled by the person whom we interviewed first.',
+    'This opening is filled by an internal candidate.',
+    'The role is filled by an internal transfer.',
+    'This position is now filled by a colleague.',
+    'This position was filled by a colleague.',
+    'This position has been filled by the hiring team.',
+    'The position is filled.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+});
+
 test('the opener scan stays linear on a long body', () => {
   // CodeRabbit on #9675: each line break tested the whole prefix before it.
   const time = (lines) => {

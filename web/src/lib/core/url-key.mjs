@@ -414,6 +414,15 @@ function smartRecruitersJobId(url) {
   return match ? `${match[1].toLowerCase()}/${match[2].toLowerCase()}` : null;
 }
 
+// A PeopleForce vacancy as `<tenant>/<id>` (mirror of the core's
+// peopleForceJobId): the slug, `/a/new` and the query are spellings of one page.
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === "app") return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get("jk") ?? url.searchParams.get("vjk");
@@ -477,6 +486,11 @@ export function canonicalJobKey(raw) {
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
+
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
 
@@ -496,6 +510,11 @@ export function canonicalJobKey(raw) {
       u.searchParams.delete(key);
     }
   }
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment (`#/jobs/123?lang=de`) where the
+  // query loop above never looks. normalizeUrl() copies the route's parameters
+  // into the key, which made each language its own posting (#9832).
+  stripFragmentLanguage(u);
   const normalized = normalizeUrl(u.href);
   if (!normalized) return "";
   const out = new URL(normalized);
