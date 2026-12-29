@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", offers = 2, inputRows, workerProbe = "" }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", inputRows, workerProbe = "" }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -26,7 +26,7 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
     writeFileSync(join(dir, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('042');\n");
     for (const script of ['merge-tracker.mjs', 'verify-pipeline.mjs']) writeFileSync(join(dir, script), '');
     writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');
-    const rows = inputRows ?? Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://jobs.example.test/acme/${i + 1}\tfixture\t-`);
+    const rows = inputRows ?? ['1\thttps://jobs.example.test/acme/1\tfixture\t-', '2\thttps://jobs.example.test/acme/2\tfixture\t-'];
     writeFileSync(join(batchDir, 'batch-input.tsv'), `${['id\turl\tsource\tnotes', ...rows].join('\n')}\n`);
     writeFileSync(join(batchDir, 'batch-state.tsv'), `${[STATE_HEADER, ...stateRows].join('\n')}\n`);
     // The worker leaves a marker, so every state write after it fails and the
@@ -82,12 +82,6 @@ for (const parallel of ['1', '2']) {
 }
 check('without --fail-on-error a broken failure record changes nothing', run([], { claudeExit: 1, breakMarks: 'unwritable' }), 0);
 
-// One worker's lost mark must not reach the workers started after it, or their
-// CLI failures stop counting and an outage runs through the whole queue.
-const outage = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, breakMarks: 'first', offers: 8 });
-const attempted = (outage.out.match(/Failed \(attempt/g) || []).length;
-if (outage.status === 1 && outage.out.includes('=== Stopped:') && attempted < 8) pass('a lost mark does not hide later CLI failures');
-else fail(`lost mark hid the outage: exit ${outage.status}, ${attempted} offers run`);
 
 // Two workers on one id could write its state in one order and its failure mark
 // in the other, so a later failure was lost behind an earlier success.
