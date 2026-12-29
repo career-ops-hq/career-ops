@@ -70,6 +70,7 @@ import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
 import { portalTopLevelTypos } from './validate-portals.mjs';
+import { GENERIC_BUCKET_WORDS, reApplyWindowProblems } from './validate-profile.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
@@ -2167,32 +2168,28 @@ export function loadCandidateYears(profilePath = PROFILE_PATH) {
   return undefined;
 }
 
+// config/profile.yml `re_apply_windows`. A wrong or missing field is named, and
+// an entry that cannot be read is left out: dropped in silence, the roles the
+// user applied for came back into the inbox. The scan itself goes on.
 export function loadReApplyWindows(profilePath = PROFILE_PATH) {
   if (!existsSync(profilePath)) return {};
+  let text;
+  let windows;
   try {
-    const raw = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
-    const windows = raw.re_apply_windows || {};
-    const validWindows = {};
-    for (const [company, win] of Object.entries(windows)) {
-      if (!win || typeof win !== 'object') continue;
-      const lastApplyDate = win.last_apply_date;
-      if (typeof lastApplyDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(lastApplyDate)) continue;
-      if (isNaN(Date.parse(lastApplyDate))) continue;
-
-      const sameRoleDays = win.same_role_days;
-      if (sameRoleDays !== undefined && (!Number.isInteger(sameRoleDays) || sameRoleDays < 0)) continue;
-
-      if (win.applied_to !== undefined && !Array.isArray(win.applied_to)) continue;
-      if (win.applied_to !== undefined && win.applied_to.some(x => typeof x !== 'string')) continue;
-
-      if (win.cross_role_bucket !== undefined && typeof win.cross_role_bucket !== 'string') continue;
-
-      validWindows[company] = win;
+    text = readFileSync(profilePath, 'utf-8');
+    windows = loadYaml(text)?.re_apply_windows;
+  } catch (err) {
+    // A profile problem is not reported for windows the user never set.
+    if (text === undefined || /^[^#\n]*\bre_apply_windows\b/m.test(text)) {
+      console.warn(`⚠️  re_apply_windows could not be read from ${profilePath}, so no re-apply window is applied: ${String(err?.message ?? err).split('\n')[0]}`);
     }
-    return validWindows;
-  } catch {
     return {};
   }
+  const problems = reApplyWindowProblems(windows);
+  for (const { message } of problems) console.warn(`⚠️  ${profilePath}: ${message}`);
+  if (!windows || typeof windows !== 'object' || Array.isArray(windows)) return {};
+  const off = new Set(problems.filter((problem) => problem.off).map(({ company }) => company));
+  return Object.fromEntries(Object.entries(windows).filter(([company]) => !off.has(company)));
 }
 
 export function buildCooldownFilter(windows, today) {
@@ -2200,7 +2197,6 @@ export function buildCooldownFilter(windows, today) {
     return () => ({ skip: false });
   }
 
-  const genericKeywords = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
   // applied_to roles and bucket words match a title as a single title_filter
   // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
   // accents are folded and runs of spacing collapse, so a board's "SENIOR
@@ -2217,7 +2213,7 @@ export function buildCooldownFilter(windows, today) {
       : [],
     bucket: typeof window?.cross_role_bucket === 'string'
       ? window.cross_role_bucket.split('_').map((kw) => foldTitle(kw).trim())
-        .filter((kw) => kw && !genericKeywords.has(kw))
+        .filter((kw) => kw && !GENERIC_BUCKET_WORDS.has(kw))
         .map((kw) => {
           const match = compileKeyword(kw);
           return kw === 'em' ? (title) => match(title) || title.includes('engineering manager') : match;
