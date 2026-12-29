@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { processPipelineBatch, summarizeBatch } from '../batch-evaluate-gemini.mjs';
+import { mergeTrackerAdditions, processPipelineBatch, summarizeBatch, EXIT_QUOTA } from '../batch-evaluate-gemini.mjs';
 
 test('a rejected offer is recorded instead of vanishing', async () => {
   const indices = [10, 11, 12, 13];
@@ -63,4 +63,58 @@ test('a partial run says how many failed and still exits non-zero', () => {
   assert.equal(summary.exitCode, 1);
   assert.match(summary.line, /2 of 3/);
   assert.match(summary.line, /1 failed/);
+});
+
+test('the daily quota stopping the run is not a failure', async () => {
+  // processPipelineBatch records every unprocessed result in `failures`, so the
+  // quota result was counted twice: once as the quota, once as a failure, and
+  // the run exited 1 where docs/AUTOMATION.md promises 75.
+  const failures = new Map();
+  const results = await processPipelineBatch([1, 2, 3, 4, 5], 1, async (lineIdx) => {
+    if (lineIdx === 1) return { line: 'done', processed: true };
+    if (lineIdx === 2) return { line: 'pending', processed: false, outcome: 'quota-exhausted' };
+    return { line: 'pending', processed: false, outcome: 'not-started' };
+  }, { failures });
+  const summary = summarizeBatch(results, failures, 5);
+  assert.equal(summary.failed, 0, 'the quota result is not a failed offer');
+  assert.equal(summary.exitCode, EXIT_QUOTA);
+  assert.match(summary.line, /1 of 5 pending offers evaluated/);
+});
+
+test('an offer left for a re-check is not a failure', async () => {
+  const failures = new Map();
+  const results = await processPipelineBatch([1, 2], 1, async (lineIdx) => (
+    lineIdx === 1
+      ? { line: 'done', processed: true }
+      : { line: 'pending', processed: false, outcome: 'unconfirmed-dead-posting' }
+  ), { failures });
+  const summary = summarizeBatch(results, failures, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.exitCode, 0);
+  assert.match(summary.line, /1 of 2 pending offers evaluated/);
+});
+
+test('a failure that also has a result still counts once', () => {
+  const results = new Map([[1, { line: 'a', processed: false, outcome: 'failed' }]]);
+  const failures = new Map([[1, new Error('the evaluator did not process this offer')]]);
+  const summary = summarizeBatch(results, failures, 2);
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.exitCode, 1);
+  assert.match(summary.line, /0 of 2 pending offers evaluated/);
+});
+
+test('a tracker merge that throws is reported, not swallowed', () => {
+  // The catch around the merge only printed a warning, so a run that never
+  // recorded its rows in the tracker still exited 0.
+  const said = [];
+  const log = { log: (m) => said.push(`out:${m}`), error: (m) => said.push(`err:${m}`) };
+  assert.equal(mergeTrackerAdditions(() => { throw new Error('tracker is locked'); }, log), false);
+  assert.deepEqual(said, ['err:⚠️ Failed to merge tracker: tracker is locked']);
+});
+
+test('a tracker merge that works returns true and prints its output', () => {
+  const said = [];
+  const log = { log: (m) => said.push(`out:${m}`), error: (m) => said.push(`err:${m}`) };
+  assert.equal(mergeTrackerAdditions(() => 'merged 2 rows\n', log), true);
+  assert.deepEqual(said, ['out:merged 2 rows']);
 });

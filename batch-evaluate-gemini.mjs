@@ -665,12 +665,20 @@ export function summarizeBatch(results, failures, total) {
     else counts.failed++;
   }
   const pending = Number.isInteger(total) ? total : results.size;
-  const failed = counts.failed + (failures instanceof Map ? failures.size : 0);
+  // An offer that is in `results` already says what became of it. Running out of
+  // quota and leaving an offer for a re-check are outcomes, not failures, but
+  // processPipelineBatch records every unprocessed result in `failures` as well,
+  // so counting the map's size turned both into a failed run and an exit 1. Only
+  // a failure with no result behind it is a failure here.
+  const unreported = failures instanceof Map
+    ? [...failures.keys()].filter((key) => !results.has(key)).length
+    : 0;
+  const failed = counts.failed + unreported;
   const notStarted = pending - results.size;
   const exitCode = failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
   const line = failed === 0
     ? `🎉 Batch complete: ${counts.evaluated} of ${pending} pending offers evaluated.`
-    : `Batch finished with failures: ${Math.max(0, pending - failed)} of ${pending} pending offers evaluated, ${failed} failed and left pending in pipeline.md.`;
+    : `Batch finished with failures: ${counts.evaluated} of ${pending} pending offers evaluated, ${failed} failed and left pending in pipeline.md.`;
   return { ...counts, failed, notStarted, exitCode, line };
 }
 
@@ -721,11 +729,32 @@ async function main() {
   process.exitCode = summary.exitCode;
 
   console.log('Merging tracker additions...');
+  // The tracker merge is the step that records this run's rows. A run whose
+  // merge failed has not finished its work, so it cannot exit 0 even when every
+  // offer it started was fine (and not 75 either, which a scheduler is told to
+  // expect).
+  if (!mergeTrackerAdditions(() => execFileSync(
+    process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: ROOT, encoding: 'utf-8' },
+  ))) {
+    process.exitCode = 1;
+  }
+}
+
+/**
+ * Merge this run's tracker additions, and say whether the merge worked.
+ *
+ * @param {() => string|Buffer} runMerge - Runs merge-tracker.mjs and returns its output.
+ * @param {{log: Function, error: Function}} [log] - Where the output and the warning go.
+ * @returns {boolean} false when the merge threw, which the caller turns into a non-zero status.
+ */
+export function mergeTrackerAdditions(runMerge, log = console) {
   try {
-    const mergeOutput = execFileSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: ROOT, encoding: 'utf-8' });
-    console.log(mergeOutput.trim());
+    const output = runMerge();
+    if (output) log.log(String(output).trim());
+    return true;
   } catch (err) {
-    console.error(`⚠️ Failed to merge tracker: ${err.message}`);
+    log.error(`⚠️ Failed to merge tracker: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
   }
 }
 

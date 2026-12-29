@@ -1509,7 +1509,7 @@ is_resumable_failure() {
   # install, and the browser-extract branch records it with jd_thin_retryable=1
   # so a rerun after 'npx playwright install chromium' picks the offer up. Its
   # message says "and retry" rather than "retryable", so it is named here.
-  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|playwright is not installed|timed out|timeout)'
+  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|\b429\b|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|(^|[^-])retryable|playwright is not installed|timed out|timeout)'
 }
 
 # True when the log shows a Claude Code session or usage limit, such as

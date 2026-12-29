@@ -91,6 +91,30 @@ test('a failed row that a rerun can pick up keeps exit 0', () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('an error that says non-retryable is a hard failure, not a resumable row', () => {
+  // is_resumable_failure matched `retryable` inside `non-retryable`, so the one
+  // message that says the opposite of resumable was the one that kept exit 0.
+  const f = fixture({ stateRows: HEADER
+    + '1\thttp://localhost/jobs/1\tfailed\t' + THIS_RUN + '\t' + THIS_RUN + '\t1\t-\tposting-guard.mjs: the JD is non-retryable\t1\n' });
+  try {
+    const r = f.run();
+    assert.match(r.stdout, /Hard failures: 1 — this run failed/);
+    assert.equal(r.status, 1, `expected a non-retryable row to fail the run, got ${r.status}\n${r.stdout}\n${r.stderr}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a 429 inside an offer id is not a rate limit', () => {
+  // `429` matched anywhere in the message, so a posting whose id holds it read
+  // as a rate limit and the run kept exit 0 with the offer never evaluated.
+  const f = fixture({ stateRows: HEADER
+    + '1\thttp://localhost/jobs/1\tfailed\t' + THIS_RUN + '\t' + THIS_RUN + '\t1\t-\tposting 84291 returned no report\t1\n' });
+  try {
+    const r = f.run();
+    assert.match(r.stdout, /Hard failures: 1 — this run failed/);
+    assert.equal(r.status, 1, `expected an id holding 429 to be a hard failure, got ${r.status}\n${r.stdout}\n${r.stderr}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('a missing Playwright install reads as resumable in the summary', () => {
   // The browser-extract branch records this row with jd_thin_retryable=1, so a
   // rerun after `npx playwright install chromium` picks it up, but its message
