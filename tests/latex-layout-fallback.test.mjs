@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -262,8 +262,10 @@ if (args[0] === '--version') {
   });
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(JSON.parse(result.stdout).compiled, true);
-  for (const cwd of readFileSync(cwdLog, 'utf8').trim().split('\n')) assert.equal(cwd, sourceDir);
-  for (const input of readFileSync(inputLog, 'utf8').trim().split('\n')) assert.equal(dirname(input), outputDir);
+  // Compare real paths: on macOS the temp folder is /var, a link to /private/var,
+  // and process.cwd() reports the resolved form.
+  for (const cwd of readFileSync(cwdLog, 'utf8').trim().split('\n')) assert.equal(realpathSync(cwd), realpathSync(sourceDir));
+  for (const input of readFileSync(inputLog, 'utf8').trim().split('\n')) assert.equal(realpathSync(dirname(input)), realpathSync(outputDir));
   assert.deepEqual(readdirSync(sourceDir).sort(), ['layout.cls', 'resume.tex'], 'the compile snapshot was left in the source folder');
   assert.ok(readdirSync(outputDir).includes('edited.pdf'));
 });
