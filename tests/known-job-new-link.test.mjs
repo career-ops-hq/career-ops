@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,6 +58,8 @@ function run(dir, args) {
 const read = (dir, file) => { try { return readFileSync(join(dir, file), 'utf8'); } catch { return ''; } };
 /** The links a run added to the pipeline, without the one that was queued before. */
 const added = (dir) => [...read(dir, 'data/pipeline.md').matchAll(/^- \[ \] (\S+)/gm)].map((m) => m[1]).filter((url) => url !== 'https://old.example/acme/2');
+/** The links in the scan history, one per row. */
+const recorded = (dir) => read(dir, 'data/scan-history.tsv').split('\n').slice(1).filter(Boolean).map((row) => row.split('\t')[0]);
 
 // ── the commands ─────────────────────────────────────────────────────
 
@@ -165,9 +167,7 @@ for (const command of COMMANDS) {
     assert.deepEqual(added(dir), [command.urls[2]], result.stdout);
     assert.match(result.stdout, command.says);
     // A row for a left-out link would keep that link out for good.
-    const history = read(dir, 'data/scan-history.tsv');
-    assert.ok(history.includes(command.urls[2]), 'the new job is recorded');
-    for (const url of [command.urls[0], command.urls[1], command.urls[3]]) assert.ok(!history.includes(url), `${url} has a history row:\n${history}`);
+    assert.deepEqual(recorded(dir), [command.urls[2]], 'only the new job is recorded');
   });
 }
 
@@ -187,7 +187,7 @@ const ROWS = ${JSON.stringify([url, `${url}/`].map((href) => ({ title: 'Data Eng
 ${FAKE_BROWSER}`);
   assert.deepEqual(added(dir), [], result.stdout);
   assert.match(result.stdout, /^Same role known: +2$/m);
-  assert.ok(!existsSync(join(dir, 'data/scan-history.tsv')) || !read(dir, 'data/scan-history.tsv').includes(url), 'no history row');
+  assert.deepEqual(recorded(dir), [], 'no history row');
 });
 
 // The name each source writes when it read no employer is not a company: two
