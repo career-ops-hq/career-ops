@@ -39,6 +39,9 @@ test('German Leiter Ausbildung guards stay mid (not intern)', () => {
     'Leiter der Ausbildung',
     'Leiter für Ausbildung',
     'Leiterin der Ausbildung',
+    'Leiter(in) Ausbildung',
+    'Leiter(in) der Ausbildung',
+    'Leiter(in) für Ausbildung',
   ]) {
     assert.equal(classifyTier(title), 'mid', title);
   }
@@ -52,6 +55,7 @@ test('new intern markers integrate with Guard (a) and Guard (b)', () => {
   assert.equal(classifyTier('Ausbildung, Office of the Associate Dean'), 'intern');
   assert.equal(classifyTier('Alternance, Office of the Associate Dean'), 'intern');
   assert.equal(classifyTier('Leiter Ausbildung, Associate Director'), 'senior');
+  assert.equal(classifyTier('Leiter(in) Ausbildung, Associate Director'), 'senior');
   assert.equal(classifyTier('Stagiair(e) Program Director'), 'senior');
   assert.equal(classifyTier('Stagiair Program Director'), 'senior');
   assert.equal(classifyTier('Alternance Program Director'), 'senior');

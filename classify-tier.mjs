@@ -129,8 +129,9 @@ export function classifyTier(title) {
     // whitespace-padded separator before "stage" at a clause boundary.
     { pattern: /\boffre\s+de\s+stage\b|\s[-–—:/]\s*stage\b(?=\s*(?:$|\(|,))/i, tier: 'intern', weight: 1 },
     // German "Ausbildung" marks an apprenticeship unless preceded by "Leiter"
-    // ("Leiter Ausbildung", "Leiter der Ausbildung", "Leiter für Ausbildung").
-    { pattern: /(?<!\bleiter(?:in)?\s+(?:(?:der|für|fuer)\s+)?)\bausbildung\b/i, tier: 'intern', weight: 1 },
+    // ("Leiter Ausbildung", "Leiterin Ausbildung", "Leiter(in) Ausbildung",
+    // "Leiter der Ausbildung", "Leiter für Ausbildung").
+    { pattern: /(?<!\bleiter(?:\(in\)|in)?\s+(?:(?:der|für|fuer)\s+)?)\bausbildung\b/i, tier: 'intern', weight: 1 },
     {
       pattern: {
         test: (t) => /\bgraduate\b/i.test(t) && /\b(program|scheme)\b/i.test(t),
@@ -173,7 +174,7 @@ export function classifyTier(title) {
     // deanship — the same doctrine the position loop below applies to
     // "Summer Intern, Director of Product". Without this the guard returns
     // early and inverts the very harm #3178 is about, on the same board.
-    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|(?:jr|jnr)\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|alternance|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b|\bstagiair(?:\(e\)|e?\b)|\boffre\s+de\s+stage\b|\s[-–—:/]\s*stage\b(?=\s*(?:$|\(|,))|(?<!\bleiter(?:in)?\s+(?:(?:der|für|fuer)\s+)?)\bausbildung\b/i);
+    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|(?:jr|jnr)\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|alternance|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b|\bstagiair(?:\(e\)|e?\b)|\boffre\s+de\s+stage\b|\s[-–—:/]\s*stage\b(?=\s*(?:$|\(|,))|(?<!\bleiter(?:\(in\)|in)?\s+(?:(?:der|für|fuer)\s+)?)\bausbildung\b/i);
     if (juniorAt < 0 || juniorAt > associateAt) {
       const afterAssociate = cleanTitle.slice(associateAt + 'associate'.length);
       // WHITESPACE only, and at most two words of gap. Both bounds carry
@@ -203,7 +204,7 @@ export function classifyTier(title) {
   // lift it, because a "Pleno Program Director" is a mid-level title rather
   // than a director's (#8990 review). It stays out of this list for that
   // reason, and the position rule below reads it as mid.
-  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|(?:jr|jnr)\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiair(?:e)?|alternance|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|(?<!\\bleiter(?:in)?\\s+(?:(?:der|f\\u00fcr|fuer)\\s+)?)ausbildung|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|(?:jr|jnr)\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiair(?:e)?|alternance|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|(?<!\\bleiter(?:\\(in\\)|in)?\\s+(?:(?:der|f\\u00fcr|fuer)\\s+)?)ausbildung|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
   const programBridge = new RegExp(`(?:\\b${levelMarkers}|\\bstagiair\\(e\\))\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
   // Programme Director") is the role's level and stays; the guard then does not
