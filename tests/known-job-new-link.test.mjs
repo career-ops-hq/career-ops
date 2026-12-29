@@ -284,6 +284,22 @@ test('a job past the recheck window may come back under a new link', (t) => {
   assert.deepEqual(verdicts(dir, [{ offers }, { config: { scan_history: { recheck_after_days: 30 } }, offers }]), [['duplicate-role'], [null]]);
 });
 
+test('a ticked-off job may come back after the recheck window, unless a report or the tracker knows it', (t) => {
+  const url = 'https://old.example/globex/1';
+  const ticked = {
+    'data/scan-history.tsv': `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${url}\t2025-01-01\tgreenhouse\tNurse\tGlobex\tadded\n`,
+    'data/pipeline.md': `# Pipeline\n\n## Pending\n\n- [x] ${url} | Globex | Nurse\n`,
+  };
+  const config = { scan_history: { recheck_after_days: 30 } };
+  const offers = [[{ ...posting('Globex', 'Nurse'), url }], [posting('Globex', 'Nurse')]];
+  const got = (files, setup = { config }) => verdicts(sandbox(t, { ...ticked, ...files }), offers.map((list) => ({ ...setup, offers: list }))).flat();
+  const kept = ['duplicate-role', 'duplicate-role'];
+  assert.deepEqual(got({}), [null, null], 'only ticked off: its old and a new link both pass');
+  assert.deepEqual(got({}, {}), ['seen', 'duplicate-role'], 'no window set');
+  assert.deepEqual(got({ 'data/applications.md': TRACKER.replace('Acme', 'Globex').replace('Data Engineer', 'Nurse').replace('https://old.example/acme/1', '—') }), kept, 'applied to, with no link in the tracker');
+  assert.deepEqual(got({ 'reports/001-globex.md': `# Evaluation\n\n**URL:** ${url}\n` }), kept, 'evaluated, with no tracker row');
+});
+
 test('a caller that may still drop a posting claims its company and title later', (t) => {
   const dir = sandbox(t);
   const result = run(dir, ['--input-type=module', '-e', `
