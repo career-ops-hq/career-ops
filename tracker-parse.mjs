@@ -492,7 +492,7 @@ const DATE_EVIDENCE_RE = new RegExp(
 // application and the example under it joined the tracker (coderabbit on
 // #10432, #10433 and #10434).
 const HEADER_LABEL_RE = new RegExp(
-  '^(?:#|no\.?|date|company|role|title|score|status|pdf|report|notes?|url|link'
+  '^(?:#|no\\.?|date|company|role|title|score|status|pdf|report|notes?|url|link'
   + '|q[1-4]|fy\\s*\\d{4}|\\d{4}'
   + `|${MONTH_NAME})\\.?$`,
   'i',
