@@ -103,7 +103,7 @@ import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './prov
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
   INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
-  indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
@@ -5860,7 +5860,7 @@ async function main() {
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexSharedSince = resolveFirstSeenSince(indexState.lastBuiltAt);
-  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince });
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince, startAt: indexState.rotationStartAt });
   // Each search from where it stands: its own bound, and the cursor of a read
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
@@ -6861,7 +6861,7 @@ async function main() {
           for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0, answered: Number.isInteger(read.answered) ? read.answered : undefined };
         let reading = INDEX_HELD_FILE;
         try {
           // One an earlier scan held back stays on this list until here: when
@@ -7198,6 +7198,8 @@ async function main() {
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
   let indexContinues = false;
+  // Whether this scan's rotation position is the one the state file holds now.
+  let indexRotationSaved = false;
   if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
     try {
@@ -7225,10 +7227,22 @@ async function main() {
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      await writeIndexState(DATA_ROOT, {
-        searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
+      const nextStart = indexNextStartAt(indexPlan, indexOutcome.answered);
+      const active = indexActiveSearchKeys(config, { firstSeenSince: indexSharedSince });
+      // Against the state as the lock holds it, not as this scan found it:
+      // another scan may have saved while this one waited for the file.
+      await writeIndexState(DATA_ROOT, (current) => ({
+        searches: mergeIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, current.searches, { active }),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
-      });
+        // The next scan goes on from where this one's title keywords stopped,
+        // so a list longer than the Map's searches per scan is read in full
+        // over consecutive scans instead of its tail never being read (#10440).
+        // A position another scan moved is newer than this one's: it stands.
+        ...indexRotationPatch({ saved: indexState, current, nextStart, total: indexPlan.total }),
+      }));
+      const savedRotation = readIndexState(DATA_ROOT);
+      indexRotationSaved = savedRotation.rotationStartAt === nextStart
+        && savedRotation.rotationGeneration > (indexState.rotationGeneration ?? 0);
       indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
         indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {
@@ -7388,7 +7402,15 @@ async function main() {
   // only if this one saved the place. A busy Map has its own line above.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
-    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${indexContinues ? '; the next scan goes on from where it stopped' : ''}.`);
+    // With the rotation the next scan may send other keywords first: the
+    // searches left open keep their place, and a later scan resumes them.
+    const openKeys = indexPlan.searches
+      .filter((search, i) => indexOutcome.searches[i] && !indexOutcome.searches[i].done)
+      .map((search) => indexSearchKey(search));
+    const nextWindow = buildIndexSearches(config, { firstSeenSince: indexSharedSince, startAt: indexNextStartAt(indexPlan, indexOutcome.answered) });
+    const resumesNext = openKeys.some((key) => nextWindow.searches.some((search) => indexSearchKey(search) === key));
+    const goesOn = indexContinuesPhrase({ continues: indexContinues, resumesNext });
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${goesOn}.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
@@ -7399,7 +7421,14 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    const unsearched = indexUnsearchedLine(config, { othersUseAll });
+    // What the next scan will really start at: a dry run would advance, a scan
+    // whose write failed keeps the saved position.
+    // What the next scan will really start at: what a dry run would save, the
+    // position this scan saved, or the one another scan saved over it.
+    const reportedStart = dryRun || indexRotationSaved
+      ? indexNextStartAt(indexPlan, indexOutcome?.answered)
+      : readIndexState(DATA_ROOT).rotationStartAt;
+    const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
     if (unsearched) console.log(unsearched);
   }
   if (blacklist.size > 0) {
