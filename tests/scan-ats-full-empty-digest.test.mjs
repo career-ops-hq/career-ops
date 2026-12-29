@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, retryFails = false, badRow = false, slowClock = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, noLinks = false, noMove = false, planted = false, capped = false, offers = 0, truncated = false, structural = null, retryFails = false, badRow = false, slowClock = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -29,12 +29,16 @@ provider.fetchListing = undefined;
 // Fails the board after its fetch returned.
 const bad = [new Proxy({}, { get() { throw new Error('unreadable posting'); } })];
 let calls = 0;
+let retries = 0;
 provider.fetch = async () => {
-  if (${retryFails} && calls++) throw new Error('HTTP 500');
+  if (${retryFails} && retries++) throw new Error('HTTP 500');
   if (${badRow}) return bad;
+  // 'first' cuts only the first board an offline run fetches; 'retry' is transient, then structural.
+  const call = calls++;
+  if (${structural === 'first'} && call === 0 && !process.env.CO_TEST_ONLINE) return Object.assign([], { workdayTruncated: 'structural' });
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
-  })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated} ? 'transient' : undefined });
+  })), { icimsTruncated: ${capped}, workdayTruncated: ${structural === 'always'} || (${structural === 'retry'} && call) ? 'structural' : ${truncated || structural === 'retry'} ? 'transient' : undefined });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
@@ -199,6 +203,35 @@ test('a digest from a sweep that hit a page cap says its coverage is partial', (
     assert.equal(summary.cappedBoards, 1);
     assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> Partial coverage: 1 board hit the page cap/m);
   }, { capped: true });
+});
+
+const STRUCTURAL_LINE = /^> Partial coverage: 1 Workday board hit a fixed search limit; some postings were not scanned\.$/m;
+
+test('a digest from a sweep a Workday search limit cut short says its coverage is partial', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+    assert.match(digest, /^> 0 jobs \|/m);
+    assert.match(digest, STRUCTURAL_LINE);
+  }, { structural: 'always' });
+});
+
+test('a board cut short transiently, then by the search limit, is named once', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+    assert.equal(digest.match(/^> Partial coverage:.*$/gm).length, 1, digest);
+    assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
+  }, { structural: 'retry' });
+});
+
+test('a continued sweep still names the board a search limit cut short before the stop', () => {
+  withSweep(({ sweep, out }) => {
+    assert.equal(sweep().outageCheckpointWritten, true);
+    const summary = sweep(['--resume'], { CO_TEST_ONLINE: '1' });
+    assert.equal(summary.resumed, true);
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), STRUCTURAL_LINE);
+  }, { boards: 120, fail: true, structural: 'first' });
 });
 
 test('a digest with matches says when part of the search is missing', () => {

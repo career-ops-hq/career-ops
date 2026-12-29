@@ -2444,6 +2444,9 @@ async function main() {
   // re-hit the cap — it's reported, not retried, so capped coverage is visible
   // instead of passing for a fully-walked board.
   let cappedBoards = cc.cappedBoards || 0;
+  // Boards a fixed Workday search bound cut short. Not retried, so not in
+  // partlyReadBoards, which counts the ones a retry left incomplete.
+  let structuralBoards = cc.structuralBoards || 0;
   // Skipped boards are COUNTED, never silent. The gate's real failure mode is a
   // term missing from the domain list, and a missing term costs a whole board —
   // so the run has to say how much it declined to look at, and --verbose names
@@ -2621,7 +2624,7 @@ async function main() {
     droppedNoDate, droppedContent,
     droppedEmploymentType: employmentTypeGate.dropped,
     droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
-    noDateSkipCompanies, noDateSkipJobs, cappedBoards,
+    noDateSkipCompanies, noDateSkipJobs, cappedBoards, structuralBoards,
     domainGatedBoards, domainGatedPostings,
   });
   // Sources stopped by a sustained throttle, each with its resume record (see
@@ -2992,7 +2995,12 @@ async function main() {
           // here never pays for one. The one board that does not get decided
           // here is the truncated one — see boardGateDecision.
           const decision = boardGateDecision(jobs, domainFilter);
+          const structural = jobs.workdayTruncated === WORKDAY_TRUNCATED_REASON.STRUCTURAL;
           if (decision === 'gate') {
+            if (structural) {
+              structuralBoards++;
+              count('structuralBoards');
+            }
             domainGatedBoards++;
             domainGatedPostings += jobs.length;
             count('domainGatedBoards');
@@ -3021,6 +3029,11 @@ async function main() {
             count('noDateSkipJobs', jobs.length);
           }
           await processJobs(jobs, name, source.provider, entry.name, undefined, count);
+          // After processJobs: a board that throws there is counted as partly read.
+          if (structural) {
+            structuralBoards++;
+            count('structuralBoards');
+          }
         });
       } catch (err) {
         // Mostly defunct boards in the public dataset — expected noise, so the
@@ -3102,6 +3115,7 @@ async function main() {
       domainGatedPostings -= back('domainGatedPostings');
       cappedBoards -= back('cappedBoards');
       partlyReadBoards -= back('partlyReadBoards');
+      structuralBoards -= back('structuralBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
       totalRetiringBoards -= back('retiring');
@@ -3334,6 +3348,7 @@ async function main() {
   }
   if (parkedNames.length) log(`Parked (throttled): ${parkedNames.join(', ')} — continue with --resume`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
+  if (structuralBoards) log(`Search-limited boards: ${structuralBoards} (partial coverage — a fixed Workday search limit was hit)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
   // there is the useful reading that the domain list admitted every board, and
   // silence would be indistinguishable from the gate being off.
@@ -3420,6 +3435,7 @@ async function main() {
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
         ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
+        ...(structuralBoards ? [`> Partial coverage: ${structuralBoards} Workday board${structuralBoards === 1 ? '' : 's'} hit a fixed search limit; some postings were not scanned.`] : []),
         ...(partlyReadBoards ? [`> Partial coverage: ${partlyReadBoards} board${partlyReadBoards === 1 ? ' was' : 's were'} only partly read.`] : []),
         ...(searched ? [] : ['> Incomplete search: the sweep stopped early, or a company list or seed portfolio could not be loaded.']),
         '',
