@@ -16,7 +16,7 @@
 // SCAN_HISTORY_PATH at import time, and other suites in the same process may
 // already have those baked in from a different fixture root.
 import { pass, fail, NODE, ROOT } from './helpers.mjs';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -98,6 +98,88 @@ try {
   } else {
     fail(`expected {fullSweep:true, keywordRun:false, dryRun:false}, got ${JSON.stringify(out3)}`);
   }
+
+  // A sweep in which a keyword's search threw attempted that keyword but
+  // never read it, so the gate must refuse it too.
+  const failedRunSource = `
+    const scan = await import(process.argv.at(-1));
+    process.stdout.write(JSON.stringify({
+      oneFailed: scan.shouldAdvanceSweepMarker({ dryRun: false, singleKeyword: null, failed: 1 }),
+      noneFailed: scan.shouldAdvanceSweepMarker({ dryRun: false, singleKeyword: null, failed: 0 }),
+    }));
+  `;
+  const out4 = JSON.parse(execFileSync(NODE, [
+    '--input-type=module', '-e', failedRunSource,
+    pathToFileURL(join(ROOT, 'scan-interamt.mjs')).href,
+  ], { env, encoding: 'utf8' }));
+
+  if (out4.oneFailed === false && out4.noneFailed === true) {
+    pass('shouldAdvanceSweepMarker() refuses a sweep in which a keyword search failed');
+  } else {
+    fail(`expected {oneFailed:false, noneFailed:true}, got ${JSON.stringify(out4)}`);
+  }
 } catch (err) {
   fail(`scan-interamt-sweep-date-floor probe crashed: ${err.message}`);
+}
+
+// End to end: a full run whose every keyword search fails (Interamt down,
+// DNS failure) exits non-zero and leaves the marker where it was. A loader
+// hook stands a fake browser in for lib/hardened-chromium.mjs whose goto()
+// rejects the way a network outage does; the scanner code runs unmodified.
+try {
+  const e2eRoot = mkdtempSync(join(tmpdir(), 'career-ops-interamt-failed-sweep-'));
+  mkdirSync(join(e2eRoot, 'data'), { recursive: true });
+  writeFileSync(join(e2eRoot, 'portals.yml'), 'interamt_searches:\n  - was: Informatiker\n  - was: Softwareentwickler\n');
+  const markerPath = join(e2eRoot, 'data', 'interamt-sweep-state.json');
+  writeFileSync(markerPath, JSON.stringify({ lastCompleteSweep: LAST_SWEEP }) + '\n');
+
+  const stubDir = mkdtempSync(join(tmpdir(), 'career-ops-interamt-stub-'));
+  const fake = join(stubDir, 'fake-chromium.mjs');
+  writeFileSync(fake, `
+export const chromium = {
+  async launch() {
+    return {
+      async newContext() {
+        return {
+          async newPage() {
+            return {
+              async goto(url) { throw new Error('net::ERR_NAME_NOT_RESOLVED at ' + url); },
+              locator() { return { first() { return this; }, async isVisible() { return false; } }; },
+            };
+          },
+          async close() {},
+        };
+      },
+      async close() {},
+    };
+  },
+};
+`);
+  const hooks = join(stubDir, 'hooks.mjs');
+  writeFileSync(hooks, `
+const FAKE = ${JSON.stringify(pathToFileURL(fake).href)};
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === './lib/hardened-chromium.mjs') return { url: FAKE, shortCircuit: true };
+  return nextResolve(specifier, context);
+}
+`);
+  const register = join(stubDir, 'register.mjs');
+  writeFileSync(register, `import { register } from 'node:module';
+register(${JSON.stringify(pathToFileURL(hooks).href)});
+`);
+
+  const env = { ...process.env, CAREER_OPS_ROOT: e2eRoot };
+  for (const name of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PROFILE']) delete env[name];
+  const r = spawnSync(NODE, [
+    '--no-deprecation', '--import', pathToFileURL(register).href, join(ROOT, 'scan-interamt.mjs'),
+  ], { cwd: e2eRoot, env, encoding: 'utf8', timeout: 60000 });
+
+  const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+  if (r.status !== 0 && marker.lastCompleteSweep === LAST_SWEEP) {
+    pass(`a run whose keyword searches all failed exits ${r.status} and leaves the floor at ${LAST_SWEEP}`);
+  } else {
+    fail(`expected a non-zero exit and the floor at ${LAST_SWEEP}, got exit ${r.status} and ${marker.lastCompleteSweep}\n${r.stdout}\n${r.stderr}`);
+  }
+} catch (err) {
+  fail(`scan-interamt failed-sweep run crashed: ${err.message}`);
 }

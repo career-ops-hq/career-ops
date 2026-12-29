@@ -178,9 +178,11 @@ export function recordSweepComplete(date) {
 
 // A --keyword run only ever searches one keyword, never the full configured
 // list, so it must never advance the marker either — doing so would move the
-// floor past postings the other keywords never saw.
-export function shouldAdvanceSweepMarker({ dryRun, singleKeyword }) {
-  return !dryRun && !singleKeyword;
+// floor past postings the other keywords never saw. The same holds for a run
+// in which any keyword's search failed (site down, DNS, a selector timeout):
+// that keyword was attempted but never read.
+export function shouldAdvanceSweepMarker({ dryRun, singleKeyword, failed = 0 }) {
+  return !dryRun && !singleKeyword && failed === 0;
 }
 
 // Returns the date floor for the "already scanned" check, or null.
@@ -470,10 +472,12 @@ async function main() {
   // completed keyword already flushed everything accumulated so far.
 
   // Reaching here means every keyword in `keywords` was attempted (a
-  // per-keyword error is caught above and the loop moves on), so the
-  // date-floor marker can advance now. A run killed mid-sweep never reaches
-  // this line, so the floor stays where the last full sweep left it.
-  if (shouldAdvanceSweepMarker({ dryRun: DRY_RUN, singleKeyword: SINGLE_KEYWORD })) {
+  // per-keyword error is caught above and the loop moves on). The date-floor
+  // marker advances only if none of them failed: a keyword whose search threw
+  // was never read, so moving the floor would date-skip its postings next run.
+  // A run killed mid-sweep never reaches this line, so the floor stays where
+  // the last full sweep left it.
+  if (shouldAdvanceSweepMarker({ dryRun: DRY_RUN, singleKeyword: SINGLE_KEYWORD, failed: errors.length })) {
     await withPipelineLock(SWEEP_STATE_PATH, () => recordSweepComplete(date));
   }
 
