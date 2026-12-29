@@ -486,6 +486,9 @@ test('buildKnownRoleGate: a Paylocity posting is kept and claims nothing, under 
   for (const liveness of [false, true]) {
     const gate = buildKnownRoleGate(rolesOf('careers|Nurse'), { liveness, blacklist: new Map() });
     assert.deepEqual([gate.keeps(job), gate.keepsVerified(job), gate.dropped], [true, true, 0]);
+    const fresh = buildKnownRoleGate(rolesOf(), { liveness, blacklist: new Map() });
+    const other = { ...job, url: 'https://jobs.lever.co/careers/1' };
+    assert.deepEqual([job, other].map((offer) => fresh.keeps(offer) && (!liveness || fresh.keepsVerified(offer))), [true, true]);
   }
 });
 

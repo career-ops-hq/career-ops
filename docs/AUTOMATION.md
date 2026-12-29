@@ -429,7 +429,8 @@ machine needs to stay awake long enough to reach the next one.
 
 `--resume` exits 1 straight away when it cannot continue: there is no
 checkpoint, or the checkpoint was written with different flags (`--ats`,
-`--limit`, `--include-undated`) or before a `portals.yml` filter changed. An
+`--limit`, `--include-undated`) or before a `portals.yml` filter,
+`scan_history` or `company_aliases` changed. An
 unexpected fatal error exits 1 as well, so the wrapper cannot tell those cases
 apart and must not answer exit 1 by starting a fresh sweep: that would overwrite
 a good checkpoint. It stops and reports instead. Pass `--resume` the same flags
@@ -463,7 +464,7 @@ esac
 if [ -f "$CHECKPOINT" ]; then
   $AWAKE $SWEEP --resume
   rc=$?
-  # Exit 1 is either a refused --resume (flags or filters changed) or a fatal
+  # Exit 1 is either a refused --resume (flags or settings changed) or a fatal
   # error. Do not start over from board 0: that overwrites the checkpoint. Stop
   # and report; fix the cause, or delete the checkpoint to accept a fresh sweep.
   if [ "$rc" -eq 1 ]; then

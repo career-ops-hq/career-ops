@@ -1406,8 +1406,8 @@ the run would mix two configurations: different `--ats`, `--limit` or
 `--include-undated` flags, `--shuffle`, or a `portals.yml` filter edited since
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
-`domain_filter`), or the settings that decide which postings are already known
-(`scan_history`, `company_aliases`). The error names what changed; restore it to
+`domain_filter`), or the `scan_history` or
+`company_aliases` settings, which decide which postings are already known. The error names what changed; restore it to
 finish the sweep, or delete the checkpoint to start fresh. A `--shuffle` sweep records
 `shuffle: true` in its checkpoint, and that checkpoint is refused even when the
 next run drops `--shuffle`, because no flags reproduce its order;
