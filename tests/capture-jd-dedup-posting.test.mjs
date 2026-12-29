@@ -63,3 +63,20 @@ test('the CLI writes no second row and no second capture', () => {
   try { captures = readdirSync(join(root, 'jds')); } catch { /* no jds/ at all: nothing captured */ }
   assert.deepEqual(captures, []);
 });
+
+test('a URL in a later cell of a local-ref row is not that row\'s posting', () => {
+  const row = '- [ ] local:jds/2026-12-08_acme_engineer_1a2b3c4d5e6f7a8b.md | Acme | Engineer | note: https://example.com/jobs/9\n';
+  assert.equal(urlAlreadyPresent(row, 'https://example.com/jobs/9'), false);
+});
+
+test('a failed row with a reason after the URL does not turn the pasted text away', () => {
+  const url = 'https://example.com/jobs/1';
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — JD unavailable; paste text or provide employer URL\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — Error: login required\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url}\n`, url), true);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} | Acme | Eng\n`, url), true);
+});
+
+test('a stored URL with an upper-case scheme is the same posting', () => {
+  assert.equal(urlAlreadyPresent('- [ ] HTTPS://example.com/jobs/1 | Acme | Engineer\n', 'HTTPS://example.com/jobs/1'), true);
+});
