@@ -517,15 +517,21 @@ const HEADER_LABEL_RE = new RegExp(
 //     #10433).
 function readsAsPastedHeader(cells, map, num) {
   const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
-  // A score the tracker would recognise (`4.2/5`) makes it a row, whatever its
-  // number says.
-  if (SCORE_CELL_RE.test(cell('score'))) return false;
-  const values = Object.values(map)
-    .map((index) => String(cells[index] ?? '').trim())
-    .filter((value) => value !== '' && value !== '-' && value !== '—' && value !== '❌');
-  const others = values.filter((value) => value !== num);
+  // A score the tracker would recognise makes it a row, whatever its number
+  // says. The score is read the way the rest of the repo reads one (`**4.2/5**`
+  // and `4,2/5` both count), but a cell that is a label is not a score even when
+  // it holds a digit, so `Q1 2026` in the score column stays header evidence
+  // (coderabbit on #10426 and #10434).
+  const scoreCell = cell('score');
+  if (parseScore(scoreCell) > 0 && !HEADER_LABEL_RE.test(scoreCell)) return false;
   if (/^(?:19|20|21)\d{2}$/.test(num)) return true;
-  return others.length > 0 && others.every((value) => HEADER_LABEL_RE.test(value));
+  // Every cell after the number has to be a label, placeholders included in the
+  // test: `| 1000 | March | — | — | — | ❌ | — | — |` is a sparse row, not a
+  // header, and dropping the placeholders first made it read as one (coderabbit
+  // on #10432, #10433 and #10434).
+  return Object.values(map)
+    .filter((index) => index !== map.num)
+    .every((index) => HEADER_LABEL_RE.test(String(cells[index] ?? '').trim()));
 }
 
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
