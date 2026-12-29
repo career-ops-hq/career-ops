@@ -159,17 +159,18 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
 }
 
 /** The shift each tracker row's own linked report records (#8281), or null.
- *  Read and cached per report as the posting URLs are. */
+ *  Read and cached per report as the posting URLs are, but from the link the
+ *  report page opens, so the row shows the shift that page shows. */
 export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
-  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift);
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget);
 }
 
 /** One cached value per linked report; the reading rules are on
  *  linkedReportUrlReader. `caller` names the reader in the warning. */
-function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V): (app: { report?: string }) => V | null {
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget): (app: { report?: string }) => V | null {
   const dirs = [...trackerLinkDirs(root), root];
   return (app) => {
-    for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
+    for (const file of linkedReportPaths(app, root, readTarget, dirs)) {
       try {
         // containedRealpath's check, inline as in readLinkedReport: only a
         // missing report is "not found"; any other resolution failure (EACCES,

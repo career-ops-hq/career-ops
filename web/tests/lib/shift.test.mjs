@@ -67,6 +67,7 @@ test("a tracker row takes the shift of its own linked report only", (t2) => {
   const shiftOf = linkedShiftReader();
   assert.equal(shiftOf({ n: "4", report: "[4](reports/004-two-2026-01-01.md)" }), null, "only the first report read");
   assert.equal(shiftOf({ n: "1", report: "[1](../reports/001-acme-2026-01-01.md)" })?.shiftClass, "night");
+  assert.equal(shiftOf({ n: "1", report: "[1](../reports/001-acme-2026-01-01.md) (updated)" })?.shiftClass, "night", "a link the report page opens");
   assert.equal(shiftOf({ n: "1", report: "—" }), null, "never the report that shares the row's number");
   assert.equal(shiftOf({ n: "3", report: "[3](../reports/003-gone-2026-01-01.md)" }), null);
   assert.equal(shiftOf({ n: "2", report: "[2](../reports/002-dir-2026-01-01.md)" }), null, "an unreadable report only leaves its row blank");
