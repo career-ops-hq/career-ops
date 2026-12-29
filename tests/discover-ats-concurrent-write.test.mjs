@@ -27,6 +27,7 @@ function fixture() {
   // write/rename and shared lock all run in independent processes.
   writeFileSync(preload, `
     import fs from 'node:fs';
+    import path from 'node:path';
     import { syncBuiltinESMExports } from 'node:module';
     import greenhouse from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers/greenhouse.mjs')).href)};
     greenhouse.fetch = async () => [{ title: 'Engineer', url: 'https://example.test/job' }];
@@ -39,8 +40,11 @@ function fixture() {
     const write = fs.writeFileSync;
     const rename = fs.renameSync;
     const mkdir = fs.mkdirSync;
+    // The temp file is tracker-utils' writeFileAtomic's: a dot-prefixed name
+    // beside the target, ".portals.yml.<pid>.<ms>.<uuid>.tmp" (santifer on #8673).
+    const tmpPrefix = path.join(path.dirname(portals), '.' + path.basename(portals) + '.');
     fs.writeFileSync = function(file, ...args) {
-      if (role === 'first' && String(file).startsWith(portals + '.tmp-')) {
+      if (role === 'first' && String(file).startsWith(tmpPrefix) && String(file).endsWith('.tmp')) {
         write(portals + '.paused', 'ready');
         const deadline = Date.now() + 10000;
         while (!fs.existsSync(portals + '.resume')) {
