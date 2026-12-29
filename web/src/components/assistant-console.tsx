@@ -586,11 +586,13 @@ export function AssistantConsole() {
     }
     return copy;
   }
-  const setStreamText = (text: string) =>
+  const setStreamText = (update: string | ((previous: string) => string)) =>
     setMessages((ms) =>
       patchLastAssistant(ms, (m) => {
         const parts = [...m.parts];
         const idx = parts.findIndex((p) => p.type === "text");
+        const previous = idx < 0 ? undefined : parts[idx];
+        const text = typeof update === "function" ? update(previous?.type === "text" ? previous.text : "") : update;
         if (idx === -1) parts.unshift({ type: "text", text });
         else parts[idx] = { type: "text", text };
         return { ...m, parts };
