@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -1182,7 +1183,10 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 			m.discardCustomText = ""
 		case "backspace", "ctrl+h":
 			if len(m.discardCustomText) > 0 {
-				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-1]
+				// Drop one rune, not one user-perceived character: decomposed
+				// text, ZWJ emoji and flags take one press per cluster component.
+				_, size := utf8.DecodeLastRuneInString(m.discardCustomText)
+				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-size]
 			}
 		default:
 			if len(msg.Runes) > 0 {
