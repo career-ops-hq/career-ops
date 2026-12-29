@@ -29,6 +29,8 @@ const CALLED_OFF = [
   `Your interview was scheduled for ${day} at 14:00, but we have cancelled it.`,
   `Your interview was scheduled for ${day} at 14:00, but we've now called it off.`,
   `Your interview on ${day} at 14:00 has unfortunately been cancelled.`,
+  `Your interview on ${day} at 14:00 was confirmed and has now been cancelled.`,
+  `Your interview on ${day} at 14:00 with Jane and the team has been cancelled.`,
   `Your interview on ${day} at 14:00 has now been cancelled.`,
   `Ihr Vorstellungsgespräch war für den ${day} um 14:00 Uhr geplant, wurde aber abgesagt.`,
   `Ihr Vorstellungsgespräch war für den ${day} um 14:00 Uhr geplant, wurde aber wegen Krankheit abgesagt.`,
@@ -50,6 +52,8 @@ const STILL_ON = [
   `Your interview on ${day} at 14:00 is confirmed, but the office tour has been cancelled.`,
   `Your interview on ${day} at 14:00 is confirmed, but we had to cancel the office tour.`,
   `Your interview on ${day} at 14:00 is confirmed, but we have cancelled the office tour.`,
+  `Your interview on ${day} at 14:00 is confirmed and the office tour has now been cancelled.`,
+  `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr ist bestätigt und die Führung wurde abgesagt.`,
   `Your interview on ${day} at 14:00 is confirmed, but we called, and nobody answered.`,
   `Your interview on ${day} at 14:00 is confirmed, but we have to call.`,
   `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr ist bestätigt und die Führung wurde aber abgesagt.`,
@@ -79,6 +83,13 @@ test('a slot that was arranged earlier is no replacement', () => {
     assert.equal(evidence.calledOff, true, text);
     assert.equal(evidence.when, '', text);
   }
+});
+
+test('a slot that hangs on a condition is no offer', () => {
+  for (const text of [
+    `If a new slot works out on ${later} at 10:00, we will let you know.`,
+    `If a slot opens, we will notify you; the new interview would be on ${later} at 10:00.`,
+  ]) assert.equal(read(`Your interview has been cancelled. ${text}`).calledOff, true, text);
 });
 
 test('a new slot offered beside the old one is a replacement', () => {
