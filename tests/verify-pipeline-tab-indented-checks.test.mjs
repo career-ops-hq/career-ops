@@ -48,6 +48,23 @@ test('Check 5 accepts valid indented and tab-separated rows', () => {
   assert.match(stdout, /No control characters in tracker cells/);
 });
 
+test('Check 5 matches tracker-parse width guard on tab rows with or without closing pipe', () => {
+  const shortWithPipe = '| 1\t2026-12-01\tAcme Co\tEngineer\t4.5/5\tApplied\t❌\t— |\n';
+  const r1 = runVerify(HEADER + shortWithPipe);
+  assert.equal(r1.status, 1, r1.stdout);
+  assert.match(r1.stdout, /Row with too few columns/);
+
+  const fullWithoutPipe = '| 1\t2026-12-01\tAcme Co\tEngineer\t4.5/5\tApplied\t❌\t—\tseeded\n';
+  const r2 = runVerify(HEADER + fullWithoutPipe);
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.match(r2.stdout, /All rows properly formatted/);
+
+  const shortWithoutPipe = '| 1\t2026-12-01\tAcme Co\tEngineer\t4.5/5\tApplied\t❌\t—\n';
+  const r3 = runVerify(HEADER + shortWithoutPipe);
+  assert.equal(r3.status, 1, r3.stdout);
+  assert.match(r3.stdout, /Row with too few columns/);
+});
+
 test('Check 5 flags an indented row with too few columns', () => {
   const shortIndentedRow = '  | 1 | 2026-12-01 | Acme Co |\n';
   const { status, stdout } = runVerify(HEADER + shortIndentedRow);

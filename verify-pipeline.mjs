@@ -389,7 +389,8 @@ for (const line of lines) {
   if (!trimmed.startsWith('|')) continue;
   if (isSeparatorRow(trimmed) || isHeaderRow(trimmed)) continue;
   const parts = splitTrackerCells(trimmed);
-  if (parts.length <= MAX_IDX) {
+  const minParts = MAX_IDX + (trimmed.trimEnd().endsWith('|') ? 2 : 1);
+  if (parts.length < minParts) {
     error(`Row with too few columns (need ${MAX_IDX} data cols): ${line.substring(0, 80)}...`,
       "open applications.md and add the missing cells or remove the stray line; a literal | inside a cell splits it, so replace it with / or -");
     badRows++;
