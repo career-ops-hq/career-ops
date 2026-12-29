@@ -244,7 +244,10 @@ test('a board read in part counts as read although it also counts as an error', 
       const summary = sweep();
       assert.equal(summary.unreachableBoards, 1);
       assert.equal(summary.boardsRead, 1);
-      assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 1 jobs \|/m);
+      assert.equal(summary.partlyReadBoards, 1);
+      const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+      assert.match(digest, /^> 1 jobs \|/m);
+      assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
     }, { offers: 1, truncated: true, retryFails });
   }
 });
