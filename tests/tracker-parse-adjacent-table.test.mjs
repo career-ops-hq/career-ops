@@ -335,4 +335,32 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
     .filter((line) => !line.includes('---'));
   if (placeholderRows.length === 2) pass('no date column: a month name beside placeholders stays a row');
   else fail(`no date column: rows=${JSON.stringify(placeholderRows)}, want 2 (placeholders dropped before the label test)`);
+
+  // The score is recognised by its shape, not by a number dug out of the text:
+  // `0/5` is a score, and `Salary 2026` is not (coderabbit on #10426, #10433 and
+  // #10434).
+  const zeroScore = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2024 | Beta | Eng | 0/5 | Evaluated | ❌ | [2024](x) | fit |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
+  ];
+  const zeroRows = trackerRowLines(zeroScore, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (zeroRows.length === 2) pass('no date column: a 0/5 score keeps a year-shaped row a row');
+  else fail(`no date column: rows=${JSON.stringify(zeroRows)}, want 2 (0/5 read as no score)`);
+
+  const wordScore = [
+    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
+    '| 2026 | Jan | Feb | Salary 2026 | Apr | May | Jun | Jul |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
+  ];
+  const wordRows = trackerRowLines(wordScore, { allowTabs: true, allowIndentation: true })
+    .filter((line) => !line.includes('---'));
+  if (wordRows.length === 1) pass('no date column: a word carrying a number is not a score');
+  else fail(`no date column: rows=${JSON.stringify(wordRows)}, want 1 (Salary 2026 read as a score)`);
 }

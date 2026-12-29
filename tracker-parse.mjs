@@ -486,6 +486,10 @@ const DATE_EVIDENCE_RE = new RegExp(
 // sparse row (coderabbit on #10433 and #10434).
 const MONTH_LABEL = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?'
   + '|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+// A score as the tracker writes one: `4.2/5`, `**4.2/5**`, `4,2/5`, `0/5`, or a
+// bare `85`. Words around a number are not a score.
+const SCORE_SHAPE_RE = /^\**\s*\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?\s*\**$/;
+
 const HEADER_LABEL_RE = new RegExp(
   '^(?:#|no[.]?|date|company|role|title|score|status|pdf|report|notes?|url|link'
   + '|q[1-4](?:\\s+\\d{4})?|fy\\s*\\d{4}|\\d{4}'
@@ -509,13 +513,12 @@ const HEADER_LABEL_RE = new RegExp(
 //     #10433).
 function readsAsPastedHeader(cells, map, num) {
   const cell = (key) => (map[key] != null ? String(cells[map[key]] ?? '').trim() : '');
-  // A score the tracker would recognise makes it a row, whatever its number
-  // says. The score is read the way the rest of the repo reads one (`**4.2/5**`
-  // and `4,2/5` both count), but a cell that is a label is not a score even when
-  // it holds a digit, so `Q1 2026` in the score column stays header evidence
-  // (coderabbit on #10426 and #10434).
-  const scoreCell = cell('score');
-  if (parseScore(scoreCell) > 0 && !HEADER_LABEL_RE.test(scoreCell)) return false;
+  // A score-shaped cell makes it a row, whatever its number says. The shape is
+  // what counts, not the number: `parseScore` digs a number out of any text, so
+  // `Salary 2026` read as a score of 2026 and a header carrying it counted as an
+  // application, while a real `0/5` read as no score at all (coderabbit on
+  // #10426, #10433 and #10434).
+  if (SCORE_SHAPE_RE.test(cell('score'))) return false;
   if (/^(?:19|20|21)\d{2}$/.test(num)) return true;
   // Every cell after the number has to be a label, placeholders included in the
   // test: `| 1000 | March | — | — | — | ❌ | — | — |` is a sparse row, not a
