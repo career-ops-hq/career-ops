@@ -2,7 +2,7 @@
 // other file it is a warning, unless the audit cannot tell what the entry loads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { auditPlugin } from '../plugin-audit.mjs';
@@ -93,6 +93,10 @@ test('naming a way to the Function constructor, or passing process on, makes eve
     "const { ['constructor']: C } = () => {};",
     "const { ['con' + 'struc' + 'tor']: C } = () => {};",
     'const { [`constructor`]: C } = () => {};',
+    `const C = (() => {})['con' + ${"'' + ".repeat(40)}'structor'];`,
+    "const C = (() => {})[['con', 'structor'].join('')];",
+    "const C = (() => {})[`con${'structor'}`];",
+    "const a = 'con', b = 'structor'; const C = (() => {})[a + b];",
     'const f = ({ constructor: C }) => C;',
     'let C; ({ constructor: C } = () => {});',
     "const C = Reflect.get(() => {}, 'constructor');",
@@ -104,6 +108,8 @@ test('naming a way to the Function constructor, or passing process on, makes eve
     'const p = {} = process;',
     "const p = process.on('exit', () => {});",
     "const { process: p } = globalThis;",
+    "const p = globalThis['process'];",
+    "globalThis['process'].on('exit', () => {});",
   ];
   for (const use of uses) {
     const result = audit({ 'index.mjs': `${use}\nexport default {};\n`, 'bad.mjs': FETCH });
@@ -116,7 +122,7 @@ test('ordinary module code does not make every file count as loaded', () => {
     'index.mjs': [
       "import { readFile } from 'node:fs/promises';",
       "import data from './data.json' with { type: 'json' };",
-      'const env = process.env;',
+      "const env = process.env ?? globalThis['process'].env;",
       'class A { #x = 1; constructor(x) { this.x = x; } }',
       "class B extends A { constructor() { super(1); } }",
       "const label = typeof process === 'undefined' ? '' : process.platform + new B().constructor.name;",
@@ -128,6 +134,26 @@ test('ordinary module code does not make every file count as loaded', () => {
   });
   assert.equal(ok, true, JSON.stringify(findings));
   assert.deepEqual(warnings.map((w) => w.file), ['cli.mjs']);
+});
+
+test('a long chain of strings is read in one pass', () => {
+  const started = performance.now();
+  const { ok } = audit({ 'index.mjs': `export default ${"'' + ".repeat(100_000)}'';\n`, 'cli.mjs': FETCH });
+  assert.equal(ok, true);
+  assert.ok(performance.now() - started < 10_000);
+});
+
+test('a symlink with a .json name is not data', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-audit-reach-'));
+  try {
+    writeFileSync(join(dir, 'manifest.json'), '{"id":"x"}');
+    writeFileSync(join(dir, 'index.mjs'), "import './alias.json';\n");
+    writeFileSync(join(dir, 'bad.mjs'), FETCH);
+    try { symlinkSync('bad.mjs', join(dir, 'alias.json')); } catch { return t.skip('symlinks need extra rights here'); }
+    assert.deepEqual(failedFiles(auditPlugin(dir)), ['bad.mjs']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('eval and a package.json import name make every file count as loaded', () => {

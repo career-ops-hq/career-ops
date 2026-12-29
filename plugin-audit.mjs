@@ -340,15 +340,6 @@ const SAFE_PROCESS_MEMBERS = new Set([
   'pid', 'platform', 'stderr', 'stdin', 'stdout', 'uptime', 'version', 'versions',
 ]);
 
-/** The token's text, or for a string added to the strings before it ('a' + 'b') the text so far. */
-function joined(T, i) {
-  if (!isStr(T[i])) return T[i].v;
-  let text = T[i].v;
-  // No name in LOADER_NAME has more letters than this, so a longer chain needs no longer look.
-  for (let j = i; j >= 2 && i - j < 60 && isP(T[j - 1], '+') && isStr(T[j - 2]); j -= 2) text = T[j - 2].v + text;
-  return text;
-}
-
 /**
  * Everything a source file loads, read from tokens: the module specifiers it
  * names (already decoded to the value Node loads), the loads whose target the
@@ -360,6 +351,8 @@ function scanLoads(T, lineOf) {
   const dynamic = [];
   // Loads named by neither a specifier nor a warning, so only the graph needs to know.
   let opaque = false;
+  // The end of all string text so far, so a name split over several strings is still seen.
+  let text = '';
   // Finding name -> source position of the first token that raised it.
   const flags = new Map();
   const hooks = new Map();
@@ -379,6 +372,11 @@ function scanLoads(T, lineOf) {
     else if (m.name === 'getBuiltinModule') flag('getBuiltinModule');
     else if (m.name === null) dynamic.push({ pos, what: 'process[...]' });
   };
+  // Reading a safe member of `process` keeps the graph known; any other use, or none, does not.
+  const recordProcessUse = (m, pos) => {
+    if (!m || !SAFE_PROCESS_MEMBERS.has(m.name)) opaque = true;
+    recordProcessMember(m, pos);
+  };
   const recordGlobalMember = (name, pos, spanEnd, containerName) => {
     if (GLOBAL_MEMBER_FLAGS.has(name)) flag(GLOBAL_MEMBER_FLAGS.get(name));
     else if (name === 'require') {
@@ -388,7 +386,7 @@ function scanLoads(T, lineOf) {
         if (open >= 0 && literalArg(open)) specs.push(T[open + 1]);
       }
     } else if (name === 'process') {
-      if (spanEnd !== undefined) recordProcessMember(memberSpanAfter(T, spanEnd), pos);
+      if (spanEnd !== undefined) recordProcessUse(memberSpanAfter(T, spanEnd), pos);
       else dynamic.push({ pos, what: `${containerName}.process destructure` });
     } else if (name === null) {
       dynamic.push({ pos, what: `${containerName}[...]` });
@@ -399,8 +397,13 @@ function scanLoads(T, lineOf) {
     at = t.pos;
     const prev = T[i - 1];
     const next = T[i + 1];
+    if (t.t === 'string' || t.t === 'tpl') {
+      text += t.v;
+      if (LOADER_NAME.test(text)) opaque = true;
+      text = text.slice(-40); // longer than any name in LOADER_NAME
+    }
     // Two exceptions: a class's own constructor(), and reading x.constructor.name.
-    if (typeof t.v === 'string' && t.t !== 'punct' && LOADER_NAME.test(joined(T, i))
+    if ((t.t === 'ident' || t.t === 'regex') && LOADER_NAME.test(t.v)
       && !(isId(t, 'constructor') && ((isP(next, '(') && !isDot(prev)) || (isDot(prev) && isDot(next) && isId(T[i + 2], 'name'))))) opaque = true;
     if (t.t === 'string') {
       if (t.v === 'getBuiltinModule') flag('getBuiltinModule');
@@ -450,9 +453,7 @@ function scanLoads(T, lineOf) {
           if (!member || !PROCESS_SENSITIVE.has(member.name)) break;
         }
         if (isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
-        const m = memberSpanAfterExpr(T, i);
-        if (m ? !SAFE_PROCESS_MEMBERS.has(m.name) : !isId(prev, 'typeof')) opaque = true;
-        recordProcessMember(m, t.pos);
+        if (!isId(prev, 'typeof') || memberSpanAfterExpr(T, i)) recordProcessUse(memberSpanAfterExpr(T, i), t.pos);
         break;
       }
       case 'globalThis':
@@ -598,7 +599,7 @@ function manifestEntry(dir) {
  *
  * CommonJS is not followed: `module`, `arguments` and `require` itself give it too
  * many ways to load a file. Like the rest of the audit this reads names, so a name
- * built at run time gets past it, as it does in a single file.
+ * computed at run time or read from data gets past it, as it does in a single file.
  * @param {string} dir
  * @param {string[]} tree every file in the plugin
  * @param {Map<string, { specs: Set<string>, opaque: boolean }>} loadsOf by code file
@@ -619,10 +620,11 @@ function loadedFiles(dir, tree, loadsOf) {
   const root = realpathSync(dir);
   const loaded = new Set([entry]);
   for (const rel of loaded) { // a Set also visits what is added while it is walked
+    // Node loads what a symlink points to, whatever the link is called.
+    if (realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
     if (path.extname(rel) === '.json') continue;
     const loads = loadsOf.get(rel);
-    // Imports in a symlinked file resolve from where the link points.
-    if (!loads || loads.opaque || path.extname(rel) !== '.mjs' || realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
+    if (!loads || loads.opaque || path.extname(rel) !== '.mjs') return null;
     const base = 'file:///' + rel.split('/').map(encodeURIComponent).join('/');
     for (const spec of loads.specs) {
       if (ALLOWED_NODE.has(spec) || ALLOWED_NODE.has('node:' + spec)) continue;
