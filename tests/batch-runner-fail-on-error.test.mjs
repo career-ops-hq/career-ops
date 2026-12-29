@@ -101,3 +101,10 @@ const outage = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, brea
 const attempted = (outage.out.match(/Failed \(attempt/g) || []).length;
 if (outage.status === 1 && outage.out.includes('=== Stopped:') && attempted < 8) pass('a lost mark does not hide later CLI failures');
 else fail(`lost mark hid the outage: exit ${outage.status}, ${attempted} offers run`);
+
+// With the failure record gone, every worker loses its mark. A failed CLI must
+// still reach the scheduler, or the outage stop never fires.
+const gone = run(['--fail-on-error', '--parallel', '2'], { claudeExit: 1, breakMarks: 'removed', inputRows: queue });
+const goneAttempted = (gone.out.match(/Failed \(attempt/g) || []).length;
+if (gone.status === 1 && gone.out.includes('=== Stopped:') && goneAttempted < 8) pass('a lost mark does not hide its own worker\'s CLI failure');
+else fail(`removed failure record hid the outage: exit ${gone.status}, ${goneAttempted} offers run`);
