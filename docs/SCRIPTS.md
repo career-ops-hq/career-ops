@@ -531,7 +531,7 @@ npm run keyword-match -- --self-test
 
 ## calibrate
 
-Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
+Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. The stage an application reached still counts after it closes: `interview_progress` followed by `rejected` or `no_response` counts as an interview, and `offer_received` followed by `rejected` counts as an interview and an offer. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
 
 ```bash
 npm run calibrate
@@ -1812,8 +1812,8 @@ rejects it and writes nothing. A live run takes the pipeline lock, logs each
 removed row to `data/discard.log` (`{ISO8601}\t{url}\trefilter: {reason}`,
 the format `modes/pipeline.md` describes; `node discard-analytics.mjs` reads
 it) and saves the old file as `pipeline.md.pre-reconcile.bak`. If the log
-cannot be written, nothing is changed. A second run with the same rules
-changes nothing.
+cannot be written, `pipeline.md` is not changed. If the backup cannot be made,
+no row is logged or removed. A second run with the same rules changes nothing.
 
 ---
 
@@ -2170,7 +2170,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node plugin-audit.mjs` | Static safety scan for community/registry plugins |
 | `node validate-plugin-registry.mjs` | Shape gate for `plugins-registry/<id>.json` files |
 | `node validate-template-registry.mjs [--root <dir>]` | Shape gate for `templates-registry/<id>.json` files |
-| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2 |
+| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2. Exits 0 when every started offer was handled, 75 when the daily Gemini quota stopped the run (the rest stays pending), 1 when any offer failed for another reason |
 | `node batch-tailor.mjs [--min-score N]` | Bulk-generate tailored CVs for batch jobs at or above the score (default 4.0). `--help` prints usage |
 
 ---

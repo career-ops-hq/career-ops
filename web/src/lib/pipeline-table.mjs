@@ -9,6 +9,7 @@
  *
  * Everything here is pure: text in, rows out. No fs, no Next.
  */
+import { unescapeMarkdownField } from "./core/pipeline-sections.mjs";
 
 /**
  * Split a career-ops data file into lines, tolerating CRLF.
@@ -41,6 +42,8 @@ const ROW_TARGET = /^(?:https?:\/\/|local:\S)/i;
  *  start at the third cell after the URL, so they do not occupy location or
  *  compensation. Missing company and role stay empty. A row with neither an
  *  http(s) nor a `local:` cell is skipped. Further trailing columns are ignored.
+ *  `url` is the posting's own address: the backslash scan.mjs stores before
+ *  `[`, `]` and `\` is dropped, since a browser would open another page with it.
  *  @param {string} md - content of data/pipeline.md.
  *  @returns {{url: string, company: string, role: string, location?: string, compensation?: string, done: boolean, postedAt?: string, rankStamp?: string}[]}
  */
@@ -66,7 +69,7 @@ export function parseInbox(md) {
     const rankStamp = labels.get("rank");
     jobs.push({
       done: m[1].toLowerCase() === "x",
-      url: all[urlIndex],
+      url: unescapeMarkdownField(all[urlIndex]),
       company: positional[0] ?? "",
       role: positional[1] ?? "",
       location: positional[2] || undefined, // optional 4th column (#1015)

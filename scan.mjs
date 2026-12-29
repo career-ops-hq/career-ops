@@ -59,6 +59,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
@@ -252,7 +253,10 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
     || (platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code));
 }
 
-export function atomicWriteFile(filePath, text) {
+// `onReplaced` runs once the new text is in place. The call can still throw
+// after that, when the folder cannot be flushed. An error from `onReplaced`
+// itself is thrown after the flush, so the new text is on disk either way.
+export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
@@ -267,15 +271,22 @@ export function atomicWriteFile(filePath, text) {
     closeSync(fd);
     fd = null;
     renameSyncWithRetry(tempPath, targetPath);
+    let replacedError = null;
+    try {
+      onReplaced?.();
+    } catch (err) {
+      replacedError = { err };
+    }
     try {
       directoryFd = openSync(path.dirname(targetPath), 'r');
       fsyncSync(directoryFd);
     } catch (err) {
-      if (!isIgnorableDirectoryFsyncError(err)) throw err;
+      if (!replacedError && !isIgnorableDirectoryFsyncError(err)) throw err;
     } finally {
       if (directoryFd !== null) closeSync(directoryFd);
       directoryFd = null;
     }
+    if (replacedError) throw replacedError.err;
   } catch (err) {
     if (fd !== null) closeSync(fd);
     if (directoryFd !== null) closeSync(directoryFd);
@@ -4734,8 +4745,7 @@ export async function appendToPipeline(offers, {
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
-    atomicWriteFile(pipelinePath, text);
-    onWritten?.(written);
+    atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
   });
 }
@@ -5809,6 +5819,11 @@ async function main() {
   // retry for boards that were rate-limited anyway. See
   // providers/_host-pacing.mjs and lib/deferred-board-retry.mjs.
   // CAREER_OPS_HOST_PACING=0 turns pacing off (tests, a one-board debug run).
+  if (isFakeIpAllowed()) {
+    process.stderr.write(
+      `scan: ${FAKE_IP_ENV}=1 is enabled — allowing 198.18.0.0/15 (Fake-IP TUN proxies). Only use this when the proxy itself blocks private, loopback and metadata addresses; career-ops cannot verify the real destination behind Fake-IP.\n`,
+    );
+  }
   if (process.env.CAREER_OPS_HOST_PACING !== '0') {
     configureHostPacing(config.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
   }

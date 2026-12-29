@@ -39,8 +39,8 @@ import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
-import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { isLossyPostingKey, normalizeUrl, stripTrackingParams } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -152,8 +152,12 @@ const DONE = new Map(); // url key -> { reportNum, score }
 // sync-batch-input.mjs records new URL(raw).href, which lowercases the host and
 // adds a bare origin's trailing slash, so the state file need not spell a URL the
 // way pipeline.md does. Compare keys, or the offer stays Pending for good. A
-// local:jds/ row has no key, so it compares as written.
-const urlKey = (url) => normalizeUrl(url) || url;
+// local:jds/ row has no key, so it compares as written. Lossy keys can name
+// several postings (notably hash routes); href preserves their full identity
+// while still matching the host case and origin slash recorded by the batch.
+// Only known outer tracking params are spelling aliases; unknown fragment
+// contents and functional query params must retain their posting identity.
+const urlKey = (url) => isLossyPostingKey(url) ? new URL(stripTrackingParams(url)).href : normalizeUrl(url) || url;
 for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/) : []) {
   if (!line.trim() || line.startsWith('id\t')) continue;
   const c = line.split('\t');
@@ -288,8 +292,10 @@ function reconcile(lockedPath = null) {
   for (const row of pendingRows(source, pending)) {
     const i = row.index;
     const [url, company = '', role = ''] = row.cells;
-    const key = urlKey(url);
-    const done = DONE.get(key);
+    // batch-state.tsv has the posting's own URL; the cell keeps scan.mjs's escapes.
+    const key = urlKey(unescapeMarkdownField(url));
+    // Rows queued before parsePending dropped the escapes are recorded with them.
+    const done = DONE.get(key) ?? DONE.get(urlKey(url));
     // With --refilter, a row batch reconcile cannot move leaves Pending when
     // today's filters reject it.
     const dropIfRefiltered = () => {
@@ -394,19 +400,30 @@ function reconcile(lockedPath = null) {
     return;
   }
 
-  // The audit line comes first: a row is never dropped without it.
-  if (refiltered.length) {
-    const at = new Date().toISOString();
+  const appendDiscardLog = (text) => {
     try {
       mkdirSync(dirname(DISCARD_LOG), { recursive: true });
-      appendFileSync(DISCARD_LOG, refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''), 'utf-8');
+      // Windows lets an empty append to a folder succeed.
+      if (statSync(DISCARD_LOG, { throwIfNoEntry: false })?.isDirectory()) throw new Error('it is a folder');
+      appendFileSync(DISCARD_LOG, text, 'utf-8');
+      return true;
     } catch (err) {
-      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). Nothing was changed.`);
+      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). pipeline.md was not changed.`);
       process.exitCode = 1;
-      return;
+      return false;
     }
-  }
+  };
+  // Appending nothing checks that the log is writable before the backup
+  // replaces the last one.
+  if (refiltered.length && !appendDiscardLog('')) return;
+  // The backup comes before the audit line: a failed backup must not leave rows
+  // logged as removed that are still pending.
   copyFileSync(target, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The audit line comes before the rewrite: a row is never dropped without it.
+  if (refiltered.length) {
+    const at = new Date().toISOString();
+    if (!appendDiscardLog(refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''))) return;
+  }
   // The rename would otherwise give the inbox the writer's default mode, which
   // can open a private lane file to other local users.
   writeFileAtomic(target, newContent, { mode: statSync(target).mode & 0o777 });

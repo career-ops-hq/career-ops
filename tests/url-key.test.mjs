@@ -350,6 +350,29 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
 });
+ok('RemoteHunter and Haystack: the listing UUID is the posting id', () => {
+  const a = '11111111-2222-4333-8444-555555555555';
+  const b = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  assert.deepEqual(aggregatorPostingId(`https://www.remotehunter.com/apply-with-ai/${a}`),
+    { domain: 'remotehunter.com', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://remotehunter.com/apply-with-ai/${a.toUpperCase()}/`),
+    { domain: 'remotehunter.com', id: a });
+  // The job page and its auto-apply flow page are one listing on Haystack.
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}`),
+    { domain: 'haystackapp.io', id: a });
+  assert.deepEqual(aggregatorPostingId(`https://haystackapp.io/jobs/${a}/auto-apply/trial?src=linkedin-trial`),
+    { domain: 'haystackapp.io', id: a });
+  // Two listings at one employer and title stay two postings.
+  assert.equal(postingUrlRelation(`https://www.remotehunter.com/apply-with-ai/${a}`, `https://www.remotehunter.com/apply-with-ai/${b}`), 'distinct');
+  assert.equal(postingUrlRelation(`https://haystackapp.io/jobs/${a}/auto-apply/trial`, `https://haystackapp.io/jobs/${b}/auto-apply/trial`), 'distinct');
+  // A path without a listing UUID is UNKNOWN.
+  for (const u of [
+    'https://www.remotehunter.com/apply-with-ai/',
+    'https://www.remotehunter.com/jobs/security-analyst',
+    'https://haystackapp.io/jobs/united-states',
+    'https://haystackapp.io/companies/acme',
+  ]) assert.equal(aggregatorPostingId(u), null, u);
+});
 ok('Jobspresso is an aggregator: providers/jobspresso.mjs emits jobspresso.co URLs', () => {
   // A row the scanner found on Jobspresso carries the board's URL, not the
   // employer's, so it says nothing about which posting the employer runs.

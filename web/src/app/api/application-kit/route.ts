@@ -426,12 +426,12 @@ function runCli(
       clearTimeout(timer);
       reject(err);
     });
-    child.on("close", (code: number | null) => {
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code !== 0 && !stdout.trim()) {
-        reject(new Error(stderr.slice(0, 500) || `CLI exited with code ${code}`));
+      if (code !== 0 || signal != null) {
+        reject(new Error(stderr.slice(0, 500) || (signal ? `CLI terminated by signal ${signal}` : `CLI exited with code ${code}`)));
       } else {
         resolve({ stdout, stderr });
       }

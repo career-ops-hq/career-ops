@@ -519,6 +519,7 @@ try {
   // Bound each decoded line and joined event to 1 Mi UTF-16 code units, not the
   // transport chunk or total reply: a chunk may contain many small events.
   const recordLimit = 1024 * 1024;
+  let previousChunkEndedWithCR = false;
   let sseBuf = '';
   let thinkOpen = false;
   let streamDone = false;
@@ -580,7 +581,6 @@ try {
   };
   const consumeLine = line => {
     if (line.length > recordLimit) throw new Error('Stream line exceeds the 1 Mi code-unit limit');
-    line = line.replace(/\r$/, '');
     if (!line) consumeEvent();
     else if (line.startsWith('data:')) {
       const data = line.slice(5).replace(/^ /, '');
@@ -592,7 +592,14 @@ try {
   try {
     while (!streamDone) {
       const { done, value } = await reader.read();
-      sseBuf += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let chunk = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (chunk) {
+        // SSE allows LF, CRLF and CR. A CR at a chunk boundary already ends
+        // the line, so swallow the LF if the next decoded chunk starts with it.
+        if (previousChunkEndedWithCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        previousChunkEndedWithCR = chunk.endsWith('\r');
+        sseBuf += chunk.replace(/\r\n?/g, '\n');
+      }
       let nl;
       while (!streamDone && (nl = sseBuf.indexOf('\n')) >= 0) {
         consumeLine(sseBuf.slice(0, nl));
