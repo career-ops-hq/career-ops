@@ -19,7 +19,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
@@ -55,7 +55,7 @@ function fixture() {
   return {
     root,
     started: () => {
-      try { return spawnSync('cat', [join(root, 'started.txt')], { encoding: 'utf8' }).stdout; } catch { return ''; }
+      try { return readFileSync(join(root, 'started.txt'), 'utf8'); } catch { return ''; }
     },
     run: (args = []) => spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', ...args], {
       encoding: 'utf8', timeout: 120000, cwd: root,
