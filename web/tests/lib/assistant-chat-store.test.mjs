@@ -26,6 +26,16 @@ test('disk conversations survive independent reads, rename, switching and delete
   assert.equal(readChat(root, first), null);
   assert.equal(listChats(root).chats.length, 1);
 });
+
+test('a delayed initial save cannot recreate a deleted conversation', t => {
+  const root = fixture(t), id = randomUUID();
+  const delayed = { revision: 0, writer: 'fixture', seq: 1, messages };
+  const saved = saveChat(root, id, { ...delayed, seq: 2 });
+  deleteChat(root, id, saved.revision);
+  assert.throws(() => saveChat(root, id, delayed), /deleted/);
+  assert.equal(readChat(root, id), null);
+  assert.deepEqual(listChats(root), { chats: [], errors: [] });
+});
 test('stale tabs and deletes cannot overwrite newer messages', t => {
   const root = fixture(t), id = randomUUID();
   saveChat(root, id, { revision: 0, messages });

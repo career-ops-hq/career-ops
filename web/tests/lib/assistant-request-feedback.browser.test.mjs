@@ -104,12 +104,12 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   await page.getByText("First chunk.", { exact: true }).waitFor();
   replies.get("normal").write(" More text.\n\n" + "A long fictional paragraph for deliberate reading.\n\n".repeat(30));
   await page.getByText("First chunk. More text.", { exact: true }).waitFor();
-  assert.deepEqual(await notices(), ["Processing your request."]);
+  assert.deepEqual((await notices()).filter(n => !n.startsWith("Saving conversation")), ["Processing your request."]);
   assert.equal(await focused(input), true);
   assert.equal(await hasLiveReply(), false);
   replies.get("normal").end();
   await until(async () => (await status.innerText()) === "Reply ready.");
-  assert.deepEqual(await notices(), ["Processing your request.", "Reply ready."]);
+  assert.deepEqual((await notices()).filter(n => !n.startsWith("Saving conversation")), ["Processing your request.", "Reply ready."]);
   await latest.evaluate(async (el) => {
     const viewport = el.parentElement;
     let previous = -1;
