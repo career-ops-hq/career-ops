@@ -791,7 +791,9 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     // An evaluation ends with the rules every engine sends: no invented pay,
     // the output language and the SCORE_SUMMARY block cmdEvaluate parses.
     evaluate ? evaluationRules(ctx.languageInstruction) : ctx.languageInstruction,
-    buildCavemanOutputRule(cavemanMode),
+    // Only a report is written terse. `apply` writes answers the candidate sends
+    // to an employer, so they keep normal prose.
+    evaluate ? buildCavemanOutputRule(cavemanMode) : '',
   ].filter(Boolean).join('\n\n');
 }
 
