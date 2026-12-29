@@ -481,3 +481,26 @@ test('a failed browser evaluation reads as failed, with its reason, unless a new
   assert.deepEqual(rowScoreState(browser, { state: 'scoring', startedAt: '2026-12-03T00:00:00Z' }), { state: 'scoring', detail: '' });
   assert.equal(countsWithBrowser({ unscored: 1, failed: 0 }, {}, ['u'], new Map([['u', browser]])).failed, 1);
 });
+
+// scan.mjs appends today's wider rows under the header the ledger already has.
+// Under the 14-column one, which lacks filtered_posting_age, every cell from
+// that column on is read one name off.
+test('a wider row under the 14-column header keeps its date and shows no figures', () => {
+  const header = ['timestamp', 'status', 'companies', 'boards', 'found', 'filtered_title',
+    'filtered_tier', 'filtered_location', 'filtered_salary', 'filtered_content',
+    'filtered_cooldown', 'dupes', 'new_added', 'errors'].join('\t');
+  const old = '2026-11-16T04:30:00.000Z\tcompleted\t150\t0\t900\t800\t0\t0\t0\t0\t0\t90\t10\t2';
+  const wide = '2026-11-17T04:30:00.000Z\tcompleted\t153\t0\t900\t118\t0\t0\t0\t0\t0\t0\t777\t5\t0\t0';
+  const runs = parseScanRuns([header, old, wide].join('\n'));
+
+  assert.equal(runs[0].newAdded, 10);
+  assert.equal(runs[0].errors, 2);
+  assert.deepEqual(runs[1], { timestamp: '2026-11-17T04:30:00.000Z', status: 'completed', companies: null, found: null, newAdded: null, errors: null });
+  assert.equal(widerRecentScan(runs), null);
+
+  const scoring = { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } };
+  const line = (run) => healthLine({ lastScan: run, widerScan: null, portals: null, scoring }, Date.parse('2026-11-17T06:30:00.000Z'))[0];
+  assert.equal(line(runs[1]).text, 'Last scan 2 h ago');
+  assert.equal(line(runs[1]).tone, 'ok');
+  assert.equal(line({ ...runs[1], status: 'failed' }).text, 'Last scan 2 h ago failed before it finished');
+});

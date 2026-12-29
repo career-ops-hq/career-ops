@@ -38,10 +38,12 @@ const validTime = (cell) => {
 /**
  * Rows of data/scan-runs.tsv, oldest first. Columns are found by header name,
  * so a ledger with added columns still parses. A row with no readable
- * timestamp is dropped.
+ * timestamp is dropped. scan.mjs appends today's wider rows under an old
+ * header. Under the one without filtered_posting_age, which was inserted
+ * mid-row, such a row keeps its date and status and its figures are null.
  *
  * @param {string | null | undefined} tsv
- * @returns {{timestamp: string, status: string, companies: number, found: number, newAdded: number, errors: number}[]}
+ * @returns {{timestamp: string, status: string, companies: number | null, found: number | null, newAdded: number | null, errors: number | null}[]}
  */
 export function parseScanRuns(tsv) {
   const rows = lines(tsv);
@@ -50,6 +52,7 @@ export function parseScanRuns(tsv) {
   const at = (name) => header.indexOf(name);
   const col = { timestamp: at("timestamp"), status: at("status"), companies: at("companies"), found: at("found"), newAdded: at("new_added"), errors: at("errors") };
   if (col.timestamp < 0) return [];
+  const shiftsWhenWider = at("filtered_posting_age") < 0;
   const out = [];
   for (const row of rows.slice(1)) {
     const cells = row.split("\t");
@@ -57,13 +60,15 @@ export function parseScanRuns(tsv) {
     if (cells.length < header.length) continue;
     const timestamp = validTime(cells[col.timestamp]);
     if (!timestamp) continue;
+    const shifted = shiftsWhenWider && cells.length > header.length;
+    const figure = (index) => (shifted ? null : index < 0 ? 0 : count(cells[index]));
     out.push({
       timestamp,
       status: col.status < 0 ? "" : String(cells[col.status] ?? "").trim(),
-      companies: col.companies < 0 ? 0 : count(cells[col.companies]),
-      found: col.found < 0 ? 0 : count(cells[col.found]),
-      newAdded: col.newAdded < 0 ? 0 : count(cells[col.newAdded]),
-      errors: col.errors < 0 ? 0 : count(cells[col.errors]),
+      companies: figure(col.companies),
+      found: figure(col.found),
+      newAdded: figure(col.newAdded),
+      errors: figure(col.errors),
     });
   }
   return out;
@@ -94,7 +99,7 @@ export const WIDE_SCAN_DAYS = 7;
  */
 export function widerRecentScan(runs) {
   const last = lastScanRun(runs);
-  if (!last) return null;
+  if (!last || last.companies === null) return null;
   const floor = Date.parse(last.timestamp) - WIDE_SCAN_DAYS * 86_400_000;
   let widest = null;
   for (const run of runs) {
@@ -524,7 +529,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -538,7 +543,9 @@ export function healthLine(health, now) {
   } else {
     const ago = agoText(scan.timestamp, now);
     const stale = scanIsStale(scan.timestamp, now);
-    const what = `${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
+    const what = scan.companies === null
+      ? ""
+      : `: ${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
     const errors = scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
     const failed = scan.status === "failed";
     const wider = health.widerScan && !stale
@@ -550,7 +557,7 @@ export function healthLine(health, now) {
       // A failed run's counts are not a result: new_added is written as 0.
       text: failed
         ? `Last scan ${ago || "recorded"} failed before it finished${errors}`
-        : stale ? `Last scan ${ago}. No scan has run since` : `Last scan ${ago || "recorded"}: ${what}${errors}${wider}`,
+        : stale ? `Last scan ${ago}. No scan has run since` : `Last scan ${ago || "recorded"}${what}${errors}${wider}`,
       href: "/portals",
       at: scan.timestamp,
     });
