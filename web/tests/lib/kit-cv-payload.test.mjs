@@ -427,6 +427,69 @@ Mar 2022 - Present
   ]);
 });
 
+// The kit's CV can be in any language (#8918 review). Joining the two roles
+// would put the second one's bullets under the wrong job.
+const twoRoles = (first, second) => `# Jane Doe
+
+**Location:** Example City, EX
+
+## Experience
+
+### Globex -- Remote
+
+**Senior Analyst**
+${first}
+
+- Led the team
+
+**Analyst**
+${second}
+
+- Built the dashboard
+`;
+
+for (const [language, periods] of Object.entries({
+  Spanish: [
+    ["2022 - actualidad", "2019 - 2021"],
+    ["Ene 2022 - Dic 2023", "2019 - 2021"],
+    ["Enero de 2022 - la actualidad", "Mar. 2019 - Dic. 2021"],
+  ],
+  French: [
+    ["2022 - aujourd'hui", "2019 - 2021"],
+    ["Janvier 2022 – Présent", "Février 2019 – Décembre 2021"],
+  ],
+  German: [
+    ["2022 - heute", "2019 - 2021"],
+    ["März 2022 – heute", "Januar 2019 – Februar 2022"],
+    ["03.2022 - heute", "01.2019 bis 02.2022"],
+  ],
+  parenthesized: [["(Mar 2022 - Present)", "(Jan 2019 - Feb 2022)"]],
+  // Not a period this knows, but a year under the first title is enough.
+  Japanese: [["2022年4月 - 現在", "2019 - 2021"]],
+})) {
+  test(`two roles under one company stay apart with ${language} periods`, () => {
+    for (const [first, second] of periods) {
+      assert.deepEqual(payloadOf(twoRoles(first, second)).experience.map((e) => [e.role, e.dates, e.bullets, e.context]), [
+        ["Senior Analyst", first, ["Led the team"], undefined],
+        ["Analyst", second, ["Built the dashboard"], undefined],
+      ], `${first} / ${second}`);
+    }
+  });
+}
+
+test("a translated subheading over prose with a year does not start a role", () => {
+  for (const line of ["2023 - Premio interno", "Premio interno 2023", "Auszeichnung 2023 des Vorstands"]) {
+    const p = payloadOf(twoRoles("2022 - actualidad", line).replace("**Analyst**", "**Logros**"));
+    assert.equal(p.experience.length, 1, line);
+    assert.deepEqual(p.experience[0].bullets, ["Led the team", "Built the dashboard"], line);
+  }
+});
+
+test("a summary keeps its paragraphs and bullets in the order they were written", () => {
+  const p = payloadOf(twoRoles("2022 - 2024", "2019 - 2021").replace("## Experience", "## Summary\n\nFirst.\n\n- Second.\n\nThird.\n\n## Experience"));
+  assert.equal(p.summary, "First. Second. Third.");
+});
+
 const CONTACT_TAIL = `
 ## Experience
 

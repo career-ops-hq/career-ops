@@ -147,9 +147,20 @@ const isDateLine = (line, cvMarkdown) => {
 // year ("Won the 2023 team award") is not one, so it cannot start a role.
 const DATE_POINT = String.raw`(?:\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}|\d{1,2}\/\d{4}\b)`;
 const EMPLOYMENT_PERIOD = new RegExp(`^${DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${DATE_POINT}|present|current|now))?$`, "i");
+// The same line in another language: "2022 - actualidad", "Ene 2022 - Dic 2023",
+// "März 2022 – heute", "01.2019 bis 12.2021". The month can be any word, so
+// there is no list of months per language to keep, but only inside a range
+// that ends in a year or in a word for "present". Prose with a year in it
+// ("2023 recognition from the board") is still not a period.
+const ANY_DATE_POINT = String.raw`(?:[\p{L}\p{M}]{3,12}\.?\s+(?:del?\s+)?|\d{1,2}[./])?(?:19|20)\d{2}`;
+const PRESENT_WORD = String.raw`(?:la\s+)?(?:present|présent|presente|current|now|today|actual(?:idad|mente)?|hoy|heute|aktuell|aujourd['’]hui|atual(?:mente)?|hoje|oggi|attuale|heden|nu|obecnie)`;
+const TRANSLATED_PERIOD = new RegExp(`^${ANY_DATE_POINT}(?:\\s*[-–—]+\\s*|\\s+(?:to|bis|a|à|hasta)\\s+)(?:${ANY_DATE_POINT}|${PRESENT_WORD})$`, "iu");
 // Bold lines that head a part of a role, never a role of their own.
 const ROLE_SUBHEADING = /^(?:highlights|key achievements|achievements|responsibilities|key responsibilities|selected work):?$/i;
-const isEmploymentPeriod = (line, cvMarkdown) => EMPLOYMENT_PERIOD.test(cvMarkdown.toPlainText(line).trim());
+const isEmploymentPeriod = (line, cvMarkdown) => {
+  const plain = cvMarkdown.toPlainText(line).trim().replace(/^\((.*)\)$/, "$1").normalize("NFC");
+  return EMPLOYMENT_PERIOD.test(plain) || TRANSLATED_PERIOD.test(plain);
+};
 
 /**
  * A `### Company` entry can hold more than one role, each a bold line with its
@@ -157,8 +168,11 @@ const isEmploymentPeriod = (line, cvMarkdown) => EMPLOYMENT_PERIOD.test(cvMarkdo
  * per role, so each role keeps its own dates and bullets, as parseCvMarkdown()
  * in scripts/export-ats-text.mjs does. A later bold line starts a role only
  * when the next line holds an employment period and nothing else ("2020 -
- * 2022"). Any other bold line stays inside the role above, and so does a
- * subheading such as `**Highlights**` whatever follows it.
+ * 2022", "Ene 2020 - Dic 2021"). Any other bold line stays inside the role
+ * above, and so does a subheading such as `**Highlights**` whatever follows it.
+ * The first role needs less: a short line with a year in it under the title is
+ * its dates, in any language, as parseCvMarkdown() takes a line that starts
+ * with a year.
  * The one-line `### Role | Company | ...` shape names its role in the heading
  * and is left whole.
  */
@@ -181,10 +195,12 @@ function splitRoles(block, cvMarkdown) {
     const line = block.text[item.index];
     const next = block.items[i + 1];
     const bold = boldLineText(line);
-    const startsRole = bold && !ROLE_SUBHEADING.test(bold.trim())
-      && next?.kind === "text" && isEmploymentPeriod(block.text[next.index], cvMarkdown);
-    if (startsRole && seenRole) open();
-    if (startsRole) seenRole = true;
+    const under = bold && !ROLE_SUBHEADING.test(bold.trim()) && next?.kind === "text" ? block.text[next.index] : null;
+    if (under !== null) {
+      const period = isEmploymentPeriod(under, cvMarkdown);
+      if (period && seenRole) open();
+      if (period || isDateLine(under, cvMarkdown)) seenRole = true;
+    }
     current.text.push(line);
   });
   return roles;
@@ -423,7 +439,9 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   if (summary.section) {
     const [lead, ...rest] = readBlocks(summary.section.lines, cvMarkdown);
     if (rest.length) return fail(`"${summary.section.title}" has \`###\` entries.`);
-    const text = cvMarkdown.stripMarkdownLinks([...lead.text, ...lead.bullets].join(" ")).trim();
+    const text = cvMarkdown.stripMarkdownLinks(
+      lead.items.map((item) => (item.kind === "bullet" ? lead.bullets : lead.text)[item.index]).join(" "),
+    ).trim();
     if (text) {
       payload.summary = text;
       payload.sections.summary = summary.section.title;
