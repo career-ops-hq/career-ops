@@ -460,10 +460,18 @@ export function trackerRowLines(lines, options = {}) {
 // the tracker above it: on a tracker holding one live row and an example row
 // scored 9.9/5, the scan returned both and dedup kept the example
 // (coderabbit Major on #10432).
+// DATE_EVIDENCE_RE matches a date cell in any of the forms a tracker is written
+// in - `2026-07-15`, `15/07/2026`, `Jul 15, 2026` - and not a label: `Q1`, `Jan`
+// and `Date` carry no date at all. Only ISO was accepted at first, so a tracker
+// dated `15/07/2026` whose row was followed by a stray separator read that row as
+// the next table's header and stopped resolving altogether (maintainer review on
+// #10433).
+const DATE_EVIDENCE_RE = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\b\d{4}\b/;
+
 // isApplicationRow reports whether a line is one of the tracker's own rows rather
 // than the header of a table pasted under it. A row carries a plain integer in
-// the row-number cell and, when the layout has a date column, a calendar date in
-// it; a header cell says `2026 target`, `Q1` or `Jan`, and neither is a date.
+// the row-number cell and, when the layout has a date column, a date in it; a
+// header cell says `2026 target`, `Q1` or `Jan`, and none of those is a date.
 // The date is allowed to be empty: a row someone left undated is still a row, and
 // only a cell that says something else counts as header evidence.
 function isApplicationRow(line, map, options = {}) {
@@ -474,7 +482,7 @@ function isApplicationRow(line, map, options = {}) {
   if (!/^\d+$/.test(num)) return false;
   if (map.date != null) {
     const date = String(layout.cells[map.date] ?? '').trim();
-    if (date !== '' && !ISO_DATE_RE.test(date)) return false;
+    if (date !== '' && !DATE_EVIDENCE_RE.test(date)) return false;
   }
   return true;
 }
