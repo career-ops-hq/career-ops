@@ -126,6 +126,7 @@ try {
       { city: 'London', country: 'United Kingdom' },
       { city: 'Paris', country: 'France' },
       { city: 'Paris', country: 'France' },
+      { city: 'paris', country: 'FRANCE' },
       null,
     ],
   });

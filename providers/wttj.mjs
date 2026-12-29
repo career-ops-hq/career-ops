@@ -122,7 +122,7 @@ function officePlace(office) {
  *   - company:  `organization.name`
  *   - location: city+country of every office, joined with " · ", with "Remote"
  *               appended when the posting allows fulltime remote
- *   - locations: the same places, one entry per office
+ *   - locations: the same places, one entry per distinct place
  *   - postedAt: `published_at_timestamp` (epoch seconds → ms)
  *   - salary:   {min, max, currency} from salary_yearly_minimum/salary_maximum
  *   - employmentType: `contract_type`, normalized (_employment-type.mjs); absent when unknown
@@ -146,7 +146,13 @@ export function normalizeWttjHit(h) {
       : 'Welcome to the Jungle';
 
   const offices = Array.isArray(h.offices) ? h.offices : [];
-  const locations = [...new Set(offices.map(officePlace).filter(Boolean))];
+  // Keyed without case, so "Paris" and "paris" are one place in its first spelling.
+  const places = new Map();
+  for (const place of offices.map(officePlace).filter(Boolean)) {
+    const key = place.toLowerCase();
+    if (!places.has(key)) places.set(key, place);
+  }
+  const locations = [...places.values()];
   let location = locations.join(' · ');
   if (h.remote === 'fulltime') {
     location = location ? `${location}${locations.length > 1 ? ' · ' : ', '}Remote` : 'Remote';
