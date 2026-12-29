@@ -306,6 +306,9 @@ export function filterFingerprints(config) {
     content_filter: fp(config?.content_filter),
     domain_filter: fp(config?.domain_filter),
     employment_type_filter: fp(config?.employment_type_filter),
+    // Which postings count as known: see buildKnownRoleGate.
+    scan_history: fp(config?.scan_history),
+    company_aliases: fp(config?.company_aliases),
   };
 }
 
@@ -323,10 +326,13 @@ function sortKeys(v) {
 // employment_type_filter joined the fingerprints after checkpoints already
 // existed. A checkpoint that lacks the key was written with no such filter, so
 // it matches a portals.yml that still has none and differs from one that added it.
+// One that lacks scan_history or company_aliases dropped no posting for its
+// company and title, so it resumes under any value.
 export function changedFilterKeys(cp, fingerprints) {
   if (!cp?.filters) return [];
   const none = datasetFingerprint(null);
   return Object.keys(fingerprints).filter((k) => {
+    if ((k === 'scan_history' || k === 'company_aliases') && cp.filters[k] === undefined) return false;
     const saved = k === 'employment_type_filter' ? (cp.filters[k] ?? none) : cp.filters[k];
     return saved !== fingerprints[k];
   });
@@ -636,28 +642,6 @@ export function paylocityEntry(row) {
   return entryOnHost(name, careersUrl, h => h === 'recruiting.paylocity.com');
 }
 
-/**
- * The names that more than one board of a directory carries, and the empty one.
- * Such a name does not tell which employer a posting is from.
- *
- * @param {Array<{ name: string, careers_url: string } | null>} entries
- * @param {(name: string) => string} companyKey - loadSeenRoles' own, so two
- *   spellings the check takes for one company are one name here.
- * @returns {Set<string>} Company keys.
- */
-export function sharedBoardNames(entries, companyKey) {
-  const boardOf = new Map();
-  const shared = new Set([companyKey('')]);
-  for (const entry of entries) {
-    if (!entry) continue;
-    const key = companyKey(entry.name);
-    // The same board listed twice is still one employer.
-    if ((boardOf.get(key) ?? entry.careers_url) !== entry.careers_url) shared.add(key);
-    boardOf.set(key, entry.careers_url);
-  }
-  return shared;
-}
-
 // The Workable source's boards arrive with their postings from the feed, so
 // its "provider" only hands them back. It is not registered in providers/:
 // nothing in portals.yml can name it, and scan.mjs never downloads the feed.
@@ -767,9 +751,6 @@ export const SOURCES = {
     // scanned: it is out of date by the time the sweep runs.
     dataset: `${DATASET_BASE}/paylocity_companies_clean.json`,
     toEntry: (row) => paylocityEntry(row),
-    // The directory's name is free text: several boards are called "Careers" or
-    // "All Jobs" (see sharedBoardNames).
-    freeTextNames: true,
   },
   join: {
     provider: join,
@@ -1618,17 +1599,17 @@ export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls 
  * and title, so a second link to the same job is dropped too. Under --liveness
  * only known jobs count there and `keepsVerified` does the claiming, or a dead
  * link would take the place of a live one. A posting the blacklist drops at the
- * end of the run claims nothing either, and is counted there. One from a board
- * whose name does not tell the employer (`companyNameShared`) is compared by
- * its link only.
+ * end of the run claims nothing either, and is counted there. A Paylocity
+ * posting is compared by its link only: the name of its board is free text, and
+ * several employers' boards are called "Careers" or "All Jobs".
  *
  * @param {ReturnType<typeof loadSeenRoles>} seenRoles
  * @param {{ liveness?: boolean, includeBlacklisted?: boolean, blacklist?: Map<string, any> }} opts
  * @param {number} [dropped] - The count a resumed checkpoint carries.
  */
 export function buildKnownRoleGate(seenRoles, opts, dropped = 0) {
+  const linkOnly = (offer) => /^https:\/\/recruiting\.paylocity\.com\//i.test(offer.url);
   const claimUnlessKnown = (offer) => {
-    if (offer.companyNameShared) return true;
     if (seenRoles.has(offer)) { gate.dropped++; return false; }
     seenRoles.add(offer);
     return true;
@@ -1637,11 +1618,12 @@ export function buildKnownRoleGate(seenRoles, opts, dropped = 0) {
     dropped: Number.isInteger(dropped) ? dropped : 0,
     keeps(job) {
       if (!opts.includeBlacklisted && findBlacklistEntry(opts.blacklist, job.company || '', job.url)) return true;
-      if (!opts.liveness || job.companyNameShared) return claimUnlessKnown(job);
+      if (linkOnly(job)) return true;
+      if (!opts.liveness) return claimUnlessKnown(job);
       if (seenRoles.has(job)) { gate.dropped++; return false; }
       return true;
     },
-    keepsVerified: claimUnlessKnown,
+    keepsVerified: (offer) => linkOnly(offer) || claimUnlessKnown(offer),
   };
   return gate;
 }
@@ -2682,9 +2664,6 @@ async function main() {
     savedAt: new Date().toISOString(),
   });
 
-  // sharedBoardNames of each source that needs them.
-  const sharedNames = new Map();
-
   // Per-job filter chain, shared by the parallel sweep, the truncation retry
   // pass (workday), and date enrichment (icims). Closure over the filters and
   // counters so both passes update the same run totals.
@@ -2731,11 +2710,6 @@ async function main() {
       if (!claimSweepOffer(job, provider, seenUrls, { // intra-scan dedup too
         identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
-      // On the job itself, so a resumed run knows it for a saved match too.
-      // A directory this run did not read (--seeds, finished before --resume, or
-      // a failed download) leaves open whether a name is shared, so its boards count as shared.
-      const sourceId = sourceName.replace(/-history$/, '');
-      if (SOURCES[sourceId]?.freeTextNames && (sharedNames.get(sourceId)?.has(seenRoles.companyKey(companySlug)) ?? true)) job.companyNameShared = true;
       if (!knownRoleGate.keeps(job)) { count('droppedKnownRole'); continue; }
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
@@ -2785,8 +2759,6 @@ async function main() {
     // list carries every kept posting, so it is not hashed.
     const datasetHash = source.restartOnResume ? null : datasetFingerprint(list);
     const entriesAll = sampleCompanies(list, opts.limit, opts.shuffle).map(source.toEntry).filter(Boolean);
-    // From the whole list, so --limit does not hide the second board of a name.
-    if (source.freeTextNames && status !== 'empty') sharedNames.set(name, sharedBoardNames(list.map(source.toEntry), seenRoles.companyKey));
 
     let startAt = 0;
     let resumeRecord = checkpointResumeRecord(checkpoint, name);

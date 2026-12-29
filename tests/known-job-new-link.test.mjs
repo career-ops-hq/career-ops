@@ -439,45 +439,50 @@ test('the sweep: --liveness keeps one link when it could check none', (t) => {
   assert.deepEqual(added(dir), ['https://jobs.example/sweep/2'], result.stderr);
 });
 
-test('the sweep: a name several boards share does not tell the employer', (t) => {
-  const guid = (n) => `0000000${n}-0000-4000-8000-000000000000`;
-  const url = (n) => `https://recruiting.paylocity.com/Recruiting/Jobs/Details/${n}`;
-  const boards = [{ guid: guid(1), name: 'Careers' }, { guid: guid(2), name: 'careers  Inc.' }, { guid: guid(3), name: 'Globex' }, { guid: guid(3), name: 'Globex' }];
-  // Boards 1 and 2 have one job each. Globex, listed twice, has one job under two links.
-  const dir = sandbox(t, { 'portals.yml': 'title_filter:\n  positive: [engineer]\n', 'data/cache/ats-companies/paylocity.json': JSON.stringify(boards) });
+const PAYLOCITY = {
+  guid: (n) => `0000000${n}-0000-4000-8000-000000000000`,
+  url: (n) => `https://recruiting.paylocity.com/Recruiting/Jobs/Details/${n}`,
+};
+
+test('the sweep: a Paylocity posting is compared by its link only', (t) => {
+  // Two employers called their board "Careers". The directory lists the first;
+  // the second is known only from the tracker.
+  const dir = sandbox(t, {
+    'portals.yml': 'title_filter:\n  positive: [engineer]\n',
+    'data/cache/ats-companies/paylocity.json': JSON.stringify([{ guid: PAYLOCITY.guid(1), name: 'Careers' }]),
+    'data/applications.md': TRACKER.replace(/https:\S+/, `https://recruiting.paylocity.com/Recruiting/Jobs/All/${PAYLOCITY.guid(2)}`).replace('Acme', 'Careers'),
+  });
   const preload = join(dir, 'preload.mjs');
   writeFileSync(preload, `import provider from ${href('providers/paylocity.mjs')};
-import { SEED_SOURCES } from ${href('seeds/vc-portfolios.mjs')};
-SEED_SOURCES.yc.fetch = async () => [];
 globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };
-const LINKS = ${JSON.stringify({ [guid(1)]: [url(1)], [guid(2)]: [url(2)], [guid(3)]: [url(3), url(4)] })};
-provider.fetch = async (entry) => Object.entries(LINKS).find(([id]) => entry.careers_url.includes(id))[1]
-  .map((link) => ({ title: 'Platform Engineer', url: link, company: entry.name, location: 'Remote', postedAt: Date.now() }));\n`);
-  const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity']);
-  assert.equal(added(dir).length, 3, result.stdout + result.stderr);
-  assert.ok([url(1), url(2)].every((link) => added(dir).includes(link)), added(dir).join(' '));
-  assert.match(result.stdout, /^Same role known: +1 skipped/m);
-
-  // The boards taken from the user's own history are no different: here the
-  // second "Careers" board is read only by that pass.
-  writeFileSync(join(dir, 'data/applications.md'), TRACKER.replace(/https:\S+/, `https://recruiting.paylocity.com/Recruiting/Jobs/All/${guid(2)}`).replace('Acme', 'Careers').replace('Data Engineer', 'Platform Engineer'));
-  const pipeline = join(dir, 'data/pipeline.md');
-  const historyRun = (...args) => {
-    writeFileSync(pipeline, PIPELINE);
-    rmSync(join(dir, 'data/scan-history.tsv'), { force: true });
-    const again = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), ...args, '--history-seeds']);
-    assert.ok(added(dir).includes(url(2)), `${args.join(' ')}\n${again.stdout}${again.stderr}`);
-  };
-  historyRun('--ats', 'paylocity', '--limit', '1');
-
-  // With the directory not read in this run, nothing says the name is shared.
-  historyRun('--seeds', 'yc');
-  rmSync(join(dir, 'data/cache/ats-companies/paylocity.json'));
-  historyRun('--ats', 'paylocity');
+provider.fetch = async (entry) => [{ title: 'Platform Engineer', url: entry.careers_url.includes('${PAYLOCITY.guid(1)}') ? '${PAYLOCITY.url(1)}' : '${PAYLOCITY.url(2)}', company: entry.name, location: 'Remote', postedAt: Date.now() }];\n`);
+  const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity', '--history-seeds']);
+  assert.deepEqual(added(dir).sort(), [PAYLOCITY.url(1), PAYLOCITY.url(2)], result.stdout + result.stderr);
 });
 
-test('buildKnownRoleGate: a shared board name is compared by link, under --liveness too', () => {
-  const job = { url: 'https://jobs.example/s', company: 'careers', title: 'Nurse', companyNameShared: true };
+test('the sweep: --resume keeps two saved Paylocity matches of one board name', (t) => {
+  const match = (n) => ({ title: 'Platform Engineer', url: PAYLOCITY.url(n), company: 'Careers', location: 'Remote', source: 'paylocity-full', postedAt: Date.now() });
+  // As an earlier version wrote it: these two settings were not recorded.
+  const { scan_history: _history, company_aliases: _aliases, ...filters } = filterFingerprints({ title_filter: { positive: ['engineer'] } });
+  const dir = sandbox(t, {
+    'portals.yml': 'title_filter:\n  positive: [engineer]\nscan_history:\n  dedup_include_location: true\n',
+    'data/cache/ats-companies/greenhouse.json': '["acme"]',
+    'data/cache/ats-full-checkpoint.json': JSON.stringify({
+      version: 1, limit: null, includeUndated: false, ats: ['paylocity', 'greenhouse'], filters, cutoffMs: Date.now() - 3 * 86_400_000,
+      completedSources: ['paylocity'], current: { name: 'greenhouse', resumeAt: 0, datasetLen: 1 }, offers: [match(1), match(2)], counters: {},
+    }),
+  });
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `import provider from ${href('providers/greenhouse.mjs')};
+provider.fetchListing = undefined;
+provider.fetch = async () => [];
+globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };\n`);
+  const result = run(dir, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', 'paylocity,greenhouse', '--resume']);
+  assert.deepEqual(added(dir).sort(), [PAYLOCITY.url(1), PAYLOCITY.url(2)], result.stdout + result.stderr);
+});
+
+test('buildKnownRoleGate: a Paylocity posting is kept and claims nothing, under --liveness too', () => {
+  const job = { url: PAYLOCITY.url(1), company: 'careers', title: 'Nurse' };
   for (const liveness of [false, true]) {
     const gate = buildKnownRoleGate(rolesOf('careers|Nurse'), { liveness, blacklist: new Map() });
     assert.deepEqual([gate.keeps(job), gate.keepsVerified(job), gate.dropped], [true, true, 0]);
