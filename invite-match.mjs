@@ -1552,6 +1552,7 @@ export function applyInviteStatus(appNumber, signals = {}, options = {}) {
 }
 
 const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 'skip']);
+const OFFER_STATUSES = new Set(['offer', 'hired']);
 
 /**
  * Decide which (if any) candidate `--apply` should act on, given an
@@ -1568,6 +1569,8 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  *     invite phrase (`phraseStrength === 'strong'`) AND an actionable (non-closed)
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
+ *   - For both: a row at `Offer` or `Hired` keeps its status. The email may be
+ *     older than the offer, so changing it takes an explicit `--id`.
  *
  * A sole candidate that clears "one row matched" but not these confidence bars
  * falls back to requiring an explicit `--id`.
@@ -1595,29 +1598,33 @@ export function selectApplyTarget(result, idArg) {
   if (result.candidates.length === 1) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
+    const status = normalizeStatusKey(sole.status);
+    const hasOffer = OFFER_STATUSES.has(status);
+    const offerNote = hasOffer
+      ? `it is at ${sole.status} and would change to ${result.classification === 'invite' ? 'Interview' : 'Rejected'}; `
+      : '';
     if (result.classification === 'invite') {
       const isStrongInvite = result.phraseStrength === 'strong';
-      const status = normalizeStatusKey(sole.status);
-      const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
+      const isActionable = Boolean(status && !hasOffer && !CLOSED_STATUSES.has(status));
       if (isExactCompanyMatch && isStrongInvite && isActionable) {
         return { target: sole };
       }
       return {
         error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
           + `(exact company match: ${isExactCompanyMatch}, strong invite phrase: ${isStrongInvite}, actionable status: ${isActionable}) — `
-          + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+          + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
         code: 2,
         candidate: sole,
       };
     }
     const isStrongRejection = result.phraseStrength === 'strong';
-    if (isExactCompanyMatch && isStrongRejection) {
+    if (isExactCompanyMatch && isStrongRejection && !hasOffer) {
       return { target: sole };
     }
     return {
       error: `invite-match: sole candidate #${sole.appNumber} did not meet the confidence bar for auto-apply `
-        + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}) — `
-        + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+        + `(exact company match: ${isExactCompanyMatch}, strong rejection phrase: ${isStrongRejection}, actionable status: ${!hasOffer}) — `
+        + `${offerNote}re-run with --id ${sole.appNumber} to confirm explicitly.`,
       code: 2,
       candidate: sole,
     };
@@ -1776,7 +1783,10 @@ if (isMainModule(import.meta.url)) {
       } else {
         const matchingRows = trackerRows.filter(row => row.num === target.appNumber);
         applyResult = matchingRows.length === 1
-          ? applyRejectionStatus(target.appNumber, { expectRow: trackerRowIdentity(matchingRows[0]) })
+          ? applyRejectionStatus(target.appNumber, {
+            expectStatus: target.status,
+            expectRow: trackerRowIdentity(matchingRows[0]),
+          })
           : { error: `#${target.appNumber} is shared by multiple tracker rows; resolve the duplicate before retrying`, code: 'ambiguous' };
       }
       const output = { ...result, applied: applyResult };
