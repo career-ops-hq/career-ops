@@ -506,11 +506,11 @@ const GPA_CLAIM_PATTERNS = [
 const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
 const EDUCATION_RES = [
   new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${GPA_WORD}|[BM]\.?[^\S\n]?(?:Sc|Tech|Eng)|Ph\.?[^\S\n]?D|bachelor|master(?:['’]?s|[^\S\n]of)|degree|diploma|universi[td]\p{L}*|college|institute|school|academy)(?![\p{L}\p{N}])`, 'iu'),
-  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}]|[^\S\n]+(?:Access|Azure|Dynamics|Excel|Office|Outlook|Power|Project|SQL|Teams|Visual|Windows|Word))/u,
+  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}]|[^\S\n]+(?:Access|Azure|Excel|Office|Outlook|Power(?:Point|[^\S\n]+BI)|SQL|Teams|Visual[^\S\n]+(?:Basic|Studio)|Windows|Word)(?!\p{L}))/u,
 ];
 // Where an entry ends: a line break, or the sentence break stripMarkup() leaves
 // between two HTML blocks. The dot in "B.Sc." or "Univ." ends nothing.
-const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s/u;
+const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s|$/gu;
 const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
 
 const SIMPLE_CLAIM_PATTERNS = [
@@ -4047,11 +4047,18 @@ function metricText(text) {
 
 /** Scores with decimals and no word next to them, in an entry about education. */
 function gpaScores(clean) {
-  return [...clean.matchAll(GPA_SCORE_RE)].filter(({ 0: score, index }) => {
-    const before = clean.slice(Math.max(0, index - 300), index).split(ENTRY_END_RE).at(-1);
-    const after = clean.slice(index + score.length, index + score.length + 300).split(ENTRY_END_RE, 1)[0];
-    return /[.,]/.test(score) && EDUCATION_RES.some((pattern) => pattern.test(`${before} ${after}`));
-  });
+  const scores = [];
+  let start = 0;
+  for (const { 0: end, index } of clean.matchAll(ENTRY_END_RE)) {
+    const entry = clean.slice(start, index);
+    for (const match of entry.matchAll(GPA_SCORE_RE)) {
+      if (!/[.,]/.test(match[0]) || !EDUCATION_RES.some((pattern) => pattern.test(entry))) continue;
+      match.index += start;
+      scores.push(match);
+    }
+    start = index + end.length;
+  }
+  return scores;
 }
 
 /** Unit-bearing claims in `clean`, with where each one starts. */
