@@ -74,6 +74,7 @@ const SUITES = {
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },
   "employer-preset": { url: "EXPLORE_EMPLOYER_TEST_URL", fixture: "blank" },
   "evaluation-options": { url: "EVALUATION_OPTIONS_TEST_URL", fixture: "inbox-undo" },
+  "followup-dialog-error": { url: "FOLLOWUP_DIALOG_ERROR_TEST_URL", fixture: "pipeline-status" },
   "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status" },
   "follow-up-card-error": { url: "FOLLOW_UP_CARD_TEST_URL", root: "FOLLOW_UP_CARD_TEST_ROOT", fixture: "pipeline-status" },
   "inbox-pay": { url: "INBOX_PAY_TEST_URL", fixture: "inbox-pay" },

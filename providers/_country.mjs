@@ -606,11 +606,13 @@ const REGION_SEATS = [
     SO: 'sondrio', SR: 'siracusa|syracuse', SS: 'sassari', SV: 'savona', TO: 'torino', TR: 'terni',
     TV: 'treviso', VC: 'vercelli', VE: 'venezia|venice|venedig', VI: 'vicenza',
   },
-  { // Switzerland
-    AG: 'aarau', AI: 'appenzell', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
-    FR: 'fribourg|freiburg', GE: 'geneve', GL: 'glarus', GR: 'chur', LU: 'luzern|lucerne|lucerna',
-    SG: 'st gallen|sankt gallen|saint gallen', SH: 'schaffhausen', SO: 'solothurn|soleure',
-    SZ: 'schwyz', TG: 'frauenfeld',
+  { // Switzerland, each city in German, French and Italian, and Chur in Romansh too.
+    // Geneva's other names come from locationNameVariants.
+    AG: 'aarau', AI: 'appenzell|appenzello', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
+    FR: 'fribourg|freiburg|friburgo', GE: 'geneve', GL: 'glarus|glaris|glarona', GR: 'chur|coire|coira|cuira',
+    LU: 'luzern|lucerne|lucerna', SG: 'st gallen|sankt gallen|saint gallen|saint gall|st gall|san gallo',
+    SH: 'schaffhausen|schaffhouse|sciaffusa', SO: 'solothurn|soleure|soletta', SZ: 'schwyz|schwytz|svitto',
+    TG: 'frauenfeld',
   },
   { // Brazil
     AM: 'manaus', BA: 'salvador', MG: 'belo horizonte', PE: 'recife', PR: 'curitiba', RO: 'porto velho',
