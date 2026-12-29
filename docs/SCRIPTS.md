@@ -277,13 +277,13 @@ forward in a PR of its own.
 
 ## fix-slugs
 
-Write-side twin of `verify-portals.mjs` (#1703). `verify-portals` already probes every tracked company's ATS slug and, for a failing Greenhouse/Ashby/Lever entry, cross-probes slug variants across all three ATSes and attaches `suggested: { ats, slug }` when one resolves. That tool is read-only; this one patches the matching `tracked_companies` entry in `portals.yml`. It imports the same probe and suggestion logic rather than re-implementing it, so the two can never disagree about what a broken slug is (network, like `verify-portals`).
+Write-side twin of `verify-portals.mjs` (#1703). `verify-portals` already probes every tracked company's ATS slug and, for a failing Greenhouse/Ashby/Lever entry, cross-probes slug variants across all three ATSes and attaches `suggested: { ats, slug }` when one resolves. That tool is read-only; this one patches the matching `tracked_companies` or `job_boards` entry in `portals.yml`. It imports the same probe and suggestion logic rather than re-implementing it, so the two can never disagree about what a broken slug is (network, like `verify-portals`).
 
 **It is a dry run by default: writing requires an explicit `--fix` (or its alias `--apply`).** A bare `node fix-slugs.mjs` prints the diff it *would* apply and changes nothing, so the safe invocation is also the shortest one. `--dry-run` exists only to say that out loud.
 
 Only entries `verify-portals` classifies as `missing` **and** for which it found a `suggested` alternate are touched. Live entries, empty entries, and entries whose slug genuinely could not be resolved are left completely alone.
 
-The file is edited as text — line-level surgery inside the matching company's block — rather than through a YAML parse-and-dump round trip, because `portals.yml` carries hand-written comments and documentation blocks that `yaml.dump()` would silently discard.
+The file is edited as text — line-level surgery inside the matching company's block — rather than through a YAML parse-and-dump round trip, because `portals.yml` carries hand-written comments and documentation blocks that `yaml.dump()` would silently discard. The edited text is parsed before it is kept. If anything but that entry's `careers_url`, `api` and `notes` changed, or the file no longer parses, the edit is dropped and the entry is listed as `Not fixed` with the values to set by hand.
 
 ```bash
 node fix-slugs.mjs                            # dry run (default, safe): print the diff, write nothing
@@ -295,7 +295,7 @@ node fix-slugs.mjs --file templates/portals.example.yml
 
 The default path is `portals.yml`, overridable with `--file` or the `CAREER_OPS_PORTALS` environment variable. A missing portals file is reported and treated as nothing to do, not as an error.
 
-**Exit codes:** `0` on every normal run, `1` only if the run itself fails. Unlike `check-table-freshness`, pending fixes in a dry run do **not** fail the run, so this is a maintenance tool rather than a CI gate.
+**Exit codes:** `0` on every normal run, `1` if the run itself fails or `--fix` lists an entry as `Not fixed`. Unlike `check-table-freshness`, pending fixes in a dry run do **not** fail the run, so this is a maintenance tool rather than a CI gate.
 
 ---
 
@@ -532,7 +532,7 @@ npm run keyword-match -- --self-test
 
 ## calibrate
 
-Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
+Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. The stage an application reached still counts after it closes: `interview_progress` followed by `rejected` or `no_response` counts as an interview, and `offer_received` followed by `rejected` counts as an interview and an offer. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
 
 ```bash
 npm run calibrate
@@ -1798,8 +1798,8 @@ rejects it and writes nothing. A live run takes the pipeline lock, logs each
 removed row to `data/discard.log` (`{ISO8601}\t{url}\trefilter: {reason}`,
 the format `modes/pipeline.md` describes; `node discard-analytics.mjs` reads
 it) and saves the old file as `pipeline.md.pre-reconcile.bak`. If the log
-cannot be written, nothing is changed. A second run with the same rules
-changes nothing.
+cannot be written, `pipeline.md` is not changed. If the backup cannot be made,
+no row is logged or removed. A second run with the same rules changes nothing.
 
 ---
 
