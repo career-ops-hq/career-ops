@@ -41,7 +41,8 @@ A finding in a file that `manifest.entry` never loads, such as a standalone CLI
 or a lint config, is also a warning and not a failure, because the engine never
 runs that file. It is still installed on the user's disk: a direct `fetch()`
 there has no list of allowed hosts when the user runs it by hand. If a loaded
-file has a load the audit cannot read, every file counts as loaded.
+file is not an `.mjs` module or has a load the audit cannot read, every file
+counts as loaded.
 `node_modules`, `.node` files and files the audit cannot read fail anywhere.
 
 ## Your judgment calls (the checklist)

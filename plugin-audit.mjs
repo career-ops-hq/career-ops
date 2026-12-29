@@ -328,11 +328,26 @@ function scanDestructuredGlobalKeys(T, eqIdx) {
   return depth === 0 ? { keys, hasComputed } : null;
 }
 
-// In CommonJS, `module`, `arguments` and require's own members all lead back to
-// require(). Only these uses cannot load a file; any other makes the load graph
-// unknown.
-const SAFE_MODULE_MEMBERS = new Set(['exports', 'id', 'filename', 'loaded', 'path']);
-const isComparison = (t) => t !== undefined && t.t === 'punct' && ['===', '!==', '==', '!='].includes(t.v);
+// Apart from a readable import, an ES module can only load a file through the
+// Function constructor or `process`. A loaded file that names a way to either, in
+// code or in a string, makes the load graph unknown, whatever it does with it.
+const LOADER_NAME = /constructor|getBuiltinModule|mainModule|getOwnProperty(?:Descriptors?|Names)|ownKeys|execve|dlopen/;
+
+// Members of `process` that cannot load or run a file, nor hand back `process`
+// itself as on() does. Any other use of it makes the load graph unknown.
+const SAFE_PROCESS_MEMBERS = new Set([
+  'arch', 'argv', 'cwd', 'emitWarning', 'env', 'exit', 'exitCode', 'hrtime', 'memoryUsage', 'nextTick',
+  'pid', 'platform', 'stderr', 'stdin', 'stdout', 'uptime', 'version', 'versions',
+]);
+
+/** The token's text, or for a string added to the strings before it ('a' + 'b') the text so far. */
+function joined(T, i) {
+  if (!isStr(T[i])) return T[i].v;
+  let text = T[i].v;
+  // No name in LOADER_NAME has more letters than this, so a longer chain needs no longer look.
+  for (let j = i; j >= 2 && i - j < 60 && isP(T[j - 1], '+') && isStr(T[j - 2]); j -= 2) text = T[j - 2].v + text;
+  return text;
+}
 
 /**
  * Everything a source file loads, read from tokens: the module specifiers it
@@ -353,8 +368,6 @@ function scanLoads(T, lineOf) {
   const hook = (name) => { if (!hooks.has(name)) hooks.set(name, at); };
   // Is T[i] called, `x(` or `x?.(`? Returns the index of the `(`, or -1.
   const callAt = (i) => (isP(T[i + 1], '(') ? i + 1 : isP(T[i + 1], '?.') && isP(T[i + 2], '(') ? i + 2 : -1);
-  // `typeof x` or a comparison only looks at a value, provided nothing after it reads a member or calls it.
-  const onlyInspected = (start, end) => !['.', '?.', '[', '('].includes(T[end + 1]?.v) && (isId(T[start - 1], 'typeof') || isComparison(T[start - 1]) || isComparison(T[end + 1]));
   let fetchIsGlobal = null;
   let selfIsGlobal = null;
   const indexes = (x) => x !== undefined && (x.t === 'ident' || x.t === 'string' || x.t === 'tpl' || x.t === 'num' || isP(x, ')') || isP(x, ']'));
@@ -386,6 +399,9 @@ function scanLoads(T, lineOf) {
     at = t.pos;
     const prev = T[i - 1];
     const next = T[i + 1];
+    // Two exceptions: a class's own constructor(), and reading x.constructor.name.
+    if (typeof t.v === 'string' && t.t !== 'punct' && LOADER_NAME.test(joined(T, i))
+      && !(isId(t, 'constructor') && ((isP(next, '(') && !isDot(prev)) || (isDot(prev) && isDot(next) && isId(T[i + 2], 'name'))))) opaque = true;
     if (t.t === 'string') {
       if (t.v === 'getBuiltinModule') flag('getBuiltinModule');
       if (t.v === '_load' && isP(prev, '[')) hook('Module._load');
@@ -414,10 +430,8 @@ function scanLoads(T, lineOf) {
       case 'require': {
         const member = memberAfter(T, i);
         if (member && member.name === 'extensions') hook('require.extensions');
-        // `require.main === module` asks whether the file was run by hand.
-        if (member && member.name !== 'resolve' && !(member.name === 'main' && onlyInspected(i, memberSpanAfter(T, i).end))) opaque = true;
+        if (isId(prev, 'typeof')) break;
         const open = callAt(i);
-        if (open < 0 && isId(prev, 'typeof')) break;
         if (open >= 0) { if (literalArg(open)) specs.push(T[open + 1]); else computed.push({ pos: t.pos, what: 'specifier' }); }
         else if (member) { if (member.name === null || member.name === 'call' || member.name === 'apply' || member.name === 'bind') computed.push({ pos: t.pos, what: 'through an alias of require' }); }
         else if (isDot(prev)) { if (isId(T[i - 2], 'module') || isId(T[i - 2], 'mainModule') || GLOBAL_CONTAINERS.has(T[i - 2]?.v)) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
@@ -426,15 +440,8 @@ function scanLoads(T, lineOf) {
         break;
       }
       case 'createRequire': computed.push({ pos: t.pos, what: 'through createRequire()' }); break;
-      case 'arguments': if (memberAfter(T, i)?.name !== 'length') opaque = true; if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
-      case 'module': {
-        const m = memberAfter(T, i);
-        if (m && m.name === 'constructor') hook('module.constructor');
-        if (isDot(prev) || onlyInspected(i, i) || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
-        if (!SAFE_MODULE_MEMBERS.has(memberSpanAfterExpr(T, i)?.name)) opaque = true;
-        break;
-      }
-      case 'mainModule': opaque = true; break; // process.mainModule through an alias of process
+      case 'arguments': if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
+      case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hook('module.constructor'); break; }
       case '_load': if (isDot(prev)) hook('Module._load'); break;
       case 'process': {
         if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
@@ -443,7 +450,9 @@ function scanLoads(T, lineOf) {
           if (!member || !PROCESS_SENSITIVE.has(member.name)) break;
         }
         if (isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
-        recordProcessMember(memberSpanAfterExpr(T, i), t.pos);
+        const m = memberSpanAfterExpr(T, i);
+        if (m ? !SAFE_PROCESS_MEMBERS.has(m.name) : !isId(prev, 'typeof')) opaque = true;
+        recordProcessMember(m, t.pos);
         break;
       }
       case 'globalThis':
@@ -582,10 +591,14 @@ function manifestEntry(dir) {
 }
 
 /**
- * The files manifest.entry loads, following the specifiers the audit read. Null
+ * The files manifest.entry loads, following the imports the audit read. Null
  * means it cannot tell, and then every file counts as loaded: there is no
- * readable manifest or entry, or a loaded file has a load the audit cannot read
- * or one that lands on no file in the tree.
+ * readable manifest or entry, or a loaded file is not a plain .mjs module, has a
+ * load the audit cannot read, or imports something that is not a file in the tree.
+ *
+ * CommonJS is not followed: `module`, `arguments` and `require` itself give it too
+ * many ways to load a file. Like the rest of the audit this reads names, so a name
+ * built at run time gets past it, as it does in a single file.
  * @param {string} dir
  * @param {string[]} tree every file in the plugin
  * @param {Map<string, { specs: Set<string>, opaque: boolean }>} loadsOf by code file
@@ -604,33 +617,19 @@ function loadedFiles(dir, tree, loadsOf) {
     if (same) same.push(rel); else byName.set(name, [rel]);
   }
   const root = realpathSync(dir);
-
-  // Every file a relative specifier can name: import reads it as a URL, require()
-  // as a file name that may leave out the extension or name a directory.
-  const targets = (from, spec) => {
-    const names = [path.posix.join(path.posix.dirname(from), spec)];
-    try { names.push(decodeURIComponent(new URL(spec, 'file:///' + from.split('/').map(encodeURIComponent).join('/')).pathname.slice(1))); } catch { /* not a URL import can load */ }
-    const found = [];
-    for (const name of names) {
-      const base = fold(name).replace(/\/+$/, '').replace(/^\.$/, '');
-      const inDir = base ? `${base}/` : '';
-      if (byName.has(`${inDir}package.json`)) return null; // its "main" picks the file
-      for (const n of [base, `${base}.js`, `${base}.json`, `${inDir}index.js`, `${inDir}index.json`]) found.push(...(byName.get(n) ?? []));
-    }
-    return found.length ? found : null;
-  };
-
   const loaded = new Set([entry]);
   for (const rel of loaded) { // a Set also visits what is added while it is walked
+    if (path.extname(rel) === '.json') continue;
     const loads = loadsOf.get(rel);
-    if (!loads) continue; // data, or a file type that is a finding where it is imported
     // Imports in a symlinked file resolve from where the link points.
-    if (loads.opaque || realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
+    if (!loads || loads.opaque || path.extname(rel) !== '.mjs' || realpathSync(path.join(dir, rel)) !== path.join(root, rel)) return null;
+    const base = 'file:///' + rel.split('/').map(encodeURIComponent).join('/');
     for (const spec of loads.specs) {
       if (ALLOWED_NODE.has(spec) || ALLOWED_NODE.has('node:' + spec)) continue;
       // A package.json "imports" name can map to any file, and a builtin off the allowlist can run one.
       if (!spec.startsWith('./') && !spec.startsWith('../')) return null;
-      const hit = targets(rel, spec);
+      let hit;
+      try { hit = byName.get(fold(decodeURIComponent(new URL(spec, base).pathname.slice(1)))); } catch { /* not a URL Node can import */ }
       if (!hit) return null;
       for (const file of hit) loaded.add(file);
     }

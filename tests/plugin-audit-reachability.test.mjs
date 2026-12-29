@@ -48,8 +48,6 @@ test('a finding in a file inside the graph fails, however the file is reached', 
     'a percent-escape and a query': { 'index.mjs': "import './b%61d.mjs?v=1';\n", 'bad.mjs': FETCH },
     'a parent directory': { 'index.mjs': "import './lib/a.mjs';\n", 'lib/a.mjs': "import '../bad.mjs';\n", 'bad.mjs': FETCH },
     'a name in another case': { 'index.mjs': "import './BAD.mjs';\n", 'bad.mjs': FETCH },
-    'require() without an extension': { 'index.mjs': "import './a.cjs';\n", 'a.cjs': "require('./bad');\n", 'bad.js': FETCH },
-    'require() of a directory': { 'index.mjs': "import './a.cjs';\n", 'a.cjs': "require('./lib');\n", 'lib/index.js': FETCH },
   };
   for (const [how, files] of Object.entries(cases)) {
     const result = audit({ ...files, 'unused.mjs': FETCH });
@@ -67,61 +65,69 @@ test('manifest.entry decides where the graph starts', () => {
 test('a load the audit cannot read makes every file count as loaded', () => {
   const loads = {
     'a computed import()': 'export default (p) => import(p);\n',
-    'an alias of require': "import './a.cjs';\n",
     'a constructor chain': "export default (() => {}).constructor('return 1');\n",
     'import.defer()': "export default import.defer('./cli.mjs');\n",
     'a file that is not there': "import './missing.mjs';\n",
-    'a package.json that picks the file': "import './b.cjs';\n",
   };
   for (const [how, entry] of Object.entries(loads)) {
     const result = audit({
       'index.mjs': entry,
-      'a.cjs': 'const r = require;\nr(process.argv[2]);\n',
-      'b.cjs': "require('./lib');\n",
-      'lib/package.json': '{ "main": "../cli.mjs" }',
       'cli.mjs': FETCH,
     });
     assert.deepEqual(failedFiles(result), ['cli.mjs'], how);
   }
 });
 
-test('reaching require() indirectly makes every file count as loaded', () => {
-  const uses = [
-    "module['require']('./bad.js');",
-    "(module)['require']('./bad.js');",
-    "const { require: r } = module; r.call(module, './bad.js');",
-    "const m = module; m['require']('./bad.js');",
-    "Reflect.get(module, 'require').call(module, './bad.js');",
-    "[...arguments][1]('./bad.js');",
-    "const [, r] = arguments; r('./bad.js');",
-    "require.cache[__filename]['require']('./bad.js');",
-    "require.main['require'](__dirname + '/bad.js');",
-    "((p) => p.mainModule['require'](__dirname + '/bad.js'))(process);",
-    "module._compile('', __filename);",
-    "require('./bad.js');",
-  ];
-  // Looking at a value with typeof or a comparison does not stop the call inside it.
-  for (const use of uses.flatMap((u) => [u, `typeof ${u}`, `0 === ${u}`]).filter((u) => !/(typeof|===) const /.test(u))) {
-    const result = audit({ 'index.mjs': "import './a.cjs';\n", 'a.cjs': use, 'bad.js': FETCH });
-    assert.deepEqual(failedFiles(result), ['bad.js'], use);
+test('a loaded file that is not .mjs makes every file count as loaded', () => {
+  for (const name of ['a.cjs', 'a.js', 'a.ts', 'a']) {
+    const result = audit({ 'index.mjs': `import './${name}';\n`, [name]: "module['require']('./cli.mjs');\n", 'cli.mjs': FETCH });
+    assert.ok(failedFiles(result).includes('cli.mjs'), name);
   }
 });
 
-test('plain CommonJS does not make every file count as loaded', () => {
-  const { ok, findings } = audit({
-    'index.mjs': "import './a.cjs';\n",
-    'a.cjs': [
-      "const path = require('path');",
-      "const b = require('./b.cjs');",
-      'if (require.main === module) b();',
-      "if (typeof require === 'function' && module !== require.main) b();",
-      "if (typeof module !== 'undefined') module.exports = { b, module: path.basename(module.filename) };",
-      "module.exports.count = function () { return arguments.length + require.resolve('./b.cjs').length; };",
+test('naming a way to the Function constructor, or passing process on, makes every file count as loaded', () => {
+  const uses = [
+    'const { constructor: C } = () => {};',
+    'const { constructor } = () => {};',
+    "const { 'constructor': C } = () => {};",
+    "const { ['constructor']: C } = () => {};",
+    "const { ['con' + 'struc' + 'tor']: C } = () => {};",
+    'const { [`constructor`]: C } = () => {};',
+    'const f = ({ constructor: C }) => C;',
+    'let C; ({ constructor: C } = () => {});',
+    "const C = Reflect.get(() => {}, 'constructor');",
+    "const key = 'constructor'; const C = (() => {})[key];",
+    'const all = Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => {}));',
+    'const p = process;',
+    'const run = (p) => p; run(process);',
+    'const { env } = process;',
+    'const p = {} = process;',
+    "const p = process.on('exit', () => {});",
+    "const { process: p } = globalThis;",
+  ];
+  for (const use of uses) {
+    const result = audit({ 'index.mjs': `${use}\nexport default {};\n`, 'bad.mjs': FETCH });
+    assert.deepEqual(failedFiles(result), ['bad.mjs'], use);
+  }
+});
+
+test('ordinary module code does not make every file count as loaded', () => {
+  const { ok, findings, warnings } = audit({
+    'index.mjs': [
+      "import { readFile } from 'node:fs/promises';",
+      "import data from './data.json' with { type: 'json' };",
+      'const env = process.env;',
+      'class A { #x = 1; constructor(x) { this.x = x; } }',
+      "class B extends A { constructor() { super(1); } }",
+      "const label = typeof process === 'undefined' ? '' : process.platform + new B().constructor.name;",
+      "const pick = (o, k) => o[k] ?? o['a' + k];",
+      'export default { ingest: (ctx) => ctx.fetch(pick(data, label) + env.HOME + readFile) };',
     ].join('\n'),
-    'b.cjs': 'module.exports = () => 1;\n',
+    'data.json': '{}',
     'cli.mjs': FETCH,
   });
   assert.equal(ok, true, JSON.stringify(findings));
+  assert.deepEqual(warnings.map((w) => w.file), ['cli.mjs']);
 });
 
 test('eval and a package.json import name make every file count as loaded', () => {
