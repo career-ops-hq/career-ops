@@ -5767,7 +5767,7 @@ async function main() {
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexSharedSince = resolveFirstSeenSince(indexState.lastBuiltAt);
-  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince });
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince, startAt: indexState.rotationStartAt });
   // Each search from where it stands: its own bound, and the cursor of a read
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
@@ -7130,6 +7130,10 @@ async function main() {
       await writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
+        // The next scan goes on from where this one's title keywords stopped,
+        // so a list longer than the Map's searches per scan is read in full
+        // over consecutive scans instead of its tail never being read (#10440).
+        rotationStartAt: indexPlan.nextStartAt,
       });
       indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
         indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
@@ -7301,7 +7305,7 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    const unsearched = indexUnsearchedLine(config, { othersUseAll });
+    const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt });
     if (unsearched) console.log(unsearched);
   }
   if (blacklist.size > 0) {

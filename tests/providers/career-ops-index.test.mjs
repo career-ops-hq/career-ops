@@ -783,7 +783,7 @@ test('state file: writes wait for its lock and keep what was saved meanwhile; nu
       writeFileSync(indexStatePath(root), JSON.stringify({ consent: 'no', searches: { [indexSearchKey({ query: 'a*' })]: { since: BUILT } } }));
     });
     await Promise.all(waiting);
-    assert.deepEqual(readIndexState(root), { consent: 'no', consentAt: null, lastBuiltAt: BUILT, searches: { ...search('a*'), ...search('b*') } });
+    assert.deepEqual(readIndexState(root), { consent: 'no', consentAt: null, lastBuiltAt: BUILT, rotationStartAt: 0, searches: { ...search('a*'), ...search('b*') } });
     assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1017,8 +1017,8 @@ test('the not-searched line: only keywords past the limit, in the file\'s order,
   const line = (positive, othersUseAll = true) => indexUnsearchedLine(config(positive), { othersUseAll });
   const max = INDEX_MAX_SEARCHES;
   const six = words(max + 6);
-  assert.equal(line(six), `Not searched on the Map: 6 of your ${max + 6} title keywords, the last ones in your list ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 6}.`);
-  assert.equal(line(words(max + 1)), `Not searched on the Map: 1 of your ${max + 1} title keywords, the last one in your list ("Role01 Lead"). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 1}.`);
+  assert.equal(line(six), `Not searched on the Map: 6 of your ${max + 6} title keywords this scan ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role06 Lead". Your other sources still use all ${max + 6}.`);
+  assert.equal(line(words(max + 1)), `Not searched on the Map: 1 of your ${max + 1} title keywords this scan ("Role01 Lead"). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role01 Lead". Your other sources still use all ${max + 1}.`);
   assert.match(line(words(max + 3)), /\("Role03 Lead", "Role02 Lead", "Role01 Lead"\)/, 'three are all named');
   assert.doesNotMatch(line(six, false), /other sources/);
   assert.equal(line(words(max)), null);
@@ -1322,4 +1322,86 @@ test('--verify: a kept Map offer found dead hands over to its first live copy', 
   assert.deepEqual(chooseIndexStandIns(candidates, new Set(candidates.map((c) => c.standIn))).map((c) => c.standIn.url), [ch.url]);
   assert.deepEqual(chooseIndexStandIns(candidates, new Set([candidates[1].standIn])).map((c) => c.standIn.url), [at.url]);
   assert.deepEqual(chooseIndexStandIns(candidates, new Set()), []);
+});
+
+// ── title keywords turn over between scans (#10440) ───────────────────
+
+const rotationConfig = (n) => ({ title_filter: { positive: Array.from({ length: n }, (_, i) => `Keyword${String(i + 1).padStart(2, '0')}`) } });
+const rotatedQueries = (from, count, total) => Array.from({ length: count }, (_, i) => `Keyword${String(((from + i) % total) + 1).padStart(2, '0')}*`);
+const rotatedKeys = (from, count, total) => rotatedQueries(from, count, total).map((q) => q.replace(/\*$/, ''));
+
+test('consecutive scans turn through the whole keyword list, so the tail is searched too', () => {
+  const config = rotationConfig(30);
+  const first = buildIndexSearches(config, { firstSeenSince: SINCE });
+  assert.deepEqual(first.searches.map((s) => s.query), rotatedQueries(0, INDEX_MAX_SEARCHES, 30));
+  assert.deepEqual(first.notSent, ['Keyword25', 'Keyword26', 'Keyword27', 'Keyword28', 'Keyword29', 'Keyword30']);
+  assert.equal(first.nextStartAt, INDEX_MAX_SEARCHES);
+
+  const second = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: first.nextStartAt });
+  assert.deepEqual(second.searches.map((s) => s.query), [...rotatedQueries(24, 6, 30), ...rotatedQueries(0, INDEX_MAX_SEARCHES - 6, 30)]);
+  assert.deepEqual(second.notSent, ['Keyword19', 'Keyword20', 'Keyword21', 'Keyword22', 'Keyword23', 'Keyword24']);
+
+  // Every keyword is searched once the scans keep coming, none twice before that.
+  const seen = new Set(first.searches.map((s) => s.query));
+  let plan = second;
+  for (let i = 0; i < 3; i += 1) {
+    for (const s of plan.searches) seen.add(s.query);
+    plan = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: plan.nextStartAt });
+  }
+  assert.equal(seen.size, 30, 'all 30 keywords searched across consecutive scans');
+});
+
+test('a scan that resumes keeps the window it planned, and a start past the end wraps', () => {
+  const config = rotationConfig(30);
+  const at24 = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: 24 });
+  const again = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: 24 });
+  assert.deepEqual(again.searches, at24.searches, 'same position, same window');
+  assert.equal(again.nextStartAt, at24.nextStartAt);
+  const wrapped = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: 30 });
+  assert.deepEqual(wrapped.searches.map((s) => s.query), rotatedQueries(0, INDEX_MAX_SEARCHES, 30), 'a start at the end is the top of the list');
+  const past = buildIndexSearches(config, { firstSeenSince: SINCE, startAt: 55 });
+  assert.deepEqual(past.searches.map((s) => s.query), rotatedQueries(25, INDEX_MAX_SEARCHES, 30), 'a start past the end wraps');
+});
+
+test('a list that fits the Map is sent whole, with nothing left over and no position to keep', () => {
+  const plan = buildIndexSearches(rotationConfig(10), { firstSeenSince: SINCE });
+  assert.deepEqual(plan.searches.map((s) => s.query), rotatedQueries(0, 10, 10));
+  assert.deepEqual(plan.notSent, []);
+  assert.equal(plan.nextStartAt, 0);
+  assert.equal(indexUnsearchedLine(rotationConfig(10), { othersUseAll: true }), null);
+});
+
+test('a window that wraps keeps the user\'s own order, with no keyword twice', () => {
+  const plan = buildIndexSearches(rotationConfig(30), { firstSeenSince: SINCE, startAt: 20 });
+  const queries = plan.searches.map((s) => s.query);
+  assert.equal(queries.length, INDEX_MAX_SEARCHES);
+  assert.equal(new Set(queries).size, INDEX_MAX_SEARCHES, 'no keyword repeated inside one scan');
+  assert.deepEqual(queries, [...rotatedQueries(20, 10, 30), ...rotatedQueries(0, 14, 30)], 'to the end, then from the top');
+  assert.deepEqual(plan.notSent, rotatedKeys(14, 6, 30));
+  assert.equal(plan.nextStartAt, 14);
+});
+
+test('a rotated window reaches the Map one request per search, in the window\'s order', async () => {
+  const plan = buildIndexSearches(rotationConfig(30), { firstSeenSince: SINCE, startAt: 24 });
+  let page = 0;
+  const { ctx, calls } = stubCtx(() => answer(fullPage(++page * 100), { next: `c${page}` }));
+  const jobs = await provider.fetch(entry(plan.searches), ctx);
+  assert.equal(calls.length, plan.searches.length);
+  assert.deepEqual(calls.map((c) => c.body.params.arguments.query), plan.searches.map((s) => s.query));
+  assert.equal(jobs.indexRead.requests, plan.searches.length);
+});
+
+test('the position is saved with the searches and read back, and the top of the list keeps no field', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-rotation-'));
+  try {
+    await writeIndexState(root, { lastBuiltAt: BUILT, rotationStartAt: 24 });
+    assert.equal(readIndexState(root).rotationStartAt, 24);
+    assert.equal(JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8')).rotation_start_at, 24);
+    await writeIndexState(root, { rotationStartAt: 0 });
+    assert.equal(readIndexState(root).rotationStartAt, 0);
+    assert.equal(JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8')).rotation_start_at, undefined);
+    assert.equal(readIndexState(mkdtempSync(join(tmpdir(), 'co-rotation-empty-'))).rotationStartAt, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

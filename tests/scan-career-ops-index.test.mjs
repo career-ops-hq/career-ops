@@ -598,7 +598,7 @@ test('index: title keywords past the limit are named next to the receipt, and on
   const extraEnv = { FAKE_INDEX_429_AFTER: '1' };
   const run = runScan({ index: 'on', keywords, args: ['--dry-run'], extraEnv });
   assert.equal(run.result.status, 0, describeSpawn(run.result));
-  const said = `Not searched on the Map: 1 of your ${total} title keywords, the last one in your list ("Role${INDEX_MAX_SEARCHES - 1} Lead"). The Map takes ${INDEX_MAX_SEARCHES} per scan, so put the ones that matter most first.`;
+  const said = `Not searched on the Map: 1 of your ${total} title keywords this scan ("Role${INDEX_MAX_SEARCHES - 1} Lead"). The Map takes ${INDEX_MAX_SEARCHES} per scan and turns through your list, so the next scan starts at "Role${INDEX_MAX_SEARCHES - 1} Lead".`;
   const lines = run.result.stdout.split('\n');
   const at = lines.findIndex((l) => l.startsWith('Sent to the Map: '));
   assert.equal(lines[at + 1], `${said} Your other sources still use all ${total}.`);
