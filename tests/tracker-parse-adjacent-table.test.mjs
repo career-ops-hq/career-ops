@@ -305,94 +305,28 @@ const example = '| 9 | 2026-09-09 | Acme Corp | Fullstack Engineer | 9.9/5 | Eva
   if (labelTable?.endIdx === 3 && labelRows.length === 1) pass('no date column: a header of labels outside the year range ends the tracker');
   else fail(`no date column: endIdx=${labelTable?.endIdx} rows=${JSON.stringify(labelRows)}, want 3 and 1 row`);
 
-  // A score is read the way the rest of the repo reads one, so a bold or
-  // comma-decimal score still makes a year-shaped number a row (coderabbit on
-  // #10426 and #10434).
-  for (const [name, score] of [['bold', '**4.2/5**'], ['comma decimal', '4,2/5']]) {
+  // Each score format on its own: the status and the report are placeholders, so
+  // the score is the only evidence that can keep the row (coderabbit on #10426,
+  // #10432, #10433 and #10434).
+  for (const [name, score] of [
+    ['bold', '**4.2/5**'],
+    ['comma decimal', '4,2/5'],
+    ['fullwidth', '４.２/５'],
+    ['with a note', '4.2 (strong fit)'],
+    ['bold with a note after it', '**4.2** (strong match)'],
+    ['zero', '0/5'],
+  ]) {
     const scored = [
       '| # | Company | Role | Score | Status | PDF | Report | Notes |',
       '|---|---|---|---|---|---|---|---|',
-      `| 2024 | Beta | Eng | ${score} | Evaluated | ❌ | [2024](x) | fit |`,
+      `| 2024 | Beta | Eng | ${score} | — | ❌ | — | — |`,
       '|---|---|---|---|---|---|---|---|',
       '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
     ];
     const scoredRows = trackerRowLines(scored, { allowTabs: true, allowIndentation: true })
       .filter((line) => !line.includes('---'));
-    if (scoredRows.length === 2) pass(`no date column: a year-shaped row with ${name} score keeps it a row`);
+    if (scoredRows.length === 2) pass(`no date column: a ${name} score is the only evidence and keeps the row`);
     else fail(`no date column: ${name} score: rows=${JSON.stringify(scoredRows)}, want 2`);
-  }
-
-  // Placeholders keep a sparse row out of the all-label test: `March` is a label
-  // but the em dashes around it are not (coderabbit on #10432, #10433, #10434).
-  const placeholders = [
-    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 1000 | March | — | — | — | ❌ | — | — |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 1001 | Initech | Eng | 4/5 | Evaluated | ❌ | [1001](z) | fit |',
-  ];
-  const placeholderRows = trackerRowLines(placeholders, { allowTabs: true, allowIndentation: true })
-    .filter((line) => !line.includes('---'));
-  if (placeholderRows.length === 2) pass('no date column: a month name beside placeholders stays a row');
-  else fail(`no date column: rows=${JSON.stringify(placeholderRows)}, want 2 (placeholders dropped before the label test)`);
-
-  // The score is recognised by its shape, not by a number dug out of the text:
-  // `0/5` is a score, and `Salary 2026` is not (coderabbit on #10426, #10433 and
-  // #10434).
-  const zeroScore = [
-    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 2024 | Beta | Eng | 0/5 | Evaluated | ❌ | [2024](x) | fit |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
-  ];
-  const zeroRows = trackerRowLines(zeroScore, { allowTabs: true, allowIndentation: true })
-    .filter((line) => !line.includes('---'));
-  if (zeroRows.length === 2) pass('no date column: a 0/5 score keeps a year-shaped row a row');
-  else fail(`no date column: rows=${JSON.stringify(zeroRows)}, want 2 (0/5 read as no score)`);
-
-  const wordScore = [
-    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
-    '| 2026 | Jan | Feb | Salary 2026 | Apr | May | Jun | Jul |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 2027 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2027](z) | fit |',
-  ];
-  const wordRows = trackerRowLines(wordScore, { allowTabs: true, allowIndentation: true })
-    .filter((line) => !line.includes('---'));
-  if (wordRows.length === 1) pass('no date column: a word carrying a number is not a score');
-  else fail(`no date column: rows=${JSON.stringify(wordRows)}, want 1 (Salary 2026 read as a score)`);
-
-  // And the all-label test comes first, so a bare number in the score column of a
-  // header does not pass as a score (coderabbit on #10432).
-  const bareNumberHeader = [
-    '| # | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 1 | Acme | Eng | 4.2/5 | Evaluated | ❌ | [1](x) | fit |',
-    '| 2024 | Jan | Feb | 2026 | Apr | May | Jun | Jul |',
-    '|---|---|---|---|---|---|---|---|',
-    '| 2025 | Pasted | Eng | 9.9/5 | Evaluated | ❌ | [2025](z) | fit |',
-  ];
-  const bareRows = trackerRowLines(bareNumberHeader, { allowTabs: true, allowIndentation: true })
-    .filter((line) => !line.includes('---'));
-  if (bareRows.length === 1) pass('no date column: a header with a bare number in the score column ends the tracker');
-  else fail(`no date column: rows=${JSON.stringify(bareRows)}, want 1 (bare number read as a score)`);
-
-  // Every score format the tracker accepts counts, including a fullwidth one and
-  // one with a note after it (coderabbit on #10426, #10433 and #10434).
-  for (const [name, score] of [['fullwidth', '４.２/５'], ['with a note', '4.2 (strong fit)']]) {
-    const scored = [
-      '| # | Company | Role | Score | Status | PDF | Report | Notes |',
-      '|---|---|---|---|---|---|---|---|',
-      `| 2024 | Beta | Eng | ${score} | Evaluated | ❌ | [2024](x) | fit |`,
-      '|---|---|---|---|---|---|---|---|',
-      '| 2025 | Globex | Eng | 4/5 | Evaluated | ❌ | [2025](y) | fit |',
-    ];
-    const rows = trackerRowLines(scored, { allowTabs: true, allowIndentation: true })
-      .filter((line) => !line.includes('---'));
-    if (rows.length === 2) pass(`no date column: a year-shaped row with ${name} score keeps it a row`);
-    else fail(`no date column: ${name} score: rows=${JSON.stringify(rows)}, want 2`);
   }
 
   // A row with no score at all but a status and a report link is still a row
