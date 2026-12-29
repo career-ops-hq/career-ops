@@ -19,7 +19,11 @@ import (
 )
 
 var (
-	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)/5`)
+	// A Score cell's number before "/5", spaced or not. Without one, a number from 0
+	// to 5 that the cell starts with ("4.2", "4.2 out of 5") is the score. One
+	// before a slash and another number ("8 / 50", "4 / 10") is not.
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)[\s\p{Z}]*[/／][\s\p{Z}]*5(?:\D|$)`)
+	reScoreAlone     = regexp.MustCompile(`^([0-4](?:[.,]\d*)?|5(?:[.,]0*)?)(?:[\s\p{Z}]+[^\s\p{Z}/／]|$)`)
 	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
@@ -331,10 +335,17 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot and
-		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. Bold marks are dropped, a decimal comma
+		// is read as a dot and fullwidth digits as ASCII, as parseScore() in
+		// tracker-parse.mjs does. That one takes the first number wherever it stands,
+		// so "-/5" is a 5 there; here it is no score.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
+		scoreText := strings.TrimSpace(strings.ReplaceAll(foldScoreText(app.ScoreRaw), "**", ""))
+		sm := reScoreValue.FindStringSubmatch(scoreText)
+		if sm == nil {
+			sm = reScoreAlone.FindStringSubmatch(scoreText)
+		}
+		if sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
