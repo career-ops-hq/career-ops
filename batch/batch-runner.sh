@@ -149,6 +149,8 @@ STREAK_ORDER_NOTE=""
 # one that no command in process_offer uses.
 WORKER_CLI_FAILED=false
 WORKER_CLI_FAILED_RC=119
+# The same, from a worker that also lost its --fail-on-error mark.
+WORKER_CLI_FAILED_UNMARKED_RC=120
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -3517,6 +3519,9 @@ main() {
             # the failure streak is left as it was.
             if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
               OUTCOME_LOST=1
+            elif (( worker_rc == WORKER_CLI_FAILED_UNMARKED_RC )); then
+              OUTCOME_LOST=1
+              cli_failed_ids+=("${pid_ids[$j]}")
             elif (( worker_rc == WORKER_CLI_FAILED_RC )); then
               cli_failed_ids+=("${pid_ids[$j]}")
             else
@@ -3575,13 +3580,17 @@ main() {
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
       # A worker is its own shell: a lost mark reaches the parent as exit 70, a
-      # failed CLI as WORKER_CLI_FAILED_RC. The lost mark wins, so
+      # failed CLI as WORKER_CLI_FAILED_RC, both as
+      # WORKER_CLI_FAILED_UNMARKED_RC. A lost mark is always passed on, so
       # --fail-on-error never reports a clean run.
       {
         # Forked from the parent, which may hold an earlier worker's lost mark.
         OUTCOME_LOST=0
         process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
-        if [[ "${OUTCOME_LOST:-0}" == "1" ]]; then exit 70; fi
+        if [[ "${OUTCOME_LOST:-0}" == "1" ]]; then
+          if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_UNMARKED_RC"; fi
+          exit 70
+        fi
         if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
       } &
       pids+=($!)
@@ -3593,7 +3602,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
+      if (( worker_rc == 70 || worker_rc == WORKER_CLI_FAILED_UNMARKED_RC )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
         OUTCOME_LOST=1
       elif (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
         parallel_rc=$worker_rc
