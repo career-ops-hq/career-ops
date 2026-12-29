@@ -102,15 +102,21 @@ test("a needs-review row follows the newest attempt, and unreadable ledgers keep
   const batch = path.join(root, "batch");
   // A directory at a ledger's path is a file that exists and cannot be read.
   const ledgers = ["scan-runs.tsv", "portal-health.tsv"].map((name) => path.join(root, "data", name));
-  fs.mkdirSync(batch, { recursive: true });
-  for (const ledger of ledgers) fs.mkdirSync(ledger);
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  // Registered first: a Chrome that fails to launch must not leave the directories behind.
+  const made = [];
+  let browser;
   t.after(async () => {
-    await browser.close();
+    await browser?.close();
     fs.rmSync(path.join(batch, "batch-state.tsv"), { force: true });
-    for (const ledger of ledgers) fs.rmdirSync(ledger);
+    for (const ledger of made) fs.rmdirSync(ledger);
   });
+  fs.mkdirSync(batch, { recursive: true });
+  for (const ledger of ledgers) {
+    fs.mkdirSync(ledger);
+    made.push(ledger);
+  }
+  const { chromium } = await import("playwright-core");
+  browser = await chromium.launch({ channel: "chrome", headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.addInitScript(({ posting, holdAt }) => {
     localStorage.setItem("career-ops:jobs", JSON.stringify([{
