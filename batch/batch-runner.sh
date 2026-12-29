@@ -3003,16 +3003,27 @@ check_evidence_freshness() {
 # offer, or a `rate_limited` one, which keeps that status while its retry runs.
 # A run without filters picks up such an offer and merges at its end. One that
 # has left the input file never finishes, so it counts only if its row is waiting.
+# A paused offer counts as unfinished here too: mark_paused_rate_limit() writes
+# `paused_rate_limit`, and the next run skips that offer unless --resume-paused
+# is given, so its waiting row would be merged by a run that never started it.
 merge_leftover_results() {
   local tsv found=false id report_num listed
   for tsv in "$TRACKER_DIR"/*.tsv; do
     [[ -f "$tsv" ]] && { found=true; break; }
   done
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
-  while IFS=$'\t' read -r id report_num listed; do
+  local status
+  while IFS=$'\t' read -r id report_num listed status; do
     if [[ "$listed" == "yes" ]]; then
-      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
-      echo "Run batch-runner.sh without filters to finish it and merge them."
+      # A paused offer is skipped by a plain run, so "run it without filters"
+      # would leave the merge held on every rerun: name the flag that starts it.
+      if [[ "$status" == "paused_rate_limit" ]]; then
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is paused after a session or rate limit."
+        echo "Once the limit clears, run batch-runner.sh --resume-paused (without --limit, --company or --start-from) to finish it and merge them."
+      else
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+        echo "Run batch-runner.sh without filters to finish it and merge them."
+      fi
       return 0
     fi
     for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
@@ -3023,8 +3034,8 @@ merge_leftover_results() {
     done
   done < <(awk -F '\t' '
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
-    $3 == "processing" || $3 == "rate_limited" {
-      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
+    $3 == "processing" || $3 == "rate_limited" || $3 == "paused_rate_limit" {
+      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no") "\t" $3
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
@@ -3052,6 +3063,26 @@ unstarted_offer_holding_merge() {
       return 0
     done
   done
+}
+
+# An unfinished offer this run will not start keeps its waiting row out of the
+# merge too. merge_leftover_results() answers that for a run with nothing to
+# process; a run that started other offers reaches merge_tracker() directly,
+# which takes every waiting row, so it asks the same question here.
+unfinished_offer_with_waiting_row() {
+  local id report_num tsv
+  [[ -f "$STATE_FILE" ]] || return 0
+  while IFS=$'\t' read -r id report_num; do
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "$id"
+      return 0
+    done
+  done < <(awk -F '\t' '
+    FNR == NR { if ($2 != "") listed[$1] = 1; next }
+    $3 == "processing" || $3 == "rate_limited" || $3 == "paused_rate_limit" {
+      if ($1 in listed) print $1 "\t" ($6 == "" ? "-" : $6)
+    }' "$INPUT_FILE" "$STATE_FILE")
 }
 
 # "$@" are the offers the run did not start.
@@ -3628,6 +3659,9 @@ main() {
   # Merge tracker additions
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
+  fi
+  if [[ -z "$MERGE_HELD_BY" ]]; then
+    MERGE_HELD_BY=$(unfinished_offer_with_waiting_row)
   fi
   if [[ -n "$MERGE_HELD_BY" ]]; then
     print_merge_held "${pending_ids[@]:$done_jobs}"
