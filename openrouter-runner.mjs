@@ -1462,7 +1462,12 @@ if (invokedDirectly && ['evaluate', 'eval', 'pipeline', 'apply', 'models'].inclu
 // a success.
 if (invokedDirectly) switch (command) {
   case 'scan':
-    await cmdScan();
+    try {
+      await cmdScan();
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exitCode = 1;
+    }
     break;
 
   case 'evaluate':
