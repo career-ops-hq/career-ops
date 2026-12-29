@@ -20,6 +20,7 @@ import { scoreNum } from "@/lib/format";
 import { canOpenFollowups } from "@/lib/nav-destinations.mjs";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cleanMessages } from "@/lib/assistant-history.mjs";
+import { conversationRequest } from "@/lib/conversation-request.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
 import { StatusWriteError, writeAssistantStatus } from "@/lib/assistant-status-write.mjs";
 import { postAssistantWrite } from "@/lib/assistant-file-write.mjs";
@@ -39,7 +40,7 @@ type Part =
   | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
-type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
+type RequestFeedback = { id: number; phase: "saving" | "working" | "ready" | "error"; announce: boolean };
 class ChatHistoryRefreshError extends Error {}
 
 const loadMarkdown = () => import("@/components/assistant-markdown");
@@ -179,6 +180,8 @@ export function AssistantConsole() {
   messagesRef.current = messages;
   const savedSnapshot = useRef("");
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveBlocked = useRef(false);
+  const historyRefreshPending = useRef(false);
   // Identifies this page's saves, so the server can tell its own lost save from another tab's.
   const writerId = useRef("");
   const saveSeq = useRef(0);
@@ -198,7 +201,8 @@ export function AssistantConsole() {
   const confirmationText = pendingConfirmations
     ? ` ${t.n(pendingConfirmations, "{n} action needs confirmation.", "{n} actions need confirmation.")}`
     : "";
-  const feedbackText = requestFeedback?.phase === "working" ? `${t("Processing your request.")}${confirmationText}`
+  const feedbackText = requestFeedback?.phase === "saving" ? t("Saving conversation and refreshing history before sending.")
+    : requestFeedback?.phase === "working" ? `${t("Processing your request.")}${confirmationText}`
     : requestFeedback?.phase === "error" ? t("Request failed. Review the error.")
     : requestFeedback?.phase === "ready" ? `${t("Reply ready.")}${confirmationText}` : "";
 
@@ -342,17 +346,14 @@ export function AssistantConsole() {
   }, [isEditingTitle]);
 
   async function chatRequest(url: string, init?: RequestInit) {
-    const response = await fetch(url, init);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || t("Conversation request failed"));
-    return data;
+    return conversationRequest(url, init);
   }
   async function refreshChats() {
     const data = await chatRequest("/api/assistant/chats");
     setChats(data.chats);
     setChatWarnings(data.errors);
   }
-  function flushChat(title?: string): Promise<void> {
+  function flushChat(title?: string, retry = false): Promise<void> {
     const current = activeChat.current;
     let snapshot: Msg[];
     try { snapshot = cleanMessages(messagesRef.current) as Msg[]; }
@@ -364,22 +365,35 @@ export function AssistantConsole() {
     if (!snapshot.some(m => m.role === "user")) return Promise.resolve();
     const encoded = JSON.stringify(snapshot);
     const operation = saveQueue.current.catch(() => {}).then(async () => {
-      if (encoded === savedSnapshot.current && title === undefined) return;
+      if (saveBlocked.current && !retry) throw new Error(t("Resolve the conversation save error before sending."));
       try {
-        const chat = await chatRequest("/api/assistant/chats", {
-          method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...current, writer: writerId.current ||= crypto.randomUUID(), seq: ++saveSeq.current, ...(title ? { title } : {}), messages: snapshot }),
-        });
-        current.revision = chat.revision;
-        current.title = chat.title;
-        savedSnapshot.current = encoded;
-        setSaveError("");
-        try {
-          await refreshChats();
-        } catch (e) {
-          throw new ChatHistoryRefreshError(e instanceof Error ? e.message : t("Conversation history could not be refreshed"));
+        if (encoded !== savedSnapshot.current || title !== undefined) {
+          try {
+            const chat = await chatRequest("/api/assistant/chats", {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...current, writer: writerId.current ||= crypto.randomUUID(), seq: ++saveSeq.current, ...(title ? { title } : {}), messages: snapshot }),
+            });
+            current.revision = chat.revision;
+            current.title = chat.title;
+            savedSnapshot.current = encoded;
+            historyRefreshPending.current = true;
+          } catch (e) {
+            const detail = e instanceof Error && e.name !== "TimeoutError" && e.name !== "AbortError" ? e.message : "";
+            throw new Error(detail || t("Conversation save failed or timed out. The save may have completed; retry save or export your conversation before continuing."));
+          }
         }
+        if (historyRefreshPending.current) {
+          try {
+            await refreshChats();
+            historyRefreshPending.current = false;
+          } catch (e) {
+            throw new ChatHistoryRefreshError(t("Conversation saved, but history refresh failed or timed out. Retry save to refresh history before sending."));
+          }
+        }
+        saveBlocked.current = false;
+        setSaveError("");
       } catch (e) {
+        saveBlocked.current = true;
         setSaveError(e instanceof Error ? e.message : t("Conversation was not saved"));
         throw e;
       }
@@ -483,14 +497,17 @@ export function AssistantConsole() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   async function discardAndStartChat() {
-    if (busy || chatPending || !chatReady) return;
+    if (busy || chatPending || !chatReady || saveBlocked.current) return;
     if (!window.confirm(t("Discard unsaved changes and start a new conversation? Saved conversations stay on disk. Export this conversation first if you want to keep the unsaved text."))) return;
     setChatPending(true);
     try {
       // Let writes already in flight finish before changing the active id.
       await saveQueue.current.catch(() => {});
+      if (saveBlocked.current) return;
       activeChat.current = { id: crypto.randomUUID(), revision: 0 };
       savedSnapshot.current = "";
+      saveBlocked.current = false;
+      historyRefreshPending.current = false;
       messagesRef.current = [];
       setMessages([]);
       setInput("");
@@ -556,6 +573,8 @@ export function AssistantConsole() {
       await chatRequest(`/api/assistant/chats?id=${id}&revision=${revision}`, { method: "DELETE" });
       activeChat.current = { id: crypto.randomUUID(), revision: 0 };
       savedSnapshot.current = "";
+      saveBlocked.current = false;
+      historyRefreshPending.current = false;
       messagesRef.current = [];
       setMessages([]);
       confirmRuns.current.clear();
@@ -782,7 +801,7 @@ export function AssistantConsole() {
     setMessages(next);
     setBusy(true);
     const requestId = ++requestSequence.current;
-    setRequestFeedback({ id: requestId, phase: "working", announce: true });
+    setRequestFeedback({ id: requestId, phase: "saving", announce: true });
     let failed = false;
     let reachedAssistant = false;
     handledRef.current = new Set();
@@ -793,6 +812,7 @@ export function AssistantConsole() {
       const setApplyField = form ? applyRef.current.bindAnswerEditor() : () => false;
       await flushChat();
       reachedAssistant = true;
+      setRequestFeedback({ id: requestId, phase: "working", announce: true });
       const res = await fetch("/api/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -871,7 +891,8 @@ export function AssistantConsole() {
         error: error instanceof Error ? error.message : t("conversation could not be saved"),
       }));
     } finally {
-      // flushChat already exposes save failures via its existing alert.
+      // The save alert owns pre-dispatch errors; do not leave a stale saving announcement.
+      if (!reachedAssistant) setAnnouncement("");
       setRequestFeedback({ id: requestId, phase: failed ? "error" : "ready", announce: reachedAssistant });
       setBusy(false);
       router.refresh();
@@ -1129,9 +1150,10 @@ export function AssistantConsole() {
           {saveError && <div role="alert" className="space-y-2 px-4 py-2 text-sm text-amber-800 dark:text-amber-400">
             <p>{saveError}</p>
             {chatReady ? <div className="flex flex-wrap gap-3">
-              <button className="underline" disabled={busy || chatPending} onClick={() => void flushChat().catch(() => {})}>{t("Retry save")}</button>
+              <button className="underline" disabled={busy || chatPending} onClick={() => void flushChat(undefined, true).catch(() => {})}>{t("Retry save")}</button>
               <button className="underline" disabled={busy || chatPending} onClick={exportChat}>{t("Export conversation")}</button>
-              <button className="underline" disabled={busy || chatPending} onClick={() => void discardAndStartChat()}>{t("Discard unsaved changes and start new chat")}</button>
+              {!saveBlocked.current && <button className="underline" disabled={busy || chatPending} onClick={() => void discardAndStartChat()}>{t("Discard unsaved changes and start new chat")}</button>}
+              {saveBlocked.current && <p>{t("A save may still be in progress. Retry save before discarding; you can export the conversation now.")}</p>}
             </div> : <button className="underline" onClick={() => window.location.reload()}>{t("Reload")}</button>}
           </div>}
           <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-4">

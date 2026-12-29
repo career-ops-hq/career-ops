@@ -74,6 +74,8 @@ export function saveChat(root, id, input) {
   if (input.seq !== undefined && (!Number.isSafeInteger(input.seq) || input.seq < 1)) throw new ChatError('Invalid save sequence');
   if (input.writer !== undefined && input.seq === undefined) throw new ChatError('Save sequence required with writer');
   return withLock(root, id, file => {
+    try { readFileSync(`${file}.deleted`); throw new ChatError('Conversation was deleted; start a new conversation', 409); }
+    catch (err) { if (err.code !== 'ENOENT') throw err; }
     const prior = readChat(root, id);
     // A page saves one request at a time, so a newer revision stamped with its
     // own writer id is a save whose response it never got (sleep, dropped
@@ -95,6 +97,10 @@ export function deleteChat(root, id, revision) {
     const prior = readChat(root, id);
     if (!prior) return;
     if (prior.revision !== revision) throw new ChatError('Conversation changed in another tab; reload before deleting', 409);
+    // Fence even an original revision-0 PUT delayed until after deletion. The
+    // tombstone contains no conversation data and must outlive pending requests.
+    try { writeFileSync(`${file}.deleted`, '', { mode: 0o600, flag: 'wx' }); }
+    catch (err) { if (err.code !== 'EEXIST') throw err; }
     unlinkSync(file);
   });
 }
