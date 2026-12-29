@@ -609,7 +609,7 @@ export function trackerRowCells(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // left while the trailing empty cell keeps the count plausible - so require
   // the full width rather than mere coverage of the highest mapped index.
   // Hand-edited rows without the trailing pipe are one part narrower but
-  // still complete (rebuildTrackerRow supports them).
+  // still complete.
   const width = Math.max(...Object.values(colmap)) + (closed ? 2 : 1);
   if (parts.length < width) return null;
   // A pipe typed into a free-text cell splits it into extra cells, and every
@@ -706,15 +706,6 @@ export function replaceTrackerCell(line, colmap, index, value, options = {}) {
  * @param {string} line - The row being replaced, for its separator and closing pipe.
  * @returns {string}
  */
-export function rebuildTrackerRow(cells, line) {
-  const closed = typeof line === 'string' && line.trimEnd().endsWith('|');
-  const separator = typeof line === 'string' && trackerRowSeparator(line) === '\t' ? '\t' : '|';
-  const body = cells.slice(1);
-  // A closed row's last part is the padding after its closing pipe, not a cell.
-  // An unclosed row has no such part: its empty last cell is data.
-  if (closed && body.length > 0 && body[body.length - 1] === '') body.pop();
-  return '| ' + body.join(separator === '|' ? ' | ' : separator) + (closed ? ' |' : '');
-}
 
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, options = {}) {
   const layout = trackerRowCells(line, colmap, options);
