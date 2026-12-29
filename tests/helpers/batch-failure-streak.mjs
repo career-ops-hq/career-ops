@@ -14,9 +14,17 @@ import { SRC as source } from './batch-runner-fixture.mjs';
 function runnerIn(dir) {
   const invoke = (script) => {
     writeFileSync(join(dir, 'run.sh'), `set -euo pipefail\n${script}\n`);
-    return execFileSync(getBash(), ['run.sh'], {
-      cwd: dir, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    try {
+      return execFileSync(getBash(), ['run.sh'], {
+        cwd: dir, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    } catch (err) {
+      // A run that ends with a hard failure exits non-zero by design, and the
+      // summary it printed is still what the test reads. Anything that did not
+      // even start has no output, and that error is real.
+      if (err.stdout === undefined || err.stdout === null) throw err;
+      return String(err.stdout).trim();
+    }
   };
   mkdirSync(join(dir, 'batch'));
   writeFileSync(join(dir, 'batch/batch-runner.sh'), source);
