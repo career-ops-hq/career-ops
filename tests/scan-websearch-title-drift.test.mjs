@@ -138,3 +138,26 @@ for (const [label, actual, expected] of [
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// A location row between two title rows for one URL must not move the latest
+// title pointer: the older recorded title has to stay released.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'scan-latest-title-'));
+  try {
+    const { unrecordedOffersInHistory } = await import('../scan.mjs');
+    const url = 'https://jobs.lever.co/acmeco/latest-title-fixture';
+    const row = (title, status) => `${url}\t2026-12-01\twebsearch-api\t${title}\tAcme Co\t${status}\n`;
+    const history = join(dir, 'scan-history.tsv');
+    writeFileSync(history, 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n'
+      + row('Manager', 'skipped_title') + row('Assistant', 'skipped_location') + row('Designer', 'skipped_title'));
+    const offer = { url, source: 'websearch-api', title: 'Manager' };
+    const [titleRows] = unrecordedOffersInHistory([
+      ['skipped_title', [{ ...offer, retitledSkip: true }]],
+      ['skipped_location', [offer]],
+    ], history);
+    if (titleRows.length === 1) pass('a title rejected again after a location row and another title is recorded again');
+    else fail(`the returning title rejection was not recorded: ${JSON.stringify(titleRows)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
