@@ -66,6 +66,7 @@ export type ActionCtx = {
   // These resolve to null once the route confirms the write, else to a sentence saying it was not saved.
   writeProfile?: (patch: Record<string, unknown>) => Promise<string | null>; // merge-safe config/profile.yml write
   writePortals?: (roles: string[], location?: string[]) => Promise<string | null>; // merge-safe portals.yml title_filter write
+  fillPortals?: (roles: string[], location?: string[]) => Promise<PortalsFill>; // the same, but only what the user has not set
   writePersonalization?: (patch: Record<string, unknown>) => Promise<string | null>; // section-safe modes/_profile.md write
   t?: T; // viewer's UI language for confirm summaries / notes; English when absent
 };
@@ -99,9 +100,14 @@ function coerceProfile(raw: Record<string, unknown>): ProfilePatch {
   return out;
 }
 
+/** What fillPortals did: why it could not save, or which scan targets it set. */
+export type PortalsFill = { failure: string } | { failure: null; filled: { titles: boolean; locations: boolean } };
+
 // `failure` settles after a confirmed write: null when it saved, otherwise the
 // reason, which the console shows on that write's own confirmation card.
-export type DoneInfo = { jobIds?: string[]; batchId?: string; note?: string; failure?: Promise<string | null> };
+// `savedNote` replaces `note` when only the finished write knows what to say;
+// it is read once `failure` has settled to null.
+export type DoneInfo = { jobIds?: string[]; batchId?: string; note?: string; savedNote?: () => string; failure?: Promise<string | null> };
 export type DispatchResult =
   | ({ status: "done" } & DoneInfo)
   | { status: "ignored"; note?: string }
@@ -112,6 +118,16 @@ export type DispatchResult =
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 // Same shape as core normalizeTextKey(s, " ") — keeps accents/CJK, strips punct (#2666).
 const normCompany = (s: string) => normalizeTextKey(s, " ");
+
+/** What a confirmed profile did to the scan targets, in words. */
+function scanTargetsOutcome(ctx: ActionCtx, filled: { titles: boolean; locations: boolean }, seeds: { roles: string[]; location?: string[] }): string {
+  if (!filled.titles) return tx(ctx, "The scan targets you already had were not changed.");
+  const roles = seeds.roles.join(", ");
+  if (!seeds.location) return tx(ctx, "Scans now look for: {roles}.", { roles });
+  return filled.locations
+    ? tx(ctx, "Scans now look for: {roles}, in {location}.", { roles, location: seeds.location.join(", ") })
+    : tx(ctx, "Scans now look for: {roles}. The scan locations you already had were not changed.", { roles });
+}
 
 function genBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
@@ -357,6 +373,9 @@ const ACTIONS: Record<string, ActionDef> = {
 
   // Propose the user's profile → on confirm, merge-safe write to config/profile.yml
   // AND seed the scanner (portals.yml title_filter) so the very first scan has roles.
+  // Seed only: scan targets the user already has are never replaced from here
+  // (setPortals does that, on its own card). The route decides, on the file as it
+  // is when it writes, so the card states the condition instead of a guess.
   // DATA_CONTRACT: deep-merge only proposed keys; never clobber archetypes/narrative.
   setProfile: {
     sideEffect: "write",
@@ -366,20 +385,28 @@ const ACTIONS: Record<string, ActionDef> = {
       const has = Object.values(p).some((v) => (Array.isArray(v) ? v.length : v !== undefined));
       if (!has) return { status: "ignored", note: "nothing to save" };
       const bits = [p.roles?.length ? `roles: ${p.roles.join(", ")}` : "", p.location ? `in ${p.location}` : "", p.compMin && p.compMax ? `comp ${p.compMin}–${p.compMax}` : ""].filter(Boolean).join(" · ");
+      const seeds = p.roles?.length && ctx.fillPortals ? { roles: p.roles, location: p.location ? [p.location] : undefined } : null;
+      const condition = !seeds ? "" : seeds.location
+        ? tx(ctx, "If you have no scan targets of your own yet, scans will look for these roles in this location. Scan targets you already have stay as they are.")
+        : tx(ctx, "If you have no scan targets of your own yet, scans will look for these roles. Scan targets you already have stay as they are.");
       return {
         status: "confirm",
-        summary: tx(ctx, "Save your profile?") + (bits ? ` (${bits})` : ""),
+        summary: [tx(ctx, "Save your profile?") + (bits ? ` (${bits})` : ""), condition].filter(Boolean).join(" "),
         run: () => {
           const profile = ctx.writeProfile!(p as Record<string, unknown>);
-          const portals = p.roles?.length && ctx.writePortals ? ctx.writePortals(p.roles, p.location ? [p.location] : undefined) : null;
+          const portals = seeds ? ctx.fillPortals!(seeds.roles, seeds.location) : null;
+          let outcome = "";
           // Two writes, one card: when only one of them fails, the card also
-          // says the other one was saved.
-          const failure = Promise.all([profile, portals]).then(([profileFailure, portalsFailure]) => {
-            if (profileFailure && portalsFailure) return `${profileFailure} ${portalsFailure}`;
-            if (profileFailure) return portals ? `${profileFailure} ${tx(ctx, "Your scan targets were saved.")}` : profileFailure;
-            return portalsFailure ? `${tx(ctx, "Your profile was saved.")} ${portalsFailure}` : null;
+          // says what happened to the other one.
+          const failure = Promise.all([profile, portals]).then(([profileFailure, fill]) => {
+            if (fill && fill.failure === null) outcome = scanTargetsOutcome(ctx, fill.filled, seeds!);
+            if (fill?.failure) return `${profileFailure ?? tx(ctx, "Your profile was saved.")} ${fill.failure}`;
+            return profileFailure ? [profileFailure, outcome].filter(Boolean).join(" ") : null;
           });
-          return { note: tx(ctx, "Profile saved — your matches will sharpen."), failure };
+          return {
+            savedNote: () => [tx(ctx, "Profile saved — your matches will sharpen."), outcome].filter(Boolean).join(" "),
+            failure,
+          };
         },
       };
     },

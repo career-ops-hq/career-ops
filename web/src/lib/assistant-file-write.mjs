@@ -8,16 +8,26 @@
  * @param {string} url
  * @param {unknown} body
  * @param {typeof fetch} [fetchFn]
- * @returns {Promise<string | null>}
+ * @returns {Promise<{ failure: string } | { failure: null, data: any }>} `data` is the route's own reply.
  */
-export async function postAssistantWrite(url, body, fetchFn = fetch) {
+export async function requestAssistantWrite(url, body, fetchFn = fetch) {
   let response;
   try {
     response = await fetchFn(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch {
-    return "the request failed";
+    return { failure: "the request failed" };
   }
   const data = await response.json().catch(() => null);
-  if (response.ok && data?.ok === true) return null;
-  return typeof data?.error === "string" && data.error.trim() ? data.error : `HTTP ${response.status}`;
+  if (response.ok && data?.ok === true) return { failure: null, data };
+  return { failure: typeof data?.error === "string" && data.error.trim() ? data.error : `HTTP ${response.status}` };
+}
+
+/**
+ * @param {string} url
+ * @param {unknown} body
+ * @param {typeof fetch} [fetchFn]
+ * @returns {Promise<string | null>}
+ */
+export async function postAssistantWrite(url, body, fetchFn = fetch) {
+  return (await requestAssistantWrite(url, body, fetchFn)).failure;
 }
