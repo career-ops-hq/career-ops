@@ -2271,7 +2271,13 @@ process_offer() {
       # closure text on the page, an ATS delisting flag). Do not fall back to
       # WebFetch, which could read the JD from the page and score a closed role.
       # The evidence is page text, so keep it to one short printable line.
-      jd_closed_note="posting closed (fetch-jd): $(head -c 160 "$jd_api_tmp" | tr -c '[:print:]' ' ' | sed 's/^CLOSED_POSTING //; s/  */ /g')"
+      # The cut at 160 bytes can land inside a multi-byte letter, and macOS tr
+      # works on characters: at bytes that are no character in the user's
+      # locale it prints the text before them and exits 1 ("Illegal byte
+      # sequence"), which ended the offer's process here. Its exit status is
+      # ignored, so the note ends where tr stopped. GNU tr works on bytes and
+      # never fails on one.
+      jd_closed_note="posting closed (fetch-jd): $(head -c 160 "$jd_api_tmp" | { tr -c '[:print:]' ' ' 2>/dev/null || true; } | sed 's/^CLOSED_POSTING //; s/  */ /g')"
     elif [[ "$jd_api_rc" -eq 0 ]]; then
       jd_api_words=$(wc -w < "$jd_api_tmp" 2>/dev/null) || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
