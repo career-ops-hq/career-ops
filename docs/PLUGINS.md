@@ -169,7 +169,7 @@ To add your own plugin to the registry, follow the [Publishing + getting approve
 
 ### Limit an MCP plugin to the tools you choose
 
-`career-ops-plugin-workspace-mcp` is read-only, but a connected client can still list employers, roles and file paths. To let a client see only the counts, start the plugin through a local wrapper that hides the other tools.
+`career-ops-plugin-workspace-mcp` is read-only, but a connected client can still list employers, roles and file paths. To let a client see how many applications are in each state without those, start the plugin through a local wrapper that hides the other tools.
 
 This example uses [Over My Dead Bot](https://github.com/overmydeadbot/overmydeadbot), a separate open source project that Career-Ops hasn't reviewed. It runs on your own computer (macOS or Linux), needs no account and sends nothing over the network. `npx` downloads it from npm the first time.
 
@@ -193,8 +193,9 @@ Then use this entry under `mcpServers` in your client's config, in place of the 
 
 The client then sees one tool. The others are refused, even when they're called by name.
 
-Two limits:
+Three limits:
 
+- The answer has a little more than counts: the time, a fingerprint of the tracker and inbox, and record IDs when two records match. None of these show an employer, role or path.
 - `workspace_summary` returns status labels as you wrote them. A row marked "Waiting on Acme" puts Acme in the answer.
 - It only covers this connection. An agent that can read files on the same computer can still open the tracker.
 
