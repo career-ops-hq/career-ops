@@ -280,6 +280,16 @@ test("the user's proxy carries the browser only with CAREER_OPS_TRUST_PROXY_EGRE
   }
 });
 
+test('a page sent to a site that does not allow automated access is named as that', async () => {
+  for (const goesTo of ['https://www.finn.no/job/ad/100001', 'https://www.elempleo.com/co/x', 'https://candidate.webcruiter.com/x']) {
+    const { s, seen } = shownPage({ goesTo });
+    await assert.rejects(s.fetchJson(API), (err) => err.code === 'automation_refused');
+    await assert.rejects(s.withPage(API, (tab) => tab.goto(API)), (err) => err.code === 'automation_refused');
+    assert.equal(seen.requests, 0);
+    await s.close();
+  }
+});
+
 test('a site that sends the page to LinkedIn is named as that, for a request and for a page', async () => {
   const { s, seen } = shownPage({ goesTo: 'https://www.linkedin.com/jobs/view/1' });
   await assert.rejects(s.fetchJson(API), (err) => err.code === 'linkedin');

@@ -82,8 +82,8 @@ Options:
   --browser    After those tiers miss, read the page in a headless browser. A refusal
                is waited out and tried again (portals.yml browser_retry), which can
                take minutes; after a Cloudflare challenge it gets one try. A miss
-               prints its reason on stderr. Never opens LinkedIn or a page that
-               already asked for a CAPTCHA
+               prints its reason on stderr. Never opens LinkedIn, a site that does
+               not allow automated access, or a page that already asked for a CAPTCHA
   --help, -h   Print this usage block and exit`);
     process.exit(0);
   }

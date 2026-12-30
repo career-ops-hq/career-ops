@@ -836,6 +836,25 @@ test('LinkedIn and private addresses never open the browser', async () => {
   assert.equal(seen.launches, 0);
 });
 
+test('a site that does not allow automated access is never asked, by HTTP or in the browser', async () => {
+  const sites = ['https://www.finn.no/job/ad/100001', 'https://www.elempleo.com/co/ofertas-trabajo/x-100001', 'https://candidate.webcruiter.com/nb-no/cv/advert/100001'];
+  const calls = stubFetch({ 'careers.alpha.example': () => new Response(null, { status: 302, headers: { location: sites[0] } }) });
+  const { results, seen } = await inBrowser(sites, {});
+  for (const url of sites) {
+    const plain = await readJdPlain(url);
+    assert.equal(plain.code, 'automation_refused');
+    assert.match(plain.reason, /does not allow automated access: paste the JD/);
+    assert.equal(worthBrowser(plain), false);
+    assert.equal(results[url].code, 'automation_refused');
+  }
+  assert.equal(seen.launches, 0);
+  assert.deepEqual(calls, []);
+  const sent = await readJdPlain(A);
+  assert.equal(sent.code, 'automation_refused', 'also behind a redirect');
+  assert.equal(worthBrowser(sent), false);
+  assert.equal(calls.length, 1, 'the redirect is not followed');
+});
+
 test('Chromium that does not start is one setup problem: every posting says so, without waits', async () => {
   const results = [];
   const slept = [];
