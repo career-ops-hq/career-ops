@@ -44,7 +44,9 @@ const HELP = `Master Career Profile
     Verify, run title/structure checks, rebuild HTML, and generate a fact-checked
     PDF. Requires non-empty cv.md and new output paths inside the Data Root's
     tracker workspace. Optional: --profile profile.yml, --template template.html,
-    --report 123. Page format/country come from the prepared payload.
+    --report 123, --allow-ask=<id> (repeatable or comma-separated; approves an
+    ask-first cv.md entry for this CV). Page format/country come from the
+    prepared payload.
 `;
 
 function normalizeKey(value) {
@@ -467,15 +469,32 @@ function doValidate(args) {
   else process.stdout.write(`Valid Master Career Profile: ${file}\n`);
 }
 
+/**
+ * Run prepare-cv, verify-cv or generate-cv. generate-cv also accepts
+ * --allow-ask=<id> (repeatable or comma-separated) for approved ask-first
+ * cv.md entries and forwards the ids to generate-pdf.mjs; every other fact-gate
+ * override stays refused.
+ */
 async function doCvSelection(command, args) {
   const flags = ['--payload', '--selection', '--profile', ...(command !== 'prepare-cv' ? ['--prepared'] : []),
-    ...(command === 'generate-cv' ? ['--html', '--pdf', '--template', '--report'] : [])];
+    ...(command === 'generate-cv' ? ['--html', '--pdf', '--template', '--report', '--allow-ask'] : [])];
   validateFlags(args, [...flags, '--help', '-h'], HELP, { valueFlags: flags, requireOperand: true });
-  // Refuse ambiguous duplicate flags or stray positional arguments.
+  // Refuse ambiguous duplicate flags or stray positional arguments. --allow-ask
+  // is the one repeatable flag, matching generate-pdf.mjs: each occurrence
+  // names another approved ask-first cv.md entry.
   const seen = new Set();
+  const allowAsk = [];
   for (let i = 0; i < args.length; i++) {
     const flag = args[i].split('=')[0];
-    if (!flags.includes(flag) || seen.has(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
+    if (!flags.includes(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
+    if (flag === '--allow-ask') {
+      if (args[i] === '--allow-ask') throw new Error('--allow-ask takes its id after "=": --allow-ask=<id>.');
+      const ids = args[i].slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean);
+      if (!ids.length) throw new Error('Invalid --allow-ask "". Name the entry, e.g. --allow-ask=pantry-jar.');
+      allowAsk.push(...ids);
+      continue;
+    }
+    if (seen.has(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
     seen.add(flag);
     if (!args[i].includes('=')) i++;
   }
@@ -489,7 +508,8 @@ async function doCvSelection(command, args) {
       prepared: readJson('--prepared'), htmlPath: fileFor('--html'), pdfPath: fileFor('--pdf'),
       ...(seen.has('--profile') ? { profileFile: fileFor('--profile') } : {}),
       ...(seen.has('--template') ? { templatePath: fileFor('--template') } : {}),
-      ...(seen.has('--report') ? { reportNum: flagValue(args, '--report') } : {}) });
+      ...(seen.has('--report') ? { reportNum: flagValue(args, '--report') } : {}),
+      ...(allowAsk.length ? { allowAsk } : {}) });
     return;
   }
   const profile = loadValidatedProfile({ dataRoot: root, ...(seen.has('--profile') ? { file: fileFor('--profile') } : {}) });
