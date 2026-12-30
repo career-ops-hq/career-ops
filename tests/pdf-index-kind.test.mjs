@@ -127,9 +127,11 @@ const kinds = (lines) => lines.map((l) => l.split('\t')[5]);
     ['a row with no start time is superseded', cvRow, now - 1000, [mine]],
     ['a start time in the future does not hold the row', cvRow + '\t' + (now + 3_600_000), now - 1000, [mine]],
     ['a later cover letter does not hold the CV row', coverRow + '\t' + (now - 1000), now - 5000, ['output/cover-acme-2026-09-05.pdf', mine]],
+    ['a newer source keeps the row when its render started first', cvRow + '\t' + (now - 5000) + '\t' + (now - 1000), now - 1000, [other], now - 5000],
+    ['an older source does not keep the row', cvRow + '\t' + (now - 1000) + '\t' + (now - 5000), now - 5000, [mine], now - 1000],
   ];
-  for (const [label, existing, startedAt, expected] of cases) {
-    const p = paths(applyManifestRow([HEADER, existing], row({ pdf: mine, kind: 'cv', startedAt })));
+  for (const [label, existing, startedAt, expected, sourceMtime] of cases) {
+    const p = paths(applyManifestRow([HEADER, existing], row({ pdf: mine, kind: 'cv', startedAt, sourceMtime })));
     JSON.stringify(p) === JSON.stringify(expected) ? pass(label) : fail(`${label}: ${JSON.stringify(p)}`);
   }
 }
