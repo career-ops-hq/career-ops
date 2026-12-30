@@ -70,9 +70,10 @@ export async function POST(req: Request) {
   }
 
   const enc = new TextEncoder();
+  let closed = false;
+  let stopStep = () => {};
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      let closed = false;
       const send = (obj: unknown) => {
         if (closed) return;
         try {
@@ -114,6 +115,10 @@ export async function POST(req: Request) {
             /* ignore */
           }
         }, KILL_MS);
+        stopStep = () => {
+          clearTimeout(killer);
+          child.kill("SIGTERM");
+        };
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => send({ type: "text", text: chunk }));
@@ -137,6 +142,11 @@ export async function POST(req: Request) {
         });
       };
       runStep(0);
+    },
+    // Closing the tab cancels the stream; the script would run on for up to KILL_MS.
+    cancel() {
+      closed = true;
+      stopStep();
     },
   });
 
