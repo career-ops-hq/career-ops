@@ -38,7 +38,7 @@ import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
-  appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
+  appendToPipeline, appendToScanHistory, saveOrWarn, SCAN_HISTORY_PATH, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
@@ -1108,9 +1108,9 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (skipped) console.log(`Skipped: ${skipped}`);
   if (admitted.length === 0) return 0;
 
-  await appendToPipeline(admitted);
-  await appendToScanHistory(admitted, localToday());
-  return admitted.length;
+  const added = await appendToPipeline(admitted);
+  await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(admitted, localToday()));
+  return added;
 }
 
 // ---------------------------------------------------------------------------
@@ -1462,7 +1462,12 @@ if (invokedDirectly && ['evaluate', 'eval', 'pipeline', 'apply', 'models'].inclu
 // a success.
 if (invokedDirectly) switch (command) {
   case 'scan':
-    await cmdScan();
+    try {
+      await cmdScan();
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exitCode = 1;
+    }
     break;
 
   case 'evaluate':
