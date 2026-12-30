@@ -107,10 +107,10 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine, indexSetAsideLine,
   indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
-  INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
+  INDEX_RECHECK_FILE, INDEX_STATE_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
   INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine,
@@ -5919,13 +5919,15 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
+    let setAside = null;
     try {
-      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+      setAside = await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
     } catch (err) {
       console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
       process.exit(1);
     }
     console.error(indexAnswerLine(parsed.answer));
+    if (setAside) console.error(indexSetAsideLine(setAside));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
     }
@@ -6164,6 +6166,7 @@ async function main() {
     // Once, right after the answer is given and saved: how to change it.
     if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
     else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.setAside) console.error(indexSetAsideLine(indexDecision.setAside));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -7268,11 +7271,16 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
+  // The same when this scan could not read where the searches stood: it asked
+  // from a week back, and the file may hold an older place by now.
   let indexContinues = false;
   // Whether this scan's rotation position is the one the state file holds now.
   let indexRotationSaved = false;
-  if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+  let indexKeepsPlace = '';
+  if (indexRecheckFailed || indexHeldLost) indexKeepsPlace = `${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again`;
+  else if (indexState.unreadable) indexKeepsPlace = `${INDEX_STATE_FILE} could not be read when this scan started`;
+  if (!dryRun && indexOutcome?.builtAt && indexKeepsPlace) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexKeepsPlace}.`);
     try {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with
