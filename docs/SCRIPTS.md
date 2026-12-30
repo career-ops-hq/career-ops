@@ -1342,11 +1342,12 @@ remote" do not. A two-letter code in `candidate.location`, such as the `CA` of
 `San Francisco, CA`, is not matched: set `location.country` to match a whole country.
 
 `data/shortlist.md` is rewritten on every successful run and safe to delete, unless
-`CAREER_OPS_PIPELINE` points at it: its Pending rows are then the only copy. An
-error leaves the previous one in place, and so does a missing pipeline file, which
-exits `0` with a note that the old shortlist was left unchanged. A file there is
-overwritten only if it starts with `# Shortlist` or `## Worth a look` and has no
-`## Pending` or `## Processed` section, so an inbox at that path is kept.
+`CAREER_OPS_PIPELINE` or `CAREER_OPS_TRACKER` points at it: it is then your inbox or
+your applications tracker, and the only copy. An error leaves the previous one in
+place, and so does a missing pipeline file, which exits `0` with a note that the old
+shortlist was left unchanged. A file there is overwritten only if it starts with
+`# Shortlist` or `## Worth a look` and has no `## Pending` or `## Processed` section,
+so an inbox at that path is kept.
 
 `CAREER_OPS_PIPELINE` and `CAREER_OPS_PROFILE` are honored, but parallel search
 lanes share the one shortlist: its header names the inbox and profile it came from.
