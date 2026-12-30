@@ -32,6 +32,7 @@ import {
   atsOutranks, compFromAts, compFromReport, isPosted, normalizeCompFields, writeCompFields,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -95,20 +96,18 @@ function fmt(fields) {
 function main() {
   const args = process.argv.slice(2);
   const apply = args.includes('--apply');
-  const fileIdx = args.indexOf('--file');
-  if (fileIdx !== -1) {
-    const atsIdx = args.indexOf('--ats');
-    const file = args[fileIdx + 1];
-    if (!file || atsIdx === -1) {
+  if (hasFlag(args, '--file')) {
+    const file = flagValue(args, '--file');
+    if (!file || !hasFlag(args, '--ats')) {
       console.error('usage: node backfill-comp.mjs [--apply] --file REPORT --ats "<salary text>"');
       process.exit(2);
     }
-    const r = applyAtsComp(resolve(file), args[atsIdx + 1] ?? '', { apply });
+    const r = applyAtsComp(resolve(file), flagValue(args, '--ats') ?? '', { apply });
     console.log(`ats-comp ${r.status} ${file}${r.fields ? '  ' + fmt(r.fields) : ''}`);
     return;
   }
-  const i = args.indexOf('--reports');
-  const dir = i !== -1 && args[i + 1] ? resolve(args[i + 1]) : join(getCareerOpsRoot(), 'reports');
+  const reportsDir = flagValue(args, '--reports');
+  const dir = reportsDir ? resolve(reportsDir) : join(getCareerOpsRoot(), 'reports');
   const { counts, rows } = backfillReports(dir, { apply });
 
   if (args.includes('--json')) {

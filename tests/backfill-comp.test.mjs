@@ -5,7 +5,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyAtsComp, backfillReports } from '../backfill-comp.mjs';
@@ -99,4 +101,19 @@ test('--apply keeps a private report private', { skip: process.platform === 'win
   } finally {
     process.umask(umask);
   }
+});
+
+test('--apply --file=REPORT --ats=TEXT writes that report and no other', () => {
+  withDir((root) => {
+    const reports = join(root, 'reports');
+    mkdirSync(reports);
+    writeFileSync(join(reports, '001-northwind.md'), POSTED);
+    writeFileSync(join(reports, '002-contoso.md'), report(['company: Contoso Staffing', 'role: Analyst', 'advertised_comp: null']));
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../backfill-comp.mjs', import.meta.url)),
+      '--apply', `--file=${join(reports, '002-contoso.md')}`, '--ats=90000-100000 USD'],
+    { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(join(reports, '001-northwind.md'), 'utf8'), POSTED);
+    assert.match(readFileSync(join(reports, '002-contoso.md'), 'utf8'), /comp_min: 90000/);
+  });
 });
