@@ -45,3 +45,6 @@ expect("$80,000/yr - $100,000/yr (gross)", { min: 80000, max: 100000 });
 expect("$80,000/yr - $100 (hourly rate)", null);
 expect("$80,000/yr - $100 (annual rate) • hourly", null);
 expect("$80,000/yr - $100,000 (annual rate)", { min: 80000, max: 100000 });
+expect("$80,000/yr - $100/yr (hourly)", null);
+expect("$80,000/yr - $100 • annual bonus • hourly", null);
+expect("$80,000/yr - $100,000/yr • annual bonus • Remote", { min: 80000, max: 100000 });
