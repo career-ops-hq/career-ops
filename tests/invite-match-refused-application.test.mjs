@@ -11,7 +11,10 @@ const REFUSALS = [
   'We have made the decision to not move forward with your application.',
   'We have decided not to proceed with your application at this time.',
   'We\u2019ve decided not to proceed with your application.',
+  'We have made the decision to not move forward with your candidacy.',
+  'We\u2019ve made the decision to not move forward with your application.',
   'We will not be proceeding with your candidacy.',
+  'We won\u2019t be proceeding with your application.',
   'We have decided to proceed with other candidates.',
 ];
 
@@ -35,5 +38,7 @@ test('wording about something else than the application stays out', () => {
     'The Q3 expansion will not be moving forward due to budget constraints.',
     'We are unable to move forward with your application until we receive your transcript.',
     'If you decide not to proceed with your application, please let us know before your interview with Sam.',
+    'If you have made the decision to not move forward with your application, please let us know before your interview with Sam.',
+    'We have not decided to proceed with other candidates, so your interview with Sam is still on.',
   ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
 });

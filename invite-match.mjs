@@ -956,17 +956,20 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
-  'decided to proceed with other candidates',
+  'we have decided to proceed with other candidates',
+  "we've decided to proceed with other candidates",
   // The verbs alone are weak (see below). Naming the reader's own application
   // is what makes them a rejection.
   ...['your application', 'your candidacy'].flatMap(own => [
     `not be moving forward with ${own}`,
     `won't be moving forward with ${own}`,
     `not be proceeding with ${own}`,
+    `won't be proceeding with ${own}`,
     // Said by the employer: "if you decide not to proceed with your application" is no rejection.
     `we have decided not to proceed with ${own}`,
     `we've decided not to proceed with ${own}`,
-    `made the decision to not move forward with ${own}`,
+    `we have made the decision to not move forward with ${own}`,
+    `we've made the decision to not move forward with ${own}`,
   ]),
 ];
 
