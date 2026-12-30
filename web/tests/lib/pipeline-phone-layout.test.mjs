@@ -5,7 +5,7 @@ import { test } from "node:test";
 const source = readFileSync(new URL("../../src/components/pipeline-view.tsx", import.meta.url), "utf8");
 
 test("the phone row stacks the role and the row number under the company", () => {
-  assert.match(source, /<span className="block truncate text-xs font-normal text-muted sm:hidden">\{r\.role\}<\/span>/);
+  assert.match(source, /<span className="block h-4 truncate text-xs font-normal text-muted sm:hidden">\{r\.role\}<\/span>/);
   assert.match(source, /<span className="block truncate text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
 });
 

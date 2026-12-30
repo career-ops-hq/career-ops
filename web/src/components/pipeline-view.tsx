@@ -1475,7 +1475,7 @@ const TrackerRow = memo(function TrackerRow({
           <span className="shrink-0 max-sm:hidden"><CompanyLogo name={company.logoName} size={20} /></span>
           <span className="min-w-0 max-sm:flex-1 max-sm:[&>span]:max-w-none">
             <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
-            <span className="block truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
+            <span className="block h-4 truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
           </span>
         </Link>
         {/* Every phone row has these three one-line rows: the windowed table places rows by one row's height. */}
