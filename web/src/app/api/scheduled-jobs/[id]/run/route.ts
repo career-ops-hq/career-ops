@@ -27,12 +27,14 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number, { timeoutM
     let settled = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean }) => {
       if (settled) return;
       settled = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
       resolve(result);
     };
 
@@ -61,6 +63,9 @@ function runJob(runner: string, id: string, attemptTimeoutMs: number, { timeoutM
         if (settled) return;
         try { child.kill("SIGKILL"); } catch { /* close/error settles the promise */ }
       }, KILL_GRACE_MS);
+      // "close" waits on the pipes. A step holding stderr open never delivers
+      // it, and the signals above reach only the runner.
+      giveUpTimer = setTimeout(() => finish({ code: null, stdout, stderr, timedOut }), KILL_GRACE_MS + 1_000);
     }, timeoutMs);
 
     child.once("error", (error) => {

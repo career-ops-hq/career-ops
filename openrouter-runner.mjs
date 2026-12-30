@@ -38,7 +38,7 @@ import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
-  appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
+  appendToPipeline, appendToScanHistory, saveOrWarn, SCAN_HISTORY_PATH, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
@@ -50,6 +50,11 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
 import { classifyLiveness, isUnreadableVerdict, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+} from './lib/token-optimizer.mjs';
 import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './liveness-browser.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -762,13 +767,21 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '═══════════════════════════════════════════════════════',
   ].join('\n');
 
+  const cavemanMode = resolveCavemanMode();
+  let sharedText = stripToolInstructions(ctx.shared);
+  let modeText = stripToolInstructions(modeContent);
+  if (cavemanMode !== 'off') {
+    sharedText = cavemanCompressMarkdown(sharedText, { mode: cavemanMode, stripArticles: false }).text;
+    modeText = cavemanCompressMarkdown(modeText, { mode: cavemanMode, stripArticles: false }).text;
+  }
+
   return [
     noToolsNote(evaluate),
     executionBoundary,
-    stripToolInstructions(ctx.shared),
+    sharedText,
     ctx.profileMode,
     customRulesSection(ctx.custom),
-    stripToolInstructions(modeContent),
+    modeText,
     '---',
     'CANDIDATE PROFILE (YAML):',
     ctx.profile,
@@ -778,6 +791,9 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     // An evaluation ends with the rules every engine sends: no invented pay,
     // the output language and the SCORE_SUMMARY block cmdEvaluate parses.
     evaluate ? evaluationRules(ctx.languageInstruction) : ctx.languageInstruction,
+    // Only a report is written terse. `apply` writes answers the candidate sends
+    // to an employer, so they keep normal prose.
+    evaluate ? buildCavemanOutputRule(cavemanMode) : '',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -1109,7 +1125,7 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (admitted.length === 0) return 0;
 
   const added = await appendToPipeline(admitted);
-  await appendToScanHistory(admitted, localToday());
+  await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(admitted, localToday()));
   return added;
 }
 

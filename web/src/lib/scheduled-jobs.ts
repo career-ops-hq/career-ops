@@ -26,7 +26,6 @@ export type ScheduledPipeline = {
   archivePostings: boolean;
   refresh: boolean;
   commute: boolean;
-  score?: { model?: string; limit: number; livenessGate: boolean; resumePaused: boolean };
 };
 
 /** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */

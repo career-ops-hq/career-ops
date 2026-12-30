@@ -788,6 +788,14 @@ const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}]
 const NORTH_AMERICA = new Set(['US', 'CA']);
 // A region in the config is wider than any home country list.
 const REGION_KEYWORD = /^(?:eu|european union|europe|emea|apac|asia|africa|latam|(?:north|south|latin) america|worldwide|global|international)$/;
+
+/** A region name in a config list ("Europe", "Worldwide"), not a country or a city.
+ * @param {unknown} value
+ */
+export function isRegionKeyword(value) {
+  return REGION_KEYWORD.test(fold(value));
+}
+
 // "New Mexico", "New Jersey" and "Georgia" contain a country word.
 const US_STATE_NAMES_WITH_COUNTRY_WORD = /(?<![\p{L}\p{N}])(?:new mexico|new jersey|georgia)(?![\p{L}\p{N}])/gu;
 const GEORGIA = /(?<![\p{L}\p{N}])georgia(?![\p{L}\p{N}])/u;
@@ -965,7 +973,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     const loneCode = /^[a-z]{2}$/.test(lone) && isAssignedCountryCode(lone.toUpperCase()) ? isoCountryCode(lone) : '';
     if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
-    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
+    // With the US at home too, the state and the country are both home, so the code counts.
+    const usStateCode = [...USPS_STATE_CODES].some(code => (home.has('US') || !home.has(isoCountryCode(code)))
       && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(stateRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);

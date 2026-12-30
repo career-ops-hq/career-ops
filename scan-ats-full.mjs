@@ -68,7 +68,7 @@ import path from 'path';
 import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, httpReplyCount, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
@@ -86,9 +86,10 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, saveOrWarn, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
+import { boardTruncation } from './lib/board-truncation.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -1424,15 +1425,14 @@ export function boardInDomain(jobs, domainFilter) {
 export function boardGateDecision(jobs, domainFilter) {
   if (!domainFilter) return 'process';
   if (boardInDomain(jobs, domainFilter)) return 'process';
-  // An iCIMS board stopped at the provider's page cap is never retried, so,
-  // like a structural Workday cut, it is admitted ungated rather than judged
-  // on the pages that happened to fit under the cap.
-  if (jobs.icimsTruncated) return 'process';
-  if (!jobs.workdayTruncated) return 'gate';
-  // Only a transient cut is retried. A structural one comes back cut at the
-  // same bound, so there is no fuller fetch to defer to: the board is admitted
-  // ungated now, as the retry admits a board truncated twice.
-  return jobs.workdayTruncated === WORKDAY_TRUNCATED_REASON.TRANSIENT ? 'defer' : 'process';
+  // Only this Workday hint queues a retry. Preserve that distinction even
+  // when the same result also carries the canonical partial-read marker.
+  if (jobs.workdayTruncated === WORKDAY_TRUNCATED_REASON.TRANSIENT) return 'defer';
+  if (jobs.workdayTruncated) return 'process';
+  // A non-retriable inventory cut cannot rule out an unseen domain title.
+  // Missing descriptions alone do not hide titles and must not admit a board.
+  const truncated = boardTruncation(jobs);
+  return truncated && truncated.reason !== 'descriptions-omitted' ? 'process' : 'gate';
 }
 
 /**
@@ -2165,6 +2165,7 @@ async function main() {
   // there. filterFingerprints() above is what this path actually applies.
   const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
+  noteAgentSearchQueries(config, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
@@ -3186,7 +3187,9 @@ async function main() {
             retrySignal = signal;
             const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
-            if (!signal.aborted && !jobs.workdayTruncated) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
+            const truncation = boardTruncation(jobs);
+            const inventoryIncomplete = truncation && truncation.reason !== 'descriptions-omitted';
+            if (!signal.aborted && !inventoryIncomplete) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
             // still truncated is admitted rather than counted as gated.
@@ -3198,9 +3201,9 @@ async function main() {
               await processJobs(jobs, name, source.provider, entry.name);
             }
             // After a timeout the catch below has already counted this board.
-            if (jobs.workdayTruncated && !signal.aborted) {
+            if (inventoryIncomplete && !signal.aborted) {
               errors++; // still not fully covered — move on
-              noteFailure(entry, Object.assign(new Error(`still truncated after sequential retry (${jobs.workdayTruncated})`), { truncated: true }));
+              noteFailure(entry, Object.assign(new Error(`still truncated after sequential retry (${truncation.reason})`), { truncated: true }));
               // A board pushed here as 'transient' can legitimately come back
               // 'structural': the retry's root crawl succeeded, the clamp got
               // detected for the first time, and the split then hit its own
@@ -3432,12 +3435,12 @@ async function main() {
   let reportError = null;
   if (offers.length && !opts.dryRun) {
     const added = await appendToPipeline(offers);
-    await appendToScanHistory(offers, date);
+    const recorded = await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(offers, date));
     saved = true;
     // A sweep can run for hours, so another scan may have added some of these.
     const unsafe = offers.filter((o) => !safePostingUrl(o.url)).length;
     const already = offers.length - unsafe - added;
-    log(`\nResults saved to ${PIPELINE_PATH} and data/scan-history.tsv`);
+    log(`\nResults saved to ${PIPELINE_PATH}${recorded ? ' and data/scan-history.tsv' : ''}`);
     if (already) log(`  ${already} of ${offers.length} already in the pipeline`);
     if (unsafe) log(`  ${unsafe} of ${offers.length} dropped: no safe http(s) URL`);
   }
