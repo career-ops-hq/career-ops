@@ -319,6 +319,11 @@ export function completionOutput(claim, result) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
+/** A lock timeout that means a live holder, not a folder this user cannot write. */
+export function heldByAnotherRun(error) {
+  return error?.code === "LOCK_TIMEOUT" && !["EACCES", "EPERM"].includes(error.lastMkdirError);
+}
+
 function runScan(root, job, options) {
   const spawnFn = options.spawnFn;
   const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
@@ -655,7 +660,7 @@ async function main() {
       { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
     );
   } catch (error) {
-    if (!entered && !manualJobId && error?.code === "LOCK_TIMEOUT") return { status: "busy" };
+    if (!entered && !manualJobId && heldByAnotherRun(error)) return { status: "busy" };
     throw error;
   }
 }

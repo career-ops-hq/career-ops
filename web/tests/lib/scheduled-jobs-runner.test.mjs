@@ -1357,3 +1357,13 @@ test("the runner stamps its tick on every scheduled start", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a lock timeout caused by a permission error is not reported as another run", async () => {
+  const { heldByAnotherRun } = await import("../../scripts/scheduled-jobs-runner.mjs");
+  const timeout = (lastMkdirError) => Object.assign(new Error("lock timeout"), { code: "LOCK_TIMEOUT", lastMkdirError });
+  assert.equal(heldByAnotherRun(timeout(undefined)), true);
+  assert.equal(heldByAnotherRun(timeout("EEXIST")), true);
+  assert.equal(heldByAnotherRun(timeout("EACCES")), false);
+  assert.equal(heldByAnotherRun(timeout("EPERM")), false);
+  assert.equal(heldByAnotherRun(new Error("other")), false);
+});
