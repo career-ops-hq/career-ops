@@ -3,6 +3,7 @@
  */
 
 import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { classifyEmail } from './invite-match.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -860,6 +861,57 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
   return results;
 }
 
+// The word before a period that may not end a sentence: "U.S.", "e.g.", "Inc.".
+// A title always comes before a name, so its period never ends one.
+const ABBREVIATION = /(?:\b[a-z]\.[a-z]|\b(?:mr|mrs|ms|dr|jr|sr|inc|ltd|co|corp|etc|vs|approx))$/i;
+const TITLE = /\b(?:mr|mrs|ms|dr)$/i;
+
+/**
+ * Split text into sentences in one pass. A sentence ends at a semicolon, a
+ * blank line, or a run of . ! ? followed by whitespace or the end of the text.
+ * A period after an abbreviation ends one only before a capital letter ("Acme
+ * Inc. Our team", not "per U.S. policy"), and never after a title. A single
+ * line break is a wrapped line inside one sentence.
+ */
+export function splitSentences(text) {
+  const sentences = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ';') {
+      sentences.push(text.slice(start, i));
+      start = ++i;
+    } else if (ch === '\n') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')) j++;
+      if (text[j] === '\n') {
+        sentences.push(text.slice(start, i));
+        start = j + 1;
+      }
+      i = j;
+    } else if (ch === '.' || ch === '!' || ch === '?') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === '.' || text[j] === '!' || text[j] === '?')) j++;
+      const followedByBreak = j === text.length || /\s/.test(text[j]);
+      const before = text.slice(Math.max(0, i - 8), i);
+      let next = j;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      const abbreviation = ch === '.' && j === i + 1 && ABBREVIATION.test(before)
+        && (TITLE.test(before) || !/\p{Lu}/u.test(text[next] ?? ''));
+      if (followedByBreak && !abbreviation) {
+        sentences.push(text.slice(start, i));
+        start = j;
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  sentences.push(text.slice(start));
+  return sentences;
+}
+
 // French replies. The lists above hold English and Chinese only, so a
 // French rejection, receipt, invite or offer came out Unknown. These patterns
 // run on folded text: lower case, accents stripped, typographic apostrophes
@@ -945,8 +997,8 @@ const FRENCH_SENTENCE_END_RE = /[!?;]|(?<!(?:^|[\s(])(?:mme|mlle|mm|mr|dr|pr|me|
 // `window`, when given, caps how far after the match the sentence is read
 // (`clauseAfter`); liveFrenchInvite() reads only the end of `prefix`. So one
 // very long sentence of refusals costs the same as a short one.
-// The first value in a sorted list that is at least `at`, or Infinity.
-function firstFrom(sorted, at) {
+// How many values in a sorted list are less than `at`.
+function countBelow(sorted, at) {
   let lo = 0;
   let hi = sorted.length;
   while (lo < hi) {
@@ -954,8 +1006,14 @@ function firstFrom(sorted, at) {
     if (sorted[mid] < at) lo = mid + 1;
     else hi = mid;
   }
-  return lo < sorted.length ? sorted[lo] : Infinity;
+  return lo;
 }
+
+// The first value in a sorted list that is at least `at`, or Infinity.
+const firstFrom = (sorted, at) => sorted[countBelow(sorted, at)] ?? Infinity;
+
+// The last value in a sorted list that is less than `at`, or -1.
+const lastBefore = (sorted, at) => sorted[countBelow(sorted, at) - 1] ?? -1;
 
 function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTENCE_END_RE)].map((m) => m.index), window = Infinity, marks = null) {
   let lo = 0;
@@ -1127,8 +1185,10 @@ function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywor
 }
 
 export function classifyReply(cand) {
-  const subject = cand.subject || '';
-  const body = cand.body_snippet || '';
+  // Pasted mail keeps curly apostrophes ("won’t"); every check below expects '.
+  const straightQuotes = value => String(value || '').replace(/[\u2018\u2019]/g, "'");
+  const subject = straightQuotes(cand.subject);
+  const body = straightQuotes(cand.body_snippet);
   const text = `${cand.from || ''} ${subject} ${body}`;
   const subjectAt = String(cand.from || '').length + 1;
   const textLower = text.toLowerCase();
@@ -1191,11 +1251,58 @@ export function classifyReply(cand) {
     'offer letter', 'employment agreement', 'job offer', 'congratulations on the offer', 'compensation details', 'pleased to offer'
   ];
 
-  // 3. Rejected keywords
+  // 3. Rejected keywords. Each must read as a rejection on its own. A bare
+  //    'unfortunately' does not ("Unfortunately the 3pm slot is taken, can you
+  //    do Thursday?"). classifyEmail's strong phrases count too, but not its
+  //    pairs of corroborating ones: "we regret to inform you our call was not
+  //    successful" in an interview invite is about the call, not the application.
   const rejectionKeywords = [
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
-    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'decided not to move forward', 'not to move forward with', 'not to progress', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
+    'not a match', 'not matching', 'decided not to proceed', 'decided not to move forward', 'not to move forward with', 'not to progress', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
   ];
+  // An offer that will not come: a negation, then only the words a refusal puts
+  // before the verb ("be", "able to", "going to", "in a position to", and a
+  // time word such as "currently"), then
+  // send, extend or make (you) an offer. "We will not be extending you an offer
+  // letter" still contains 'offer letter', so it has to be caught here. Other
+  // words in between read the other way: "we can't wait to send you an offer".
+  // A limit on how or when it is sent ("by email", "until Monday") is not a
+  // refusal, so that wording goes to review below. "By" needs a channel or a
+  // date after it: "no offer, as decided by our committee" is still a refusal.
+  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/g;
+  const offerLimit = new RegExp('\\b(?:until|unless|before|without|via)\\b'
+    + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular|next|this|coming)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
+    + '|today|tonight|tomorrow|end|week|month|\\d+(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    + '|january|february|march|april|may|june|july|august|september|october|november|december)\\b', 'g');
+
+  // A refusal under a condition ("If we are unable to extend an offer, we will
+  // let you know.") has not happened, so it goes to review too. "Should" is a
+  // condition only before its subject: "you should know that we cannot make you
+  // an offer" is a refusal.
+  const offerCondition = /\b(?:if|unless|in case|whether|should (?:we|i|it|they|the|our))\b/g;
+  // After the refusal, only its own clause counts: "we cannot extend an offer if
+  // your references do not check out" is conditional, "we cannot make you an
+  // offer, but if you reapply we will consider you" is not.
+  const refusalEnd = /;|\b(?:and|but)\b|,(?!\s*(?:if|unless|in case|whether)\b)/g;
+  // A limit can follow a comma ("no offer, however, until Monday"), but not a new
+  // request: "we cannot extend an offer, but please contact us before Friday".
+  const limitEnd = /;|\b(?:and|but|so|please)\b/g;
+  // "This does not mean we cannot extend an offer" denies the refusal.
+  const denial = /\bnot mean\b/g;
+  const denialEnd = /[,;]|\b(?:and|but)\b/g;
+  // "If you would like more detail, please call us, but we cannot extend an
+  // offer": the condition belongs to the request, and the refusal stands alone.
+  const request = /\b(?:please|feel free|let us know|do not hesitate|don't hesitate)\b/g;
+  const newRefusal = /(?:;|\b(?:and|but)\b)\s*(?:(?:however|unfortunately|sadly|at this time),?\s+)?we\b/g;
+  // The same goes for classifyEmail's phrases: "If you are not selected for this
+  // position, we will keep your resume on file" rejects nobody. The condition runs
+  // to the end of its clause, to a new statement ("if you have questions as we have
+  // decided to pursue other candidates"), or to words that point at a decision
+  // already made ("if you have questions about our decision to pursue others").
+  const newStatement = "because|but|(?:as|since) (?:we|you)|we(?:'ve|'re| have| are| apologi[sz]e| regret)"
+    + '|about|regarding|concerning|why|feedback|decision to|and (?:have )?decided';
+  const conditionalClause = new RegExp('\\b(?:if|unless|in case|whether|should (?=(?:you|we|i|it|they|the|our)\\b))\\b\\s*(?:we\\b)?'
+    + `(?:(?!\\b(?:${newStatement})\\b|\\n[^\\S\\n]*\\n|\\s[-\u2013\u2014]\\s)[^,;:.!?\u2014])*`, 'gi');
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -1239,7 +1346,54 @@ export function classifyReply(cand) {
   const hasRejectionKeywords = check(rejectionKeywords)
     || checkFrench(FRENCH_REJECTION, outsideCondition)
     || checkFrench(FRENCH_OFFER, negated);
-  const isRejected = signal === 'rejection' || hasRejectionKeywords;
+  const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
+  const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
+  // Each pattern is located once per sentence, so an email that repeats a refusal
+  // stays linear.
+  const refusals = sentences.flatMap(sentence => {
+    const found = [...sentence.matchAll(negatedOffer)];
+    if (found.length === 0) return [];
+    const [conditions, refusalEnds, limits, limitEnds, denials, denialEnds, requests, newRefusals] = [
+      offerCondition, refusalEnd, offerLimit, limitEnd, denial, denialEnd, request, newRefusal,
+    ].map(pattern => [...sentence.matchAll(pattern)].map(match => match.index));
+    return found.map(({ 0: phrase, index }) => {
+      const end = index + phrase.length;
+      const condition = lastBefore(conditions, index);
+      const requested = lastBefore(requests, index);
+      const standsAlone = condition < requested && requested < lastBefore(newRefusals, index);
+      return {
+        phrase,
+        plain: (condition === -1 || standsAlone)
+          && lastBefore(denials, index) <= lastBefore(denialEnds, index)
+          && firstFrom(conditions, end) >= firstFrom(refusalEnds, end)
+          && firstFrom(limits, end) >= firstFrom(limitEnds, end),
+      };
+    });
+  });
+  // One plain refusal decides it, even beside a limited or conditional one.
+  const plainRefusal = refusals.find(({ plain }) => plain);
+  const refusesOffer = Boolean(plainRefusal);
+  if (refusesOffer) evidence.push(plainRefusal.phrase);
+  const rejectionPhrases = classifyEmail(`${subject} ${body}`.replace(conditionalClause, '|'));
+  // The full text has to read as a rejection too: cutting a condition can cut the
+  // "not" from "if you worry we are not pursuing other candidates".
+  const hasRejectionPhrases = [rejectionPhrases, classifyEmail(`${subject} ${body}`)]
+    .every(({ phraseStrength, classification }) => phraseStrength === 'strong' && classification === 'rejection');
+  if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
+  // "We are pursuing other candidates for that role, but we would like to invite
+  // you to interview for this one" says both, so a person decides. A live booking
+  // link invites as much as the wording does.
+  if (hasRejectionPhrases && signal !== 'rejection' && !hasRejectionKeywords && !refusesOffer) {
+    const { direct, bookingLink } = inviteEvidence({ subject, text: body, from: cand.from || '' });
+    if (direct || bookingLink) {
+      return {
+        type: 'Unknown',
+        evidence: Array.from(new Set([...evidence, 'rejection and invitation wording'])),
+        suggestedTrackerUpdate: 'Needs Review'
+      };
+    }
+  }
+  const isRejected = signal === 'rejection' || hasRejectionKeywords || refusesOffer || hasRejectionPhrases;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
     return {
@@ -1250,6 +1404,18 @@ export function classifyReply(cand) {
   }
 
   const hasOfferKeywords = check(offerKeywords) || checkFrench(FRENCH_OFFER, affirmed);
+  // An offer phrase in a sentence with a negation the refusal pattern above did
+  // not recognize ("we can't wait to send you an offer letter", "we will not,
+  // at this stage, be sending an offer letter") could go either way. It goes to
+  // review rather than proposing Offer or Rejected on a guess.
+  const offerSentences = sentences.filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
+  if (signal !== 'offer' && (refusals.length > 0 || offerSentences.some(sentence => negation.test(sentence)))) {
+    return {
+      type: 'Unknown',
+      evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   const isOffer = signal === 'offer' || hasOfferKeywords;
   if (isOffer) {
     if (signal === 'offer' && !evidence.includes('offer')) evidence.push('offer');
