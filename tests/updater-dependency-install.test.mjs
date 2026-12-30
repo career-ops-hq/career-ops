@@ -33,13 +33,15 @@ import {
   installDependencies,
   refreshDependencies,
 } from '../update-system.mjs';
-import { fail, makeUpdaterRepo, pass, rmSync } from './helpers.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+
+sealProcessGitEnv();
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const NIXOS = existsSync('/etc/NIXOS');
 const updaterSource = readFileSync(join(ROOT, 'update-system.mjs'), 'utf8');
-// The updater reads its system-layer list from here (#5554); rollback refuses without it.
-const manifestSource = readFileSync(join(ROOT, 'lib', 'update-manifest.mjs'), 'utf8');
+// Keep this disposable repository's manifest limited to the files it ships.
+const manifestSource = 'export const SYSTEM_PATHS = ["update-system.mjs", "lib/update-manifest.mjs", "package.json"];\n';
 
 function check(condition, passMessage, failMessage) {
   if (condition) pass(passMessage);
@@ -239,7 +241,7 @@ function writeStubs(stubDir, { npmFails }) {
 function runRollback(dir, stubDir) {
   const env = { ...process.env, CAREER_OPS_GIT_TIMEOUT_MS: '10000' };
   for (const key of Object.keys(env)) {
-    if (key.startsWith('GIT_')) delete env[key];
+    if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG')) delete env[key];
   }
   const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') || 'PATH';
   env[pathKey] = `${stubDir}${delimiter}${env[pathKey] || ''}`;
@@ -301,6 +303,11 @@ const readOrNull = (path) => {
         : 'rollback skips the postinstall download and installs the browser itself',
       `skip env ${JSON.stringify(readOrNull(skip))}, npx ran: ${existsSync(npxRan)} (NixOS: ${NIXOS})`,
     );
+    check(
+      !existsSync(join(dir, '.update-lock')),
+      'successful dependency rollback releases its operation lock',
+      'successful dependency rollback left its operation lock behind',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -326,6 +333,11 @@ const readOrNull = (path) => {
         && g('log', '-1', '--format=%s').startsWith('chore: rollback system files from backup-pre-update-1.0.0'),
       'a failed reinstall does not undo the restored and committed files',
       `package.json ${JSON.stringify(readOrNull(join(dir, 'package.json')))}, HEAD ${g('log', '-1', '--format=%s')}`,
+    );
+    check(
+      !existsSync(join(dir, '.update-lock')),
+      'failed dependency reinstall releases the rollback operation lock',
+      'failed dependency reinstall left the rollback operation lock behind',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

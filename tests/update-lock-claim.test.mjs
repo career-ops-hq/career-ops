@@ -5,10 +5,10 @@
 //
 // The atomic claim is O_EXCL (`flag: 'wx'`), so the kernel decides the winner.
 import { pass, fail } from './helpers.mjs';
-import { existsSync, mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { claimUpdateLock, releaseUpdateLock } from '../update-system.mjs';
+import { claimUpdateLock, releaseUpdateLock, legacyLockLooksLive } from '../update-system.mjs';
 
 console.log('\nUpdate lock — the claim is atomic');
 
@@ -32,6 +32,10 @@ if (!existsSync(lockFile)) pass('releasing .update-lock removes the file');
 else fail('releasing .update-lock left the file behind');
 if (claimUpdateLock(root) === true) pass('a released lock can be claimed again');
 else fail('a released lock could not be claimed again');
+releaseUpdateLock(root);
+
+if (claimUpdateLock(root, 'rollback') && !legacyLockLooksLive(readFileSync(lockFile, 'utf8')) && !claimUpdateLock(root)) pass('rollback excludes writers without delegating legacy apply authority');
+else fail('rollback lock grants legacy apply authority or fails exclusion');
 releaseUpdateLock(root);
 
 // A lock left behind by a crashed run is still refused, not overwritten.

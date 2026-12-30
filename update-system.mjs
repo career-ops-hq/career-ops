@@ -118,9 +118,10 @@ const BACKUP_BRANCH_RE = /^backup-pre-update-\d+\.\d+\.\d+-\d{8}T\d{6}Z$/;
  * @param {string} root
  * @returns {boolean} true when this run now holds the lock
  */
-export function claimUpdateLock(root) {
+export function claimUpdateLock(root, operation = 'apply') {
   try {
-    writeFileSync(join(root, '.update-lock'), new Date().toISOString(), { flag: 'wx' });
+    const stamp = operation === 'rollback' ? 'rollback operation' : new Date().toISOString();
+    writeFileSync(join(root, '.update-lock'), stamp, { flag: 'wx' });
     return true;
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false;
@@ -5179,8 +5180,8 @@ function dashboardInputsChangedSinceHead() {
   }
 }
 
-function rebuildDashboardBinaryIfNeeded() {
-  if (!dashboardInputsChangedSinceHead()) return;
+function rebuildDashboardBinaryIfNeeded(inputsChanged = dashboardInputsChangedSinceHead()) {
+  if (!inputsChanged) return true;
 
   const binary = dashboardBinaryName();
   try {
@@ -5190,8 +5191,10 @@ function rebuildDashboardBinaryIfNeeded() {
       stdio: 'pipe',
     });
     console.log(`dashboard binary rebuilt (dashboard/${binary})`);
+    return true;
   } catch {
     console.log('dashboard binary rebuild skipped -- run `npm run build:dashboard` manually');
+    return false;
   }
 }
 
@@ -8007,12 +8010,18 @@ function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  if (!claimUpdateLock(ROOT, 'rollback')) {
+    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    process.exitCode = 1;
+    return;
+  }
   try {
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
       console.error('No backup branches found. Nothing to rollback.');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     console.log(`Rolling back to: ${latest}`);
@@ -8188,7 +8197,9 @@ function rollback() {
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
-    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+    // Keep the retry-capable updater installed until the restored dashboard
+    // builds successfully, including across an interrupted or failed build.
+    for (const candidates of argvBatches(restoreFiles.filter((file) => file !== 'update-system.mjs' && file !== MANIFEST_MODULE), { budget: checkoutBudget })) {
       const batch = [];
       for (const file of candidates) {
         const skip = skipReasons.get(file);
@@ -8209,6 +8220,7 @@ function rollback() {
 
     const removed = [];
     for (const file of removalCandidates) {
+      if (file === MANIFEST_MODULE) continue;
       const absolute = join(ROOT, file);
       try {
         // Same guard as the restore loop. With a regular file where a parent
@@ -8233,6 +8245,23 @@ function rollback() {
       } catch (err) {
         throw new Error(`could not remove target-only file ${file}: ${err.message}`);
       }
+    }
+
+    const dashboardInputsChanged = restoreFiles.some((file) => /^dashboard\/[^/]+\.go$/.test(file))
+      && dashboardBuildInputsChanged(mergePathLists(restored, removed));
+    const dashboardRebuilt = rebuildDashboardBinaryIfNeeded(dashboardInputsChanged);
+    if (dashboardRebuilt && willTouch(MANIFEST_MODULE)) {
+      if (restoreFiles.includes(MANIFEST_MODULE)) {
+        git(...checkoutArgs, MANIFEST_MODULE);
+        restored.push(MANIFEST_MODULE);
+      } else if (removalCandidates.includes(MANIFEST_MODULE) && trackedFileSet.has(MANIFEST_MODULE)) {
+        git('--literal-pathspecs', 'rm', '-f', '--ignore-unmatch', '--', MANIFEST_MODULE);
+        removed.push(MANIFEST_MODULE);
+      }
+    }
+    if (dashboardRebuilt && restoreFiles.includes('update-system.mjs') && willTouch('update-system.mjs')) {
+      git(...checkoutArgs, 'update-system.mjs');
+      restored.push('update-system.mjs');
     }
 
     // Restore and stage only concrete backup files. `git rm` already staged
@@ -8335,19 +8364,31 @@ function rollback() {
     if (!overlayBaseRestored) {
       console.error(`Rollback incomplete. ${summary} Overlaid files or their merge base were not restored (see above).`);
       process.exitCode = 1;
-    } else if (dependencies.ok) {
+    } else if (dependencies.ok && dashboardRebuilt) {
       console.log(`Rollback complete. ${summary}`);
     } else {
       console.error(`Rollback incomplete. ${summary}`);
+      process.exitCode = 1;
+    }
+    if (!dependencies.ok) {
       console.error(`npm install failed: ${dependencies.reason}`);
       console.error('node_modules still holds the dependencies of the version you rolled back from.');
       console.error('Run `npm install` so it matches the restored package.json.');
-      process.exitCode = 1;
+    }
+    if (!dashboardRebuilt) {
+      console.error('The dashboard binary was not rebuilt from the restored sources. Run `npm run build:dashboard`.');
     }
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
   } catch (err) {
     console.error('Rollback failed:', err.message);
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    try {
+      releaseUpdateLock(ROOT);
+    } catch (err) {
+      console.error(`Rollback cleanup failed: .update-lock could not be removed (${err.message}). After verifying no updater is running, remove it manually.`);
+      process.exitCode = 1;
+    }
   }
 }
 
