@@ -980,7 +980,7 @@ stale_requisition_reason() {
   # read there, so one in hidden markup never counts.
   [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
   local age posted
-  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+--today "$CAREER_OPS_TODAY"} 2>/dev/null)
+  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+"--today=$CAREER_OPS_TODAY"} 2>/dev/null)
   [[ "$age" =~ ^[0-9]+$ ]] || return 0
   (( age >= STALE_REQ_DAYS )) || return 0
   printf 'stale requisition (posted %s, %s days old)' "$posted" "$age"

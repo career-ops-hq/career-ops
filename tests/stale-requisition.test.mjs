@@ -441,3 +441,15 @@ test('a stale skip that was recorded nowhere is not logged as a discard', () => 
     assert.equal(logged(block, 1), true, 'a recovery record was written');
   }
 });
+
+test('the pinned day stays its own argument when IFS holds no space', () => {
+  // bash 3.2 (macOS) applies the tab IFS of the `read` to the process substitution too.
+  inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    writeFileSync(jdFile, 'Posted: 2020-05-28\nResearch Technician');
+    const script = [runnerFunction('stale_requisition_reason'), "IFS=$'\\t'", 'stale_requisition_reason "u" "$1"', 'echo "|rc=$?"'].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, STALE_REQ_DAYS: '180', CAREER_OPS_TODAY: '2026-12-15' };
+    const out = spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env }).stdout.trimEnd();
+    assert.match(out, /^stale requisition \(posted 2020-05-28, \d+ days old\)\|rc=3$/);
+  });
+});
