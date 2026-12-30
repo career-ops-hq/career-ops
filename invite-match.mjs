@@ -1473,7 +1473,9 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
-  const refusedCall = (classification === 'invite' && findRefusedCall(body)) || null;
+  // The text as written: findRefusedCall() stops at an earlier email ("On ...
+  // wrote:" at the start of a line) and joins wrapped lines itself.
+  const refusedCall = (classification === 'invite' && findRefusedCall(String(text || ''))) || null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;

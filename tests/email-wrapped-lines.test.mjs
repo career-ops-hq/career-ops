@@ -204,6 +204,13 @@ for (const [label, body] of [
   if (read.classification === 'invite' && !read.refusedCall) pass('analyzeInvite: an earlier email in lower case under "On ... wrote:" is still the earlier email');
   else fail(`analyzeInvite: an earlier email in lower case under "On ... wrote:" was read as the reply: ${read.classification}, refused call ${show(read.refusedCall)}`);
 
+  // The same with "on ... wrote:" in lower case, right under the reply's last line.
+  const earlierLower = 'Subject: Invitation to interview - Acme Robotics\n\nHi Sam,\n\nPlease schedule your interview with Acme Robotics.\n'
+    + 'on Tue, 5 Jan 2027, Sam wrote:\nhi Jane, Acme cannot set up a phone screen with me as the team is travelling.\n';
+  const readLower = analyzeInvite(earlierLower, []);
+  if (readLower.classification === 'invite' && !readLower.refusedCall) pass('analyzeInvite: an earlier email under a lower-case "on ... wrote:" is still the earlier email');
+  else fail(`analyzeInvite: an earlier email under a lower-case "on ... wrote:" was read as the reply: ${readLower.classification}, refused call ${show(readLower.refusedCall)}`);
+
   // "... has been cancelled" over a line that opens with "if" reads "cancelled
   // if ...", a condition, once joined. A cancellation found in another reading
   // counts, so the email is left for the user to read.
