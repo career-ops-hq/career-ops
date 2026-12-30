@@ -12,7 +12,8 @@
  */
 
 import { pass, fail, ROOT } from './helpers.mjs';
-import { estimateTokens, compressSharedContext, buildBudgetedPrompt, SECTION_PRIORITY } from '../lib/context-budget.mjs';
+import { compressSharedContext, buildBudgetedPrompt, SECTION_PRIORITY } from '../lib/context-budget.mjs';
+import { estimateTokens } from '../lib/estimate-tokens.mjs';
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 
