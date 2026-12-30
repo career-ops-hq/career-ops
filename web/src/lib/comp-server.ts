@@ -72,44 +72,6 @@ export function readCompRows(): Promise<CompRow[]> {
   });
 }
 
-/** comp_* fields keyed by tracker row number (the `#` column, Application.n). */
-export async function readCompByN(): Promise<Map<string, CompFields>> {
-  const map = new Map<string, CompFields>();
-  for (const r of await readCompRows()) {
-    map.set(String(r.id), {
-      comp_min: r.comp_min,
-      comp_max: r.comp_max,
-      comp_currency: r.comp_currency,
-      comp_period: r.comp_period,
-      comp_type: r.comp_type,
-      comp_source: r.comp_source,
-      salary_min: r.salary_min ?? null,
-      salary_max: r.salary_max ?? null,
-      salary_mid: r.salary_mid ?? null,
-      salary_currency: r.salary_currency ?? null,
-      salary_basis: r.salary_basis ?? null,
-      location: r.location ?? null,
-      comp_cited: r.comp_cited ?? null,
-      salary_flags: r.salary_flags ?? null,
-      pay_source: r.pay_source ?? null,
-      pay_raw: r.pay_raw ?? null,
-      pay_fx_rate: r.pay_fx_rate ?? null,
-      pay_fx_date: r.pay_fx_date ?? null,
-      period_original: r.period_original ?? null,
-      pay_type: r.pay_type ?? null,
-      pay_location: r.pay_location ?? null,
-      pay_bands: r.pay_bands ?? null,
-    });
-  }
-  return map;
-}
-
-/** Look up a row by Application.n ("7", "007" and 7 are the same row). */
-export function compFor(map: Map<string, CompFields>, n: string): CompFields | null {
-  const id = Number.parseInt(n, 10);
-  return Number.isFinite(id) ? (map.get(String(id)) ?? null) : null;
-}
-
 /** Comp target and floor from config/profile.yml `compensation`. */
 export function readProfileComp(): ReturnType<typeof profileComp> & { error: string | null } {
   const { compensation, error } = readCompensation(() => loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8")));
