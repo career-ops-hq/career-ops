@@ -14,8 +14,10 @@
  * *.recruitee.com board. The scanned URL stays the posting's key everywhere;
  * the board's address travels beside it as `postingUrl`.
  *
- * Only the browser check's `http_gone` verdict is asked about. A page that says
- * the role is closed is closure evidence, and stands.
+ * Only the browser check's `http_gone` verdict is asked about. A page that loads
+ * and says the role is closed is closure evidence, and stands. The text of a
+ * 404 or 410 page is not read: EWOR's says "The page you are looking for doesn't
+ * exist" for a live posting, which the closure patterns match.
  */
 
 import { existsSync, readFileSync } from 'node:fs';

@@ -13,6 +13,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRecruiteeApiLookup, recheckRecruiteeOffer } from '../providers/_recruitee-custom-domain.mjs';
 
+// Trusted proxy egress sends provider requests past the stubbed fetch, here and
+// in the child process, which inherits this environment.
+delete process.env.CAREER_OPS_TRUST_PROXY_EGRESS;
+
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const API = 'https://acmegmbh.recruitee.com/api/offers/';
 const PAGE = 'https://acme.example/o/engineer-1?lang=en';
