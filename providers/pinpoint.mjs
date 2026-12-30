@@ -120,6 +120,31 @@ function isPinpointDemoPosting(j) {
 }
 
 /**
+ * The posting's yearly pay, when the board shows it. Pinpoint sends the bounds
+ * and the currency as their own fields, so nothing is read out of the display
+ * text. A hidden range, or pay by the hour, month or two weeks, gives no salary.
+ *
+ * @param {any} j
+ * @returns {{min: number, max: number, currency: string} | undefined}
+ */
+function pinpointSalary(j) {
+  if (j.compensation_visible !== true || j.compensation_frequency !== 'year') return undefined;
+  /** @param {unknown} v */
+  const toAmount = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const min = toAmount(j.compensation_minimum);
+  const max = toAmount(j.compensation_maximum);
+  // A board may give only one bound; salary_filter then compares that one.
+  const low = min ?? max;
+  const high = max ?? min;
+  if (low === undefined || high === undefined) return undefined;
+  const currency = typeof j.compensation_currency === 'string' ? j.compensation_currency.trim().toUpperCase() : '';
+  return { min: Math.min(low, high), max: Math.max(low, high), currency };
+}
+
+/**
  * Parse a Pinpoint /postings.json response. Exported for unit tests.
  *
  * Pinpoint returns:
@@ -136,6 +161,8 @@ function isPinpointDemoPosting(j) {
  *   - company:  the source carries no per-posting company name (each feed is a
  *               single tenant), so it is sourced from the portal entry name,
  *               mirroring the recruitee provider.
+ *   - salary:   `compensation_minimum` / `compensation_maximum` /
+ *               `compensation_currency`, only for a visible yearly range.
  *
  * Rows missing a usable title or a valid `https:` URL are dropped — an empty
  * URL would corrupt the scanner's URL-based dedup key. A row identified as
@@ -146,7 +173,7 @@ function isPinpointDemoPosting(j) {
  * @param {any} json
  * @param {string} companyName
  * @param {string|null} [boardSlug] The tenant label the board was fetched at; without it no row carries a `listingIdentity`.
- * @returns {Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: 'pinpoint', board_slug: string, posting_id: string}}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, salary?: {min: number, max: number, currency: string}, listingIdentity?: {ats_provider: 'pinpoint', board_slug: string, posting_id: string}}>}
  */
 export function parsePinpointResponse(json, companyName, boardSlug = null) {
   // { data: [] } is an empty board. Any other envelope ({}, { error }, a bare
@@ -190,12 +217,14 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
       // label happened to say so, and workplace_filter saw no type at all
       // (#9860).
       const listingIdentity = pinpointListingIdentity(boardSlug, j?.id);
+      const salary = pinpointSalary(j);
       return {
         title,
         url,
         location,
         company: companyName,
         ...workplaceField(j?.workplace_type),
+        ...(salary ? { salary } : {}),
         ...(listingIdentity ? { listingIdentity } : {}),
       };
     })
