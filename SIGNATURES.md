@@ -273,3 +273,7 @@ public commit with a stated reason.
 - @yahya09206 | Yahya Hussein | 2026-12-24 | "This has become a game on both sides and I want to win it!" | id:10914845 | src:https://github.com/career-ops-hq/career-ops/discussions/9964 | n:225
 - @wildy | 2026-12-24 | "While the frontier squeezes the job market, whom does this benefit?" | id:1001506 | src:https://github.com/career-ops-hq/career-ops/discussions/10052 | n:226
 - @Pradhyumn1408 | 2026-12-26 | id:125951846 | src:https://github.com/career-ops-hq/career-ops/discussions/10126 | n:227
+- @queenofgenovia | 2026-12-26 | id:374060406 | src:https://github.com/career-ops-hq/career-ops/discussions/10183 | n:228
+- @mohssineAboutaj | mohssine aboutaj | 2026-12-27 | "i can filter what company i wanna work on based on my prefernces instead of doing this manually, which is a big move" | id:30943833 | src:https://github.com/career-ops-hq/career-ops/discussions/10217 | n:229
+- @obeckman | 2026-12-29 | id:23051318 | src:https://github.com/career-ops-hq/career-ops/discussions/10494 | n:230
+- @pegasuspect | Osman Sekerlen | 2026-12-30 | "Job search is a tedious chore, this tool helps alleviate some of the weight. Thanks." | id:1279406 | src:https://github.com/career-ops-hq/career-ops/discussions/10564 | n:231

@@ -21,6 +21,12 @@
  *   answer. This is deliberately the narrowest possible check — direct
  *   substring match, no fuzzy scoring, no new infrastructure.
  *
+ *   cv.md must state the unit on both numbers. When it states the same two
+ *   numbers with no unit on the second ("8 hours to 2"), the claim stays
+ *   excluded, and a warning quotes that cv.md line and says to write the unit
+ *   there if the number is a duration. The warning quotes cv.md, never the
+ *   story.
+ *
  *   A story whose `**Provenance:**` marker reads `user-cannot-confirm` is
  *   excluded before that check runs, whatever cv.md says: the user has said
  *   they don't know whether its figures hold, and AGENTS.md's confirmation
@@ -125,6 +131,17 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
 const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
+
+// A time reduction in cv.md with no unit on its second number ("8 hours to
+// 2"). The gate wants the unit on both numbers, so this phrase verifies
+// nothing: unitHints() only uses it to tell the user which cv.md line to edit.
+// It reads loosely on purpose, since "to 2 engineers" matches as well, and the
+// warning leaves the judgement to the user. A longer number ("2.5", "2,000",
+// "2:30", "20") or a fraction after it ("2/3", "2½", "2⅜", "2 1/2", "2 and a
+// half", "2 and one eighth") is another number, not this one. Any fraction
+// character counts (\p{No}), and so does "and" before "a", a digit or a number
+// word, whatever follows: a missing hint costs nothing.
+const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*[/⁄\p{No}]|\s+\d+\s*[/⁄]\s*\d|[\s-]+and[\s-]+(?:(?:an?|one|two|three|four|five|six|seven|eight|nine)\b|\d|\p{No}))(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/giu;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -245,6 +262,24 @@ export function verifyClaim(claim, cvText) {
     return { verified: anyVariantInText(variants, text), checkedVariants: variants };
   }
   return { verified: false, checkedVariants: [] };
+}
+
+/**
+ * The cv.md sentences that state an unverified time reduction's two numbers
+ * with no unit on the second ("from 8 hours to 2"), for the warning that says
+ * to write the unit there. Verifies nothing: the claim stays excluded.
+ * @param {object} claim
+ * @param {string} cvText
+ * @returns {string[]}
+ */
+export function unitHints(claim, cvText) {
+  if (claim.type !== 'time-reduction') return [];
+  return cvSentences(String(cvText || ''))
+    .filter((sentence) => [...sentence.matchAll(CV_NO_SECOND_UNIT_RE)]
+      // The digits as the gate will look for them: "8.0 hours to 2" would still
+      // not verify an "8 hours" claim once the unit is written.
+      .some((m) => m[1] === String(claim.before.value) && m[2] === String(claim.after.value)))
+    .map((sentence) => sentence.trim().replace(/^[-*+]\s+/, ''));
 }
 
 // ── ROI calculation ───────────────────────────────────────────────────
@@ -372,6 +407,7 @@ export function analyze(storyBankText, cvText, opts = {}) {
   let claimsFound = 0;
   let excludedUnverified = 0;
   let excludedCannotConfirm = 0;
+  const missingUnit = new Map(); // cv.md sentence -> the unit to write there
   const calculable = [];
   const uncalculable = [];
 
@@ -391,7 +427,13 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
     for (const claim of claims) {
       const { verified } = verifyClaim(claim, cvText);
-      if (!verified) { excludedUnverified += 1; continue; } // v1 safety gate — silently excluded, not flagged
+      if (!verified) { // v1 safety gate — silently excluded, not flagged
+        excludedUnverified += 1;
+        for (const sentence of unitHints(claim, cvText)) {
+          if (!missingUnit.has(sentence)) missingUnit.set(sentence, `${claim.after.value} ${isMinutes(claim.after.unit) ? 'minutes' : 'hours'}`);
+        }
+        continue;
+      }
 
       const { calculation, reason } = computeCalculation(claim, storyText, opts);
       if (calculation) {
@@ -410,6 +452,9 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
   if (excludedUnverified > 0) {
     warnings.push(`${excludedUnverified} quantified claim${excludedUnverified === 1 ? '' : 's'} found in story-bank.md ${excludedUnverified === 1 ? 'was' : 'were'} excluded: no matching figure found verbatim in cv.md (v1 safety gate).`);
+  }
+  for (const [sentence, withUnit] of missingUnit) {
+    warnings.push(`cv.md states the same two numbers with no unit on the second: "${sentence}" The gate needs a unit on both. If the second number is a duration too, write its unit in that line of cv.md (for example "${withUnit}") and run this again.`);
   }
   if (excludedCannotConfirm > 0) {
     warnings.push(`${excludedCannotConfirm} quantified claim${excludedCannotConfirm === 1 ? '' : 's'} ${excludedCannotConfirm === 1 ? 'was' : 'were'} excluded: the story is marked **Provenance:** user-cannot-confirm, so its figures are never used as a talking point.`);

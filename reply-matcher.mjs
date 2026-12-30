@@ -141,9 +141,20 @@ function matchesSpacedUppercaseCompany(text, company) {
   return false;
 }
 
+// Lowercase, then recompose. Case mapping can change how an accented letter
+// composes: Greek capital Ϊ has no precomposed form with an acute accent, so
+// NFC keeps "Ϊ́" decomposed while its lowercase "ΐ" is one code point. Comparing
+// after lowercasing and recomposing puts both sides in the same form again.
+function caselessForm(s) {
+  return s.toLowerCase().normalize('NFC');
+}
+
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
-  company = company.trim();
+  // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
+  // mail clients send NFD while the tracker usually holds NFC. Compare one form.
+  text = text.normalize('NFC');
+  company = company.trim().normalize('NFC');
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
@@ -151,9 +162,9 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
   const isShortName = Array.from(wordMaterial).length <= SHORT_NAME_MAX;
   const isCjkName = CJK_NAME_RE.test(company);
   if (isCjkName || (!isShortName && JOINED_NAME_RE.test(company))) {
-    if (text.toLowerCase().includes(company.toLowerCase())) return true;
-    const compactCompany = normalizeStr(company);
-    if (compactCompany.length > 2 && normalizeStr(text).includes(compactCompany)) return true;
+    if (caselessForm(text).includes(caselessForm(company))) return true;
+    const compactCompany = normalizeStr(company).normalize('NFC');
+    if (compactCompany.length > 2 && normalizeStr(text).normalize('NFC').includes(compactCompany)) return true;
 
     const cjkStem = isCjkName ? normalizeChinese(company) : '';
     if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
@@ -167,9 +178,10 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
       : '';
     const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
     if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
+    // Full lowercasing also covers mappings such as İ to i + combining dot, and
+    // recomposing afterwards keeps the case-insensitive match NFC-safe.
+    if (matchesOnWordBoundary(caselessForm(text), caselessForm(needle), !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
-    // Full lowercasing also covers mappings such as İ to i + combining dot.
-    if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
     if (allowUppercaseSpacing && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
@@ -308,11 +320,19 @@ export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
 }
 
 export function checkRoleMatch(text, role) {
-  if (!role || !text) return false;
+  return checkRoleMatchExact(text, role) || partialRoleMatch(text, role) !== null;
+}
 
-  if (checkRoleMatchExact(text, role)) return true;
+const ROLE_SEPARATORS = /[\s_\\/()-]+/;
+
+// What part of a role title the text holds, when not the whole of it:
+// 'word' for one plain Latin word, 'title' for any other part, which can be the
+// whole title behind a code ("PY01_python开发工程师"), null for neither.
+function partialRoleMatch(text, role) {
+  if (!role || !text) return null;
 
   const tNorm = normalizeStr(text);
+  let found = null;
 
   // Sometimes role has extra descriptors, we check if a significant part matches
   // Like "PY01_python开发工程师" vs "python开发工程师". Generic recruiting words
@@ -323,8 +343,7 @@ export function checkRoleMatch(text, role) {
   // tests the RAW text, because normalizeStr strips all whitespace and a
   // boundary rule needs the delimiters intact — there is nothing left to anchor
   // to once every character is adjacent to another.
-  const roleParts = role.split(/[\s_\\/()-]+/);
-  for (const part of roleParts) {
+  for (const part of role.split(ROLE_SEPARATORS)) {
     if (part.length <= 3) continue;
 
     // Splitting on [\s_\\/()-]+ leaves attached punctuation behind ("Director,"
@@ -381,7 +400,7 @@ export function checkRoleMatch(text, role) {
       // routed to the branch below, so this can never fire here — it is kept so
       // the two paths can be read as "unchanged" and "new" rather than
       // diffed for silent omissions.
-      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return true;
+      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return 'title';
       continue;
     }
 
@@ -398,11 +417,50 @@ export function checkRoleMatch(text, role) {
     // and misses "data_engineer", though "_" is one of the separators the role
     // title itself is split on.
     if (matchesOnWordBoundary(text, stripped)) {
-      return true; // partial match on a significant word
+      found = 'word'; // partial match on a significant word
     }
   }
 
-  return false;
+  return found;
+}
+
+// Small words that join a title. They are no partner for the word beside them:
+// "Head of" in anyone's signature is not "Head of Growth, EMEA".
+const TITLE_CONNECTORS = new Set(['of', 'and', 'for', 'the', 'in', 'at', 'to', 'de', 'du', 'des', 'la', 'et', 'und', 'für', 'y', 'e']);
+
+// True when a mail that holds a word of a title holds no more of it than that.
+// "data" and "support" are in job titles and in the footer of any mail, so one
+// word alone does not say which application a reply is about. A title that is
+// one word is not lone, and neither is a word beside its neighbor from the title
+// ("Backend Engineer" for "PY01_Senior Backend Engineer"), unless both are
+// generic recruiting words.
+// `messageKey` is the subject and body as space-separated words, with a space
+// at both ends. The sender is left out: "Acme Customer Support" is a department
+// at any company, not a reply about "Customer Support Engineer".
+function isLoneTitleWord(messageKey, role) {
+  if (isSingleWordRole(role)) return false;
+  // Punctuation parts two words ("Senior–Data Analyst", "Sr.Data Analyst"), but
+  // not inside "Women's", "FP&A" or "U.S.": their single letters would pair with
+  // "Acme's support" and "a manager".
+  const words = role.split(/[^\p{L}\p{M}\p{N}'’&.]+|[&.](?=\p{L}{3})/u).map(part => normalizeTextKey(part, ' ')).filter(Boolean);
+  const isSignificant = word => word.length > 3 && !GENERIC_ROLE_WORDS.has(word);
+  for (let i = 0; i < words.length; i++) {
+    if (TITLE_CONNECTORS.has(words[i])) continue;
+    let next = i + 1;
+    while (TITLE_CONNECTORS.has(words[next])) next++;
+    if (next < words.length && (isSignificant(words[i]) || isSignificant(words[next]))
+      && messageKey.includes(` ${words.slice(i, next + 1).join(' ')} `)) return false;
+  }
+  return true;
+}
+
+// A subject says what the mail is about, so one title word there does count
+// ("Acme Backend application"), unless it is part of the company's own name
+// ("Your application to Acme Data").
+function subjectHoldsTitleWord(subject, app) {
+  const companyWords = new Set(normalizeTextKey(app.company, ' ').split(' '));
+  const ownWords = app.role.split(ROLE_SEPARATORS).filter(part => !companyWords.has(normalizeTextKey(part)));
+  return partialRoleMatch(subject, ownWords.join(' ')) !== null;
 }
 
 // Shared ATS, job board, and webmail hosts. Mail from one of these identifies a
@@ -561,7 +619,9 @@ function canonicalStatus(raw) {
 }
 
 function companyKey(raw) {
-  return normalizeStr(normalizeChinese(String(raw ?? ''))).replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  // Same Unicode form as checkCompanyMatch(): NFC precomposes what NFD splits,
+  // so two tracker rows for one employer in different forms share one key.
+  return normalizeStr(normalizeChinese(String(raw ?? ''))).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function sameCompany(a, b) {
@@ -601,6 +661,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     const messageText = messageFields.join(' ');
     const textFields = [cand.from || '', ...messageFields];
     const textContext = textFields.join(' ');
+    const messageKey = ` ${normalizeTextKey(messageText, ' ')} `;
     const { email } = parseFromHeader(cand.from);
     const fromDomain = email?.split('@')[1];
     const hasValidSenderDomain = fromDomain && DOMAIN_SHAPE.test(fromDomain);
@@ -614,6 +675,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     let anyRoleMatch = false;
     const excludedRoles = [];
     const possibleMatches = [];
+    const loneWordMatches = [];
     
     for (const app of apps) {
       const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
@@ -626,11 +688,15 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Partial role matches need company or domain evidence (#2671).
       // An inferred company alone needs a bounded title in the message itself.
       const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const partialRole = isRoleExactMatch ? null : partialRoleMatch(textContext, app.role);
+      const isRolePartialMatch = partialRole !== null;
       const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
-      const hasBoundedRole = usesInferredName && !hasDomainMatch
+      const needsBoundedRole = usesInferredName && !hasDomainMatch;
+      const hasBoundedRole = needsBoundedRole
         && messageFields.some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
-      const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
+      const isLoneWord = !needsBoundedRole && namesRole && partialRole === 'word' && isLoneTitleWord(messageKey, app.role);
+      const isLoneSubjectWord = isLoneWord && subjectHoldsTitleWord(cand.subject, app);
+      const isRoleMatch = needsBoundedRole ? hasBoundedRole : namesRole && (!isLoneWord || isLoneSubjectWord);
       if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
 
       // The tracker Date is an evaluation date. Only an explicit own submission
@@ -665,8 +731,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
         companyHint = companyHint || app.company;
       }
 
+      // A lone word may still be the short name of this role ("the Analyst
+      // position"), so against other rows it weighs as much as a title.
+      const rivalScore = score + (isRoleMatch || isLoneWord ? 1.5 : 0);
+      if (isLoneWord) loneWordMatches.push({ applicationNum: app.num, score: rivalScore });
+
       if (isRoleMatch) {
-        score += 1.5;
+        score += isLoneWord ? 1 : 1.5;
         signals.push('role-title');
         roleHint = app.role;
       }
@@ -674,10 +745,10 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Cross-field mentions can make a competing attribution plausible.
       // Keep that evidence out of selection and unattended corroboration.
       if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 2 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 2 });
       } else if (usesInferredName && !isRoleMatch
         && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 1.5 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -691,7 +762,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
 
       if (score > 0) {
         let confidence = 'low';
-        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch) {
+        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch && !isLoneWord) {
           confidence = 'high';
         } else if ((isCompanyMatch || hasDomainMatch) && hasPostAppKeyword) {
           confidence = 'high';
@@ -723,7 +794,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
-    const competingApplication = possibleMatches.some(possible => possible.score >= highestScore
+    // A lone word gives way to a whole title in the subject only. In the body
+    // the whole title can be the other job: "... for the Backend position. Other
+    // openings: Product Designer."
+    const titleInSubject = bestMatches.some(match => match.signals.includes('role-title')
+      && checkRoleMatchExact(cand.subject || '', match.role_hint, { bounded: true }));
+    const rivals = titleInSubject ? possibleMatches : [...possibleMatches, ...loneWordMatches];
+    const competingApplication = rivals.some(possible => possible.score >= highestScore
       && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
@@ -1215,6 +1292,15 @@ export function classifyReply(cand) {
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
   const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  // A cancelled interview, with nothing offered instead, is for the user to read:
+  // the interview words below would suggest Interview.
+  if (invite.calledOff) {
+    return {
+      type: 'Unknown',
+      evidence: ['interview called off, nothing else invites'],
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil
