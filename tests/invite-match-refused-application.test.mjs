@@ -56,6 +56,8 @@ const PENDING = [
   'We will not be moving forward with your application at this stage, unless we hear from you by Friday.',
   'We will not be moving forward with your application (REF-123) until we receive your transcript.',
   'We will not be moving forward with your application (unless we hear from you by Friday).',
+  'We won\u2019t be proceeding with your application (not until we receive your transcript).',
+  'We won\u2019t be proceeding with your application - not until we receive your transcript.',
   'If you have not heard from us by Friday, we will not be moving forward with your application.',
 ];
 

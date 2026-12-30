@@ -983,7 +983,7 @@ const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
 const CONDITIONAL_REFUSAL = new RegExp([
   String.raw`(?<=\b(?:if|in case|should you)\b(?: we\b)?${clauseWithout(String.raw`\bwe\b`)}{0,300})${REFUSED_APPLICATION}`,
   String.raw`(?<=\b(?:unless|${NO_REPLY})\b${clauseWithout(String.raw`\b(?:why|but|and we)\b`)}{0,300})${REFUSED_APPLICATION}`,
-  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:until|unless|if|should)\b)|\((?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
+  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:(?:not )?until|unless|if|should)\b)|\((?!not until\b)(?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
 ].join('|'), 'g');
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
