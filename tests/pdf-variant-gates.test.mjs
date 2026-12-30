@@ -136,7 +136,10 @@ test('every shipped CV template records the policy, and the ATS fold keeps it (#
   for (const dir of ['templates', 'templates/ats']) {
     for (const f of readdirSync(join(ROOT, dir)).filter((n) => /^cv-template.*\.html$/.test(n))) {
       const r = build({ strict_source: true }, join(ROOT, dir, f));
-      assert.ok(r.html.replace(/<!--[\s\S]*?-->/g, '').includes(POLICY), `${f}: ${r.out}`);
+      // Live markup, not text inside an HTML comment.
+      const at = r.html.indexOf(POLICY);
+      const before = r.html.slice(0, Math.max(at, 0));
+      assert.ok(at !== -1 && before.lastIndexOf('<!--') <= before.lastIndexOf('-->'), `${f}: ${r.out}`);
     }
   }
   assert.equal(transformPayload({ strict_source: true, competencies: ['Kafka'], skills: [] }).payload.strict_source, true);
