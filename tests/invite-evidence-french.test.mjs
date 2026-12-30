@@ -134,6 +134,14 @@ test('the minutes count wherever the space around "h" is', () => {
   }
 });
 
+test('an upkeep appointment stays one across a comma or a line break', () => {
+  for (const text of [
+    "L'entretien de votre véhicule, prévu le 16 décembre 2026 à 14h30.",
+    "L'entretien de votre véhicule\nle 16 décembre 2026 à 14h30.",
+    "L'entretien de votre véhicule aura lieu\nle 16 décembre 2026 à 14h30.",
+  ]) assert.equal(inviteEvidence({ subject: 'Confirmation de votre entretien', text, date: new Date('2026-12-01T09:00:00') }).invite, false, text);
+});
+
 test('an upkeep footer leaves the invitation alone', () => {
   const text = "Merci de vous présenter le 16 décembre 2026 à 10h.\n\nGarage Acme\nL'entretien de votre véhicule, notre métier.";
   const evidence = inviteEvidence({ subject: 'Convocation à un entretien', text, date: new Date('2026-12-01T09:00:00') });
