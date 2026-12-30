@@ -151,3 +151,9 @@ test('"of base" inside a bonus clause does not make the bonus the pay', () => {
   assert.deepEqual(range('Base $30-$35; annual bonus $1K-$2K (10% of base)'), [30, 35, 'USD', null]);
   assert.deepEqual(range('base $50K-60K (bonus eligible)'), [50000, 60000, 'USD', 'year']);
 });
+
+test('a bonus range listed before the base range is not a bound of the pay', () => {
+  assert.deepEqual(range('Bonus $100-$200; Base $30-$35'), [30, 35, 'USD', null]);
+  assert.deepEqual(range('Bonus $100-$200; Base $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.equal(parseCompText('Bonus $100-$200'), null);
+});
