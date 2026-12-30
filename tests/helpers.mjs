@@ -788,7 +788,8 @@ export function run(cmd, args = [], opts = {}) {
   const isolatedOpts = args.includes('merge-tracker.mjs') && env.CAREER_OPS_ADDITIONS
     ? { ...opts, env: { ...env, CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(env.CAREER_OPS_ADDITIONS) } }
     : opts;
-  opts = isolatedOpts;
+  // The web unit suites print about 1 MiB, execFileSync's default limit (ENOBUFS).
+  opts = { maxBuffer: 64 * 1024 * 1024, ...isolatedOpts };
   try {
     return execFileSync(exe, args, { cwd: ROOT, encoding: 'utf-8', timeout: 30000, ...opts }).trim();
   } catch (e) {

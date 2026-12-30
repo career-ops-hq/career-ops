@@ -217,12 +217,14 @@ const settingsSaves = [
     }, "PUT")),
     saved: /"new": true/,
     backup: false,
+    // Read once for the size limit while the upload arrives, then again for the save.
+    reads: 2,
   },
 ];
 
 const readOnlyFolder = { skip: (process.platform === "win32" || process.getuid?.() === 0) && "needs a folder the test cannot write to" };
 
-for (const { name, file, original, save, saved, backup = true, unresolved = 500 } of settingsSaves) {
+for (const { name, file, original, save, saved, backup = true, unresolved = 500, reads = 1 } of settingsSaves) {
   test(`saving ${name} updates the shared file without replacing its link`, async (t) => {
     const { root, shared } = settingsFixture(t);
     const alias = path.join(root, file);
@@ -267,22 +269,21 @@ for (const { name, file, original, save, saved, backup = true, unresolved = 500 
     fs.writeFileSync(other, "ANOTHER FILE\n");
     if (!link(t, target, alias)) return;
 
-    // The link moves right after the save has read the file.
+    // The link moves right after the save has read the file it will replace.
     const real = fs.realpathSync.native(target);
     const read = fs.readFileSync;
-    let moved = false;
+    let left = reads;
     t.mock.method(fs, "readFileSync", (from, ...args) => {
-      const isTarget = !moved && typeof from === "string" && fs.existsSync(from) && fs.realpathSync.native(from) === real;
+      const isTarget = left > 0 && typeof from === "string" && fs.existsSync(from) && fs.realpathSync.native(from) === real;
       const content = read(from, ...args);
-      if (isTarget) {
-        moved = true;
+      if (isTarget && --left === 0) {
         fs.unlinkSync(alias);
         fs.symlinkSync(other, alias, "file");
       }
       return content;
     });
     const reply = await save(original);
-    assert.ok(moved);
+    assert.equal(left, 0);
     assert.equal(reply.status, 200, await reply.clone().text());
     assert.equal(read(other, "utf8"), "ANOTHER FILE\n");
     assert.match(read(target, "utf8"), saved);
@@ -321,20 +322,6 @@ for (const { name, file, original, save, saved, backup = true, unresolved = 500 
     assert.ok(fs.lstatSync(alias).isSymbolicLink());
   });
 }
-
-test("prep progress sent without a version is not saved over a link that leads nowhere", async (t) => {
-  const { folder, root } = fixture(t);
-  const alias = path.join(root, "data", "prep-progress.json");
-  const notAFolder = path.join(folder, "shared");
-  fs.mkdirSync(path.dirname(alias));
-  fs.writeFileSync(notAFolder, "A FILE\n");
-  if (!link(t, path.join(notAFolder, "prep-progress.json"), alias)) return;
-
-  const reply = await savePrepProgress(request("prep-progress", { ticks: { new: true }, tasks: {} }, "PUT"));
-  assert.equal(reply.status, 500, await reply.clone().text());
-  assert.ok(fs.lstatSync(alias).isSymbolicLink(), "the failed save replaced the link");
-  assert.equal(fs.readFileSync(notAFolder, "utf8"), "A FILE\n");
-});
 
 // realpath cannot follow this link while its target is missing, and the lock's own
 // fallback reads "bridge/.." as text: a folder up from the link, not from the target.
