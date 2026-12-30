@@ -11,7 +11,7 @@ import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
-import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
+import { createKimiStderrFilter, parseClaudeEvent } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -281,10 +281,14 @@ export async function POST(req: Request) {
     start(controller) {
       let buf = "";
       let emitted = false;
+      let timedOut = false;
+      let resultError: string | undefined;
       let codexStderr = "";
+      const limitMs = 480_000;
       killer = setTimeout(() => {
+        timedOut = true;
         terminateChild();
-      }, 480_000);
+      }, limitMs);
       const safeClose = () => {
         if (!closed) {
           closed = true;
@@ -296,10 +300,14 @@ export async function POST(req: Request) {
           }
         }
       };
-      const safeEnqueue = (s: string): boolean => {
+      // One JSON event per line, as the assistant sends them (#10357): the AI's
+      // text, this route's notices, and a last "complete" event that says whether
+      // the CLI finished. In plain text a search that failed looked like one that
+      // ended, and a notice could be read as an offer.
+      const safeEnqueue = (s: string, type = "notice", failed = false): boolean => {
         if (closed || !s) return false;
         try {
-          controller.enqueue(encoder.encode(s));
+          controller.enqueue(encoder.encode(JSON.stringify({ type, text: s, failed }) + "\n"));
           return true;
         } catch {
           closed = true; // controller already closed underneath us — stop, never crash
@@ -314,18 +322,25 @@ export async function POST(req: Request) {
       const emitAi = (s: string) => {
         if (!s) return;
         emitted = true;
-        safeEnqueue(knownFilter.feed(s));
+        safeEnqueue(knownFilter.feed(s), "text");
       };
       // Same honesty as /api/run: a runtime with no verified fencing mechanism
       // runs with its default access, and that must be visible rather than
-      // inferred from which CLI happens to be selected (#2507). This stream is
-      // plain text, so the notice is a leading line rather than an event.
+      // inferred from which CLI happens to be selected (#2507). It leads the
+      // stream as a notice event.
       const fencing = fencingReport({ cliId, cliName: spec.name, capabilities: CAPS.webSearchOnly });
       if (fencing.notice) safeEnqueue(`⚠️ ${fencing.notice}
 
 `);
       if (substitution) safeEnqueue(`⚠️ ${substitution}\n\n`);
 
+      // A text delta is the AI's answer. An error result is why the run failed:
+      // a usage limit or an overloaded API arrives there, often with no text.
+      const readClaudeLine = (line: string) => {
+        const event = parseClaudeEvent(line);
+        if (event?.text) emitAi(event.text);
+        if (event?.error) resultError = event.error;
+      };
       const kimiStderr = cliId === "kimi" ? createKimiStderrFilter() : null;
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
@@ -343,18 +358,8 @@ export async function POST(req: Request) {
         buf += d.toString();
         let nl: number;
         while ((nl = buf.indexOf("\n")) !== -1) {
-          const line = buf.slice(0, nl).trim();
+          readClaudeLine(buf.slice(0, nl));
           buf = buf.slice(nl + 1);
-          if (!line) continue;
-          try {
-            const obj = JSON.parse(line);
-            if (obj.type === "stream_event" && obj.event?.type === "content_block_delta") {
-              const text = obj.event.delta?.text;
-              if (typeof text === "string") emitAi(text);
-            }
-          } catch {
-            /* partial / non-json line — skip */
-          }
         }
       });
       child.stderr.on("data", (d: string) => {
@@ -377,15 +382,10 @@ export async function POST(req: Request) {
           safeEnqueue(`\n[${spec.name}] ${s.trim()}\n`);
         }
       });
-      child.on("error", (e) => {
-        safeEnqueue(`
-[error launching ${spec.name}: ${e.message}]`);
-        spill?.cleanup?.();
-        cleanupChildCwd();
-        safeClose();
-      });
-
-      child.on("close", (code) => {
+      // How the run ended goes out once, in the last event. A CLI that stopped
+      // with an error after one offer, or before any, is not a search that found
+      // nothing more.
+      const finish = (code?: number | null, signal?: NodeJS.Signals | null, launchError?: Error) => {
         clearTerminationTimers();
         const kimiTail = kimiStderr?.flush();
         if (kimiTail) safeEnqueue(`\n[${spec.name}] ${kimiTail}\n`);
@@ -397,6 +397,7 @@ export async function POST(req: Request) {
           return;
         }
 
+        let codexDiagnostics = false;
         if (isCodex) {
           let finalText = "";
 
@@ -410,12 +411,11 @@ export async function POST(req: Request) {
 
           if (finalText) {
             emitAi(finalText);
-            safeEnqueue(knownFilter.flush());
-          } else if (code !== 0) {
+          } else if (!launchError && code !== 0) {
             const diagnosticText = codexStderr.trim();
-            const diagnosticsCaptured = diagnosticText.length > 0;
+            codexDiagnostics = diagnosticText.length > 0;
 
-            if (diagnosticsCaptured) {
+            if (codexDiagnostics) {
               const lowerDiagnostics = diagnosticText.toLowerCase();
               const diagnosticMarkers = [
                 "error",
@@ -436,27 +436,38 @@ export async function POST(req: Request) {
                 diagnosticMarkers,
               });
             }
-
-            safeEnqueue(
-              `
-[Codex exited with code ${code ?? "unknown"}${
-                diagnosticsCaptured ? "; diagnostic output captured" : ""
-              }]
-`,
-            );
-          } else if (!emitted) {
-            safeEnqueue("_(no final output from Codex)_");
           }
 
           cleanupChildCwd();
-          safeClose();
-          return;
+        } else if (isClaude) {
+          readClaudeLine(buf);
         }
+        safeEnqueue(knownFilter.flush(), "text");
 
-        safeEnqueue(knownFilter.flush());
-        if (!emitted) safeEnqueue("_(no output — is the CLI authenticated?)_");
+        // The first that applies, in the assistant's order (#10357). A CLI that
+        // ended cleanly without a word gave no reason, so the sign-in is only
+        // asked about then.
+        const failure = timedOut
+          ? `timed out after ${limitMs / 60_000} minutes`
+          : resultError
+            ? resultError
+            : signal
+              ? `terminated by ${signal}`
+              : launchError
+                ? `error launching ${spec.name}: ${launchError.message}`
+                : code !== 0
+                  ? `exited with code ${code ?? "unknown"}${codexDiagnostics ? "; diagnostic output captured" : ""}`
+                  : emitted
+                    ? undefined
+                    : isCodex
+                      ? "no final output from Codex"
+                      : "no output. Is the CLI authenticated?";
+        if (failure) safeEnqueue(`[${spec.name}: search incomplete — ${failure}]`, "complete", true);
+        else safeEnqueue(" ", "complete");
         safeClose();
-      });
+      };
+      child.on("error", (e) => finish(undefined, undefined, e));
+      child.on("close", (code, signal) => finish(code, signal));
     },
     cancel() {
       closed = true;
@@ -472,7 +483,7 @@ export async function POST(req: Request) {
 
   return new Response(stream, {
     headers: {
-      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
     },

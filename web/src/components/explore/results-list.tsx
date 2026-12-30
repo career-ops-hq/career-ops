@@ -126,12 +126,12 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
           </p>
           <p className="text-[12px] text-faint">
             {isAi
-              ? t("found by AI on the open web · unverified until you evaluate")
+              ? t("found by AI on the open web · unverified until you evaluate") + (partial ? " · " + t("the search stopped early, so this list may be incomplete") : "")
               : employer
                 ? t("From selected employer sites · check the original JD · 0 tokens spent")
                 : `${companiesScanned > 0 ? t("{n} companies scanned", { n: companiesScanned.toLocaleString(intlLocale(t.locale)) }) + " · " : ""}${t("0 tokens spent")}${partial ? " · " + t("some boards were unreachable (normal for public directories)") : ""}`}
           </p>
-          {!isAi && error && <p className="text-[12px] text-amber-800 dark:text-amber-300">{renderExploreMsg(t, error)}</p>}
+          {error && <p className="text-[12px] text-amber-800 dark:text-amber-300">{renderExploreMsg(t, error)}</p>}
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">

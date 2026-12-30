@@ -19,6 +19,7 @@ import {
 } from "@/lib/explore";
 import { CHINA_PRESET, EMPLOYER_LABEL, employerRequest } from "@/lib/employer-preset.mjs";
 import { makeAiStreamParser, type AiTraceChunk } from "@/lib/explore-ai";
+import { readAssistantStream } from "@/lib/assistant-stream.mjs";
 import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
 import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
@@ -534,6 +535,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setMatchCount(0);
     setAiTrace([]);
     setAiCost({ searches: 0, candidates: 0, fetches: 0 });
+    setPartial(false);
     setError(null);
     setScannerMissing(false);
     setStatus(msg("Casting across the open web…"));
@@ -598,12 +600,18 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       } else if (!r.body) {
         sawError = msg("No response stream.");
       } else {
-        const reader = r.body.getReader();
-        const dec = new TextDecoder();
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          handle(parser.feed(dec.decode(value, { stream: true })));
+        // The route sends the assistant's event stream. Only "text" is the AI's
+        // own and can hold an offer. The last event says whether the CLI
+        // finished, and a stream that ends without it throws.
+        for await (const event of readAssistantStream(r.body)) {
+          if (event.type === "text") {
+            handle(parser.feed(event.text));
+            continue;
+          }
+          // The trace joins its pieces, so a notice keeps a line of its own.
+          const text = event.text.trim();
+          if (text) handle([{ kind: "narration", text: `\n${text}\n` }]);
+          if (event.failed) sawError = rawMsg(text) ?? msg("stream error");
         }
         handle(parser.flush());
       }
@@ -616,6 +624,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     writeSearchUrl(aiToParams(intent));
     runningRef.current = false;
     if (acc.length > 0) {
+      // A search that did not finish keeps what it found, as a partial scan
+      // does: marked partial, with the reason beside the results.
+      if (sawError || aborted) setPartial(true);
+      if (sawError) setError(sawError);
       setMatchCount(acc.length);
       setPhase("revealing");
       setStatus(msgN(acc.length, "{n} candidate found.", "{n} candidates found."));
