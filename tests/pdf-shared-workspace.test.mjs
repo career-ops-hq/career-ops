@@ -33,7 +33,8 @@ const painterSource = String.raw`
 `;
 
 async function painter(t, env) {
-  const childEnv = { ...process.env, ...env, CAREER_OPS_PDF_SHARED: '', CAREER_OPS_PDF_SOCKET: '' };
+  // Verification is off because Poppler, where installed, refuses the stand-in PDF.
+  const childEnv = { ...process.env, ...env, CAREER_OPS_PDF_SHARED: '', CAREER_OPS_PDF_SOCKET: '', CAREER_OPS_PDF_VERIFY: 'off' };
   const child = spawn(process.execPath, ['--input-type=module', '-e', painterSource], {
     cwd: ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
