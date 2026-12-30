@@ -77,6 +77,8 @@ test("a typed search is written onto the list entry only when the address bar la
   assert.equal(listEntrySync("/pipeline", "tab=ALL&sort=tracker&dir=1", "Fixture"), "/pipeline?tab=ALL&sort=tracker&dir=1&q=Fixture");
   assert.equal(listEntrySync("/pipeline", "tab=ALL&sort=tracker&dir=1&q=Fixture", "Fixture"), "");
   assert.equal(listEntrySync("/pipeline", "tab=ALL&q=Fixture", ""), "/pipeline?tab=ALL");
+  // A view still loading is what Back has to return to.
+  assert.equal(listEntrySync("/pipeline", "tab=APPLIED", "", "tab=APPLIED&view=kanban"), "/pipeline?tab=APPLIED&view=kanban");
 });
 
 test("the list, the studio, and the checklist walk back through the real entry", () => {
@@ -85,7 +87,7 @@ test("the list, the studio, and the checklist walk back through the real entry",
   const back = readFileSync(new URL("./components/back-link.tsx", root), "utf8");
   const studio = readFileSync(new URL("./components/cv-studio/cv-studio.tsx", root), "utf8");
   const pdf = readFileSync(new URL("./components/generate-pdf-button.tsx", root), "utf8");
-  assert.match(pipeline, /listEntrySync\(pathname, params\.toString\(\), q\)/);
+  assert.match(pipeline, /listEntrySync\(pathname, params\.toString\(\), q, listQuery\)/);
   assert.match(pipeline, /state\.__NA !== true/);
   const syncAt = pipeline.indexOf("function syncTypedSearch");
   const syncEnd = pipeline.indexOf("useEffect(", syncAt);

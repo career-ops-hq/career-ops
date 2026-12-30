@@ -41,6 +41,23 @@ test("the Kanban view shows the whole pipeline and stays in the address", { skip
     }
   }
 
+  // Keeps list navigations waiting, so a click can land before one finishes.
+  async function holdNavigation() {
+    let open;
+    let count = 0;
+    const held = new Promise((resolve) => { open = resolve; });
+    const list = (target) => target.pathname === "/pipeline";
+    const hold = async (route) => {
+      const headers = route.request().headers();
+      if (!headers.rsc || headers["next-router-prefetch"]) return route.continue();
+      count += 1;
+      await held;
+      await route.continue().catch(() => {});
+    };
+    await page.route(list, hold);
+    return { started: () => count > 0, release: async () => { open(); await page.unroute(list, hold); } };
+  }
+
   await t.test("every stage shows, whichever tab was open", async () => {
     await page.goto(`${origin}/pipeline?tab=APPLIED`);
     await mode("Kanban").click();
@@ -142,30 +159,40 @@ test("the Kanban view shows the whole pipeline and stays in the address", { skip
   await t.test("a quick change of mind about the view is kept", async () => {
     await page.goto(`${origin}/pipeline?tab=APPLIED`);
     await until(async () => await stageTab("APPLIED").count() === 1 && await stageTab("APPLIED").getAttribute("aria-pressed") === "true");
-    // Hold the navigation open so the second click lands before it finishes.
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    let navigations = 0;
-    const hold = async (route) => {
-      const headers = route.request().headers();
-      if (!headers.rsc || headers["next-router-prefetch"]) return route.continue();
-      navigations += 1;
-      await held;
-      await route.continue().catch(() => {});
-    };
-    await page.route("**/pipeline?*", hold);
+    const { release, started } = await holdNavigation();
     await mode("Kanban").click();
     await board.waitFor();
-    await until(() => navigations > 0);
+    await until(started);
     assert.doesNotMatch(page.url(), /view=kanban/, "the board shows before the address changes");
     await mode("Table").click();
     await board.waitFor({ state: "detached", timeout: 5_000 }).finally(release);
     await page.waitForLoadState("networkidle");
     await page.waitForTimeout(500);
-    await page.unroute("**/pipeline?*", hold);
     assert.doesNotMatch(page.url(), /view=/);
     assert.match(page.url(), /tab=APPLIED/);
     assert.equal(await board.count(), 0, "the first click does not bring the board back");
+  });
+
+  await t.test("a role opened before the board has loaded leads back to the board", async () => {
+    await page.goto(`${origin}/pipeline?tab=APPLIED`);
+    await until(async () => await stageTab("APPLIED").count() === 1);
+    const { release, started } = await holdNavigation();
+    try {
+      await mode("Kanban").click();
+      const role = column("Evaluated").getByRole("link", { name: /Fixture Alpha/ });
+      await role.waitFor();
+      await until(started);
+      assert.doesNotMatch(page.url(), /view=kanban/, "the board shows before the address changes");
+      assert.match(await role.getAttribute("href"), /view=kanban/);
+      await role.click();
+      await page.waitForURL(/\/pipeline\/1\?/);
+      assert.match(page.url(), /view=kanban/);
+    } finally {
+      await release();
+    }
+    await page.goBack();
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    assert.match(page.url(), /view=kanban/);
   });
 
   await t.test("a failed save stays visible when its column was folded meanwhile", async () => {

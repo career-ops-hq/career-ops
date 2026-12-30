@@ -218,18 +218,18 @@ export function PipelineView({
   // reload or the browser Back button still has it. Tab changes include the
   // typed value immediately, before that pause.
   const qRef = useRef(params.get("q") ?? "");
-  // The query a navigation still under way asked for. The next click builds on
-  // it, so going back to the view on screen before is not taken for no change.
-  const requestedQuery = useRef<string | null>(null);
+  // The page shows a chosen view or tab before the address has it. Until then
+  // links and the next click build on the query that was asked for.
+  const [pendingQuery, setPendingQuery] = useState<string | null>(null);
+  const listQuery = isPending && pendingQuery !== null ? pendingQuery : params.toString();
   const commitParams = useCallback(
     (updates: Record<string, string | number | null>) => {
-      const current = requestedQuery.current ?? params.toString();
-      const qs = queryWithLiveSearch(current, updates, qRef.current);
-      if (qs === current) return false;
+      const qs = queryWithLiveSearch(listQuery, updates, qRef.current);
+      if (qs === listQuery) return false;
       const href = `${pathname}${qs ? `?${qs}` : ""}`;
       // Search already filtered the rows. A transition would hide them.
       if (isSearchOnlyWrite(updates)) {
-        if (requestedQuery.current !== null) requestedQuery.current = qs;
+        if (isPending) setPendingQuery(qs);
         router.replace(href, { scroll: false });
         return true;
       }
@@ -238,18 +238,18 @@ export function PipelineView({
         if ((PIPELINE_TABS as readonly string[]).includes(nextTab)) setPendingTab(nextTab as Tab);
       }
       if (Object.prototype.hasOwnProperty.call(updates, "view")) setPendingView(pipelineViewMode(updates.view == null ? null : String(updates.view)));
-      requestedQuery.current = qs;
+      setPendingQuery(qs);
       startRouteProgress();
       startNavigation(() => {
         router.replace(href, { scroll: false });
       });
       return true;
     },
-    [params, router, pathname, startNavigation],
+    [listQuery, isPending, router, pathname, startNavigation],
   );
   const { q, setQ, setParams, cancelPendingSearch } = useListSearch(params, commitParams, qRef);
   // Typing stays local until the URL catches up, so include it when leaving.
-  const liveListQuery = pipelineQuery(params.toString(), q);
+  const liveListQuery = pipelineQuery(listQuery, q);
   // The list entry has to carry that search too. Otherwise Back compares the
   // return link with an older URL and opens a fresh list at the top.
   function syncTypedSearch(event: MouseEvent<HTMLAnchorElement>) {
@@ -260,7 +260,7 @@ export function PipelineView({
     // The search timer would router.replace this list and can steal the click
     // if the list is still mounted while the next page loads.
     cancelPendingSearch();
-    const next = listEntrySync(pathname, params.toString(), q);
+    const next = listEntrySync(pathname, params.toString(), q, listQuery);
     if (!next) return;
     const state = window.history.state;
     if (!state || state.__NA !== true) return;
@@ -269,7 +269,7 @@ export function PipelineView({
 
   useEffect(() => {
     if (isPending) return;
-    requestedQuery.current = null;
+    setPendingQuery(null);
     setPendingTab(null);
     setPendingView(null);
   }, [isPending]);
@@ -389,18 +389,17 @@ export function PipelineView({
   // The rendered link keeps the deferred search, so a keystroke does not
   // re-render every row. A click reads the box as it is now. The list URL is
   // written after commit, so a render React abandons cannot change it.
-  const detailQuery = pipelineQuery(params.toString(), deferredQ);
-  const paramsText = params.toString();
-  const paramsRef = useRef(paramsText);
+  const detailQuery = pipelineQuery(listQuery, deferredQ);
+  const paramsRef = useRef(listQuery);
   const routerRef = useRef(router);
   // followDetail stays the same function across keystrokes so a memoized row
   // can skip the render. The ref still sees the latest list-entry write.
   const syncSearchRef = useRef(syncTypedSearch);
   useLayoutEffect(() => {
-    paramsRef.current = paramsText;
+    paramsRef.current = listQuery;
     routerRef.current = router;
     syncSearchRef.current = syncTypedSearch;
-  }, [paramsText, router, syncTypedSearch]);
+  }, [listQuery, router, syncTypedSearch]);
   const followDetail = useCallback((event: MouseEvent<HTMLAnchorElement>, n: string) => {
     const href = trackerDetailHref(n, paramsRef.current, qRef.current);
     event.currentTarget.href = href;

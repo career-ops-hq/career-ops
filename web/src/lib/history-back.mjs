@@ -45,10 +45,11 @@ export function previousMatchIndex(href, currentHref, currentIndex, entries) {
  * @param {string} pathname
  * @param {string} currentSearch `params.toString()`, without a leading ?
  * @param {string} typed
+ * @param {string} [pendingSearch] the query of a navigation still under way
  * @returns {string}
  */
-export function listEntrySync(pathname, currentSearch, typed) {
-  const next = pipelineQuery(currentSearch, typed);
+export function listEntrySync(pathname, currentSearch, typed, pendingSearch = currentSearch) {
+  const next = pipelineQuery(pendingSearch, typed);
   if (next === currentSearch) return "";
   return `${pathname}${next ? `?${next}` : ""}`;
 }
