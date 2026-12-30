@@ -222,13 +222,31 @@ export function checkRequest({ secFetchSite, origin, host, allowedHosts, allowed
   // If an Origin is present it must match Host; absent Origin (curl, server
   // fetch) cannot be a browser CSRF, so allow it.
   if (origin == null) return { ok: true };
-  let originHost;
+  let originUrl;
   try {
-    originHost = new URL(origin).host.toLowerCase();
+    originUrl = new URL(origin);
   } catch {
     return block("invalid Origin header"); // includes the opaque "null" origin
   }
-  if (originHost !== String(host).trim().toLowerCase()) {
+  const originHost = originUrl.host.toLowerCase();
+  // Normalize the Host header the same way the browser normalized Origin:
+  // new URL(origin) drops the scheme's default port (localhost:80 on http,
+  // localhost:443 on https), so compare against the host part of
+  // <origin scheme>//<Host>. A default-port deployment (e.g. PORT=80 behind a
+  // reverse proxy) is the same origin, not a mismatch. A Host that is not a
+  // bare host[:port] (a path, query, fragment, userinfo or empty port part —
+  // /[/?#@]/ or a trailing ":") is compared as written, so it never matches.
+  const rawHost = String(host).trim();
+  if (!/^(\[[0-9a-f:.]+\]|[^\s/?#@:[\]]+)(:\d+)?$/i.test(rawHost)) {
+    return block("cross-origin request refused (Origin does not match Host)");
+  }
+  let hostHost;
+  try {
+    hostHost = new URL(`${originUrl.protocol}//${rawHost}`).host.toLowerCase();
+  } catch {
+    hostHost = rawHost.toLowerCase();
+  }
+  if (originHost !== hostHost) {
     return block("cross-origin request refused (Origin does not match Host)");
   }
   return { ok: true };
