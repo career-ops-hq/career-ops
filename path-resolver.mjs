@@ -355,6 +355,36 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
+ * The configured tracker's path before its links were followed, when
+ * `trackerPath` is that tracker with them followed: what resolveTrackerPath()
+ * returns, or the path a first merge creates (resolveTrackerPathForWrite()).
+ * The data root's own `data/applications.md` counts as configured too: a
+ * script that starts another hands it that tracker's real path in
+ * CAREER_OPS_TRACKER. Any other path comes back as it is, and so does this one
+ * when the data root can't be read.
+ *
+ * Following the links is right for the lock. A caller that wants to know
+ * whether `data/` or `applications.md` is a link, and where, asks here.
+ *
+ * @param {string} trackerPath - Absolute tracker path.
+ * @returns {string}
+ */
+export function trackerPathAsConfigured(trackerPath) {
+  let root;
+  try {
+    root = getDataRoot();
+  } catch {
+    return trackerPath;
+  }
+  for (const configured of [rawTrackerPath(root), join(root, 'data/applications.md')]) {
+    const raw = resolve(configured);
+    // The same spelling has no link on the way, so there is nothing to follow.
+    if (raw !== trackerPath && canonicalizeTrackerPath(raw) === trackerPath) return raw;
+  }
+  return trackerPath;
+}
+
+/**
  * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
  * or a legacy root/pipeline.md when only that one exists.
  *

@@ -31,6 +31,7 @@ import { OUTCOME_MAP } from './lib/outcome-types.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { kebab } from './lib/output-names.mjs';
 import {
+  captureDirsFor,
   companiesMatchIgnoringCorporateForm,
   normalizeCompany,
   pathIsInsideCanonical,
@@ -548,16 +549,22 @@ const captureReportNum = linkedReports.length === 1 ? linkedReports[0] : null;
 // so it still looks for 'unknown': the name archive-posting gives a posting
 // whose company it could not detect.
 const captureCompanySlug = captureSlug(matchedRow.company) || 'unknown';
-const captureDir = resolve(repoRoot, 'jds');
-const findPostingCapture = () => captureReportNum === null
-  ? findCaptureForUrl(captureDir, targetUrl)
-  : findCaptureForReport(captureDir, captureReportNum, { companySlug: captureCompanySlug });
+const captureDirs = captureDirsFor(appsFile);
+const findPostingCapture = () => {
+  for (const captureDir of captureDirs) {
+    const found = captureReportNum === null
+      ? findCaptureForUrl(captureDir, targetUrl)
+      : findCaptureForReport(captureDir, captureReportNum, { companySlug: captureCompanySlug });
+    if (found) return found;
+  }
+  return null;
+};
 
 // Case 1: Check if there's already an archived posting link in the notes column
 const notesLink = matchedRow.notes && matchedRow.notes.match(/local:(jds\/[^\s|)]+)/)?.[1];
 if (notesLink) {
-  const fullPath = resolve(repoRoot, notesLink);
-  if (existsSync(fullPath)) {
+  const fullPath = captureDirs.map((dir) => resolve(dirname(dir), notesLink)).find((path) => existsSync(path));
+  if (fullPath) {
     resolvedPostingPath = fullPath;
     postingArchived = true;
   }

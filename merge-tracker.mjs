@@ -42,6 +42,8 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+// The tracker's folder as its workspace has it: the base of a report link.
+import { trackerDirInWorkspace } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
@@ -525,6 +527,9 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+  // The folder report links are written relative to. Not TRACKER_DIR: in a
+  // linked data/ that is the real folder, somewhere else than REPORTS_ROOT.
+  const LINK_BASE_DIR = trackerDirInWorkspace(APPS_FILE);
   const PDF_INDEX_FILE = options.pdfIndexFile ?? join(REPORTS_ROOT, 'data', 'pdf-index.tsv');
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
@@ -540,7 +545,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} reportField - Raw report cell from a TSV addition.
    * @returns {string} Markdown report link relative to the tracker file.
    */
-  const normalizeReportLink = (reportField) => normalizeLink(reportField, TRACKER_DIR, REPORTS_ROOT);
+  const normalizeReportLink = (reportField) => normalizeLink(reportField, LINK_BASE_DIR, REPORTS_ROOT);
 
   // Ensure required directories exist (fresh setup)
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
