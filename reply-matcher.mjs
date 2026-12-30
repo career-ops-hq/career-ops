@@ -1266,7 +1266,8 @@ export function classifyReply(cand) {
   // as a French invitation does.
   const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
     || (!frenchInvitation && signal !== 'interview_invite' && !isAction && (checkFrench(FRENCH_AUTO)
-      || (!interviewKeywords.some((keyword) => liveLower.includes(keyword.toLowerCase())) && checkGerman(germanReceipts))));
+      || (!invite.reasons.some((reason) => reason.endsWith('direct invitation'))
+        && !interviewKeywords.some((keyword) => liveLower.includes(keyword.toLowerCase())) && checkGerman(germanReceipts))));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
