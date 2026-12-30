@@ -296,7 +296,7 @@ test("only a missing profile falls back silently", () => {
 });
 
 test("profile amounts and thresholds agree with the core", () => {
-  const amounts = [null, 120000, -1, "", "$180K-240K", "150000-200000", "$120K", "150-180K", "\u20ac90k to \u20ac110k", "negotiable", "4 weeks, $130,000"];
+  const amounts = [null, 120000, -1, "", "$180K-240K", "150000-200000", "$120K", "150-180K", "\u20ac90k to \u20ac110k", "negotiable", "4 weeks, $130,000", "70.000-80.000 \u20ac", "70k\u20ac-80k\u20ac", "70,5k-80k", "70 000 - 80 000", "70.000 EUR - 80.000 EUR", "$1.125M", "$120000.000"];
   for (const text of amounts) assert.deepEqual(parseProfileAmount(text), coreAmount(text), String(text));
   const profiles = [null, {}, { currency: "eur", target_range: "90k-110k" }, { target_range: "$150K-180K", minimum: "$140K" }, { currency: "dollars", minimum: "open", target_range: "$100K" }];
   const shared = ({ currency, targetMin, targetMax, floor }) => ({ currency, targetMin, targetMax, floor });

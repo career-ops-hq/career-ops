@@ -222,6 +222,161 @@ export function formatPayRange(range) {
 }
 
 // ── Profile target / floor ─────────────────────────────────────────
+//
+// The amount clean-up below is a copy of the one in lib/comp-fields.mjs: this
+// module reaches the browser, and that one reads files. comp.test.mjs holds the
+// two to the same answers.
+
+const ISO_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'AUD', 'NZD', 'CHF', 'SGD', 'INR',
+  'PLN', 'SEK', 'NOK', 'DKK', 'JPY', 'MXN', 'BRL', 'HKD', 'ZAR', 'AED', 'ILS', 'HUF'];
+const ISO_STRIP_RE = new RegExp(`\\b(?:${ISO_CURRENCIES.join('|')})\\b[ \\t]*`, 'g');
+
+/**
+ * Rewrite the number notation most of Europe writes into the plain form the
+ * parser reads.
+ *
+ * "45.000" and "120’000" are thousands, not a decimal point: a dot or an
+ * apostrophe between digit groups of exactly three is a separator. "1234,56"
+ * is a decimal comma, taken only when one or two digits follow and the number
+ * carries no other comma, which keeps both a US "45,000" and India's
+ * "12,00,000" intact. "45000 €" puts the currency symbol before the figure,
+ * the way the amount pattern expects it.
+ *
+ * A comma reaches the conversion even with no other notation around it: a
+ * posting that writes "1234,56 euros per month" carries no symbol and no dot,
+ * and skipping it left the comma to be read as a thousands separator.
+ *
+ * Without this, "€45.000 - 60.000" read as 45 to 60 with no period word and
+ * was stored as an hourly rate, and "€45.000 - €60.000 per year" was dropped
+ * to no pay at all.
+ *
+ * A number that already groups with commas is written the US way, where the dot
+ * is the decimal point however many digits follow it: "$1,250.500" is 1250.5,
+ * not 1,250,500, so the dot rewrite skips a run that carries comma grouping and
+ * ends in a dot.
+ *
+ * A period or comma that closes a sentence is punctuation, not a separator: it
+ * ends the figure, so "€60.000,00." is still 60.000,00 and keeps converting.
+ */
+function normalizeEuropeanAmounts(text) {
+  if (!/[.'’€£zł,]/.test(text)) return text;
+  let out = text;
+  const thousands = /(\d)[.’'](?=\d{3}(?!\d))/g;
+  const runChar = /[\d.,]/;
+  for (let pass = 0; pass < 4; pass++) {
+    // The run around a separator is found by stepping out from it. Slicing the text before
+    // each separator made a long text quadratic; a later separator in a run with no
+    // apostrophe has the same run, so it takes the verdict already reached.
+    let from = 0;
+    let to = -1;
+    let reuse = false;
+    let keep = false;
+    const next = out.replace(thousands, (match, digit, offset) => {
+      if (!(reuse && offset >= from && offset + match.length <= to)) {
+        from = offset;
+        while (from > 0 && runChar.test(out[from - 1])) from--;
+        to = offset + match.length;
+        while (to < out.length && runChar.test(out[to])) to++;
+        // A separator joins two digit groups, so one that trails the run ("€60.000,00.")
+        // closes the sentence instead and must not be read as the decimal point.
+        const run = out.slice(from, to).replace(/[.,]+$/, '');
+        const lastSeparator = Math.max(run.lastIndexOf(','), run.lastIndexOf('.'));
+        keep = lastSeparator > -1 && run[lastSeparator] === '.' && run.includes(',');
+        reuse = !/[’']/.test(match);
+      }
+      return keep ? match : digit;
+    });
+    if (next === out) break;
+    out = next;
+  }
+  // The decimal comma is taken only when no further group follows it. A comma
+  // that ends a sentence is punctuation, not a following group, so the figure
+  // before it still converts ("€60.000,00, before tax").
+  out = out.replace(/(?<![\d,])(\d+),(\d{1,2})(?!\d)(?!,\d)/g, '$1.$2');
+  // A sign written after the figure moves in front of it. A sign set straight against the
+  // next figure is that figure's own, so a number before it stays apart: "London NW10
+  // £22,000" is 22,000, not 1,022,000, and "£24,000 £8,000" is two figures. A "k"
+  // between the figure and the sign moves with the figure: "40k€ - 50k€" is €40k - €50k.
+  // The figure is found by walking back from the sign rather than by a regex over it:
+  // a pattern that retried every suffix of a long run of space-grouped figures took
+  // 616 ms on 32k characters and 2.3 s on 64k (CodeRabbit on #8815).
+  return moveTrailingSigns(out);
+}
+
+// A currency sign, not followed by a letter or a digit: one set against the next figure
+// is that figure's own, which the walk below leaves alone by never seeing it here.
+const TRAILING_SIGN_RE = /(€|£|zł|Ft)(?![\p{L}\d])/gu;
+
+const SPACE_GROUP_BEFORE_RE = /^\d{3}$/;
+
+/**
+ * Move every currency sign written after its figure in front of it.
+ *
+ * Linear: each sign is visited once and the walk back covers only the figure that
+ * belongs to it, so a long list of figures costs one pass.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function moveTrailingSigns(text) {
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(TRAILING_SIGN_RE)) {
+    const sign = match[1];
+    const signAt = match.index;
+    // Whitespace between the figure and its sign belongs to neither: a tab counts
+    // as much as a space ("120000\t€").
+    let figureEnd = signAt;
+    while (figureEnd > last && /\s/.test(text[figureEnd - 1])) figureEnd -= 1;
+    let start = figureEnd;
+    // "40k€" and "40 k€": the k is part of the figure it qualifies, and
+    // whitespace can sit between the two.
+    if (start > last && (text[start - 1] === 'k' || text[start - 1] === 'K')) {
+      start -= 1;
+      while (start > last && /\s/.test(text[start - 1])) start -= 1;
+    }
+    while (start > last && /[\d.,]/.test(text[start - 1])) start -= 1;
+    // Space-grouped figures: "120 000", "1 200 000", "80 000". Each group before
+    // the last is one to three digits, and the whitespace between them belongs to
+    // the figure.
+    while (start > last && /\s/.test(text[start - 1])) {
+      let groupStart = start - 1;
+      while (groupStart > last && /\d/.test(text[groupStart - 1])) groupStart -= 1;
+      const group = text.slice(groupStart, start - 1);
+      if (group.length < 1 || group.length > 3) break;
+      // A group that runs into a letter or digit belongs to an identifier, not to
+      // the figure: "Grade L5 120 000 EUR-sign" is 120,000, not 5,120,000. A
+      // currency code is the exception: "EUR80 000 €" is 80,000 EUR, and the sign
+      // belongs in front of the figure, not inside it.
+      if (groupStart > last && /[\p{L}\p{N}\p{M}_]/u.test(text[groupStart - 1])) {
+        // A code inside a word ("NEUR5") is part of that word, not a currency.
+        const code = /(?<![\p{L}\p{N}\p{M}_])([A-Z]{3})$/u.exec(text.slice(last, groupStart));
+        if (!code || !ISO_CURRENCIES.includes(code[1])) break;
+      }
+      start = groupStart;
+    }
+    if (start === figureEnd || !/\d/.test(text.slice(start, figureEnd))) continue;
+    out += text.slice(last, start) + sign + text.slice(start, figureEnd);
+    last = signAt + sign.length;
+  }
+  return out + text.slice(last);
+}
+
+// The profile's figures in the plain form profileTokens() reads. They are written
+// the way postings write them ("70,5k", "70.000-80.000 €", "70k€-80k€", "70 000"),
+// so they go through the same normaliser. The field holds only amounts, so a
+// space between groups of three is a separator here without a currency mark.
+function plainProfileAmounts(text) {
+  return normalizeEuropeanAmounts(text
+    .replace(/[‒-―−]/g, '-')
+    .replace(/(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)/g, (figure) => figure.replace(/[ \u00a0\u202f]/g, ''))
+    // A code between two bounds ("70.000 EUR - 80.000 EUR") would split the range.
+    .replace(ISO_STRIP_RE, '')
+    // "1.125M" is a decimal, not 1,125 million, and so is "120000.000": a group
+    // has at most three digits before its dot. A fourth decimal keeps the dot from
+    // reading as a thousands separator.
+    .replace(/(?<![\d.,])(?:\d+\.\d{3}(?=\s?[kKmM]\b)|\d{4,}\.\d{3}(?![\d.,]))/g, '$&0'));
+}
 
 const MONEY_RE = /(?:[A-Z]{0,2}\$|€|£)?\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?\b/g;
 
@@ -252,7 +407,7 @@ export function parseProfileAmount(text) {
   if (text == null) return null;
   if (typeof text === "number") return text > 0 ? { min: text, max: text } : null;
   if (typeof text !== "string") return null;
-  const s = text.replace(/[‒-―−]/g, "-");
+  const s = plainProfileAmounts(text);
   const toks = moneyTokens(s);
   for (let i = 0; i + 1 < toks.length; i++) {
     const a = toks[i];
