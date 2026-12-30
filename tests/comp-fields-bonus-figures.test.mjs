@@ -47,6 +47,13 @@ test('a plain "bonus" leaves the figure as pay', () => {
   assert.deepEqual(range('€60.000 - €70.000 per year, joining bonus'), [60000, 70000, 'EUR', 'year']);
 });
 
+test('a bonus in brackets after the pay does not disown it', () => {
+  assert.deepEqual(range('$30-$35 per hour (plus bonus)'), [30, 35, 'USD', 'hour']);
+  assert.deepEqual(range('$30-$35 (plus bonus)'), [30, 35, 'USD', null]);
+  // Without a joiner the bracket names the figure.
+  assert.equal(parseCompText('$30-$35 per hour (bonus)'), null);
+});
+
 test('a bonus word on the next line or in the next sentence leaves the pay alone', () => {
   assert.deepEqual(range('Salary: £50,000\nSigning bonus available'), [50000, 50000, 'GBP', 'year']);
   assert.deepEqual(range('Salary: £50,000. Signing bonus available'), [50000, 50000, 'GBP', 'year']);
