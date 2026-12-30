@@ -36,14 +36,6 @@ export type ScheduledPipeline = {
   commute: boolean;
 };
 
-/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */
-export type ScheduledFullScan = {
-  vendors?: string[];
-  skipVendors?: string[];
-  liveness: boolean;
-  report: boolean;
-};
-
 export type ScheduledJob = {
   id: string;
   name: string;
@@ -63,7 +55,6 @@ export type ScheduledJob = {
   weekdays?: number[];
   fullScan?: ScheduledFullScan;
   pipeline?: ScheduledPipeline;
-  fullScan?: ScheduledFullScan;
   createdAt: string;
   updatedAt: string;
   lastRunAt?: string;
@@ -175,13 +166,6 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
       throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid search scope.");
     }
   }
-  let fullScan: ScheduledFullScan | undefined;
-  try {
-    fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
-  } catch (error) {
-    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid full scan options.");
-  }
-
   let fullScan: ScheduledFullScan | undefined;
   try {
     fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
