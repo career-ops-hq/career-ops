@@ -43,8 +43,8 @@ import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
-import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
-import { pipelineViewMode } from "@/lib/pipeline-board.mjs";
+import { PipelineKanbanView, PipelineTimelineView, useClosedColumn } from "@/components/pipeline-board-views";
+import { isClosedStatus, pipelineViewMode, shownTab } from "@/lib/pipeline-board.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -192,13 +192,14 @@ export function PipelineView({
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
-  // The view is in the URL too. The board shows every stage, so it ignores the
-  // tab, which stays in the URL for the way back to the table.
+  // The view is in the URL too. A tab the view cannot show stays in the URL for
+  // the way back to the table.
   const displayMode = isPending && pendingView ? pendingView : pipelineViewMode(params.get("view"));
   const onBoard = displayMode === "kanban";
   const urlTab: Tab = pipelineTab(params.get("tab"));
-  const tab: Tab = onBoard ? "ALL" : urlTab;
-  const visibleTab: Tab = !onBoard && isPending && pendingTab ? pendingTab : tab;
+  const tab: Tab = shownTab(urlTab, displayMode);
+  const visibleTab: Tab = isPending && pendingTab ? shownTab(pendingTab, displayMode) : tab;
+  const [closedOpen, toggleClosed] = useClosedColumn();
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
@@ -364,7 +365,8 @@ export function PipelineView({
 
   function applySaved(view: SavedView) {
     setQ(view.q);
-    setParams(viewUpdates(view));
+    // A view saved on a tab this mode cannot show opens in the table.
+    setParams(shownTab(view.tab, displayMode) === view.tab ? viewUpdates(view) : { ...viewUpdates(view), view: null });
   }
 
   // The table filters on a deferred copy of the search text. The input shows
@@ -593,7 +595,9 @@ export function PipelineView({
   // an error, or a save in flight is taller and does not set that height.
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
-  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
+  // The board has every card on the page except those in a folded Closed column.
+  const rowsOnPage = onBoard ? filtered.filter((r) => closedOpen || !isClosedStatus(r.status)) : mountedRows;
+  const offscreenFailures = offscreenStatusFailures(heldSaves, rowsOnPage.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
   const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
@@ -1210,7 +1214,7 @@ export function PipelineView({
               ref={tab === tabKey ? activeTab : undefined}
               aria-pressed={visibleTab === tabKey}
               title={tabMeaning(tabKey)}
-              onClick={() => setParams({ tab: tabKey === "INBOX" ? null : tabKey })}
+              onClick={() => setParams(tabKey === "INBOX" ? { tab: null, view: null } : { tab: tabKey })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
                 // whitespace-only anonymous items, which rendered "INBOX0".
@@ -1441,6 +1445,8 @@ export function PipelineView({
           <PipelineKanbanView
             apps={filtered}
             unfiltered={tabRows}
+            closedOpen={closedOpen}
+            onToggleClosed={toggleClosed}
             detailQuery={detailQuery}
             heldSaves={heldSaves}
             onStatusSaved={onStatusSaved}

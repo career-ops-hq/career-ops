@@ -115,5 +115,51 @@ test("the Kanban view shows the whole pipeline and stays in the address", { skip
     await until(async () => await page.getByText("Loading inbox…").count() === 0);
   });
 
+  await t.test("Timeline chosen from the board shows roles, and its INBOX tab opens the inbox", async () => {
+    await page.goto(`${origin}/pipeline?view=kanban`);
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    await mode("Timeline").click();
+    await page.locator('[aria-label="Applications Timeline"]').getByText("Fixture Alpha").waitFor();
+    // The view changes before the address does, so reload only once it has.
+    await page.waitForURL(/view=timeline/);
+    await page.reload();
+    await page.locator('[aria-label="Applications Timeline"]').getByText("Fixture Alpha").waitFor();
+    await stageTab("INBOX").click();
+    await until(async () => await stageTab("INBOX").getAttribute("aria-pressed") === "true" && !page.url().includes("view="));
+  });
+
+  await t.test("a saved view of one stage opens that stage in the Table", async () => {
+    await page.goto(`${origin}/pipeline?tab=EVALUATED`);
+    await page.getByRole("button", { name: "Save view" }).click();
+    await page.getByLabel("View name").fill("To decide");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.goto(`${origin}/pipeline?tab=APPLIED&view=kanban`);
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    await page.getByRole("button", { name: "To decide", exact: true }).click();
+    await until(async () => await stageTab("EVALUATED").count() === 1 && await stageTab("EVALUATED").getAttribute("aria-pressed") === "true");
+  });
+
+  await t.test("a failed save stays visible when its column was folded meanwhile", async () => {
+    await page.goto(`${origin}/pipeline?view=kanban`);
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    if (await closedToggle.getAttribute("aria-expanded") === "false") await closedToggle.click();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    await page.route("**/api/status", async (route) => {
+      await gate;
+      await route.fulfill({ status: 503, json: { error: "Fixture tracker busy" } });
+    });
+    await column("Closed").getByRole("button", { name: /^Edit status for Fixture Gamma/ }).click();
+    await column("Closed").getByRole("combobox").selectOption("Discarded");
+    await closedToggle.click();
+    release();
+    await page.getByRole("alert").filter({ hasText: "Application #3 was not saved. Fixture tracker busy" }).waitFor();
+    await closedToggle.click();
+    await column("Closed").getByRole("alert").waitFor();
+    assert.equal(await page.getByRole("alert").filter({ hasText: "Fixture tracker busy" }).count(), 1, "the open column shows it once");
+    assert.equal(statusOf(3), "Rejected");
+    await page.unroute("**/api/status");
+  });
+
   assert.deepEqual(errors, []);
 });

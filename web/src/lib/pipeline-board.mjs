@@ -21,6 +21,25 @@ export function pipelineViewMode(raw) {
 /** Statuses that end an application. They share the board's Closed column. */
 const CLOSED_STATUSES = new Set(["REJECTED", "TIMEOUT", "OFFLINE", "DISCARDED", "SKIP"]);
 
+/** Whether the Closed column holds a row with this status. A blank one is in
+ * Other, although statusToken reads it as Discarded. @param {string} status */
+export function isClosedStatus(status) {
+  return String(status || "").trim() !== "" && CLOSED_STATUSES.has(statusToken(status));
+}
+
+/**
+ * The tab whose rows a view works from. The board shows every stage, so it
+ * ignores the tab. Only the table can show the inbox: its postings are not in
+ * the tracker yet.
+ * @template {string} T
+ * @param {T} tab
+ * @param {(typeof PIPELINE_DISPLAY_MODES)[number]} mode
+ * @returns {T | "ALL"}
+ */
+export function shownTab(tab, mode) {
+  return mode === "kanban" || (mode === "timeline" && tab === "INBOX") ? "ALL" : tab;
+}
+
 /**
  * Group filtered applications by canonical tracker status columns, with every
  * ending in one `"Closed"` column where the first of them would stand.

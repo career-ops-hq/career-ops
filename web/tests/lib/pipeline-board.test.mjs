@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupApplicationsByStatus, pipelineViewMode, timelineApplications } from "../../src/lib/pipeline-board.mjs";
+import { groupApplicationsByStatus, isClosedStatus, pipelineViewMode, shownTab, timelineApplications } from "../../src/lib/pipeline-board.mjs";
 
 const CANONICAL = ["Evaluated", "Applied", "Responded", "Assessment", "Interview", "Offer", "Rejected", "Discarded", "SKIP"];
 
@@ -66,4 +66,18 @@ test("pipelineViewMode reads ?view= and falls back to the table", () => {
   assert.equal(pipelineViewMode("Timeline"), "timeline");
   assert.equal(pipelineViewMode(["kanban", "timeline"]), "kanban");
   for (const raw of [null, undefined, "", "table", "cards"]) assert.equal(pipelineViewMode(raw), "table");
+});
+
+test("shownTab: the board shows every stage, and only the table shows the inbox", () => {
+  assert.equal(shownTab("APPLIED", "table"), "APPLIED");
+  assert.equal(shownTab("INBOX", "table"), "INBOX");
+  assert.equal(shownTab("APPLIED", "kanban"), "ALL");
+  assert.equal(shownTab("INBOX", "kanban"), "ALL");
+  assert.equal(shownTab("APPLIED", "timeline"), "APPLIED");
+  assert.equal(shownTab("INBOX", "timeline"), "ALL");
+});
+
+test("isClosedStatus names the rows the Closed column holds", () => {
+  for (const status of ["Rejected", "Timeout", "Offline", "Discarded 2026-09-01", "SKIP"]) assert.equal(isClosedStatus(status), true, status);
+  for (const status of ["Evaluated", "Applied", "On Hold", ""]) assert.equal(isClosedStatus(status), false, status);
 });

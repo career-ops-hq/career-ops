@@ -34,24 +34,8 @@ type BoardViewProps = {
 
 const CLOSED_OPEN_KEY = "career-ops:kanban-closed-open";
 
-/** `unfiltered` is the board's rows before the search and the filters. It
- * decides which stages are empty, so typing never folds a column. */
-export function PipelineKanbanView({
-  apps,
-  unfiltered,
-  detailQuery,
-  heldSaves,
-  onStatusSaved,
-  onHeldSave,
-  onOpen,
-  onArm,
-}: BoardViewProps & { unfiltered: Application[] }) {
-  const t = useT();
-  const columns = groupApplicationsByStatus(apps, CANONICAL_STATES);
-  const emptyStages = useMemo(
-    () => new Set(groupApplicationsByStatus(unfiltered, CANONICAL_STATES).filter((col) => col.apps.length === 0).map((col) => col.stage)),
-    [unfiltered],
-  );
+/** Whether the Closed column is open, and its toggle. */
+export function useClosedColumn(): [boolean, () => void] {
   // Closed is usually the longest column and never the next thing to do, so it
   // starts folded. Opening it lasts for the browser tab.
   const [closedOpen, setClosedOpen] = useState(false);
@@ -70,6 +54,29 @@ export function PipelineKanbanView({
       // Storage is blocked: the choice lasts until the page is left.
     }
   }
+  return [closedOpen, toggleClosed];
+}
+
+/** `unfiltered` is the board's rows before the search and the filters. It
+ * decides which stages are empty, so typing never folds a column. */
+export function PipelineKanbanView({
+  apps,
+  unfiltered,
+  closedOpen,
+  onToggleClosed,
+  detailQuery,
+  heldSaves,
+  onStatusSaved,
+  onHeldSave,
+  onOpen,
+  onArm,
+}: BoardViewProps & { unfiltered: Application[]; closedOpen: boolean; onToggleClosed: () => void }) {
+  const t = useT();
+  const columns = groupApplicationsByStatus(apps, CANONICAL_STATES);
+  const emptyStages = useMemo(
+    () => new Set(groupApplicationsByStatus(unfiltered, CANONICAL_STATES).filter((col) => col.apps.length === 0).map((col) => col.stage)),
+    [unfiltered],
+  );
   const closedToggle = useRef<HTMLButtonElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const pendingFocusKeyRef = useRef<string | null>(null);
@@ -117,7 +124,7 @@ export function PipelineKanbanView({
                   type="button"
                   aria-expanded={closedOpen}
                   title={closedOpen ? t("Fold this column") : t("Open this column")}
-                  onClick={toggleClosed}
+                  onClick={onToggleClosed}
                   className="inline-flex items-center gap-1 rounded uppercase tracking-wider hover:text-brand-text focus-visible:ring-2 focus-visible:ring-brand/40"
                 >
                   {name}
