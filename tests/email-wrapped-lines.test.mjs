@@ -10,7 +10,7 @@
  *
  * A line break still separates wherever it may be a real one: a blank line, a
  * line that opens with a capital, a quoted or labelled line and the line after
- * it, and the line after one that ends in a colon.
+ * it, the line after one that ends in a colon, and a line that opens with "if".
  *
  * Run: node test-all.mjs --only email-wrapped-lines
  */
@@ -43,6 +43,10 @@ for (const [label, text, want] of [
   ['a quoted line stays', 'decided not to move\n> forward', 'decided not to move\n> forward'],
   ['the line after a quoted line stays', '> is the interview still on?\nsorry, it is not', '> is the interview still on?\nsorry, it is not'],
   ['the line after a line that ends in a colon stays', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane'],
+  ['a line that opens with "if" stays', 'has been cancelled\nif you have any questions', 'has been cancelled\nif you have any questions'],
+  ['a line that opens with "unless" or "falls" stays', 'is cancelled\nunless you confirm\nfalls Sie Fragen haben', 'is cancelled\nunless you confirm\nfalls Sie Fragen haben'],
+  ['a line that opens with a word that only starts like "if" is joined', 'not to move\niffy as it sounds', 'not to move iffy as it sounds'],
+  ['the line after an "if" line is joined to it', 'cancelled\nif you have any\nquestions', 'cancelled\nif you have any questions'],
   ['a line that opens with a capital stays', 'the interview\nWith kind regards', 'the interview\nWith kind regards'],
   ['a line that opens with a digit stays', 'call us on\n555 0100', 'call us on\n555 0100'],
   ['a list item stays', 'we offer\n- phone screen', 'we offer\n- phone screen'],
@@ -191,9 +195,8 @@ for (const [label, body] of [
   if (read.classification === 'invite' && !read.refusedCall) pass('analyzeInvite: an earlier email in lower case under "On ... wrote:" is still the earlier email');
   else fail(`analyzeInvite: an earlier email in lower case under "On ... wrote:" was read as the reply: ${read.classification}, refused call ${show(read.refusedCall)}`);
 
-  // A wrapped line never takes a cancellation back. Joined, these read "cancelled
-  // if ...", which is a condition on one line; as written, the interview is off,
-  // so the email is for the user to read, as on main.
+  // "... has been cancelled" over a line that opens with "if" is not joined:
+  // "cancelled if ..." would be a condition. The interview is off, as on main.
   for (const body of [
     'Your interview with Acme Robotics has been cancelled\nif you have any questions, just reply to this mail',
     'We cancelled your interview\nif you have any questions, just reply to this mail',
@@ -201,6 +204,9 @@ for (const [label, body] of [
     'Your interview on 12.01.2027 at 10:00 is cancelled\nif you have any questions, just reply to this mail',
     'Your interview on 12.01.2027 at 10:00 is cancelled\nif you do not confirm by Friday.',
     'Ihr Vorstellungsgespräch ist abgesagt\nwenn Sie Fragen haben, schreiben Sie uns',
+    // The cancellation itself wraps, too.
+    'We are sorry to tell you that your interview\non Tuesday 12 January at 10:00 has been cancelled\nif you have any questions, just reply.',
+    'Ihr Vorstellungsgespräch\nam Dienstag, 12. Januar um 10:00 Uhr wurde abgesagt\nfalls Sie Fragen haben, melden Sie sich gern.',
   ]) {
     same(`analyzeInvite: a cancellation holds when the next line opens with "if": ${show(body)}`,
       analyzeInvite(head + body + tail, []).classification, 'unknown');
@@ -212,6 +218,16 @@ for (const [label, body] of [
     analyzeInvite(`${head}Unfortunately your interview with Acme Robotics\nhas been cancelled.${tail}`, []).classification, 'unknown');
   same('classifyReply: a cancellation that wraps before "has been cancelled" cancels',
     reply('Re: Invitation to interview', 'Your interview with Acme Robotics\nhas been cancelled.'), 'Unknown -> Needs Review');
+  // The words of the line above can turn a cancellation into a condition once
+  // joined ("whether ... your interview has been cancelled"): the text as written
+  // is read for a cancellation too, and analyzeInvite() returns that evidence.
+  {
+    const body = 'I am not sure whether my last mail reached you\nyour interview on 12.01.2027 at 10:00 has been cancelled.';
+    const read = analyzeInvite(head + body + tail, []);
+    same('analyzeInvite: a cancellation under a line with "whether" still cancels', read.classification, 'unknown');
+    same('analyzeInvite: and its evidence says so', read.inviteEvidence.calledOff, true);
+    same('classifyReply: a cancellation under a line with "whether" still cancels', reply('Re: Invitation to interview', body), 'Unknown -> Needs Review');
+  }
   // On one line a rule about not confirming cancels nothing, as before.
   same('classifyReply: a rule about not confirming, on one line, cancels nothing',
     reply('Re: Invitation to interview', 'Your interview on 12.01.2027 at 10:00 is cancelled if you do not confirm by Friday.'), 'Interview -> Interview');

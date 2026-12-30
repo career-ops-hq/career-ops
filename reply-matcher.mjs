@@ -1295,9 +1295,9 @@ export function classifyReply(cand) {
   const evidenceOf = (text) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
   const invite = evidenceOf(body);
   // A cancelled interview, with nothing offered instead, is for the user to read:
-  // the interview words below would suggest Interview. A wrapped line never takes
-  // a cancellation back ("... has been cancelled" over "if you have any questions"
-  // is a condition once joined), so the body as written is read for one too.
+  // the interview words below would suggest Interview. The words of a joined
+  // line can turn a cancellation into a condition ("not sure whether this reached
+  // you" over "your interview has been cancelled"), so one in the body as written counts too.
   const asWritten = String(cand.body_snippet || '');
   if (invite.calledOff || (asWritten !== body && evidenceOf(asWritten).calledOff)) {
     return {
