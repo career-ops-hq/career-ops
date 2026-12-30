@@ -43,6 +43,7 @@ export function ActionsPanel() {
   }, [jobs]);
 
   // Read the pipeline again when a worker finishes, so a scored role drops out.
+  const archiving = jobs.some((j) => j.kind === "archive" && j.status === "running");
   const finished = jobs.filter((j) => j.status !== "running").length;
   useEffect(() => {
     refetch();
@@ -54,6 +55,7 @@ export function ActionsPanel() {
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
       startJob,
+      isRunning: (kind) => jobsRef.current.some((j) => j.kind === kind && j.status === "running"),
       inbox,
       applications,
       jobForUrl: (url) => jobsRef.current.filter((j) => j.kind === "evaluate" && j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
@@ -117,7 +119,7 @@ export function ActionsPanel() {
         </div>
         <div className="grid gap-2.5 sm:grid-cols-3">
           {DETERMINISTIC.map((b) => (
-            <ActionCard key={b.id} button={b} onClick={() => onClick(b.id)} />
+            <ActionCard key={b.id} button={b} disabled={archiving} onClick={() => onClick(b.id)} />
           ))}
         </div>
 
@@ -161,12 +163,13 @@ export function ActionsPanel() {
   );
 }
 
-function ActionCard({ button, onClick }: { button: ActionButton; onClick: () => void }) {
+function ActionCard({ button, onClick, disabled }: { button: ActionButton; onClick: () => void; disabled?: boolean }) {
   const Icon = button.icon;
   return (
     <button
       onClick={onClick}
-      className="group flex flex-col items-start gap-1.5 rounded-xl border border-border bg-surface/60 px-4 py-3 text-left transition hover:border-brand/40 hover:bg-surface max-sm:min-h-[44px]"
+      disabled={disabled}
+      className="group flex flex-col items-start gap-1.5 rounded-xl border border-border bg-surface/60 px-4 py-3 text-left transition hover:border-brand/40 hover:bg-surface max-sm:min-h-[44px] disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span className="flex items-center gap-2 text-sm font-medium text-foreground">
         <Icon className="size-4 text-brand-text/80 transition group-hover:text-brand-text" />

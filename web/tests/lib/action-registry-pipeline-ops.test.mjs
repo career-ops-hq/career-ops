@@ -100,3 +100,12 @@ test("a backfill that starts nothing says so instead of Started", async () => {
   assert.match(read("app/actions/registry.ts"), /if \(current\.length === 0\) return \{ jobIds: \[\], note: "Those roles are already being scored or are scored\. Nothing started\." \};/);
   assert.match(read("components/actions-panel.tsx"), /const info = await confirm\.run\(\);\s+setNote\(info\.note \?\? /);
 });
+
+test("archivePostings starts nothing while an archive run is still going", () => {
+  const { ctx, started } = context();
+  ctx.isRunning = (kind) => kind === "archive";
+  const result = dispatch("archivePostings", {}, ctx);
+  assert.equal(result.status, "ignored");
+  assert.match(result.note, /already running/);
+  assert.equal(started.length, 0, "a second run would save every PDF twice");
+});
