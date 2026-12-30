@@ -110,6 +110,19 @@ test('a report number another state row also holds moves only the id-named row',
   });
 });
 
+test('an id that also has a completed state row keeps the row named after it', () => {
+  // An older or hand-joined state file can hold two rows for one offer. The
+  // id-named row may be the finished attempt's result; the files under the
+  // unfinished attempt's own number still move.
+  start([row('2', 'processing'), row('2', 'completed', '003')], {}, (now) => {
+    assert.deepEqual(now, { additions: ['2.tsv'], reports: [], quarantine: [`2-cut-off-002-${REPORT}`, '2-cut-off-002-002-globex.tsv'] });
+  });
+  // A second row that is not finished has no result the id-named row could be.
+  start([row('2', 'processing'), row('2', 'failed', '003')], {}, (now) => {
+    assert.deepEqual(now.additions, []);
+  });
+});
+
 for (const status of ['completed', 'paused_rate_limit', 'failed']) {
   test(`a ${status} offer's files are left where they are`, () => {
     // completed: #9831's leftover merge takes them. paused_rate_limit: the pause

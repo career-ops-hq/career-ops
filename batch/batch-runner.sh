@@ -1749,7 +1749,8 @@ apply_ats_comp() {
 # on the stale report, and a retry with another slug would leave two reports
 # on one number. The reservation sentinel stays. report_num and id come from
 # the worker that calls this, and so does keep_report, for a report that is
-# in use while the tracker file beside it is not.
+# in use while the tracker file beside it is not, and keep_id_row, for an
+# id-named row that may be another attempt's result.
 quarantine_attempt_artifacts() {
   local reason="$1"
   local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n failed=0 row_left=false
@@ -1762,6 +1763,7 @@ quarantine_attempt_artifacts() {
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
     [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
+    [[ "${keep_id_row:-false}" == "true" && "$retry_artifact" == "${TRACKER_DIR:-}/$id.tsv" ]] && continue
     # A row that could not be moved keeps its report beside it, for the same reason.
     [[ "$row_left" == "true" && "$retry_artifact" == "${REPORTS_DIR:-}/"* ]] && continue
     if mkdir -p "$retry_quarantine"; then
@@ -1832,14 +1834,15 @@ count_files_in() {
 # a run that does not include it would merge them at its end. So set them
 # aside at the start of every run, with the rerun's safeguards: a report the
 # tracker links stays, and a number another state row holds moves only the
-# id-named row. The state row stays as it is, so the offer runs again. An
+# id-named row. That row stays too when the id also has a finished state row.
+# The state row stays as it is, so the offer runs again. An
 # offer with a state change still waiting in a recovery record is left alone:
 # the record may mark it completed, and then its files are its result. Only
 # called with the run's lock held. A stopped run ends its workers before it
 # releases the lock; one killed with SIGKILL cannot, and merge-tracker.mjs
 # refuses what such a worker writes later.
 set_aside_cut_off_attempts() {
-  local id num report_num keep_report quarantine="$LOGS_DIR/quarantine"
+  local id num report_num keep_report keep_id_row quarantine="$LOGS_DIR/quarantine"
   local moved offers=0 recorded="" rec rline
   [[ -f "$STATE_FILE" ]] || return 0
   for rec in "$RECOVERY_DIR"/rec-*; do
@@ -1848,7 +1851,7 @@ set_aside_cut_off_attempts() {
     IFS= read -r rline < "$rec" 2>/dev/null || true
     recorded+=$'\n'"${rline%%$'\t'*}"
   done
-  while IFS=$'\t' read -r id num; do
+  while IFS=$'\t' read -r id keep_id_row num; do
     if [[ "$recorded"$'\n' == *$'\n'"$id"$'\n'* ]]; then
       echo "Leaving what offer #$id left in place: offer #$id has a state change still waiting in $RECOVERY_DIR."
       continue
@@ -1870,8 +1873,14 @@ set_aside_cut_off_attempts() {
       || echo "WARN: could not set aside everything offer #$id left; merge-tracker.mjs holds its row back while the offer is unfinished." >&2
     [[ "$(count_files_in "$quarantine")" == "$moved" ]] || offers=$((offers + 1))
   # Only plain numbers name a path: the state file is user data. The id is
-  # checked here, because the read above would take the number for an empty id.
-  done < <(awk -F'\t' '$1 ~ /^[0-9]+$/ && ($3 == "processing" || $3 == "rate_limited") { print $1 "\t" $6 }' "$STATE_FILE")
+  # checked here, because the read above would take the next field for an empty
+  # id. An id that also has a completed or skipped state row keeps the row named
+  # after it: that row may be the result of the attempt that finished.
+  done < <(awk -F'\t' '
+    FNR == NR { if ($3 == "completed" || $3 == "skipped") finished[$1] = 1; next }
+    $1 ~ /^[0-9]+$/ && ($3 == "processing" || $3 == "rate_limited") {
+      print $1 "\t" (($1 in finished) ? "true" : "false") "\t" $6
+    }' "$STATE_FILE" "$STATE_FILE")
   if (( offers > 0 )); then
     echo "Set aside what $offers unfinished offer(s) from an earlier run left: $quarantine"
   fi
