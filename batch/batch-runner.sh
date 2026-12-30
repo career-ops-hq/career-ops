@@ -1752,7 +1752,7 @@ apply_ats_comp() {
 # in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
-  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n
+  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n failed=0 row_left=false
   shopt -s nullglob
   # The tracker path is not a glob, so a missing file would still be a loop
   # item. A rate-limit failure often has no report yet. Move only what exists.
@@ -1762,13 +1762,21 @@ quarantine_attempt_artifacts() {
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
     [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
-    mkdir -p "$retry_quarantine"
-    aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
-    n=1
-    while [[ -e "$aside" ]]; do n=$((n + 1)); aside="$retry_quarantine/$id-${reason}-$n-${retry_artifact##*/}"; done
-    mv "$retry_artifact" "$aside"
+    # A row that could not be moved keeps its report beside it, for the same reason.
+    [[ "$row_left" == "true" && "$retry_artifact" == "${REPORTS_DIR:-}/"* ]] && continue
+    if mkdir -p "$retry_quarantine"; then
+      aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+      n=1
+      while [[ -e "$aside" ]]; do n=$((n + 1)); aside="$retry_quarantine/$id-${reason}-$n-${retry_artifact##*/}"; done
+      mv "$retry_artifact" "$aside" && continue
+    fi
+    # A file that cannot be moved does not stop the rest; the caller learns of
+    # it from the return code.
+    failed=1
+    [[ "$retry_artifact" == "${TRACKER_DIR:-}/"* ]] && row_left=true
   done
   shopt -u nullglob
+  return "$failed"
 }
 
 # True when more than one state row holds this report number.
@@ -1806,6 +1814,67 @@ report_in_tracker() {
     (( rc == 1 )) || return 0
   done
   return 1
+}
+
+# How many entries a folder holds; 0 when it does not exist.
+count_files_in() {
+  local entry n=0
+  shopt -s nullglob
+  for entry in "$1"/*; do n=$((n + 1)); done
+  shopt -u nullglob
+  echo "$n"
+}
+
+# A run that was stopped can leave an unfinished offer's report and tracker
+# addition in the live folders: the worker writes them before the runner
+# accepts the result, and the state row still says processing, or
+# rate_limited while a retry runs. A rerun of that offer moves them aside, but
+# a run that does not include it would merge them at its end. So set them
+# aside at the start of every run, with the rerun's safeguards: a report the
+# tracker links stays, and a number another state row holds moves only the
+# id-named row. The state row stays as it is, so the offer runs again. An
+# offer with a state change still waiting in a recovery record is left alone:
+# the record may mark it completed, and then its files are its result. Only
+# called with the run's lock held. A stopped run ends its workers before it
+# releases the lock; one killed with SIGKILL cannot, and merge-tracker.mjs
+# refuses what such a worker writes later.
+set_aside_cut_off_attempts() {
+  local id num report_num keep_report quarantine="$LOGS_DIR/quarantine"
+  local moved offers=0 recorded="" rec rline
+  [[ -f "$STATE_FILE" ]] || return 0
+  for rec in "$RECOVERY_DIR"/rec-*; do
+    [[ -f "$rec" ]] || continue
+    rline=""
+    IFS= read -r rline < "$rec" 2>/dev/null || true
+    recorded+=$'\n'"${rline%%$'\t'*}"
+  done
+  while IFS=$'\t' read -r id num; do
+    if [[ "$recorded"$'\n' == *$'\n'"$id"$'\n'* ]]; then
+      echo "Leaving what offer #$id left in place: offer #$id has a state change still waiting in $RECOVERY_DIR."
+      continue
+    fi
+    report_num="none"
+    keep_report=false
+    if [[ "$num" =~ ^[0-9]+$ ]]; then
+      report_num="$num"
+      if report_num_shared "$num"; then
+        report_num="none"
+      elif report_in_tracker "$num"; then
+        keep_report=true
+      fi
+    else
+      num="none"
+    fi
+    moved=$(count_files_in "$quarantine")
+    quarantine_attempt_artifacts "cut-off-$num" \
+      || echo "WARN: could not set aside everything offer #$id left; merge-tracker.mjs holds its row back while the offer is unfinished." >&2
+    [[ "$(count_files_in "$quarantine")" == "$moved" ]] || offers=$((offers + 1))
+  # Only plain numbers name a path: the state file is user data. The id is
+  # checked here, because the read above would take the number for an empty id.
+  done < <(awk -F'\t' '$1 ~ /^[0-9]+$/ && ($3 == "processing" || $3 == "rate_limited") { print $1 "\t" $6 }' "$STATE_FILE")
+  if (( offers > 0 )); then
+    echo "Set aside what $offers unfinished offer(s) from an earlier run left: $quarantine"
+  fi
 }
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
@@ -2617,8 +2686,8 @@ process_offer() {
     fi
 
     if is_session_limit_log "$log_file"; then
-      # A paused row is not "failed", so merge-tracker would keep its tracker
-      # line. Move the attempt aside before the pause, same as a retry.
+      # A paused offer runs again later. Move the attempt aside before the
+      # pause, same as a retry.
       quarantine_attempt_artifacts session-pause
       mark_paused_rate_limit "$id" "$url" "$started_at" "$report_num" "$retries" "$log_file"
       echo "    ⏸️  Session/rate limit reached; pausing batch without consuming retry budget."
@@ -2648,7 +2717,7 @@ process_offer() {
       local retry_completed_at
       retry_completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       # Aside first: a stop can end the worker right after the state is written,
-      # and a merge would then take what this attempt left.
+      # and what this attempt left would then wait in the live folders.
       quarantine_attempt_artifacts rate-retry
       update_state_retrying "$id" "$url" "rate_limited" "$started_at" "$retry_completed_at" "$report_num" "-" "rate-limit; retrying after ${retry_delay}s" "$retries" || true
       echo "    ⏳ Rate limited (attempt $retries/$MAX_RETRIES). Waiting ${retry_delay}s before retry..."
@@ -3006,11 +3075,16 @@ check_evidence_freshness() {
 
 # A run stopped before its final merge leaves its tracker rows waiting, and with
 # nothing left to process no later run would merge them. The merge takes every
-# waiting row, so it holds off while an offer is unfinished: its worker may have
-# outlived the stopped run and write its row at any moment. That is a `processing`
-# offer, or a `rate_limited` one, which keeps that status while its retry runs.
+# waiting row it does not refuse, so it holds off while an offer is unfinished:
+# its worker may have outlived the stopped run and write its row at any moment.
+# That is a `processing` offer, or a `rate_limited` one, which keeps that status
+# while its retry runs.
 # A run without filters picks up such an offer and merges at its end. One that
 # has left the input file never finishes, so it counts only if its row is waiting.
+# set_aside_cut_off_attempts moved what it had left when this run started, so a
+# row waiting now was written since, could not be moved, or is named after a
+# number another offer also holds. merge-tracker.mjs refuses one named after the
+# offer or linking its report, and says why.
 merge_leftover_results() {
   local tsv found=false id report_num listed
   for tsv in "$TRACKER_DIR"/*.tsv; do
@@ -3026,7 +3100,7 @@ merge_leftover_results() {
     for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
       [[ -f "$tsv" ]] || continue
       echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished and is no longer in $INPUT_FILE."
-      echo "Run node merge-tracker.mjs to merge them as they are."
+      echo "Run node merge-tracker.mjs to merge the rest: it holds back a row named after an unfinished offer, or linking its report, and says why."
       return 0
     done
   done < <(awk -F '\t' '
@@ -3039,8 +3113,8 @@ merge_leftover_results() {
 }
 
 # A run that stopped early did not start the offers in "$@". Print the first one
-# that keeps its results from merging. The merge takes every waiting row, and
-# only starting an offer again moves aside what its last attempt left. So the
+# that keeps its results from merging. The merge takes every waiting row it does
+# not refuse, and what a failed attempt left is moved aside only when its offer starts again. So the
 # merge waits for an offer that is unfinished, for the reason given above
 # merge_leftover_results, and for one that failed with a row waiting:
 # merge-tracker.mjs refuses <id>.tsv, but not every row under another name.
@@ -3348,6 +3422,7 @@ main() {
     init_state
     run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
+    set_aside_cut_off_attempts
   fi
 
   # Count input offers (skip header, ignore blank lines)
