@@ -1197,6 +1197,32 @@ copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
 ' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
 }
 
+# What the JD states about the shift, set against the profile's shift rule: the
+# `Parsed shift:` line of batch-prompt.md Step 1.6. Prints nothing without a
+# prefetched JD or a shift rule, and never fails the offer.
+parsed_shift_note() {
+  local jd_file="$1" script="$PROJECT_DIR/lib/shift-fields.mjs"
+  [[ -s "$jd_file" && -f "$script" ]] || return 0
+  node "$script" --gate --jd "$jd_file" 2>/dev/null || true
+}
+
+# Write the shift the evaluated JD states into the offer's report. Reads the
+# same text archive_guarded_jd saves. Best effort: never fails the offer.
+fill_report_shift() {
+  local report_num="$1" jd_file="$2" script="$PROJECT_DIR/backfill-shifts.mjs" source report
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  [[ -f "$script" ]] || return 0
+  for report in "$REPORTS_DIR/${report_num}-"*.md; do
+    [[ -f "$report" && "$report" != *-RESERVED.md ]] || continue
+    node "$script" --apply --file "$report" --jd "$source" >/dev/null 2>&1 \
+      || echo "    ⚠️  could not add the shift fields to $(basename "$report")"
+  done
+  return 0
+}
+
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
 # creates 0600, and the state file keeps the mode it has always had.
 STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
@@ -1887,7 +1913,14 @@ blacklist_hold_line() {
     const [, project, file, url, notes] = process.argv;
     const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
     const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
-    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    let list;
+    try {
+      list = loadBlacklist(file);
+    } catch (err) {
+      console.error(`    ❌ ${err.message}`);
+      process.exit(1);
+    }
+    const entry = findBlacklistEntry(list, companyOfNotes(notes).trim(), url);
     if (entry) {
       const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
       const since = entry.since ? ` (since ${one(entry.since)})` : "";
@@ -1895,6 +1928,32 @@ blacklist_hold_line() {
       process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
     }
   ' "$PROJECT_DIR" "$3" "$1" "$2"
+}
+
+# Print the host of a posting URL that sits on a job aggregator, or nothing.
+# The URL reaches node as argv, never as code. The list is url-key.mjs's
+# isAggregatorUrl, the one sync-batch-input.mjs drops Pending rows by.
+aggregator_host() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, url] = process.argv;
+    const { isAggregatorUrl } = await import(pathToFileURL(`${project}/url-key.mjs`).href);
+    if (isAggregatorUrl(url)) process.stdout.write(new URL(url).hostname);
+  ' "$PROJECT_DIR" "$1"
+}
+
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local report_num keep_report=false
+  report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+    report_num="none"
+  elif report_in_tracker "$report_num"; then
+    keep_report=true
+  fi
+  quarantine_attempt_artifacts "$1"
 }
 
 # Process a single offer
@@ -1920,14 +1979,15 @@ process_offer() {
   # gets. A domain rule matches the URL; a company rule matches the company in
   # the notes. The worker checks the JD's company again (batch-prompt.md Step
   # 1.4). No file means no gate; a check that cannot run leaves the offer
-  # pending.
+  # pending. loadBlacklist decides which of the two it is: `-f` is also false
+  # for a list in a folder that cannot be opened and for a broken link.
   local blacklist_hold=""
   local blacklist_file
   if ! blacklist_file=$(blacklist_path); then
     echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
-  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
+  if [[ -n "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -1935,10 +1995,7 @@ process_offer() {
     # A failed earlier attempt can leave its report and tracker addition. The
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
-    local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts blacklist-hold
+    quarantine_held_attempt blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
     if (( blacklist_rc == 3 )); then
@@ -1948,6 +2005,33 @@ process_offer() {
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
+  # Aggregator gate: an aggregator row is held before a report number, a worker
+  # or any artifact exists, the same needs_confirmation hold the blacklist gate
+  # above uses. The row may be the user's own pick (sync-batch-input.mjs --url),
+  # so the user decides. A check that cannot run leaves the offer pending. It
+  # runs second, so a row on both lists is held with the user's own rule.
+  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
+  # fixtures).
+  local aggregator_site=""
+  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
+    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$aggregator_site" ]]; then
+    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
+    local aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the hold
+    # row replaces the failed report number that kept them unmerged.
+    quarantine_held_attempt aggregator-hold
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
+    echo "    Needs confirmation: $url — $aggregator_hold"
+    if (( aggregator_rc == 2 )); then
+      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
       return 2
     fi
     return 0
@@ -2068,11 +2152,11 @@ process_offer() {
           ${_egress_pin:+--resolve "$_egress_pin"} \
           -- "$current_url" 2>/dev/null || curl_status=$?
         redirect_location=""
+        # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
         if [[ "$curl_status" -eq 47 ]]; then
-          redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+          redirect_location="$(LC_ALL=C awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")" || redirect_location=""
         elif [[ "$curl_status" -eq 22 ]]; then
           # The last status line: a proxy's CONNECT reply or a 103 can come before it.
-          # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
           jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
@@ -2345,7 +2429,7 @@ process_offer() {
   fi
 
   # Build the prompt with placeholders replaced
-  local prompt
+  local prompt shift_note
   if [[ "${MODE:-full}" == "match" ]]; then
     prompt="Process this job offer in single-pass CV match mode. Extract CV facts, score the match against the JD requirements in a single pass, output the report and tracker addition, and output final JSON. Do not generate PDF; write ❌ in the tracker PDF column and set \"pdf\": null in the final JSON."
   elif [[ "$SKIP_PDF" == "true" ]]; then
@@ -2360,6 +2444,11 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # Match mode has no dealbreaker gate and reads no profile (#5297).
+  if [[ "${MODE:-full}" != "match" ]]; then
+    shift_note=$(parsed_shift_note "$jd_file")
+    [[ -n "$shift_note" ]] && prompt="$prompt $shift_note"
+  fi
   # The worker gate has to read the same list the runner just checked (#8638
   # review): an override or a renamed file would otherwise leave the worker
   # looking at a file this run never opened. The path is already resolved, so
@@ -2653,6 +2742,8 @@ process_offer() {
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
+  # First the shift fields: they read the JD text deleted here.
+  fill_report_shift "$report_num" "$jd_file"
   if archive_guarded_jd "$report_num" "$jd_file"; then
     rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
@@ -3034,8 +3125,8 @@ merge_leftover_results() {
 # that keeps its results from merging. The merge takes every waiting row, and
 # only starting an offer again moves aside what its last attempt left. So the
 # merge waits for an offer that is unfinished, for the reason given above
-# merge_leftover_results, and for one that failed with a row waiting: a skip row
-# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# merge_leftover_results, and for one that failed with a row waiting:
+# merge-tracker.mjs refuses <id>.tsv, but not every row under another name.
 # Nothing is moved: a status can be out of date, and the next run sorts it out.
 unstarted_offer_holding_merge() {
   local id report_num tsv
@@ -3546,7 +3637,8 @@ main() {
             if (( worker_rc == WORKER_CLI_FAILED_RC )); then
               cli_failed_ids+=("${pid_ids[$j]}")
             else
-              if (( worker_rc != 0 )); then
+              # rc 2 means the state needs repair; a later rc 1 must not hide it.
+              if (( worker_rc != 0 && parallel_rc != 2 )); then
                 parallel_rc=$worker_rc
               fi
               note_offer_outcome "${pid_ids[$j]}" false || true
@@ -3611,7 +3703,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC && parallel_rc != 2 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
