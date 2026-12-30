@@ -7,6 +7,7 @@
 // from everyday spelling (CZ → "Czechia", TR → "Türkiye") and can shift between
 // Node versions — tests should not pin those exact strings.
 
+import { foldNonDecomposingLatin } from '../lib/ascii-fold.mjs';
 // location-normalize.mjs imports this module too. Its table is read only
 // inside functions (usStateName below), so either module can load first.
 import { USPS_STATES } from '../lib/location-normalize.mjs';
@@ -106,7 +107,7 @@ export function trailingCountryCodes(location) {
  * metadata and explicit eligibility clauses narrow broad remote-region labels.
  */
 
-const fold = (v) => typeof v === 'string' ? v.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[–—−]/g, '-').replace(/\s+/g, ' ').trim() : '';
+const fold = (v) => typeof v === 'string' ? foldNonDecomposingLatin(v.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()).replace(/[–—−]/g, '-').replace(/\s+/g, ' ').trim() : '';
 const list = (v) => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(fold) : [];
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (s) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(s)}(?![\\p{L}\\p{N}])`, 'u');
@@ -605,11 +606,13 @@ const REGION_SEATS = [
     SO: 'sondrio', SR: 'siracusa|syracuse', SS: 'sassari', SV: 'savona', TO: 'torino', TR: 'terni',
     TV: 'treviso', VC: 'vercelli', VE: 'venezia|venice|venedig', VI: 'vicenza',
   },
-  { // Switzerland
-    AG: 'aarau', AI: 'appenzell', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
-    FR: 'fribourg|freiburg', GE: 'geneve', GL: 'glarus', GR: 'chur', LU: 'luzern|lucerne|lucerna',
-    SG: 'st gallen|sankt gallen|saint gallen', SH: 'schaffhausen', SO: 'solothurn|soleure',
-    SZ: 'schwyz', TG: 'frauenfeld',
+  { // Switzerland, each city in German, French and Italian, and Chur in Romansh too.
+    // Geneva's other names come from locationNameVariants.
+    AG: 'aarau', AI: 'appenzell|appenzello', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
+    FR: 'fribourg|freiburg|friburgo', GE: 'geneve', GL: 'glarus|glaris|glarona', GR: 'chur|coire|coira|cuira',
+    LU: 'luzern|lucerne|lucerna', SG: 'st gallen|sankt gallen|saint gallen|saint gall|st gall|san gallo',
+    SH: 'schaffhausen|schaffhouse|sciaffusa', SO: 'solothurn|soleure|soletta', SZ: 'schwyz|schwytz|svitto',
+    TG: 'frauenfeld',
   },
   { // Brazil
     AM: 'manaus', BA: 'salvador', MG: 'belo horizonte', PE: 'recife', PR: 'curitiba', RO: 'porto velho',
@@ -785,6 +788,14 @@ const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}]
 const NORTH_AMERICA = new Set(['US', 'CA']);
 // A region in the config is wider than any home country list.
 const REGION_KEYWORD = /^(?:eu|european union|europe|emea|apac|asia|africa|latam|(?:north|south|latin) america|worldwide|global|international)$/;
+
+/** A region name in a config list ("Europe", "Worldwide"), not a country or a city.
+ * @param {unknown} value
+ */
+export function isRegionKeyword(value) {
+  return REGION_KEYWORD.test(fold(value));
+}
+
 // "New Mexico", "New Jersey" and "Georgia" contain a country word.
 const US_STATE_NAMES_WITH_COUNTRY_WORD = /(?<![\p{L}\p{N}])(?:new mexico|new jersey|georgia)(?![\p{L}\p{N}])/gu;
 const GEORGIA = /(?<![\p{L}\p{N}])georgia(?![\p{L}\p{N}])/u;
@@ -962,7 +973,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     const loneCode = /^[a-z]{2}$/.test(lone) && isAssignedCountryCode(lone.toUpperCase()) ? isoCountryCode(lone) : '';
     if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
-    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
+    // With the US at home too, the state and the country are both home, so the code counts.
+    const usStateCode = [...USPS_STATE_CODES].some(code => (home.has('US') || !home.has(isoCountryCode(code)))
       && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(stateRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);

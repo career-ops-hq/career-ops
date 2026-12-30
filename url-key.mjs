@@ -529,6 +529,30 @@ export function fragmentPostingId(hash) {
 }
 
 /**
+ * normalizeUrl()'s key plus the query of a recognized posting route, which
+ * that key drops. Two URLs that share it are two spellings of one link: the
+ * query is folded the way normalizeUrl() folds a URL's own (tracking params,
+ * param order, encoding). Its language is left out: the key has that already.
+ * It tells `#/jobs/detail?id=101` and `?id=202` apart where isLossyPostingKey()
+ * says the plain key does not.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {string} '' when the URL has no key or no posting route.
+ */
+export function fragmentRouteKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return '';
+  const { hash } = new URL(raw.trim());
+  if (!fragmentPostingId(hash)) return '';
+  const query = FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '';
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return `${key}#${searchParams}`;
+}
+
+/**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
  * presentation-only. The narrow exceptions are recognized `#/job/{id}` and
@@ -675,12 +699,33 @@ export function normalizeUrl(raw) {
 const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
 
 /**
+ * Whether normalizeUrl() drops a part of this fragment that may name the
+ * posting: a route it does not recognize (`#/position/101`), or a recognized
+ * one whose word after `job/` has no digit and whose query holds more than
+ * language and tracking params (`#/jobs/detail?id=101`). `detail` is a page
+ * there and the id is in the query. A word with a digit is read as the id, and
+ * its query (`?tab=a`) as a view of that posting.
+ *
+ * @param {string} hash - A URL's `hash`, leading `#` included.
+ * @returns {boolean}
+ */
+function dropsFragmentIdentity(hash) {
+  if (hash.length <= 1) return false;
+  const id = fragmentPostingId(hash);
+  if (!id) return true;
+  if (/\d/.test(id)) return false;
+  const query = new URLSearchParams(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '');
+  return [...query.keys()].some((name) => !LANGUAGE_PARAMS.includes(name.toLowerCase())
+    && !TRACKING_PARAMS.some((re) => re.test(name)));
+}
+
+/**
  * True when normalizeUrl(raw) is a key that may stand for more than one
- * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
- * posting route, which is how a hash-routed board (`/#/position/101`) names
- * its postings; or the key is an index page with no query. Two different
- * postings can share such a key, so an equal key alone does not prove one
- * posting.
+ * posting. Two cases: normalizeUrl dropped a part of the fragment that may
+ * name the posting (dropsFragmentIdentity()), which is how a hash-routed board
+ * (`/#/position/101`, `/#/jobs/detail?id=101`) names its postings; or the key
+ * is an index page with no query. Two different postings can share such a key,
+ * so an equal key alone does not prove one posting.
  *
  * @param {string} raw - A posting URL.
  * @returns {boolean} false when normalizeUrl yields no key.
@@ -689,7 +734,7 @@ export function isLossyPostingKey(raw) {
   const key = normalizeUrl(raw);
   if (!key) return false;
   const { hash } = new URL(raw.trim());
-  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  if (dropsFragmentIdentity(hash)) return true;
   const keyed = new URL(key);
   return !keyed.search && INDEX_PATH.test(keyed.pathname);
 }

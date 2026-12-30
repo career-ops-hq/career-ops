@@ -219,6 +219,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   }
 }
 
+let httpReplies = 0;
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
+export function httpReplyCount() {
+  return httpReplies;
+}
+
 // redirect defaults to 'error': a provider fetch must never follow a 3xx, or a
 // server-side redirect could point the request at a private address after the
 // ip guard already passed the original host (#4079). Callers that really need
@@ -290,12 +296,14 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
         dispatcher: requestDispatcher,
       });
     } catch (err) {
+      if (isRefusedRedirectError(err)) httpReplies++;
       if (!dispatcher && ['ENOTFOUND', 'EAI_AGAIN'].includes(err?.cause?.code)
         && (process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY)) {
         err.message += ' (proxy variables are set but provider requests use direct fetch; set CAREER_OPS_TRUST_PROXY_EGRESS=1 only if your proxy blocks private destination addresses)';
       }
       throw err;
     }
+    httpReplies++;
     // 304 is the answer to If-None-Match, not a failed board. Count it as a
     // success and let the caller reuse the body it saved.
     if (acceptNotModified && res.status === 304) {

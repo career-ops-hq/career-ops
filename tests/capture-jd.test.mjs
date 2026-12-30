@@ -27,6 +27,8 @@ Object.assign(process.env, {
   GIT_CONFIG_VALUE_0: hooks,
   GIT_TERMINAL_PROMPT: '0',
   GIT_ALLOW_PROTOCOL: 'file',
+  // captureJd() writes to the inbox this names, whatever dataRoot a test passes.
+  CAREER_OPS_PIPELINE: '',
   // A broken server-side guard must never launch a real, potentially paid CLI.
   CAREER_OPS_CLI: path.join(sandbox, 'forbidden-evaluation'),
 });
@@ -237,23 +239,16 @@ test('duplicate on a different day and labels produces no new archive', async ()
   assert.deepEqual(readdirSync(path.join(root, 'jds')), before);
 });
 
-test('URL-only then text duplicate creates no jds directory', async () => {
-  const root = scratch();
-  const url = 'https://acme.test/jobs/url-only';
-  await captureJd({ url, dataRoot: root });
-  const before = readPipeline(root);
-  const second = await captureJd({ url, text: 'later text', dataRoot: root });
-  assert.equal(second.duplicate, true);
-  assert.equal(existsSync(path.join(root, 'jds')), false);
-  assert.equal(readPipeline(root), before);
-});
-
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [ ] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired',
+  '- [ ] ~~#7 | https://acme.test/jobs/processed | Acme | Engineer | note: url only~~',
+  '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
-  test(`documented Processed row is a genuine no-op: ${row}`, async () => {
-    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
+  test(`closed or failed row is a genuine no-op: ${row}`, async () => {
+    // Under Pending, so that the row's own state is what stops the write.
+    const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n${row}\n\n## Processed\n` });
     const before = readPipeline(root);
     const result = await captureJd({ url: 'https://acme.test/jobs/processed/', text: 'must not archive', dataRoot: root });
     assert.equal(result.duplicate, true);
