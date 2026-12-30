@@ -250,9 +250,11 @@ export function parseAmount(raw) {
   const periodOf = (text) => compensationPeriod(`£1 ${text}`);
   // "per hour" or "gross, per hour" is a period, "monthly bonus" is not
   const barePeriod = /^(?:(?:paid|gross|net|base|brutto|netto|brut)[\s,]+)*(?:\/\s*|(?:per|an?|pro|par|por)\s+)?(?:calendar\s+)?\S+(?:\s+(?:rate|basis))?$/i;
-  const notes = [note, ...suffix].map((text) => text.replace(/[()]/g, '').trim()).filter((text) => barePeriod.test(text));
-  const periods = [s.replace(/^.*\d/s, '').trim(), ...notes].map(periodOf);
-  const mixed = periods.some((period) => period !== null && period !== 'annual');
+  const lastPeriod = periodOf(s.replace(/^.*\d/s, '').trim());
+  // after "$100,000/yr", "paid monthly" only says how often it's paid
+  const notes = [note, ...suffix].map((text) => text.replace(/[()]/g, '').trim())
+    .filter((text) => barePeriod.test(text) && !(lastPeriod && /^paid\b/i.test(text)));
+  const mixed = [lastPeriod, ...notes.map(periodOf)].some((period) => period !== null && period !== 'annual');
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
   // It may appear on either side of a trailing currency token ("60k CAD per
