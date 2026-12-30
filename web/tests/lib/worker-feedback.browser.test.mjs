@@ -7,6 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantResponse } from "../helpers/assistant-stream.mjs";
 
 const url = process.env.WORKER_FEEDBACK_TEST_URL;
 test("workers expose task-specific state and notify once without moving focus", { skip: liveServerSkip("WORKER_FEEDBACK_TEST_URL"), timeout: 120_000 }, async () => {
@@ -28,7 +29,7 @@ test("workers expose task-specific state and notify once without moving focus", 
     res.writeHead(200, { 'Content-Type': req.url === '/run' ? 'application/x-ndjson' : 'text/plain' });
     res.flushHeaders();
     if (req.url === '/run') workers.set(data.input, res);
-    else replies.set(data.message, res);
+    else replies.set(data.message, assistantResponse(res));
   });
   await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
   try {

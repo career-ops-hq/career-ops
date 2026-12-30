@@ -95,6 +95,11 @@ location:
   country: "United States"
   city: "San Francisco"
   timezone: "PST"
+  # How Explore's AI search treats a posting outside your location policy
+  # (compensation.location_flexibility): "flexible" (default) lists it with a
+  # caveat, "strict" asks the AI CLI to skip it (best effort: the results are not
+  # re-checked). Ambiguous locations are listed and flagged either way.
+  # explore_filter: flexible
   visa_status: "No sponsorship needed"
   # Countries/regions where you ALREADY hold work authorization (no sponsorship
   # needed there). Drives the Work-Authorization signal in job evaluation
@@ -533,6 +538,8 @@ cover_letter:
 # only as a whole word, so `all_ops_roles` does not hold back "DevOps Engineer"
 # and `applied_to: ["PM"]` does not hold back "PMs" or "TPM"; list those words
 # too. A `word:` or `stem:` prefix works as it does in title_filter.
+# `same_role_days` is a whole number without a unit and `applied_to` is a list. A
+# window that can't be read is off, and the scan says which field to correct.
 #
 # re_apply_windows:
 #   CompanyA:

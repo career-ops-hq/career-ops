@@ -51,6 +51,7 @@ function makeRoot({ tracker = trackerText(EXISTING), csv = TEAL_CSV, baseDir = t
 function run(fx, args = [], { csv = fx.csvPath, cwd, env: extra } = {}) {
   const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER_DB: join(fx.root, 'tracker.db') };
   delete env.CAREER_OPS_ADDITIONS;
+  delete env.CAREER_OPS_BATCH_STATE;
   delete env.CAREER_OPS_REPORTS_DIR;
   delete env.CAREER_OPS_PDF_INDEX;
   Object.assign(env, extra);
@@ -400,6 +401,30 @@ test('a long date with its weekday and an ordinal day keeps its date', () => {
   });
 });
 
+test('a written-out date with a time of day keeps its date', () => {
+  // The time made the date unreadable, so the row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"November 3, 2026 9:15 AM"',
+    'Globex Example,Engineer,"Tue, 22 Dec 2026 14:30:00"',
+    'Initech Example,Developer,"Dec 1st, 2026, at 2:00 PM"',
+    'Hooli Example,Designer,"November 31, 2026 9:15 AM"',
+    'Umbrella Example,Tester,"November 4, 2026 9 AM"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-11-03');
+    assert.doesNotMatch(rowFor(text, 'Acme Example')[9], /no date in source/);
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-12-01');
+    assert.equal(rowFor(text, 'Umbrella Example')[2], '2026-11-04');
+    // A day the calendar does not have stays unreadable, time or not.
+    assert.match(rowFor(text, 'Hooli Example')[9], /no date in source/);
+  });
+});
+
 test('a Huntr-style export reads its list and created date', () => {
   const csv = 'Job Title,Company,Created At,List,Source\nAnalyst,Initech Example,2026-09-14T15:04:05.000Z,Interview,LinkedIn\nEngineer,Hooli Example,2026-09-15T09:00:00.000Z,Wishlist,Indeed\n';
   withRoot({ csv }, (fx) => {
@@ -416,6 +441,69 @@ test('a file with no role column is refused with the headers it has', () => {
     assert.equal(r.status, 1, describeSpawn(r));
     assert.match(r.stderr, /"Employer", "Salary"/);
   });
+});
+
+test('a semicolon CSV, as Excel saves it where the decimal sign is a comma, is imported', () => {
+  const csv = '\uFEFF' + [
+    'Company;Job Title;Status;Date Applied;Location;Job URL;Notes',
+    'Müller Example GmbH;Analytics Engineer, Platform;Applied;05.11.2026;Köln;https://jobs.example.com/mueller/1;"Remote; two days on site"',
+    'Exemple SA;Data Analyst;Interviewing;12.11.2026;"Lyon, France";;',
+  ].join('\r\n') + '\r\n';
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    const mueller = rowFor(text, 'Müller Example GmbH');
+    assert.deepEqual(mueller.slice(2, 7), ['2026-11-05', 'Müller Example GmbH', 'Analytics Engineer, Platform', 'N/A', 'Applied']);
+    assert.match(mueller[9], /Remote; two days on site/, 'a quoted semicolon stays inside its cell');
+    assert.match(mueller[10], /\(https:\/\/jobs\.example\.com\/mueller\/1\)/);
+    assert.deepEqual(rowFor(text, 'Exemple SA').slice(2, 7), ['2026-11-12', 'Exemple SA', 'Data Analyst', 'N/A', 'Interview']);
+  });
+});
+
+test('a semicolon CSV with no role column is refused with each header named', () => {
+  withRoot({ csv: 'Company;Salary;Notes\nAcme Example;100;\n' }, (fx) => {
+    const r = run(fx);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stderr, /No role column found/);
+    assert.match(r.stderr, /"Company", "Salary", "Notes"/);
+  });
+});
+
+test('a semicolon CSV with commas inside a header is imported', () => {
+  withRoot({ csv: 'Company;Title;Notes, contacts, links\nAcme Example;Analyst;call Sam\n' }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example')[4], 'Analyst');
+  });
+});
+
+test('a comma CSV stays one when its header holds more semicolons than commas', () => {
+  const csv = 'Company,Title,"Notes; contacts; links; next steps"\nAcme Example,Analyst,met Sam; call back\n';
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example')[4], 'Analyst');
+  });
+});
+
+test('a CSV that is not UTF-8 is refused instead of importing damaged names', () => {
+  const files = {
+    // Excel's plain "CSV" format on a Western European or American Windows.
+    'Windows-1252': Buffer.from('Company,Title,Status\r\nMüller Example GmbH,Analyst,Applied\r\n', 'latin1'),
+    // Without a byte order mark and accented letters, UTF-16 is valid UTF-8 with NULs in it.
+    'UTF-16LE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le'),
+    'UTF-16BE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le').swap16(),
+  };
+  for (const [encoding, csv] of Object.entries(files)) {
+    withRoot({ csv }, (fx) => {
+      const before = readFileSync(fx.trackerPath, 'utf-8');
+      const r = run(fx, ['--confirm']);
+      assert.equal(r.status, 1, `${encoding}: ${describeSpawn(r)}`);
+      assert.match(r.stderr, /not UTF-8.*"CSV UTF-8"/, encoding);
+      assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before, `${encoding}: nothing is written`);
+    });
+  }
 });
 
 test('--confirm refuses links a tracker with no URL column cannot keep', () => {

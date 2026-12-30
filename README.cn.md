@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>本译文可能落后于英文 README。两者不一致时，以<a href="README.md">英文版</a>为准。</sub></p>
+
 <p align="center"><a href="https://career-ops.org/zh/docs?utm_source=readme&utm_content=zh">开源 AI 求职智能体 · 完整中文文档</a></p>
 
 <details>
@@ -44,7 +47,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 创建，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders">900+ 位贡献者</a>参与</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 创建，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders">1000+ 位贡献者</a>参与</p>
 
 <p align="center">
 <strong>几个月投出的简历，全都石&#8288;沉&#8288;大&#8288;海。</strong><br>
@@ -330,7 +333,7 @@ npm i -g @santifer/career-ops
 
 单独输入 `/career-ops` 会显示命令菜单（在使用它的 CLI 中）。自然语言在所有受支持的 CLI 中都能用。作为 Claude Code 插件使用时，命令是 `/career-ops:career-ops`。
 
-它们共用同一个路由器 `.agents/skills/career-ops/SKILL.md` 和同一批 `modes/*.md` 文件，所以每个 CLI 都以相同方式路由请求（依赖浏览器的模式还需要 Playwright 工具）。Codex 不保证支持斜杠命令：请用自然语言提出请求，或用 `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` 以无头方式运行一条提示词（[docs/CODEX.md](docs/CODEX.md)）。如何在每个受支持的 CLI 中运行、带有无头命令的 CLI 的对应命令，以及 各 CLI 的设置说明，都在 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) 中。
+它们共用同一个路由器 `.agents/skills/career-ops/SKILL.md` 和同一批 `modes/*.md` 文件，所以每个 CLI 都以相同方式路由请求（依赖浏览器的模式还需要 Playwright 工具）。Codex 不保证支持斜杠命令：请用自然语言提出请求，或用 `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` 以无头方式运行一条提示词（[docs/CODEX.md](docs/CODEX.md)）。如何在每个受支持的 CLI 中运行、带有无头命令的 CLI 的对应命令，以及 各 CLI 的设置说明，都在 [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) 中。
 
 ### 日常命令
 
@@ -355,6 +358,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 扫描招聘平台并发现新职位 |
 | [`discover`](modes/discover.md) | 把公司名称列表解析为可扫描的 ATS 招聘页。默认只预览，仅在加 `--write` 时才写入 `portals.yml`（零 token） |
 | [`pipeline`](modes/pipeline.md) | 处理收件箱（`data/pipeline.md`）里待处理的链接 |
+| [`capture`](modes/capture.md) | 把职位记录到收件箱（如有职位描述文本也一并保存），不做评估。适合“先存着以后再看” |
 | [`triage`](modes/triage.md) | 在完整评估之前，依据 `modes/_brief.md` 快速做一轮是否值得投的初筛（不写入任何文件） |
 | [`batch`](modes/batch.md) | 用无头 worker 评估大量职位（Claude 下并行，其他 CLI 下逐个处理） |
 | [`titles`](modes/titles.md) | 根据你的简历推荐相近的职位名称，以拓宽搜索范围 |
@@ -380,7 +384,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | 就地定制你自己的 `resume.tex`（需主动开启；默认仍是 `cv.md`） |
 | [`cover`](modes/cover.md) | 求职信，基于粘贴的职位描述或已评估的报告（`cover {slug}`） |
 | [`email`](modes/email.md) | 正式的求职邮件草稿。仅限草稿：绝不发送、提交或点击 |
+| [`proposal`](modes/proposal.md) | markdown 格式的职位或 Upwork 提案。仅限草稿：绝不提交 |
 | [`contacto`](modes/contacto.md) | 找到招聘经理、招聘人员或同行，并起草一条 LinkedIn 消息 |
+| [`gambit`](modes/gambit.md) | 向公司自荐一个尚未发布的职位：先调研有依据的需求，再起草职位、简历、求职信和自荐信息。仅限草稿：绝不发送 |
 | [`apply`](modes/apply.md) | 实时申请助手（使用此仓库中的 Playwright）。不会提交 |
 
 **面试**
@@ -423,6 +429,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | 基于你已评估的全部报告做技能差距分析 |
 | [`training`](modes/training.md) | 对照你的 North Star 评估课程或证书 |
 | [`project`](modes/project.md) | 评估作品集项目的想法 |
+| [`ideas`](modes/ideas.md) | 用于弥补职位描述中技能差距的项目和证书建议（免费和付费） |
 
 **系统**
 
@@ -446,7 +453,7 @@ career-ops 自带包含 **50,000+ 家公司**的注册表。career-ops Map（需
 **自动化：** n8n、Zapier、Make.com
 **欧洲：** Factorial、Attio、Tinybird、Clarity AI、Travelperk
 
-**搜索的招聘网站：** 55+ 个提供方模块覆盖 ATS API、整站数据源、XML/RSS 源、markdown 源和本地解析器。完整表格见[支持的招聘网站](docs/SUPPORTED_JOB_BOARDS.md)。
+**搜索的招聘网站：** 190+ 个提供方模块覆盖 ATS API、整站数据源、XML/RSS 源、markdown 源和本地解析器。完整表格见[支持的招聘网站](docs/SUPPORTED_JOB_BOARDS.md)。
 
 默认情况下 `node scan.mjs`（即 `npm run scan`）信任每个 ATS 数据源返回的内容。有些公司在职位关闭后仍会把过期职位留在公开 API 里，这些过期条目可能会混进 `pipeline.md`。加上 `--verify` 可以在 API 阶段之后启动 Playwright，在过期职位进入流水线之前把它们剔除：
 
@@ -573,6 +580,17 @@ Go 版仪表板 TUI、Node.js 脚本和 AI 代理模式都会自动遵循这一�
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## 帮助打造 career-ops 的公司
+
+career-ops 免费。这些公司把自己的产品提供给我们使用，以此帮助本项目。这不会换来对路线图的发言权。
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## 也已开源

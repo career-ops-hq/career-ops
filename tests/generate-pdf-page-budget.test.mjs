@@ -15,6 +15,7 @@ import { isAbsolute, join, relative } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { pass, fail, linkRepoPackage, ownRootEnv, ROOT, NODE, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 
 // Under the suite's own data root, not the checkout's output/: that directory
 // is the developer's, and an interrupted run left this fixture in it (#5113).
@@ -71,6 +72,7 @@ copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', '
 // lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
 copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
 copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
+copyFileSync(join(ROOT, 'lib', 'pdf-verify.mjs'), join(sandbox, 'lib', 'pdf-verify.mjs'));
 // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
 copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
 // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
@@ -192,6 +194,48 @@ function runPdf(args, env = {}) {
   };
 }
 
+// The sandbox's own copy, as the command runs below use, loaded for the sandbox
+// so its PDF index rows stay there.
+const { pageBudgetFor, renderHtmlToPdf } = await withPdfWorkspace(sandbox, (pdf) => pdf, script);
+const { readCvPageBudget } = await import(pathToFileURL(join(sandbox, 'theme-style.mjs')).href);
+
+// Render two pages straight through renderHtmlToPdf(), keeping what it prints.
+// The PDF carries the HTML the browser was given.
+async function renderTwoPages(outputPath, opts) {
+  const lines = [];
+  const { log, warn } = console;
+  console.log = console.warn = (...args) => lines.push(args.join(' '));
+  let html = '';
+  let result = null;
+  let error = null;
+  try {
+    result = await renderHtmlToPdf(readFileSync(input, 'utf-8'), outputPath, {
+      workspaceRoot: sandbox,
+      inputPath: input,
+      ...opts,
+      launchBrowser: async () => ({
+        async newPage() {
+          return {
+            async goto(url) { html = readFileSync(new URL(url), 'utf-8'); },
+            async evaluate() {},
+            async pdf() {
+              return Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 2 >>\nendobj\n'
+                + `% ${Buffer.from(html).toString('base64')}\n%%EOF`);
+            },
+          };
+        },
+        async close() {},
+      }),
+    });
+  } catch (err) {
+    error = err;
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+  return { result, error, output: lines.join('\n') };
+}
+
 function countPages(path) {
   const pdf = readFileSync(path).toString('latin1');
   const declaredCounts = [...pdf.matchAll(/\/Type\s*\/Pages\b[\s\S]{0,512}?\/Count\s+(\d+)/g)]
@@ -248,17 +292,14 @@ try {
     fail(`generate-pdf rejected a PDF inside its page budget: ${withinBudget.output.trim()}`);
   }
 
-  const roomyBudgetPdf = join(sandbox, 'roomy-budget.pdf');
-  const roomyBudget = runPdf([input, roomyBudgetPdf, '--max-pages=3']);
-  if (
-    roomyBudget.status === 0 &&
-    existsSync(roomyBudgetPdf) &&
-    stablePdf(roomyBudgetPdf) === stablePdf(withinBudgetPdf) &&
-    manifestHasPdf(roomyBudgetPdf)
-  ) {
+  const exactPdf = join(sandbox, 'exact-budget.pdf');
+  const roomyPdf = join(sandbox, 'roomy-budget.pdf');
+  const exact = await renderTwoPages(exactPdf, { maxPages: 2 });
+  const roomy = await renderTwoPages(roomyPdf, { maxPages: 3 });
+  if (!exact.error && !roomy.error && stablePdf(roomyPdf) === stablePdf(exactPdf)) {
     pass('changing an accepted page budget does not change deterministic PDF rendering');
   } else {
-    fail('an accepted page budget changed the rendered PDF instead of acting only as a post-render decision');
+    fail(`an accepted page budget changed the rendered PDF instead of acting only as a post-render decision: ${exact.error ?? roomy.error ?? ''}`);
   }
 
   // #6377: a warn-only overflow still exits 0, but the output path only ever
@@ -295,19 +336,19 @@ try {
   const keptWarnPdf = join(sandbox, 'kept-previous-warn.pdf');
   const keptWarnDraft = join(sandbox, 'kept-previous-warn.overflow.pdf');
   writeFileSync(keptWarnPdf, 'PREVIOUS GOOD PDF', 'latin1');
-  const keptWarnRun = runPdf([input, keptWarnPdf, '--max-pages=1']);
+  const keptWarnRun = await renderTwoPages(keptWarnPdf, { maxPages: 1 });
   if (
-    keptWarnRun.status === 0 &&
+    keptWarnRun.result?.draftPath === keptWarnDraft &&
     readFileSync(keptWarnPdf, 'latin1') === 'PREVIOUS GOOD PDF' &&
     existsSync(keptWarnDraft) &&
     countPages(keptWarnDraft) === 2 &&
     keptWarnRun.output.includes(`⚠️  Overflow draft: ${keptWarnDraft} (the existing PDF at the output path was left unchanged)`) &&
     !keptWarnRun.output.includes('✅ PDF generated') &&
-    !manifestHasPdf(keptWarnPdf)
+    !keptWarnRun.output.includes('Manifest:')
   ) {
     pass('a warn-only overflow leaves the existing PDF at the output path unchanged');
   } else {
-    fail(`a warn-only overflow replaced the existing PDF or lost its draft: ${keptWarnRun.output.trim()}`);
+    fail(`a warn-only overflow replaced the existing PDF or lost its draft: ${keptWarnRun.error ?? keptWarnRun.output}`);
   }
 
   const strictOverflowPdf = join(sandbox, 'strict-overflow.pdf');
@@ -342,17 +383,16 @@ try {
   const keptPdf = join(sandbox, 'kept-previous.pdf');
   const keptDraft = join(sandbox, 'kept-previous.overflow.pdf');
   writeFileSync(keptPdf, 'PREVIOUS GOOD PDF', 'latin1');
-  const keptRun = runPdf([input, keptPdf, '--max-pages=1', '--strict-pages']);
+  const keptRun = await renderTwoPages(keptPdf, { maxPages: 1, strictPages: true });
   if (
-    keptRun.status !== 0 &&
     readFileSync(keptPdf, 'latin1') === 'PREVIOUS GOOD PDF' &&
     existsSync(keptDraft) &&
     countPages(keptDraft) === 2 &&
-    keptRun.output.includes(`Rejected draft: ${keptDraft} (the existing PDF was left unchanged)`)
+    keptRun.error?.message.includes(`Rejected draft: ${keptDraft} (the existing PDF was left unchanged)`)
   ) {
     pass('a strict overflow leaves the existing PDF at the output path unchanged');
   } else {
-    fail(`a strict overflow replaced the existing PDF or lost its draft: ${keptRun.output.trim()}`);
+    fail(`a strict overflow replaced the existing PDF or lost its draft: ${keptRun.error ?? keptRun.output}`);
   }
 
   // The draft never replaces a file already at its name: a PDF legitimately
@@ -361,17 +401,16 @@ try {
   const takenDraftName = join(sandbox, 'taken.overflow.pdf');
   const takenNextDraft = join(sandbox, 'taken.overflow-2.pdf');
   writeFileSync(takenDraftName, 'ANOTHER GOOD PDF', 'latin1');
-  const takenRun = runPdf([input, takenPdf, '--max-pages=1', '--strict-pages']);
+  const takenRun = await renderTwoPages(takenPdf, { maxPages: 1, strictPages: true });
   if (
-    takenRun.status !== 0 &&
     readFileSync(takenDraftName, 'latin1') === 'ANOTHER GOOD PDF' &&
     existsSync(takenNextDraft) &&
     countPages(takenNextDraft) === 2 &&
-    takenRun.output.includes(`Rejected draft: ${takenNextDraft}`)
+    takenRun.error?.message.includes(`Rejected draft: ${takenNextDraft}`)
   ) {
     pass('a strict-overflow draft takes the next free name instead of replacing an existing file');
   } else {
-    fail(`a strict-overflow draft replaced a file at its name: ${takenRun.output.trim()}`);
+    fail(`a strict-overflow draft replaced a file at its name: ${takenRun.error ?? takenRun.output}`);
   }
 
   const bareFlagPdf = join(sandbox, 'bare-max-pages.pdf');
@@ -414,48 +453,21 @@ try {
     fail(`generate-pdf ignored cv.max_pages / cv.strict_pages in the profile: ${profileStrict.output.trim()}`);
   }
 
-  const profileWarnPdf = join(sandbox, 'profile-warn.pdf');
-  const profileWarnDraft = join(sandbox, 'profile-warn.overflow.pdf');
-  const profileWarn = runPdf([input, profileWarnPdf], withProfile('warn-one-page', '  max_pages: "1"\n'));
-  if (
-    profileWarn.status === 0 &&
-    profileWarn.output.includes('📐 Page budget: 1 (warning only) — cv.max_pages from config/profile.yml') &&
-    profileWarn.output.includes('CV is 2 pages') &&
-    // #6377: a warn-only overflow from the profile lands in the draft too,
-    // never at the output path, and is never indexed.
-    !existsSync(profileWarnPdf) &&
-    existsSync(profileWarnDraft) &&
-    !manifestHasPdf(profileWarnPdf)
-  ) {
-    pass('a profile max_pages without strict_pages warns on overflow and keeps it as a draft (quoted "1" accepted)');
-  } else {
-    fail(`a warn-only profile budget regressed: ${profileWarn.output.trim()}`);
-  }
-
-  const flagWinsPdf = join(sandbox, 'flag-wins.pdf');
-  const flagWins = runPdf([input, flagWinsPdf, '--max-pages=2'],
-    withProfile('flag-wins', '  max_pages: 1\n  strict_pages: true\n'));
-  if (
-    flagWins.status === 0 &&
-    flagWins.output.includes('📐 Page budget: 2 (strict) — cv.strict_pages from config/profile.yml') &&
-    manifestHasPdf(flagWinsPdf)
-  ) {
-    pass('a --max-pages flag outranks cv.max_pages for that render');
-  } else {
-    fail(`--max-pages did not outrank cv.max_pages: ${flagWins.output.trim()}`);
-  }
-
-  const coverLetterPdf = join(sandbox, 'cover-letter.pdf');
-  const coverLetter = runPdf([input, coverLetterPdf, '--kind=cover'],
-    withProfile('cover-untouched', '  max_pages: 1\n  strict_pages: true\n'));
-  if (
-    coverLetter.status === 0 &&
-    coverLetter.output.includes('📐 Page budget: 2 (warning only)\n') &&
-    existsSync(coverLetterPdf)
-  ) {
-    pass('cv.max_pages / cv.strict_pages leave a cover letter on the default budget');
-  } else {
-    fail(`a cover letter picked up the CV page budget from the profile: ${coverLetter.output.trim()}`);
+  // The rest of the precedence, straight from the rule both render paths use.
+  const NO_FLAGS = { maxPages: 2, maxPagesSupplied: false, strictPages: false };
+  const strictOnePage = '  max_pages: 1\n  strict_pages: true\n';
+  for (const [name, cvBlock, kind, flags, expected] of [
+    ['a profile max_pages without strict_pages only warns (quoted "1" accepted)', '  max_pages: "1"\n', 'cv', NO_FLAGS,
+      { maxPages: 1, strictPages: false, fromProfile: ['cv.max_pages'] }],
+    ['a --max-pages flag outranks cv.max_pages for that render', strictOnePage, 'cv', { ...NO_FLAGS, maxPagesSupplied: true },
+      { maxPages: 2, strictPages: true, fromProfile: ['cv.strict_pages'] }],
+    ['cv.max_pages / cv.strict_pages leave a cover letter on the default budget', strictOnePage, 'cover', NO_FLAGS,
+      { maxPages: 2, strictPages: false, fromProfile: [] }],
+  ]) {
+    const profile = readCvPageBudget(withProfile('rule', cvBlock).CAREER_OPS_PROFILE);
+    const budget = pageBudgetFor(kind, flags, profile);
+    if (JSON.stringify(budget) === JSON.stringify(expected)) pass(name);
+    else fail(`${name}: ${JSON.stringify(budget)}`);
   }
 
   // A typo in a stated budget must not quietly print a 2-page CV: the CV render
@@ -556,7 +568,6 @@ try {
   // Observe the temporary path before renderer cleanup. The CLI rejects an
   // external input path, so call the renderer directly to cover its public
   // baseDir option as well.
-  const { renderHtmlToPdf } = await import(pathToFileURL(script).href);
   const directPdf = join(sandbox, 'direct-external-base-dir.pdf');
   let observedTempPath = '';
   const directResult = await renderHtmlToPdf('<!doctype html><html><body>direct</body></html>', directPdf, {

@@ -15,9 +15,11 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run fix-report-links` | `fix-report-links.mjs` | Rewrite tracker Report cells whose link points at a missing file to `—` |
 | `npm run merge` | `merge-tracker.mjs` | Merge batch TSVs into applications.md |
 | `npm run pdf` | `generate-pdf.mjs` | Convert HTML to ATS-optimized PDF |
+| `npm run pdf:verify` | `verify-pdf.mjs` | Check a PDF on disk the way `pdf` checks each render when Poppler is installed: structure, encryption, embedded Unicode fonts, selectable text |
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
+| `node backfill-shifts.mjs` | `backfill-shifts.mjs` | Add the shift, hours, weekend work and employment type a saved JD states to existing reports (dry run by default) |
 | `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency. Use `npm run sync-check -- --review-brief-comp` to review an existing triage brief alongside the configured compensation policy. |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
@@ -63,7 +65,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run ics-interview -- invite.ics` | `ics-interview.mjs` | Read an interview invite's `.ics` (first VEVENT: start/end/length, time zone, link, organizer) and print a row to paste into `data/active-interviews.md` (read-only) |
 | `npm run plan-ics -- plan.json --out interview-prep/acme-analyst-plan.ics` | `plan-ics.mjs` | Write the `interview/plan` time blocks and the interview as one `.ics` to import into a calendar |
 | `npm run panelist-roles -- invite.txt` | `panelist-roles.mjs` | Classify the panelists named in an interview invite (pasted text or `.ics`) by title into recruiter / hiring manager / privacy-compliance / technical / peer / executive, with a one-line prep focus per role (offline, read-only) |
-| `npm run invite-match` | `invite-match.mjs` | Fuzzy-match a pasted interview-invite email against `data/applications.md`; invites also get a draft-only clarification email (`--no-clarification-draft` to omit) |
+| `npm run invite-match` | `invite-match.mjs` | Fuzzy-match a pasted interview-invite email against `data/applications.md`; invites also get a draft-only clarification email (`--no-clarification-draft` to omit). An invite that also says no to a call gets a warning (`refusedCall`) instead of the draft, and `--apply` then needs `--id` |
 | `npm run application:init` | `application-artifacts.mjs` | Initialize one versioned application-scoped JD/CV/PDF artifact bundle |
 | `npm run paste-reply` | `paste-reply.mjs` | Manual/no-Gmail input into the `reply-watch.mjs` classification pipeline |
 | `npm run closing-soon` | `closing-soon.mjs` | List tracker rows whose Notes (or matching `jds/` capture) carry a closing date within N days, plus separate `overdue` and `unparsed` groups (read-only) |
@@ -152,7 +154,7 @@ npm run normalize             # apply changes
 npm run normalize -- --dry-run  # preview without writing
 ```
 
-Creates a `.bak` backup of `applications.md` before writing.
+Saves `applications.md` as `applications.md.pre-normalize.bak` before writing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -167,7 +169,9 @@ npm run dedup             # apply changes
 npm run dedup -- --dry-run  # preview without writing
 ```
 
-Creates a `.bak` backup before writing.
+A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, when its Status may be another cell, or when it may have a job link that is read as part of the note. The run names it: remove the extra `|` and run it again.
+
+Saves `applications.md` as `applications.md.pre-dedup.bak` before writing.
 
 **Exit codes:** `0` always.
 
@@ -182,7 +186,7 @@ npm run fix-report-links             # apply changes
 npm run fix-report-links -- --dry-run  # list the rows (#, company, role, dead link), write nothing
 ```
 
-A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand". Cells that are `—`, `N/A` or empty are left alone. Creates a `.bak` backup before writing and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
+A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand", and so is a row with a cell too many when its Report cell may be another one. Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -275,13 +279,13 @@ forward in a PR of its own.
 
 ## fix-slugs
 
-Write-side twin of `verify-portals.mjs` (#1703). `verify-portals` already probes every tracked company's ATS slug and, for a failing Greenhouse/Ashby/Lever entry, cross-probes slug variants across all three ATSes and attaches `suggested: { ats, slug }` when one resolves. That tool is read-only; this one patches the matching `tracked_companies` entry in `portals.yml`. It imports the same probe and suggestion logic rather than re-implementing it, so the two can never disagree about what a broken slug is (network, like `verify-portals`).
+Write-side twin of `verify-portals.mjs` (#1703). `verify-portals` already probes every tracked company's ATS slug and, for a failing Greenhouse/Ashby/Lever entry, cross-probes slug variants across all three ATSes and attaches `suggested: { ats, slug }` when one resolves. That tool is read-only; this one patches the matching `tracked_companies` or `job_boards` entry in `portals.yml`. It imports the same probe and suggestion logic rather than re-implementing it, so the two can never disagree about what a broken slug is (network, like `verify-portals`).
 
 **It is a dry run by default: writing requires an explicit `--fix` (or its alias `--apply`).** A bare `node fix-slugs.mjs` prints the diff it *would* apply and changes nothing, so the safe invocation is also the shortest one. `--dry-run` exists only to say that out loud.
 
 Only entries `verify-portals` classifies as `missing` **and** for which it found a `suggested` alternate are touched. Live entries, empty entries, and entries whose slug genuinely could not be resolved are left completely alone.
 
-The file is edited as text — line-level surgery inside the matching company's block — rather than through a YAML parse-and-dump round trip, because `portals.yml` carries hand-written comments and documentation blocks that `yaml.dump()` would silently discard.
+The file is edited as text — line-level surgery inside the matching company's block — rather than through a YAML parse-and-dump round trip, because `portals.yml` carries hand-written comments and documentation blocks that `yaml.dump()` would silently discard. The edited text is parsed before it is kept. If anything but that entry's `careers_url`, `api` and `notes` changed, or the file no longer parses, the edit is dropped and the entry is listed as `Not fixed` with the values to set by hand.
 
 ```bash
 node fix-slugs.mjs                            # dry run (default, safe): print the diff, write nothing
@@ -293,7 +297,7 @@ node fix-slugs.mjs --file templates/portals.example.yml
 
 The default path is `portals.yml`, overridable with `--file` or the `CAREER_OPS_PORTALS` environment variable. A missing portals file is reported and treated as nothing to do, not as an error.
 
-**Exit codes:** `0` on every normal run, `1` only if the run itself fails. Unlike `check-table-freshness`, pending fixes in a dry run do **not** fail the run, so this is a maintenance tool rather than a CI gate.
+**Exit codes:** `0` on every normal run, `1` if the run itself fails or `--fix` lists an entry as `Not fixed`. Unlike `check-table-freshness`, pending fixes in a dry run do **not** fail the run, so this is a maintenance tool rather than a CI gate.
 
 ---
 
@@ -345,7 +349,27 @@ Generation fails when the Work Experience entries are not newest-first, and the 
 
 Generation also fails when the CV states a metric or fact that `cv.md` and `article-digest.md` do not back (the same gate as `verify-cv-facts.mjs`); it runs whenever the workspace has a `cv.md`. Pass `--skip-fact-check` to render anyway. With `--batch`, every manifest entry goes through the gate: a blocked entry is recorded as failed in `<manifest>.results.json` and the rest still render.
 
-**Exit codes:** `0` PDF generated, `1` missing arguments or generation failure.
+When Poppler is installed, the rendered PDF is verified before it is published (`lib/pdf-verify.mjs`, #1926). The bytes Chromium returned go to a hidden temp file beside the output; Poppler's `pdfinfo`, `pdffonts` and `pdftotext` read that file, and it is renamed into place only if it parses, is not encrypted, has every font embedded with a Unicode map, and yields selectable text. Only then is `data/pdf-index.tsv` updated. A failure prints why and exits `1`; the PDF already at the output path and the manifest are left as they were. Without Poppler the default (`CAREER_OPS_PDF_VERIFY=auto`) publishes and indexes the PDF unverified, with a "not verified" warning on stderr; `data/pdf-index.tsv` does not record which PDFs were verified. `require` refuses instead, and `off` skips the check. With `--batch`, an entry in `<manifest>.results.json` carries `verification` (`verified`, `unverified` or `skipped`) only when its PDF was published: a failed entry (`ok: false`) and an over-budget draft (`draftPath`) have none. [SETUP.md](SETUP.md#checking-generated-pdfs) has the install commands.
+
+The check does not prove who produced a file. `pdfinfo`'s Producer (`Skia/PDF …` for Chromium) is a string any tool can write, so it is never a pass condition; what ties a published PDF to the render is that the verified file is the one renamed into place.
+
+**Exit codes:** `0` PDF generated, `1` missing arguments, generation failure, or a PDF that failed verification.
+
+---
+
+## pdf:verify
+
+Runs the same checks on a PDF already on disk. A PDF that was copied, renamed or edited after `generate-pdf.mjs` wrote it is a different file: run this on the exact file you are about to upload.
+
+```bash
+npm run pdf:verify -- output/cv-jordan-example-acme-2026-12-11.pdf
+npm run pdf:verify -- some.pdf --json            # the full result: checks, fonts, metadata
+npm run pdf:verify -- cover.pdf --min-text=20    # lower the selectable-text floor (default 50 characters)
+```
+
+It prints the Producer as metadata only; it cannot tell who made the file.
+
+**Exit codes:** `0` verified, `1` failed or usage error, `2` one or more Poppler tools not found on PATH: the byte structure and the tools that are there found no problem, but the check is incomplete.
 
 ---
 
@@ -510,7 +534,7 @@ npm run keyword-match -- --self-test
 
 ## calibrate
 
-Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
+Reads the tracker and the outcome journals under `data/outcomes/` and reports whether higher evaluation scores actually convert better for you. Advisory and read-only: it never edits scoring rules, thresholds, or any user file. Applications still in flight are excluded from every rate and counted separately. A row closed by `close-stale.mjs --confirm` counts as a `no_response` outcome until its status changes. The stage an application reached still counts after it closes: `interview_progress` followed by `rejected` or `no_response` counts as an interview, and `offer_received` followed by `rejected` counts as an interview and an offer. A score band with fewer than `--min-band-n` resolved applications (default 5) is printed without a percentage.
 
 ```bash
 npm run calibrate
@@ -980,6 +1004,7 @@ A row is a candidate when its status resolves to `Applied` (aliases such as `Sen
 | `open-follow-up` | `data/follow-ups.md` has a follow-up logged for this row within the last `--days` days, or an uncleared `next #N` pin dated today or later (the pin `followup-seed.mjs` writes at apply time is long past on a stale row and does not count) |
 | `previously-auto-closed` | the note tag or a `close-stale` ledger line is already present: a row you reopened stays open |
 | `duplicate-num` | two rows share the tracker # (#1704), so the ledger cannot say which one a transition belongs to |
+| `extra-cell` | the row has a cell too many, and its Status cell may be another one: remove the extra `\|` from the row |
 
 Every other state (Evaluated, Responded, Assessment, Interview, Offer, Hired, Rejected, Discarded, SKIP) is never touched.
 
@@ -1005,7 +1030,7 @@ Adds the applications in another tracker's CSV export to `data/applications.md`.
 
 **Dry run by default**: nothing is written without `--confirm`. The preview names the column it read for each field, the columns it ignores, and reports the outcome for every row. It shows up to 20 importable rows and five rows for each other outcome, with an `... N more` line when details are omitted.
 
-Columns are matched by header name, so their order does not matter. The file needs a company column (`Company`, `Company Name`, `Employer`) and a role column (`Job Position`, `Job Title`, `Position Title`, `Title`, `Role`). Status, date, posting URL, location and notes are optional; `--help` lists every recognized header. Stage names resolve through `templates/states.yml` first, then through a small table of other trackers' stages (`Interviewing` becomes `Interview`, `Negotiating` becomes `Offer`, `Not Selected` becomes `Rejected`, `No Response`, `Withdrawn` and `Archived` become `Discarded`). A row with an empty stage is read as `Applied`.
+The cells may be separated by commas or by semicolons, which Excel writes wherever the decimal sign is a comma (German, French, Spanish and other regions). The file has to be UTF-8, which is Excel's `CSV UTF-8` format. Excel's plain `CSV` format is not UTF-8 once a cell holds an accented letter or a curly quote, and such a file is refused. Columns are matched by header name, so their order does not matter. The file needs a company column (`Company`, `Company Name`, `Employer`) and a role column (`Job Position`, `Job Title`, `Position Title`, `Title`, `Role`). Status, date, posting URL, location and notes are optional; `--help` lists every recognized header. Stage names resolve through `templates/states.yml` first, then through a small table of other trackers' stages (`Interviewing` becomes `Interview`, `Negotiating` becomes `Offer`, `Not Selected` becomes `Rejected`, `No Response`, `Withdrawn` and `Archived` become `Discarded`). A row with an empty stage is read as `Applied`.
 
 | Outcome | Meaning |
 |---------|---------|
@@ -1214,7 +1239,7 @@ Zero-token portal scanner. Runs configured local parsers for SSR/static career p
 
 `--rediscover-404` also recognizes authoritative API 404/410 verdicts: for a tracked company with a careers domain, it searches that domain and requires a confirmed live replacement before migrating the URL. Soft closure signals do not trigger rediscovery.
 
-`scan_history.recheck_after_days` in `portals.yml` lets old `added` and `skipped_expired` URLs become eligible for recheck after the configured number of days. If absent, scan-history dedup keeps the historical behavior and dedups forever. Under the window a `skipped_dup` row lasts while any other scan-history row for the URL still pins it, whatever its own date, so a repeat sighting neither pins the URL nor restarts the clock. A `skipped_dup` row with no such row in scan-history ages out by its own `first_seen`, and a tracker or pipeline entry for that URL still pins it. Permanent invalid statuses such as blocked host and malformed URL remain permanent. The other writers of the pipeline apply the same window to the same history: `scan-ats-full.mjs`, `scan-dayforce.mjs`, and everything admitted through `lib/admission-gate.mjs` (`scan-interamt.mjs`, `scan-hn.mjs`, `openrouter-runner.mjs`, plugin ingest). Plugin ingest drops a posting `pipeline.md` already lists only while the gate still holds it, so a checked-off entry the window released comes back there as it does in a scan.
+`scan_history.recheck_after_days` in `portals.yml` lets old `added` and `skipped_expired` URLs become eligible for recheck after the configured number of days. If absent, scan-history dedup keeps the historical behavior and dedups forever. Under the window a `skipped_dup` row lasts while any other scan-history row for the URL still pins it, whatever its own date, so a repeat sighting neither pins the URL nor restarts the clock. A `skipped_dup` row with no such row in scan-history ages out by its own `first_seen`, and a tracker or pipeline entry for that URL still pins it. A row in `pipeline.md` that was only ticked off lets go of its company and title together with its URL, so the job comes back once per window while the board still lists it. That holds only while no saved report names its URL and its company is not in the tracker at all; without a tracker file nothing comes back this way. Permanent invalid statuses such as blocked host and malformed URL remain permanent. The other writers of the pipeline apply the same window to the same history: `scan-ats-full.mjs`, `scan-dayforce.mjs`, and everything admitted through `lib/admission-gate.mjs` (`scan-interamt.mjs`, `scan-hn.mjs`, `openrouter-runner.mjs`, plugin ingest). Plugin ingest drops a posting `pipeline.md` already lists only while the gate still holds it, so a checked-off entry the window released comes back there too. These other writers go by the URL alone: a saved report, or a tracker row without that URL, does not keep the job away there.
 
 `scan_history.dedup_include_location` (optional, opt-in, default off) adds the posting location to the company+role dedup key. Off, two postings that share a company and a title are one role however many cities they name — the collapse that keeps an employer with one req per city from leaking a city variant into the pipeline on every scan. On, `Staff Engineer — London` and `Staff Engineer — Dublin` stay two entries instead of the scan keeping whichever one the ATS returned first. Turn it on when eligibility is location-bound (work authorization, relocation, an office to be near): `location_filter` cannot discriminate between two cities it both allows, so the arbitrary survivor may be the city the user cannot legally take. A configured `location_filter.workplace_policy` turns the same split on unless `dedup_include_location` is false. Sources that record no location (a tracker without a Location column, a processed pipeline row) still seed a key matching every city, so a role already applied to never resurfaces city by city.
 
@@ -1243,7 +1268,7 @@ If a parser writes full extraction artifacts for debugging or audit, store them 
 
 When the ATS provider's list API returns a description, each new offer is fingerprinted for cross-listing detection. See [Cross-listing detection](#cross-listing-detection) under `scan:full` for details.
 
-**Company blacklist (#1742):** if `data/blacklist.md` exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically.
+**Company blacklist (#1742):** if the candidate's do-not-apply list exists (user layer, opt-in — see `templates/blacklist.example.md`), postings from listed companies are skipped. The list is `data/blocklist.md` when that file is present and `data/blacklist.md` otherwise, `CAREER_OPS_BLOCKLIST` or `CAREER_OPS_BLACKLIST` names a file outside the data root, and when both files exist `data/blocklist.md` is the one read: an entry that sits only in `data/blacklist.md` does not filter. `Scope: company` is the default and matches the feed-provided company label case- and punctuation-insensitively with the same normalization the tracker scripts share. `Scope: domain` makes the Company cell a hostname suffix: `ibm.com` matches a posting at `jobs.ibm.com`, not `notibm.com`. It is explicit rather than inferred — the scanner never guesses parent/subsidiary ownership from a URL. Skips are never silent: the run summary reports `N skipped (blacklist)` and the count is persisted to `data/scan-runs.tsv` as `filtered_blacklist`. Pass `--include-blacklisted` (or `--include-blocklisted`, the same flag) to bypass the filter for auditing — matching postings flow through annotated (`note: blacklisted: {reason}` in `data/pipeline.md`). No blacklist file = no filtering; nothing ever adds a company to the list automatically. A list that is there but cannot be read (its folder is closed to you, or it is a link to a file that is gone) is not "no file": the run stops, names the list and saves nothing.
 
 ```bash
 npm run scan
@@ -1435,7 +1460,7 @@ CAREER_OPS_NO_DNS_CACHE=1 npm run scan:full            # no DNS cache, no pacing
 
 The cost is real: a full Workday + iCIMS + BambooHR sweep becomes DNS-bound at roughly 63 minutes (25,205 hostnames ÷ 400/min default pacing). Raise the ceiling if your resolver has the budget — but if you see `fetch failed` in bulk from one ATS section, suspect the resolver before the boards.
 
-**Exit codes:** `0` scan completed, or a `--json` stop whose result has `stoppedEarly: true` (read that flag before treating 0 as finished). `1` configuration error (no portals.yml, unknown `--ats` source) or fatal scan error.
+**Exit codes:** `0` scan completed, a `--json` stop whose result has `stoppedEarly: true`, or a sweep that stopped itself after DNS failures or throttling (`stoppedByOutage: true`); read those flags before treating 0 as finished. `1` configuration error (no portals.yml, unknown `--ats` source) or fatal scan error. `2` the sweep ran to its end and reached nothing: no company list could be downloaded, or not one board answered. A Workable that refuses its feed (HTTP 429, for example) did answer.
 
 ---
 
@@ -1539,6 +1564,28 @@ Company profile text (sector, description, HQ, headcount, funding) is BuildList'
 
 ---
 
+## backfill-shifts
+
+Adds the seven `shift_*` fields to the `## Machine Summary` of reports that already exist (#8281). For each report it finds the JD text saved in `jds/` for the report's `**URL:**` and parses the shift, hours, weekend work and employment type that text states (`lib/shift-fields.mjs`). It makes no LLM call and no network request.
+
+```bash
+node backfill-shifts.mjs                        # dry run: count what would change
+node backfill-shifts.mjs --apply --expect 12    # write; 12 is the dry run's "would write" count
+node backfill-shifts.mjs --json                 # the same counts as JSON
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --apply            # one report
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --jd jd.txt --apply # read this JD instead
+```
+
+Only `.md` and `.txt` captures that `archive-posting.mjs` or `capture-jd.mjs` named after the posting URL are read. A report with no such capture is counted as "no saved JD text" and left alone, because nothing is guessed from the report's own prose. A posting that says nothing about a field gets `not stated`, except `shift_start`, `shift_end`, `shift_fte` and `shift_raw`, which are `null`. The saved JD is the source, so a run replaces a `shift_*` value that differs from it, a hand edit included.
+
+A batch run needs no backfill: `batch-runner.sh` calls the `--file --jd` form with the JD the worker read. It also runs `lib/shift-fields.mjs --gate`, which adds a `Parsed shift:` line to the worker's message when the profile's `dealbreakers` hold a shift rule such as `1st shift only`.
+
+The fields appear as `shift_*` columns in `node tracker.mjs query --json`, on the Pipeline row and on the report page of the web app.
+
+**Exit codes:** `0` done, `1` a report or JD could not be read or written, `2` usage error, `3` `--expect` does not match the live count (nothing is written).
+
+---
+
 ## tracker
 
 SQLite **derived index** for the applications tracker (RFC #918, phase 1). `data/applications.md` stays the source of truth; `data/applications.db` is built from it (and from the status-log ledger, see below) by `sync` and is safe to delete at any time — it regenerates on the next sync, losing only status changes no ledger row explains. All writes keep going to the markdown exactly as today (`merge-tracker.mjs`, hand edits); the index is read-only infrastructure.
@@ -1557,19 +1604,21 @@ node tracker.mjs query --status Evaluated --min-score 4  # scored 4.0/5 or highe
 node tracker.mjs history --id 42          # status transitions from status-log.tsv (Applied → Interview → ...)
 node tracker.mjs history 42               # same read as --id 42
 node tracker.mjs export                   # inverse: index → markdown table on stdout
-node tracker.mjs export --out repaired.md # write to a file (existing file backed up to .bak first)
+node tracker.mjs export --out repaired.md # write to a file (existing file backed up to <file>.pre-export.bak first)
 node tracker.mjs export --out repaired.md --force  # write even when columns would be dropped
 node tracker.mjs delete --num 42 --dry-run # preview: which row would go, and the report it would orphan
-node tracker.mjs delete --num 42          # remove row 42 from applications.md (backed up to .bak first) + reindex
+node tracker.mjs delete --num 42          # remove row 42 from applications.md (backed up to .pre-delete.bak first) + reindex
 ```
 
 `query` and `history` auto-resync when the markdown or `status-log.tsv` changed since the last sync, so the index can never serve stale reads.
 
 `sync` detects and reports the corruption classes markdown accumulates — mojibake placeholder cells, scores stranded in the status column, non-canonical statuses (resolved via `templates/states.yml` aliases), missing/malformed/duplicate ids, stray pipes — and normalizes them **in the index only**; the markdown is never modified. Fix at the source with `normalize-statuses.mjs` / `dedup-tracker.mjs`, then re-sync. `history` reads a `status_events` table that each sync rebuilds from the transition ledger, `status-log.tsv` beside the tracker (written by `set-status.mjs`, folded with `funnel-velocity.mjs`'s `foldObservations()` so `correction` and retraction lines apply), so every transition keeps its own date and two changes between syncs stay two (#5555). A status the ledger does not explain — one changed by hand in `applications.md` — is recorded as an event dated with the sync that saw it and shown as `(no ledger row; observed at sync)`. That event is the only part of the index a rebuild cannot reproduce. It stays with its row when the row's index id changes, as a duplicate `#` row's assigned id does whenever a higher number joins the tracker, and an event whose row can no longer be identified is dropped rather than moved to another application (#9101).
 
-`delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
+`delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.pre-delete.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
 
 `query --csv` prints one row per application with a header row: `id,date,company,role,score,status,pdf,report,notes`. The score is a plain number (empty when the row has none), `pdf` is `yes` or `no`, and `report` is the report's path. A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet does not run it as a formula. Every other `query` flag filters the rows the same way.
+
+`query --json` also prints `title_level`, the level word of the role title (`C-Level`, `EVP`, `SVP`, `VP`, `AVP`, `Head`, `Senior Director`, `Director`, `Principal`, `Staff`, `Senior Manager`, `Manager`, `Lead`, `Sr`, `III`, `II`, `I`, `Jr` or `Intern`), or `null` when the title names none. It is read from the English words and abbreviations on every sync and is only in the index.
 
 `export` is the inverse of `sync`. It writes to stdout by default and never touches `applications.md` unless you explicitly pass it as `--out`. Phase 2 of #918 (DB becomes source of truth, markdown becomes a rendered view) is a separate, explicit per-user opt-in — not part of this script yet.
 
@@ -1776,8 +1825,8 @@ rejects it and writes nothing. A live run takes the pipeline lock, logs each
 removed row to `data/discard.log` (`{ISO8601}\t{url}\trefilter: {reason}`,
 the format `modes/pipeline.md` describes; `node discard-analytics.mjs` reads
 it) and saves the old file as `pipeline.md.pre-reconcile.bak`. If the log
-cannot be written, nothing is changed. A second run with the same rules
-changes nothing.
+cannot be written, `pipeline.md` is not changed. If the backup cannot be made,
+no row is logged or removed. A second run with the same rules changes nothing.
 
 ---
 
@@ -1827,7 +1876,29 @@ within a 90-day window — a strong ghost-job / re-listing signal.
 ```bash
 npm run reposts                 # JSON
 node detect-reposts.mjs --summary
+node detect-reposts.mjs --retain-days 365 --dry-run  # count the rows a prune would drop
+node detect-reposts.mjs --retain-days 365            # drop them, then report
 ```
+
+`--retain-days N` removes old rows from `data/scan-history.tsv`, which no scan does.
+It drops rows whose `first_seen` is more than N days ago, saves the previous file beside
+it with `.bak` added to the name (replacing an earlier `.bak`), and then runs the repost
+report on what is left. Rows with status `skipped_invalid_url`, `skipped_blocked_host`
+or `cooldown:*`, and rows it cannot read or date, stay whatever their age. The counts go
+to stderr, so the JSON on stdout still parses.
+
+The scanners use this file to know which postings you have already seen. **A posting
+whose row is dropped can come back as new** if its board still lists it and neither
+`data/pipeline.md` nor the tracker has it. Repost detection loses those rows too: at any
+N, a prune can drop the older half of a repost pair, and with N below `--window` (90 days
+by default) no pair can span the whole window. `stats.mjs --prune` can list a board as
+never produced when its matches were only dropped.
+
+To let old postings return without deleting anything, set
+`scan_history.recheck_after_days` in `portals.yml` instead: it lets a finished
+(checked-off or processed) `data/pipeline.md` entry come back too, while a pending entry or
+a tracker row still keeps its posting out. The [scan](#scan) section lists the statuses it
+covers.
 
 ---
 
@@ -1996,7 +2067,7 @@ Compares a candidate model's `---SCORE_SUMMARY---` block to the frozen golden ca
 
 ```bash
 npm run eval:golden -- --replay --model cheap-stub     # offline, deterministic, no API key
-npm run eval:golden -- --live --model gpt-4o-mini      # calls openai-eval; needs a key and cv.md
+npm run eval:golden -- --live --model gpt-6-luna      # calls openai-eval; needs a key and cv.md
 ```
 
 `--replay` reads a recorded fixture. `--live` spends tokens.
@@ -2098,7 +2169,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node process-quality.mjs [--summary]` | Aggregate `[process-friction]` tags from `data/active-interviews.md` per company |
 | `node reserve-report-num.mjs [--count N]` | Atomically reserve report numbers for parallel workers (fixes the #749 race) |
 | `node agent-inbox.mjs add "..." [--supersede "prefix"]` | Append a request to the queue the agent drains at the next session start; `--supersede` first resolves pending items whose request starts with the prefix, so a recurring alert leaves one pending item |
-| `node agent-inbox.mjs list [--all]` | List pending (or all) queued items by stable number — gaps mean already resolved |
+| `node agent-inbox.mjs list [--all]` | List pending (or all) queued items by file position — gaps mean already resolved, and `delete` / `clear-resolved` renumber the items below |
 | `node agent-inbox.mjs resolve <n> [--expect "..."] [--result "..."]` | Tick item `n` and stamp a one-line result; `--expect` aborts unless the item contains that substring |
 | `node generate-latex.mjs <input.tex> [output.pdf] [--compile-only] [--source <path>] [--skip-fact-check] [--help]` | Fact-check, validate and compile a generated `.tex` CV via tectonic or pdflatex. The CV fact gate runs first whenever the data root has a `cv.md`, and a blocked document is not compiled; `--source` adds an evidence file (repeatable; `latex-tex` passes the user's own `.tex`). `--compile-only` skips career-ops template validation so a user-owned `.tex` compiles as-is (`latex-tex` mode) |
 | `node install-latex-engine.mjs [--check] [--force] [--json] [--help]` | Opt-in local LaTeX engine: downloads a pinned tectonic release for this platform, verifies its SHA-256 before extracting, and places it in the repo root (gitignored) where `generate-latex.mjs` looks first. Downloads are bounded by a timeout and a size cap. No-op when tectonic is already available (a pdflatex-only host still gets tectonic, which the CJK template needs); `--check` never downloads |
@@ -2112,7 +2183,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node plugin-audit.mjs` | Static safety scan for community/registry plugins |
 | `node validate-plugin-registry.mjs` | Shape gate for `plugins-registry/<id>.json` files |
 | `node validate-template-registry.mjs [--root <dir>]` | Shape gate for `templates-registry/<id>.json` files |
-| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2 |
+| `node batch-evaluate-gemini.mjs [--model=NAME] [--limit=N] [--concurrency=N]` | Batch-evaluate pending `pipeline.md` rows with the Gemini SDK. Needs `GEMINI_API_KEY`. Writes reports and checks the rows off. `--limit` caps how many pending rows this run takes (default: all); `--concurrency` defaults to 2. Exits 0 when every started offer was handled, 75 when the daily Gemini quota stopped the run (the rest stays pending), 1 when any offer failed for another reason |
 | `node batch-tailor.mjs [--min-score N]` | Bulk-generate tailored CVs for batch jobs at or above the score (default 4.0). `--help` prints usage |
 
 ---
@@ -2329,7 +2400,7 @@ Exit codes (the shared `CLI_EXIT` contract in `tracker-utils.mjs`, so these valu
 - `0` success, including an idempotent no-op re-run that changed nothing.
 - `1` for an invalid or conflicting selector, or a non-canonical state.
 - `2` when the selector matches no tracker row.
-- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
+- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, a row has a cell too many and its Status cell may be another one (`malformed-row`), or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
 - `4` when the shared tracker lock is busy — retryable, unlike the others.
 
 Nothing is written on any non-zero exit.
@@ -2354,8 +2425,8 @@ leaves an already-ready row unchanged. Writes use the same shared tracker lock
 and atomic replacement as `set-status.mjs`, so concurrent tracker updates do
 not overwrite one another. Exit status `0` covers a successful mark and an
 idempotent no-op; `1` is a usage, column, or write error; `2` means the tracker
-or report row was not found; `3` means the report matched more than one row;
-and `4` means the tracker lock timed out and the operation should be retried.
+or report row was not found; `3` means the report matched more than one row,
+or the row has a cell too many and its PDF cell may be another one; and `4` means the tracker lock timed out and the operation should be retried.
 
 ---
 
@@ -2378,7 +2449,7 @@ Exit status: `0` success, `1` invalid option or write error, `2` missing tracker
 
 ## backup.mjs
 
-Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, and the template variant `config/profile.yml` selects; the shipped templates are not copied). It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
+Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus `config/benchmarks.yml`, plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, and the template variant `config/profile.yml` selects; the shipped templates are not copied). It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
 
 Never copied: `.env` files, `data/cache/`, lock and temp files (except `plugins.lock`, which is yours), editor swap and autosave files of any file (vim `.name.swp`/`.swo`/`.swn`, emacs `#name#` and `.#name`, and `name~`), `.git/` and `node_modules/` folders inside nested checkouts, symlinks and anything under a symlinked folder, and anything outside the User Layer. `data/Connections.csv` (a LinkedIn export), `data/contacts.tsv` and `data/reply-candidates.json` and `output/contacts.vcf` (and any other `.vcf` file) and their `.bak`/`.orig`/`.old`/`.save` copies such as `contacts.tsv.bak` (other people's contact details), are copied only with `--include-contacts` (their editor swap, autosave and lock files stay excluded even then), which is refused with `--provider` or with a `--dest` inside a provider folder at its default location, because a sync client would upload other people's contact details. Add `--allow-synced-contacts` to say they may be uploaded there; the run then still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder.
 

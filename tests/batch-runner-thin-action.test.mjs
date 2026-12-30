@@ -67,7 +67,7 @@ if (!bash || !detect || !act) {
     ].join('\n'));
 
     let n = 0;
-    const run = ({ action, mode = 'ok', seed = '', curl = 0, withStub = true }) => {
+    const run = ({ action, mode = 'ok', seed = '', curl = 0, http = '', withStub = true }) => {
       n += 1;
       const jd = join(work, `jd-${n}.txt`);
       const trace = join(work, `trace-${n}.txt`);
@@ -80,6 +80,7 @@ if (!bash || !detect || !act) {
         `PROJECT_DIR=${JSON.stringify(withStub ? projectDir : join(work, 'nope'))}`,
         `THIN_ACTION=${JSON.stringify(action)}`,
         `curl_status=${curl}`,
+        `jd_http_status=${JSON.stringify(http)}`,
         'url="https://jobs.example.com/acme/1"',
         'jd_prefetch_words=0',
         // The browser-extract branch asks the posting guard whether the text has anything visible (#46).
@@ -109,9 +110,19 @@ if (!bash || !detect || !act) {
     const retry = run({ action: 'skip', curl: 28 });
     if (/^skip=1 retryable=1 .*retryable/.test(retry.out)) pass('skip with no HTTP response (curl exit 28) stays retryable');
     else fail(`skip + curl timeout: ${retry.out}`);
-    const http = run({ action: 'skip', curl: 22 });
-    if (/^skip=1 retryable=0/.test(http.out)) pass('skip after an HTTP error (curl exit 22) is terminal');
-    else fail(`skip + HTTP error: ${http.out}`);
+    for (const http of ['403', '404', '410', '']) {
+      const r = run({ action: 'skip', curl: 22, http });
+      if (/^skip=1 retryable=0 .*needs-playwright/.test(r.out)) pass(`skip after HTTP ${http || 'error with no readable status'} is terminal`);
+      else fail(`skip + HTTP ${http || '(no status)'}: ${r.out}`);
+    }
+    for (const http of ['429', '500', '503']) {
+      const r = run({ action: 'skip', curl: 22, http });
+      if (/^skip=1 retryable=1 /.test(r.out) && r.out.includes(`HTTP ${http} — retryable`)) pass(`skip after HTTP ${http} stays retryable`);
+      else fail(`skip + HTTP ${http}: ${r.out}`);
+    }
+    const webHttp = run({ action: 'webfetch', curl: 22, http: '503' });
+    if (/^skip=0 retryable=0/.test(webHttp.out)) pass('webfetch after HTTP 503: the worker still runs');
+    else fail(`webfetch + HTTP 503: ${webHttp.out}`);
 
     const ok = run({ action: 'browser-extract' });
     if (/^skip=0 /.test(ok.out) && /words=250/.test(ok.out) && ok.jd.split(/\s+/).filter(Boolean).length === 250 && /"--mode","jd"/.test(ok.trace)) {
@@ -152,6 +163,16 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
     }
+    // The same after a 503: a verdict from the browser is about the posting, a
+    // page it could not read a JD from is not.
+    for (const mode of ['signin', 'unavailable']) {
+      const r = run({ action: 'browser-extract', mode, curl: 22, http: '503' });
+      if (/^skip=1 retryable=0 /.test(r.out)) pass(`browser-extract: ${mode} stays terminal after HTTP 503`);
+      else fail(`browser-extract ${mode} + HTTP 503: ${r.out}`);
+    }
+    const thin503 = run({ action: 'browser-extract', mode: 'short', curl: 22, http: '503' });
+    if (/^skip=1 retryable=1 .*HTTP 503/.test(thin503.out)) pass('browser-extract: a near-empty page after HTTP 503 stays retryable');
+    else fail(`browser-extract short + HTTP 503: ${thin503.out}`);
     const nopw = run({ action: 'browser-extract', mode: 'noplaywright' });
     if (/^skip=1 retryable=1 .*Playwright is not installed/.test(nopw.out)) pass('browser-extract: Playwright missing keeps the offer retryable');
     else fail(`browser-extract no playwright: ${nopw.out}`);

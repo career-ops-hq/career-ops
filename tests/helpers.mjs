@@ -39,6 +39,13 @@ export const NODE = process.execPath;
 // CAREER_OPS_PIPELINE). A test that needs the override sets its own.
 process.env.CAREER_OPS_TRACKER = '';
 
+// Most render tests hand generate-pdf.mjs a one-line stand-in for Chromium's
+// PDF, which the Poppler check (lib/pdf-verify.mjs) rightly refuses, and
+// whether Poppler is installed differs from machine to machine. Off for the
+// whole run, the same way, for the same reason as above; the suites that test
+// verification pass `verifyPdf` or set the variable for their own renders.
+process.env.CAREER_OPS_PDF_VERIFY = 'off';
+
 // The same discipline for browser auto-detection (lib/browser-launch.mjs). A
 // developer's data-root .env may switch it on so career-ops runs on an OS the
 // bundled Chromium has dropped — correct for their own use, wrong for the
@@ -781,7 +788,8 @@ export function run(cmd, args = [], opts = {}) {
   const isolatedOpts = args.includes('merge-tracker.mjs') && env.CAREER_OPS_ADDITIONS
     ? { ...opts, env: { ...env, CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(env.CAREER_OPS_ADDITIONS) } }
     : opts;
-  opts = isolatedOpts;
+  // The web unit suites print about 1 MiB, execFileSync's default limit (ENOBUFS).
+  opts = { maxBuffer: 64 * 1024 * 1024, ...isolatedOpts };
   try {
     return execFileSync(exe, args, { cwd: ROOT, encoding: 'utf-8', timeout: 30000, ...opts }).trim();
   } catch (e) {

@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>هذه الترجمة قد تتأخر عن ملف README الإنجليزي. عند الاختلاف، فإن <a href="README.md">النسخة الإنجليزية</a> هي الأحدث.</sub></p>
+
 <details>
 <summary><strong>جديد في الإصدار 2.0 · career-ops Map.</strong> يمكن لفحصك الآن البحث في ملايين إعلانات الوظائف من عشرات الآلاف من الشركات. <em>شاهده (33&nbsp;ثانية)</em></summary>
 <br>
@@ -42,7 +45,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;أنشأه <a href="https://github.com/santifer"><strong>@santifer</strong></a>، بمشاركة&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders">&#8294;900+&#8297; مساهم</a></p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;أنشأه <a href="https://github.com/santifer"><strong>@santifer</strong></a>، بمشاركة&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders">&#8294;1000+&#8297; مساهم</a></p>
 
 <p align="center" dir="rtl">
 <strong>أشهر من إرسال السير الذاتية إلى&nbsp;الصمت.</strong><br>
@@ -328,7 +331,7 @@ npm i -g @santifer/career-ops
 
 كتابة `/career-ops` وحدها تعرض قائمة الأوامر في الواجهات التي تستخدمه. واللغة العادية تعمل في كل واجهة مدعومة. عند استخدامه كإضافة لـ Claude Code يكون الأمر `/career-ops:career-ops`.
 
-تشترك كلها في موجّه واحد هو `.agents/skills/career-ops/SKILL.md` وفي ملفات `modes/*.md` نفسها، لذا تُوجِّه كل واجهة الطلب بالطريقة نفسها (وتحتاج الأوضاع التي تعتمد على المتصفح إلى أدوات Playwright أيضًا). أوامر الشرطة المائلة غير مضمونة في Codex: اطلب بلغة عادية، أو شغّل موجّهًا واحدًا دون واجهة عبر `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). وتجد كيفية التشغيل في كل واجهة مدعومة، وأوامر التشغيل دون واجهة حيث تتوفر، وملاحظات الإعداد الخاصة بكل واجهة، في [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+تشترك كلها في موجّه واحد هو `.agents/skills/career-ops/SKILL.md` وفي ملفات `modes/*.md` نفسها، لذا تُوجِّه كل واجهة الطلب بالطريقة نفسها (وتحتاج الأوضاع التي تعتمد على المتصفح إلى أدوات Playwright أيضًا). أوامر الشرطة المائلة غير مضمونة في Codex: اطلب بلغة عادية، أو شغّل موجّهًا واحدًا دون واجهة عبر `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). وتجد كيفية التشغيل في كل واجهة مدعومة، وأوامر التشغيل دون واجهة حيث تتوفر، وملاحظات الإعداد الخاصة بكل واجهة، في [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### أوامر الاستخدام اليومي
 
@@ -353,6 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | فحص البوابات واكتشاف عروض جديدة |
 | [`discover`](modes/discover.md) | تحويل قائمة أسماء شركات إلى لوحات ATS قابلة للفحص. يعرض معاينة افتراضيًا ولا يضيفها إلى `portals.yml` إلا مع `--write` (بدون رموز) |
 | [`pipeline`](modes/pipeline.md) | معالجة الروابط المعلّقة من صندوق الوارد (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | تسجيل وظيفة في صندوق الوارد (مع نص الوصف الوظيفي إن توفّر لديك) دون تقييمها. لحالات "احفظ هذه لوقت لاحق" |
 | [`triage`](modes/triage.md) | فرز أولي سريع (يستحق/لا يستحق) استنادًا إلى `modes/_brief.md`، قبل التقييم الكامل (لا يكتب أي ملفات) |
 | [`batch`](modes/batch.md) | تقييم وظائف كثيرة بعمّال دون واجهة (بالتوازي مع Claude، وواحدة تلو الأخرى مع بقية الواجهات) |
 | [`titles`](modes/titles.md) | اقتراح مسميات وظيفية قريبة من سيرتك الذاتية لتوسيع البحث |
@@ -378,7 +382,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | تكييف ملف `resume.tex` الخاص بك في مكانه (اختياري؛ ويبقى `cv.md` هو الافتراضي) |
 | [`cover`](modes/cover.md) | خطاب تغطية، من وصف وظيفي ملصوق أو من تقرير مقيَّم (`cover {slug}`) |
 | [`email`](modes/email.md) | مسودة بريد تقديم رسمي. مسودة فقط: لا يرسل ولا يقدّم ولا ينقر أبدًا |
+| [`proposal`](modes/proposal.md) | عرض لوظيفة أو لمشروع على Upwork بصيغة markdown. مسودة فقط: لا يقدّم أبدًا |
 | [`contacto`](modes/contacto.md) | إيجاد مدير التوظيف أو المسؤول عن الاستقطاب أو زميل في المجال، وصياغة رسالة LinkedIn |
+| [`gambit`](modes/gambit.md) | اقتراح وظيفة لم تعلن عنها الشركة: البحث عن حاجة مدعومة بالأدلة، ثم صياغة الدور والسيرة الذاتية وخطاب التغطية ورسالة العرض. مسودة فقط: لا يرسل أبدًا |
 | [`apply`](modes/apply.md) | مساعد تقديم مباشر (Playwright من هذا المستودع). لا يرسل الطلب |
 
 **المقابلة**
@@ -421,6 +427,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | تحليل فجوات المهارات عبر تقاريرك المقيَّمة |
 | [`training`](modes/training.md) | تقييم دورة أو شهادة مقابل North Star الخاصة بك |
 | [`project`](modes/project.md) | تقييم فكرة مشروع لمحفظة الأعمال |
+| [`ideas`](modes/ideas.md) | أفكار مشاريع وشهادات (مجانية ومدفوعة) لسد فجوات المهارات في وصف وظيفي |
 
 **النظام**
 
@@ -444,7 +451,7 @@ npm i -g @santifer/career-ops
 **الأتمتة:** n8n, Zapier, Make.com
 **أوروبا:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**لوحات الوظائف التي يتم البحث فيها:** أكثر من 55 وحدة مزوّد تغطي واجهات ATS البرمجية، وتغذيات اللوحات الكاملة، وتغذيات XML/RSS، وتغذيات markdown، ومحللات محلية. انظر [لوحات الوظائف المدعومة](docs/SUPPORTED_JOB_BOARDS.md) للجدول الكامل.
+**لوحات الوظائف التي يتم البحث فيها:** أكثر من 190 وحدة مزوّد تغطي واجهات ATS البرمجية، وتغذيات اللوحات الكاملة، وتغذيات XML/RSS، وتغذيات markdown، ومحللات محلية. انظر [لوحات الوظائف المدعومة](docs/SUPPORTED_JOB_BOARDS.md) للجدول الكامل.
 
 افتراضيًا، يثق `node scan.mjs` (أي `npm run scan`) بما تعيده كل تغذية ATS. بعض الشركات تترك إعلانات قديمة في واجهتها البرمجية العامة حتى بعد إغلاق الوظيفة، فقد تتسرب تلك الإدخالات المنتهية إلى `pipeline.md`. مرّر `--verify` لتشغيل Playwright بعد المرور بالواجهة البرمجية وإسقاط الإعلانات المنتهية قبل وصولها إلى خط العمل:
 
@@ -571,6 +578,17 @@ career-ops/
   <img src="https://img.shields.io/badge/Bubble_Tea-FF75B5?style=flat&logo=go&logoColor=white" alt="Bubble Tea">
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT">
   <a href="TRADEMARK.md"><img src="https://img.shields.io/badge/Trademark-Policy-blue.svg" alt="Trademark Policy"></a>
+</p>
+
+## شركات تساعد في بناء career-ops
+
+career-ops مجاني. تساعدنا هذه الشركات بتقديم ما تصنعه لنا. وهذا لا يمنحها رأيًا في خارطة الطريق.
+
+<p align="center">
+  <a href="https://www.coderabbit.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/coderabbit-dark.svg"><img src="docs/supporters/coderabbit.svg" alt="CodeRabbit" height="20" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://every.to"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/every-dark.png"><img src="docs/supporters/every.png" alt="Every" height="26" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.logo.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/logodev-dark.svg"><img src="docs/supporters/logodev.svg" alt="Logo.dev" height="24" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://openai.com"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/supporters/openai-dark.svg"><img src="docs/supporters/openai.svg" alt="OpenAI" height="44" align="middle"></picture></a>
 </p>
 
 ## مفتوح المصدر أيضًا
