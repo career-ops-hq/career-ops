@@ -521,7 +521,9 @@ function stepEnv(root) {
   };
 }
 
-function runStep(root, job, step, spawnFn) {
+function runStep(root, job, step, spawnFn, lockFd) {
+  // As for the scanner: a job-board step keeps the lock if this process is killed.
+  const lock = (step.scanLock || step.relock) && Number.isInteger(lockFd) ? [lockFd] : [];
   let portals = null;
   try {
     // The job's own title and location filters, as the main scan read them.
@@ -531,7 +533,7 @@ function runStep(root, job, step, spawnFn) {
       env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
       // Step output goes to the runner's stderr, which the scheduler logs.
-      stdio: ["ignore", step.countOffers ? "pipe" : 2, 2],
+      stdio: ["ignore", step.countOffers ? "pipe" : 2, 2, ...lock],
       maxBuffer: MAX_OUTPUT_BYTES,
       timeout: STEP_TIMEOUT_MS,
       windowsHide: true,
@@ -591,7 +593,7 @@ export function executeJob(root, job, options = {}) {
       if (step.relock && lockFd === null) {
         try {
           lockFd = acquireScanLock(env, spawnFn);
-          outcome = runStep(root, job, step, spawnFn);
+          outcome = runStep(root, job, step, spawnFn, lockFd);
         } catch (error) {
           process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
           outcome = { name: step.name, ok: false, optional: step.optional, added: 0 };
@@ -599,7 +601,7 @@ export function executeJob(root, job, options = {}) {
         releaseScanLock(lockFd);
         lockFd = null;
       } else {
-        outcome = runStep(root, job, step, spawnFn);
+        outcome = runStep(root, job, step, spawnFn, lockFd);
       }
       outcomes.push(outcome);
       if (index === lastLocked) {

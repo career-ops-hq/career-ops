@@ -531,6 +531,29 @@ test("the scanner inherits the shared lock, so it stays held if the runner is ki
   }
 });
 
+test("job-board follow-ups inherit the shared lock, so it stays held if the runner is killed", () => {
+  const temp = tempRoot("career-ops-pipeline-steplockfd-");
+  const lockFile = path.join(temp, "scan.lock");
+  try {
+    let lockFd;
+    const inherited = {};
+    executeJob(temp, { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ liveness: true, archivePostings: true }) }, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: lockFile },
+      spawnFn: (command, args, options) => {
+        if (command === "flock") lockFd = options.stdio[3];
+        else inherited[args[0]] = options.stdio[3] !== undefined && options.stdio[3] === lockFd;
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(inherited["check-liveness.mjs"], true);
+    assert.equal(inherited["archive-posting.mjs"], true);
+    // A step that reaches no job board must not keep the lock.
+    assert.equal(inherited["detect-reposts.mjs"], false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("a .env edit during the scan does not move the later steps to another inbox", () => {
   const temp = tempRoot("career-ops-pipeline-lane-");
   const before = process.env.CAREER_OPS_PIPELINE;
