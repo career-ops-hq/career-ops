@@ -1120,3 +1120,28 @@ test('index: a scan that saves after another one keeps its searches and does not
   assert.equal(savedState.rotation_start_at, 12, 'a position another scan moved is newer than this one\'s');
   assert.equal(savedState.rotation_generation, 3, 'and its generation stands too');
 });
+
+test('index: with more title keywords than one scan sends, a state file that is not valid keeps the turn another scan saved', () => {
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const state = ['not', 'the', 'state'];
+  const extraEnv = { FAKE_INDEX_429_AFTER: '1' };
+  // Not valid from start to end: nothing is saved over it, and the scan says where the next one starts.
+  const stays = runScan({ state, index: 'on', args: [], keywords, extraEnv });
+  assert.equal(stays.result.status, 0, describeSpawn(stays.result));
+  assert.deepEqual(stays.savedState, state);
+  assert.match(stays.result.stderr, /could not save the career-ops index state: .*is not a JSON object, so it was left as it is/);
+  assert.match(stays.result.stdout, /so the next scan starts at "Role0 Lead"/);
+  // Repaired while the scan ran: the turn and the search in the repaired file stand.
+  const repaired = {
+    consent: 'no', rotation_start_at: 12, rotation_generation: 3,
+    searches: { '[["query","Role25* Lead*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c-other', cursor_built_at: '2026-11-02T00:00:00Z' } },
+  };
+  const during = runScan({ state, index: 'on', args: [], keywords, extraEnv: { ...extraEnv, FAKE_AT_STATE_LOCK: JSON.stringify(repaired) } });
+  assert.equal(during.result.status, 0, describeSpawn(during.result));
+  assert.match(during.result.stderr, /searches keep their place: data\/\.career-ops-index\.json could not be read when this scan started\./);
+  assert.equal(during.savedState.consent, 'no');
+  assert.equal(during.savedState.rotation_start_at, 12);
+  assert.equal(during.savedState.rotation_generation, 3);
+  assert.deepEqual(during.savedState.searches['[["query","Role25* Lead*"]]'], repaired.searches['[["query","Role25* Lead*"]]']);
+  assert.match(during.result.stdout, /so the next scan starts at "Role12 Lead"/);
+});
