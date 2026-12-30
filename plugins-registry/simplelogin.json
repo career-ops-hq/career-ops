@@ -1,0 +1,14 @@
+{
+  "name": "career-ops-plugin-simplelogin",
+  "id": "simplelogin",
+  "repo": "https://github.com/technomensch/career-ops-plugin-simplelogin",
+  "author": "technomensch",
+  "hooks": ["notify"],
+  "description": "Generate a SimpleLogin email alias per company for tailored CVs and applications, using your own SimpleLogin or Proton account.",
+  "requiredEnv": ["SIMPLELOGIN_API_KEY"],
+  "allowedHosts": ["app.simplelogin.io"],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.1",
+  "sha": "efd10e6ce85d1015c446dc02d5ace92298add40b"
+}
