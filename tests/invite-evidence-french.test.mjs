@@ -128,4 +128,15 @@ test('the minutes count wherever the space around "h" is', () => {
   }
   const address = inviteEvidence({ subject: 'Convocation à un entretien', text: 'Votre entretien aura lieu le 16 décembre 2026 à 10h 30 rue de Rivoli.', date: new Date('2026-12-01T09:00:00') });
   assert.equal(address.when, '2026-12-16T10:00');
+  for (const hour of ['10h30', '10:30']) {
+    const attached = inviteEvidence({ subject: 'Convocation à un entretien', text: `Votre entretien aura lieu le 16 décembre 2026 à ${hour} rue de Rivoli.`, date: new Date('2026-12-01T09:00:00') });
+    assert.equal(attached.when, '2026-12-16T10:30', hour);
+  }
+});
+
+test('an upkeep footer leaves the invitation alone', () => {
+  const text = "Merci de vous présenter le 16 décembre 2026 à 10h.\n\nGarage Acme\nL'entretien de votre véhicule, notre métier.";
+  const evidence = inviteEvidence({ subject: 'Convocation à un entretien', text, date: new Date('2026-12-01T09:00:00') });
+  assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+  assert.equal(evidence.when, '2026-12-16T10:00');
 });
