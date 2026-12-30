@@ -236,7 +236,7 @@ export async function POST(req: Request) {
       } catch (e) {
         const failure = e instanceof Error ? e.message.slice(0, 160) : "drive failed";
         // Whatever failed after that, a page that moved by itself may have sent the application.
-        emit({ t: "error", message: watch?.moved ? `${fillIssue("page-moved").message} (${failure})` : failure });
+        emit({ t: "error", message: watch && (s.moved || watch.moved) ? `${fillIssue("page-moved").message} (${failure})` : failure });
       } finally {
         // Later fills repeat it, whichever way this one ended.
         if (watch?.moved) s.moved = true;

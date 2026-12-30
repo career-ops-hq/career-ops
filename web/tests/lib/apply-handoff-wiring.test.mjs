@@ -353,6 +353,21 @@ test("an AI drive that fails after its page moved by itself still says that it m
   // A failure on a page that stayed put says only what failed.
   resetFixture({ handoffThrow: "the window could not be opened" });
   assert.deepEqual((await postDrive({ answers: [] })).at(-1), { t: "error", message: "the window could not be opened" });
+  // Unless an earlier fill saw the page move.
+  const { page } = movingPage();
+  resetFixture({ driveThrow: "the planner went away" });
+  Object.assign(globalThis.__applyFixture.session, { page, moved: true });
+  assert.match((await postDrive({ answers: [] })).at(-1).message, /may already have been sent.*the planner went away/);
+});
+
+test("a page that closes by itself during an AI drive may have sent the application", async () => {
+  // The session is still open: nobody but the page closed it.
+  const { page } = movingPage();
+  resetFixture({ driveResult: STUCK, duringDrive: () => page.emit("close") });
+  globalThis.__applyFixture.session.page = page;
+  const done = (await postDrive({ answers: [] })).at(-1);
+  assert.equal(done.filled, false);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["page-moved"]);
 });
 
 test("a page that moves after the CV fill's last look at it is not said to be filled", async () => {
