@@ -547,14 +547,16 @@ export function healthLine(health, now) {
     const what = scan.companies === null
       ? ""
       : `: ${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
-    const errors = scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
+    const errors = scan.errors === null
+      ? ", error count unavailable"
+      : scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
     const failed = scan.status === "failed";
     const wider = health.widerScan && !stale
       ? `. Largest scan this week: ${plural(health.widerScan.companies, "company", "companies")}, ${plural(health.widerScan.newAdded, "new role", "new roles")}, ${agoText(health.widerScan.timestamp, now)}`
       : "";
     out.push({
       key: "scan",
-      tone: failed ? "bad" : stale || scan.errors > 0 ? "warn" : "ok",
+      tone: failed ? "bad" : stale || errors ? "warn" : "ok",
       // A failed run's counts are not a result: new_added is written as 0.
       text: failed
         ? `Last scan ${ago || "recorded"} failed before it finished${errors}`

@@ -500,7 +500,7 @@ test('a wider row under the 14-column header keeps its date and shows no figures
 
   const scoring = { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } };
   const line = (run) => healthLine({ lastScan: run, widerScan: null, portals: null, scoring }, Date.parse('2026-11-17T06:30:00.000Z'))[0];
-  assert.equal(line(runs[1]).text, 'Last scan 2 h ago');
-  assert.equal(line(runs[1]).tone, 'ok');
-  assert.equal(line({ ...runs[1], status: 'failed' }).text, 'Last scan 2 h ago failed before it finished');
+  assert.equal(line(runs[1]).text, 'Last scan 2 h ago, error count unavailable');
+  assert.equal(line(runs[1]).tone, 'warn');
+  assert.equal(line({ ...runs[1], status: 'failed' }).text, 'Last scan 2 h ago failed before it finished, error count unavailable');
 });
