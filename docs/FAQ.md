@@ -57,7 +57,7 @@ Yes. Set `cv.max_pages: 1` in `config/profile.yml`, and add `cv.strict_pages: tr
 It can. Some AI providers mark the text their models write. For example, [Anthropic watermarks text from supported Claude models](https://www.anthropic.com/news/claude-text-watermark), [including in Claude Code](https://support.claude.com/en/articles/16266773-how-claude-marks-ai-generated-content). That mark is in the choice of words. It uses no hidden characters and says nothing about who you are.
 
 - **Changing the format doesn't remove it.** The HTML, LaTeX and markdown outputs carry the same words, so converting or copying the CV changes nothing.
-- **Detection is limited.** Anthropic says it works poorly on short text, and only approved organizations can use its detector for now.
+- **Detection is limited.** Anthropic says it works poorly on short text, and its detector is in a limited preview: eligible organizations and select enterprises can request access.
 - **Your own words matter most.** Treat the generated CV as a draft. Rewrite the summary and main bullets until they sound like you and you can defend every line in an interview. `voice-dna.md` and `writing-samples/` help career-ops start closer to your voice.
 
 Other providers may work differently, so check the documentation of the model you use.
