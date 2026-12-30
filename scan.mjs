@@ -90,7 +90,7 @@ import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -5866,6 +5866,7 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
+  noteAgentSearchQueries(config, 'scan.mjs');
   // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
   // off or ask; with ask, the user's one stored answer decides.
   const indexSetting = resolveIndexSetting(config);

@@ -68,7 +68,7 @@ import path from 'path';
 import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, httpReplyCount, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
@@ -2128,6 +2128,7 @@ async function main() {
   // there. filterFingerprints() above is what this path actually applies.
   const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
+  noteAgentSearchQueries(config, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
