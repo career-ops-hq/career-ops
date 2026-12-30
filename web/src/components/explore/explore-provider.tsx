@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useRouter } from "next/navigation";
 import {
   DEFAULT_FILTERS,
-  ATS_LABEL,
+  discoverySourceLabel,
   filtersToParams,
   aiToParams,
   isBroadSearch,
@@ -216,6 +216,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       try { sessionStorage.removeItem(RESULTS_KEY); } catch { /* unavailable */ }
     }
     const run = runs.current.start();
+    // This run's transport: it aborts when the run is retired.
+    const runSignal = runs.current.signal();
     runningRef.current = true;
     setPhase("casting");
     setEmployerOutcome(null);
@@ -252,7 +254,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       switch (ev.kind) {
         case "atsStart":
           setPhase("scanning");
-          setStatus(msg("Walking {ats} — {n} companies", { ats: ATS_LABEL[ev.ats as AtsSource] ?? ev.ats, n: ev.companies }, true));
+          setStatus(msg("Walking {ats} — {n} companies", { ats: discoverySourceLabel(ev.ats), n: ev.companies }, true));
           setSources((s) => ({ ...s, [ev.ats]: { ...s[ev.ats as AtsSource], state: "active", companies: ev.companies } }));
           break;
         case "progress":
@@ -308,7 +310,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     try {
       // Next.js patches window.fetch and aborts it on any router/history update.
       // Discover died in ~100ms with a silent AbortError. XMLHttpRequest is not patched.
-      const { status: httpStatus, errorBody } = await postNdjsonXhr("/api/explore", employer ? employerRequest(f) : f, handleEvent);
+      // The run's own signal aborts it when the run is retired (setMode, reset, a new search).
+      const { status: httpStatus, errorBody } = await postNdjsonXhr("/api/explore", employer ? employerRequest(f) : f, handleEvent, runSignal);
       if (httpStatus >= 400) {
         sawScannerMissing = isScannerMissing(errorBody);
         const bodyMsg =

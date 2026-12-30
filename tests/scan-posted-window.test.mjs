@@ -66,3 +66,24 @@ test('a one-day window (both bounds the same date) is not refused', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /portals\.yml not found/);
 });
+
+// A timestamp --posted-after (#9444) is compared as an instant.
+test('a timestamp --posted-after the day after --posted-before is refused', () => {
+  const r = scan('--posted-after', '2026-07-02T00:00:00Z', '--posted-before', '2026-07-01');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--posted-after 2026-07-02T00:00:00Z is later than --posted-before 2026-07-01/);
+});
+
+test('a same-day timestamp window is not refused', () => {
+  const r = scan('--posted-after', '2026-07-01T23:00:00.000Z', '--posted-before', '2026-07-01');
+  assert.doesNotMatch(r.stderr, WINDOW_ERROR);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /portals\.yml not found/);
+});
+
+test('a timestamp that names a different instant than it spells is refused', () => {
+  // Date reads T24:00:00Z as the next midnight, which would empty the window silently.
+  const r = scan('--posted-after', '2026-07-01T24:00:00Z', '--posted-before', '2026-07-01');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--posted-after expects YYYY-MM-DD or a UTC timestamp/);
+});

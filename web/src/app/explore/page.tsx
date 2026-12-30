@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { ExplorerView } from "@/components/explore/explorer-view";
-import { seedExploreFilters } from "@/lib/core/portals";
+import { readSavedBoards, seedExploreFilters } from "@/lib/core/portals";
+import { scannerListsOffers } from "@/lib/core/scan";
 import { readInbox, readApplications, careerOpsRoot } from "@/lib/career-ops";
 import { exploreSnapshot } from "@/lib/explore-snapshot.mjs";
 import { DEFAULT_FILTERS } from "@/lib/explore";
@@ -16,6 +17,13 @@ export default function ExplorePage() {
   } catch {
     /* bare checkout → defaults */
   }
+  // Enabled tracked_companies Explore can also search (#9444). Best-effort.
+  let savedBoardCount = 0;
+  try {
+    savedBoardCount = scannerListsOffers() ? readSavedBoards().length : 0;
+  } catch {
+    /* unreadable portals.yml → ATS network only */
+  }
   let rootExists = false;
   try {
     rootExists = fs.existsSync(careerOpsRoot());
@@ -25,6 +33,6 @@ export default function ExplorePage() {
   const applications = readApplications();
   const snap = exploreSnapshot(readInbox(applications), applications);
   return (
-    <ExplorerView seed={seed} inboxUrls={snap.inboxUrls} evaluated={snap.evaluated} rootExists={rootExists} />
+    <ExplorerView seed={seed} savedBoardCount={savedBoardCount} inboxUrls={snap.inboxUrls} evaluated={snap.evaluated} rootExists={rootExists} />
   );
 }

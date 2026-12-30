@@ -1,16 +1,16 @@
 // tests/scan-ats-full-workable-cache.test.mjs — the copy of Workable's job
 // feed: kept only after a complete read, revalidated with If-Modified-Since
 // on every run, read as stale when a request is refused before it started.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — Workable feed copy');
 
-const { workableFeedCache, drainOrFailure } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner, ownerMarker } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
 const { createGzip } = await import('node:zlib');
 const { Writable } = await import('node:stream');
 const { loadWorkableFeed } = await import(pathToFileURL(join(ROOT, 'providers/workable.mjs')).href);
@@ -141,12 +141,34 @@ try {
     rmSync(blocked, { recursive: true, force: true });
   }
 
+  // 9b. Another process removed the staged download before commit(): a warning, not silence.
+  const removed = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-removed-'));
+  try {
+    const c = workableFeedCache({ cacheDir: removed, fetchStream: network({ text: feed(job('QA Engineer', 'R1')) }), stagingSuffix: () => 'feed01' });
+    const { companies } = await loadWorkableFeed({ cutoffMs: CUTOFF, titleFilter: () => true, fetchStream: c.fetchStream });
+    const staged = readdirSync(removed).filter((f) => f.includes('.tmp-'));
+    for (const name of staged) rmSync(join(removed, name));
+    const { warnings } = await quiet(async () => c.commit());
+    check(
+      companies.length === 1 && staged.length === 1 && warnings.some((w) => w.includes('removed before it could be kept')) && !existsSync(join(removed, 'workable.xml.gz')),
+      'a staged download removed before commit warns that the next run downloads again',
+      JSON.stringify({ staged, warnings }),
+    );
+    // A refused request staged nothing, so its commit stays quiet.
+    const none = workableFeedCache({ cacheDir: removed, fetchStream: network({ failWith: new Error('offline') }) });
+    await loadWorkableFeed({ cutoffMs: CUTOFF, titleFilter: () => true, fetchStream: none.fetchStream }).catch(() => {});
+    const quietCommit = await quiet(async () => none.commit());
+    check(quietCommit.warnings.length === 0, 'a commit with nothing staged warns about nothing', JSON.stringify(quietCommit.warnings));
+  } finally {
+    rmSync(removed, { recursive: true, force: true });
+  }
+
   // 10. The copy file fails while gzip waits for room: the read goes on and does not stall.
   const badFile = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-badfile-'));
   try {
-    mkdirSync(join(badFile, `workable.xml.gz.tmp-${process.pid}`));
+    mkdirSync(join(badFile, `workable.xml.gz.tmp-${stagingOwner()}-${process.pid}-b10c4ed`));
     const big = feed(...Array.from({ length: 300 }, (_, i) => job(`QA Engineer ${i}`, `L${i}`).replace('</title>', `</title><description>${cdata(randomBytes(4096).toString('hex'))}</description>`)));
-    const run = load(workableFeedCache({ cacheDir: badFile, fetchStream: network({ text: big }) }));
+    const run = load(workableFeedCache({ cacheDir: badFile, fetchStream: network({ text: big }), stagingSuffix: () => 'b10c4ed' }));
     const timeout = new Promise((r) => setTimeout(() => r('timeout'), 15_000).unref());
     const outcome = await Promise.race([run, timeout]);
     check(Array.isArray(outcome) && outcome.length === 300, 'a copy file that fails during backpressure does not stall the read of the feed', String(outcome).slice(0, 80));
@@ -175,4 +197,100 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+// A scan stopped mid-download leaves its staging file; the next cache reclaims
+// it, but never a live scan's, nor one whose pid this namespace cannot check (#9444).
+{
+  const dir = mkdtempSync(join(tmpdir(), 'co-workable-reap-'));
+  try {
+    const owner = 'abcd1234';
+    const foreign = '0f0f0f0f';
+    const P = 'workable.xml.gz.tmp-';
+    // Two fixture pids distinct from each other and from this process.
+    const [dead, live] = [process.pid + 1001, process.pid + 2002];
+    const names = {
+      dead: `${P}${owner}-${dead}-a1b2c3`,
+      live: `${P}${owner}-${live}-d4e5f6`,
+      own: `${P}${owner}-${process.pid}-0a0b0c`,
+      foreignDead: `${P}${foreign}-${dead}-a1b2c3`,
+      legacy: `${P}${dead}`,
+      legacyRandom: `${P}${dead}-a1b2c3`,
+    };
+    for (const name of [...Object.values(names), 'workable.xml.gz', `other.tmp-${dead}`]) writeFileSync(join(dir, name), 'x');
+    const checked = [];
+    reapAbandonedDownloads(dir, P, { owner, isAlive: (pid) => { checked.push(pid); return pid === live; } });
+    const left = readdirSync(dir).sort();
+    const expected = [`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own, names.foreignDead, names.legacy, names.legacyRandom].sort();
+    check(
+      JSON.stringify(left) === JSON.stringify(expected),
+      'an abandoned feed download is reclaimed; a live scan\'s staging file, this process\'s and the copy stay',
+      JSON.stringify(left),
+    );
+    check(
+      JSON.stringify(checked.sort()) === JSON.stringify([dead, live].sort()),
+      'only pids from this pid namespace are checked: a foreign or unmarked staging file\'s pid never is',
+      JSON.stringify(checked),
+    );
+    // Age proves nothing: files a year old, whose pid cannot be checked here, all stay.
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000);
+    for (const name of [names.foreignDead, names.legacy, names.legacyRandom, names.live]) utimesSync(join(dir, name), yearAgo, yearAgo);
+    reapAbandonedDownloads(dir, P, { owner, isAlive: (pid) => pid === live });
+    check(
+      JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(expected),
+      'an old staging file stays unless its owner, in this namespace, is gone',
+      JSON.stringify(readdirSync(dir).sort()),
+    );
+    reapAbandonedDownloads(join(dir, 'missing'), P);
+    pass('a missing cache folder is not an error');
+    // A path under a file (ENOTDIR) is no error either: the reaper is best effort.
+    reapAbandonedDownloads(join(dir, 'workable.xml.gz', 'sub'), P);
+    pass('a cache path that cannot be read is not an error');
+    // The real liveness check fails closed: a pid process.kill cannot even take is kept.
+    const huge = `${P}${stagingOwner()}-99999999999-a1b2c3`;
+    writeFileSync(join(dir, huge), 'x');
+    reapAbandonedDownloads(dir, P);
+    check(readdirSync(dir).includes(huge), 'only ESRCH proves a process is gone: an unusable pid keeps its file');
+    check(/^[0-9a-f]{8}$/.test(stagingOwner()) && stagingOwner() === stagingOwner(), 'the pid namespace marker is 8 hex characters and stable');
+    {
+      const base = ownerMarker('host-a', 'pid:[4026531836]');
+      let ns = '';
+      try { ns = readlinkSync('/proc/self/ns/pid'); } catch { /* not Linux */ }
+      check(
+        ownerMarker('host-b', 'pid:[4026531836]') !== base && ownerMarker('host-a', 'pid:[4026532001]') !== base
+          && stagingOwner() === ownerMarker(hostname(), ns),
+        'the marker changes with the host or the pid namespace, and is made from the real ones',
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A symlinked cache folder is never cleaned through (the cache refuses to write through one).
+{
+  const real = mkdtempSync(join(tmpdir(), 'co-workable-reap-real-'));
+  const linkParent = mkdtempSync(join(tmpdir(), 'co-workable-reap-link-'));
+  const link = join(linkParent, 'cache');
+  try {
+    const name = `workable.xml.gz.tmp-${stagingOwner()}-${process.pid + 3003}-a1b2c3`;
+    writeFileSync(join(real, name), 'x');
+    let linked = true;
+    try {
+      symlinkSync(real, link, 'junction');
+    } catch (err) {
+      // Only a platform that cannot make the link skips; any other setup error is a failure.
+      if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(err?.code)) throw err;
+      linked = false;
+    }
+    if (!linked) {
+      console.log('  ⏭️  symlinked cache folder check skipped: symlinks unavailable here');
+    } else {
+      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', { isAlive: () => false });
+      check(existsSync(join(real, name)), 'a symlinked cache folder is skipped, its target untouched');
+    }
+  } finally {
+    rmSync(linkParent, { recursive: true, force: true });
+    rmSync(real, { recursive: true, force: true });
+  }
 }

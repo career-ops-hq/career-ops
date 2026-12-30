@@ -5,7 +5,7 @@
 // writing temp files) lives in lib/core/{scan,portals,pipeline}.ts.
 
 export type EmployerSource = "tencent" | "bytedance" | "meituan";
-export type DiscoverySource = AtsSource | EmployerSource;
+export type DiscoverySource = AtsSource | EmployerSource | typeof SAVED_BOARDS_SOURCE;
 export type EmployerScanOutcome = { state: "complete" | "partial" | "failed"; message: string };
 export type AtsSource = "greenhouse" | "lever" | "ashby" | "workday";
 export const ATS_SOURCES: AtsSource[] = ["greenhouse", "lever", "ashby", "workday"];
@@ -15,6 +15,17 @@ export const ATS_LABEL: Record<AtsSource, string> = {
   ashby: "Ashby",
   workday: "Workday",
 };
+
+/** The enabled tracked_companies of the user's portals.yml, read by scan.mjs
+ *  alongside the ATS network (#9444). Its id in source chips and stream events. */
+export const SAVED_BOARDS_SOURCE = "portals";
+export const SAVED_BOARDS_LABEL = "Your saved boards";
+
+/** Display name of any Explore source id; unknown ids show as themselves. */
+export function discoverySourceLabel(id: string): string {
+  if (id === SAVED_BOARDS_SOURCE) return SAVED_BOARDS_LABEL;
+  return ATS_LABEL[id as AtsSource] ?? id;
+}
 
 /** The full UI filter state. The keyword/location lists mirror scan.mjs's
  *  buildTitleFilter / buildLocationFilter semantics; sinceDays/ats/limitPerAts map
@@ -31,6 +42,8 @@ export type ExploreFilters = {
   sinceDays: number;
   ats: AtsSource[];
   limitPerAts: number;
+  /** false leaves the saved boards out; absent means include them (#9444). */
+  savedBoards?: boolean;
 };
 
 export const DEFAULT_FILTERS: ExploreFilters = {
@@ -171,6 +184,10 @@ export function parseExplorePatch(
   if (raw.limit !== undefined) next.limitPerAts = clampNum(raw.limit, 50, 500, base.limitPerAts);
   if (raw.limitPerAts !== undefined) next.limitPerAts = clampNum(raw.limitPerAts, 50, 500, base.limitPerAts);
   if (raw.ats !== undefined) next.ats = cleanAts(raw.ats);
+  if (raw.savedBoards !== undefined) {
+    if (raw.savedBoards === false || raw.savedBoards === "0") next.savedBoards = false;
+    else delete next.savedBoards;
+  }
   return next;
 }
 
@@ -192,6 +209,7 @@ export function filtersToParams(f: ExploreFilters): string {
   if (f.sinceDays !== DEFAULT_FILTERS.sinceDays) sp.set("since", String(f.sinceDays));
   if (f.ats.length !== ATS_SOURCES.length) sp.set("ats", f.ats.join(","));
   if (f.limitPerAts !== DEFAULT_FILTERS.limitPerAts) sp.set("limit", String(f.limitPerAts));
+  if (f.savedBoards === false) sp.set("saved", "0");
   return sp.toString();
 }
 
@@ -210,6 +228,7 @@ export function paramsToFilters(sp: URLSearchParams, base: ExploreFilters = DEFA
       since: sp.get("since") ?? undefined,
       ats: split(sp.get("ats")),
       limit: sp.get("limit") ?? undefined,
+      savedBoards: sp.get("saved") ?? undefined,
     },
     base,
   );
