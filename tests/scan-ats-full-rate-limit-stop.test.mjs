@@ -258,7 +258,8 @@ test('a stop inside a parked source keeps the resume point of the source interru
     const leverResumeAt = firstCheckpoint.current.resumeAt;
 
     const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 'dns', 'dns'), ats: 'greenhouse,lever', args: ['--resume'] });
-    assert.equal(resumed.status, 0, resumed.stderr);
+    // The resolver refused every lookup of this run, so no board answered: exit 2.
+    assert.equal(resumed.status, 2, resumed.stderr);
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
     assert.equal(checkpoint.current?.name, 'greenhouse', JSON.stringify(checkpoint));
     assert.equal(checkpoint.parked?.lever?.resumeAt, leverResumeAt, JSON.stringify(checkpoint));

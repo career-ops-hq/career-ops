@@ -3482,22 +3482,26 @@ async function main() {
   // A sweep that reached nothing exits 2, as scan.mjs does when every target
   // failed: exiting 0 told cron and the web scheduler that an outage was a
   // clean run with no matches. Any reply from a board, even a 404 or a page it
-  // could not read, means the network works. A stopped sweep says so itself and
-  // keeps its checkpoint. Companies scanned before a --resume count as answered,
-  // those of a saved Workable feed too: the checkpoint doesn't tell them apart.
+  // could not read, means the network works. Companies scanned before a --resume
+  // count as answered, those of a saved Workable feed too: the checkpoint doesn't
+  // tell them apart. A sweep the breaker stopped keeps its checkpoint and is
+  // judged on the boards of this run alone: the lookups that stopped it are the
+  // outage, whatever an earlier run read. One stopped after a board answered
+  // exits 0 and says so in its result.
   // The line goes to stderr last, where a scheduler reads the cause.
   const savedFeeds = Object.keys(datasetStatus).filter((name) => SOURCES[name].loadDataset && datasetStatus[name] === 'stale');
   // A feed read from its saved copy was not downloaded.
   const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
-  const boardsTried = totalCompaniesScanned - feedCompanies;
-  const nothingReached = !stoppedByOutage && httpReplyCount() === findingReplies && (boardsTried > 0
-    ? !cc.totalCompaniesScanned && totalErrors >= boardsTried
+  const boardsTried = totalCompaniesScanned - feedCompanies - (stoppedByOutage ? runStart.companiesScanned : 0);
+  const boardsFailed = totalErrors - (stoppedByOutage ? runStart.errors : 0);
+  const nothingReached = httpReplyCount() === findingReplies && (boardsTried > 0
+    ? (stoppedByOutage || !cc.totalCompaniesScanned) && boardsFailed >= boardsTried
     : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
   const exitCode = nothingReached ? 2 : 0;
   if (nothingReached) {
     const read = savedFeeds.length ? `only the saved ${savedFeeds.join(', ')} feed was read` : 'nothing was read';
     console.error(boardsTried > 0
-      ? `Error: no board answered (${boardsTried} tried), so ${read}. --verbose lists the errors.`
+      ? `Error: no board answered (${boardsTried} tried)${stoppedByOutage ? ' before the sweep stopped' : ''}, so ${read}. --verbose lists the errors.`
       : `Error: no company list could be downloaded (${failedLists.join(', ')}), so ${read}. See the errors above.`);
   }
 

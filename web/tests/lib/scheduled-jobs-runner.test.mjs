@@ -1230,6 +1230,52 @@ test("a full scan that exits 0 at the time limit is not a finished empty run", (
   }
 });
 
+test("a sweep that exits 2 still has its result read: an outage stop is not retried, and saved roles are counted", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit2-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  const reason = "Error: no board answered (54 tried) before the sweep stopped, so nothing was read. --verbose lists the errors.";
+  try {
+    // The resolver stopped the sweep before any board answered: the scanner
+    // exits 2 for cron, and the run record is the one an exit-0 stop gets.
+    let attempts = 0;
+    const stopped = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 2, stdout: JSON.stringify({ stoppedByOutage: true, saved: false, postingsKept: 0, outageCheckpointWritten: true }), stderr: `${reason}\n` };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.deepEqual([stopped.state, stopped.resumable, stopped.rolesFound], ["failed", true, 0]);
+    assert.equal(stopped.message, "Resolver stopped the sweep. The next run continues this sweep.");
+    assert.equal(completionOutput({ job }, stopped).status, "stopped");
+
+    // No board answered, and the kept copy of the Workable feed held matches.
+    // The first attempt saved them; the retries find them already known.
+    attempts = 0;
+    const feedOnly = "Error: no board answered (1 tried), so only the saved workable feed was read. --verbose lists the errors.";
+    const saved = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 2, stdout: JSON.stringify(attempts === 1 ? { saved: true, postingsKept: 3 } : { saved: false, postingsKept: 0 }), stderr: `${feedOnly}\n` };
+      },
+    });
+    assert.equal(attempts, MAX_ATTEMPTS);
+    assert.deepEqual([saved.state, saved.rolesFound], ["failed", 3]);
+    assert.equal(saved.message, `${feedOnly} Saved 3 matching roles.`);
+
+    // Exit 2 without a readable result, or from the portals scan, is as before.
+    for (const [engine, stdout] of [["full", ""], ["portals", JSON.stringify({ stoppedByOutage: true, saved: true, postingsKept: 3 })]]) {
+      attempts = 0;
+      const plain = executeJob(temp, { ...job, engine }, { spawnFn: () => { attempts += 1; return { status: 2, stdout, stderr: `${reason}\n` }; } });
+      assert.equal(attempts, MAX_ATTEMPTS);
+      assert.deepEqual([plain.state, plain.rolesFound, plain.message], ["failed", 0, reason]);
+    }
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("a resolver outage is an incomplete sweep, and a missed checkpoint does not promise a resume", () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-outage-"));
   writePortals(temp);

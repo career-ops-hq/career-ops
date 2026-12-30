@@ -118,11 +118,17 @@ function sweep(dir, dnsCode, extraArgs = []) {
     timeout: 120_000,
   });
   if (out !== null) return out;
-  // Exit 2 is a sweep that ran to its end and got no answer from any board. Its
-  // result is on stdout all the same. An EAI_AGAIN sweep is stopped by the
-  // breaker instead, and that must exit 0.
+  // Exit 2 is a sweep that got no answer from any board, whether it ran to its
+  // end or the breaker stopped it. Its result is on stdout all the same.
   const failure = lastRunFailure();
-  return dnsCode === 'ENOTFOUND' && failure?.status === 2 ? failure.stdout.trim() : null;
+  return failure?.status === 2 ? failure.stdout.trim() : null;
+}
+
+/** Whether the last sweep exited 2 with the reason for the stop last on stderr. */
+function stoppedWithNothingRead() {
+  const failure = lastRunFailure();
+  return failure?.status === 2
+    && /^Error: no board answered \(\d+ tried\) before the sweep stopped, so nothing was read\./.test(failure.stderr.trim().split('\n').at(-1));
 }
 
 // --- a resolver outage leaves a resumable checkpoint, and --resume uses it ---
@@ -141,6 +147,9 @@ function sweep(dir, dnsCode, extraArgs = []) {
     const out = sweep(dir, 'EAI_AGAIN');
     const cpPath = join(dir, CHECKPOINT_REL);
     let resumeAt = null;
+    // No board answered before the stop, so cron must not see a clean run.
+    if (stoppedWithNothingRead()) pass('an outage stop before any board answered exits 2, with the reason last on stderr');
+    else fail(`an outage stop before any board answered did not exit 2 with its reason${formatRunFailure()}`);
     if (out === null) {
       fail(`outage sweep did not complete${formatRunFailure()}`);
     } else if (!existsSync(cpPath)) {
@@ -212,6 +221,27 @@ function sweep(dir, dnsCode, extraArgs = []) {
           pass(`--resume continues the stopped source (${companiesScanned} scanned across both runs, no double count)`);
         }
       }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- a resumed run that the same outage stops again exits 2 again ---
+// Under a scheduler every run after the first resumes. The boards the first run
+// counted must not make the second, which also read nothing, look like success.
+{
+  const dir = makeSandbox();
+  try {
+    const first = sweep(dir, 'EAI_AGAIN');
+    const again = first === null ? null : sweep(dir, 'EAI_AGAIN', ['--resume']);
+    const exitedTwo = stoppedWithNothingRead();
+    const result = again === null ? null : JSON.parse(again);
+    if (result?.resumed === true && result.stoppedByOutage === true && exitedTwo
+      && result.companiesScanned > JSON.parse(first).companiesScanned && existsSync(join(dir, CHECKPOINT_REL))) {
+      pass(`a resumed run stopped by the same outage exits 2 and keeps its checkpoint (${result.companiesScanned} scanned)`);
+    } else {
+      fail(`a resumed outage stop looked like success: ${again === null ? 'no result' : `resumed=${result.resumed} stoppedByOutage=${result.stoppedByOutage} exit2=${exitedTwo}`}${formatRunFailure()}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

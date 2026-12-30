@@ -1,7 +1,8 @@
 // A full sweep that could not download one company list, or that no board
 // answered, read nothing, yet exited 0: the web scheduler recorded the outage as
 // "success, 0 matching roles". It exits 2 now, as scan.mjs does when every
-// target failed, and still exits 0 when at least one board answered.
+// target failed, and still exits 0 when at least one board answered. A sweep
+// that DNS failures stopped before any board answered exits 2 as well.
 //
 // Run: node --test tests/scan-ats-full-nothing-read.test.mjs
 
@@ -21,7 +22,8 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // By name, a board answers ("up-*"), is a 404 ("gone-*") or a 429 ("busy-*"),
 // redirects, which fetch refuses ("moved-*"), answers with JSON that is no board
 // ("odd-*"), or answers its list but not the request with the descriptions
-// ("half-*"). A Workday board answers its first
+// ("half-*"). The resolver refuses to look up a "dns-*" board, which is what
+// stops a sweep after 50 in a row. A Workday board answers its first
 // page of two. The Y Combinator portfolio, when it is up, holds one company,
 // which Ashby does not know. careers.example.com is a site of no known vendor.
 // FAKE_LISTS serves a company list. FAKE_WORKABLE is
@@ -34,6 +36,7 @@ globalThis.fetch = async (url, init) => {
   if (String(url).includes('/up-')) return new Response(JSON.stringify({ jobs: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
   if (String(url).includes('/gone-')) return new Response('', { status: 404 });
   if (String(url).includes('/busy-')) return new Response('', { status: 429 });
+  if (String(url).includes('/dns-')) throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }) });
   if (String(url).includes('/moved-')) throw Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
   const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   if (String(url).includes('/odd-')) return json({});
@@ -110,6 +113,22 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     // The breakdown by cause is still printed, and still in the JSON result.
     assert.match(r.stderr, /by cause: +3 connection\n/);
     assert.deepEqual(JSON.parse(r.stdout).unreachableByCause, { connection: 3 });
+  });
+
+  test('stopped by DNS failures before any board answered: exit 2 too, with the checkpoint kept', async () => {
+    const outage = Array.from({ length: 60 }, (_, i) => `dns-${i}`);
+    for (const args of [['--json'], []]) {
+      const r = await sweep({ ats: 'greenhouse', lists: { greenhouse: outage }, args });
+      assert.equal(r.status, 2, describeSpawn(r));
+      assert.match(lastLine(r.stderr), /^Error: no board answered \(\d+ tried\) before the sweep stopped, so nothing was read\./);
+      if (args.length) assert.deepEqual([JSON.parse(r.stdout).stoppedByOutage, JSON.parse(r.stdout).outageCheckpointWritten], [true, true]);
+      else assert.doesNotMatch(r.stdout, /Nothing new/);
+    }
+    // A board answered before the lookups failed: a stop the next run continues.
+    const r = await sweep({ ats: 'greenhouse', lists: { greenhouse: ['up-1', ...outage] } });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).stoppedByOutage, true);
+    assert.doesNotMatch(r.stderr, /^Error:/m);
   });
 
   test('a reply to the company-list download is not a reply from a board', async () => {
