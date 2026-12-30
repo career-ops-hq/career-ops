@@ -217,7 +217,7 @@ const settingsSaves = [
     }, "PUT")),
     saved: /"new": true/,
     backup: false,
-    // Read once for the size limit while the upload arrives, then again for the save.
+    // Read once for the size limit before the upload is read, then again for the save.
     reads: 2,
   },
 ];
@@ -322,6 +322,31 @@ for (const { name, file, original, save, saved, backup = true, unresolved = 500,
     assert.ok(fs.lstatSync(alias).isSymbolicLink());
   });
 }
+
+test("prep progress is not saved when its link starts to lead nowhere during the upload", async (t) => {
+  const { root, shared } = settingsFixture(t);
+  const alias = path.join(root, "data/prep-progress.json");
+  const target = path.join(shared, "prep-progress.json");
+  const original = '{ "ticks": { "old": true }, "tasks": {} }\n';
+  fs.mkdirSync(path.dirname(alias), { recursive: true });
+  fs.mkdirSync(shared);
+  fs.writeFileSync(target, original);
+  if (!link(t, target, alias)) return;
+
+  const body = new ReadableStream({
+    pull(controller) {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(path.basename(alias), alias, "file");
+      controller.enqueue(new TextEncoder().encode('{ "ticks": { "new": true }, "tasks": {} }'));
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  const reply = await savePrepProgress(new Request("http://fixture.invalid/api/prep-progress", { method: "PUT", body, duplex: "half" }));
+  assert.equal(reply.status, 500, await reply.clone().text());
+  assert.ok((await reply.json()).error);
+  assert.ok(fs.lstatSync(alias).isSymbolicLink());
+  assert.equal(fs.readFileSync(target, "utf8"), original);
+});
 
 // realpath cannot follow this link while its target is missing, and the lock's own
 // fallback reads "bridge/.." as text: a folder up from the link, not from the target.
