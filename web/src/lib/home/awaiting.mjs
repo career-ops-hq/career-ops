@@ -146,6 +146,26 @@ export function pickApplyNext(applications, scoreOf, decisionOf = () => "", legi
 }
 
 /**
+ * Whether another tracker row has this row's number. The form reader finds an
+ * offer by its number alone and takes the first row that has it, so it cannot
+ * be sent to a row whose number is shared. Numbers are compared as that lookup
+ * compares them: 012 is 12.
+ *
+ * @param {{n?: string}[]} rows every tracker row, whatever its status
+ * @param {{n?: string}} row
+ * @returns {boolean}
+ */
+export function sharesNumber(rows, row) {
+  const n = parseInt(row.n ?? "", 10);
+  if (!Number.isFinite(n)) return false;
+  let seen = 0;
+  for (const other of rows) {
+    if (parseInt(other.n ?? "", 10) === n && ++seen > 1) return true;
+  }
+  return false;
+}
+
+/**
  * Keep the ranked cards, and keep the apply target on the page when the
  * score cut left it off. Does not drop a row. The target is one of the rows
  * `shown` was picked from, so it is on the page only when that row is: another

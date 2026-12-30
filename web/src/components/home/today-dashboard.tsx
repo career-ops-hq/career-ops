@@ -51,7 +51,7 @@ export function TodayDashboard({
   legitimacy: Record<string, string>;
   inbox: Pick<InboxJob, "url" | "done">[];
   inBetween: boolean;
-  applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string }>;
+  applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string; sharedNumber?: boolean }>;
   /** Days since found and posted, and the last still-open check, per row. */
   ages?: Record<string, AwaitingAge>;
   /** Why portals.yml could not be read for the Stale threshold; the cards then use 60 days. */
@@ -362,6 +362,7 @@ export function TodayDashboard({
               score={applyTarget.score}
               pdfOnDisk={applyFacts[keyOf(applyTarget)]?.pdfOnDisk ?? false}
               postingUrl={applyFacts[keyOf(applyTarget)]?.postingUrl ?? ""}
+              sharedNumber={applyFacts[keyOf(applyTarget)]?.sharedNumber ?? false}
             />
           )}
           {awaitingGroups.map(([label, group]) => (

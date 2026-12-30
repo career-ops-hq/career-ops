@@ -10,7 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget, rowKeys } from "../../src/lib/home/awaiting.mjs";
+import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget, rowKeys, sharesNumber } from "../../src/lib/home/awaiting.mjs";
 import { cardReason } from "../../src/lib/machine-summary.mjs";
 import { scoreNum as scoreOf } from "../../src/lib/report-sections.mjs";
 
@@ -332,4 +332,17 @@ test("the Apply target gets its card when only the other row with its number is 
   assert.deepEqual(includeApplyTarget(shown, target), [...shown, apply]);
   // A target that already has its card adds nothing.
   assert.equal(includeApplyTarget([...shown, apply], target).length, 7);
+});
+
+test("a number counts as shared when any other tracker row has it", () => {
+  const alpha = { n: "12", status: "Evaluated" };
+  const applied = { n: "012", status: "Applied" };
+  const alone = { n: "13", status: "Evaluated" };
+  const rows = [alpha, applied, alone];
+  assert.equal(sharesNumber(rows, alpha), true);
+  assert.equal(sharesNumber(rows, applied), true);
+  assert.equal(sharesNumber(rows, alone), false);
+  // A copy of the row counts as the row: the page's rows are copies of the tracker's.
+  assert.equal(sharesNumber(rows, { ...alone }), false);
+  assert.equal(sharesNumber(rows, { n: "" }), false);
 });

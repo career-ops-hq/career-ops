@@ -1007,6 +1007,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "this conversation": "denne samtalen",
   "This needs analyze-patterns.mjs in the career-ops checkout. Everything else on this page still works.": "Dette krever analyze-patterns.mjs i career-ops-kassen. Alt annet på denne siden fungerer fortsatt.",
   "This offer has no application link, so the form reader cannot open it.": "Dette tilbudet har ingen søknadskobling, så skjema-leseren kan ikke åpne det.",
+  "This offer's number is on more than one tracker row, so the form reader cannot tell which one to open. Give each row its own number first.": "Nummeret til dette tilbudet står på mer enn én rad i trackeren, så skjema-leseren kan ikke vite hvilken den skal åpne. Gi hver rad sitt eget nummer først.",
   "This offer needs a tailored CV on disk before you can apply.": "Dette tilbudet krever en skreddersydd CV på disken før du kan søke.",
   "This posting was already evaluated.": "Denne utlysningen er allerede vurdert.",
   "This removal is not saved yet. Reloading brings the view back.": "Denne fjerningen er ikke lagret ennå. Omlasting bringer visningen tilbake.",

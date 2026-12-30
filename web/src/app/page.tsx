@@ -1,5 +1,5 @@
 import { readApplications, readInbox, requestReportReader, doctorState, withCloseDates, readAwaitingAges, readStaleThreshold } from "@/lib/career-ops";
-import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay, rowKeys } from "@/lib/home/awaiting.mjs";
+import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay, rowKeys, sharesNumber } from "@/lib/home/awaiting.mjs";
 import { cardReason } from "@/lib/machine-summary.mjs";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { todaySnapshot } from "@/lib/home/today-snapshot.mjs";
@@ -82,9 +82,11 @@ export default async function Home() {
       reportNumber: reportNumberFor(app.n, app, readApp(app).reportFile),
     })),
   );
-  const applyFacts: Record<string, { pdfOnDisk: boolean; postingUrl: string }> = {};
+  const applyFacts: Record<string, { pdfOnDisk: boolean; postingUrl: string; sharedNumber: boolean }> = {};
   for (const app of awaiting) {
-    applyFacts[keyOf(app)] = { pdfOnDisk: disks[keyOf(app)]?.applyPdfReady ?? false, postingUrl: postingUrls[keyOf(app)] ?? "" };
+    // Every tracker row counts, not only the scored ones on this page: the
+    // form reader takes the first row with the number, whatever its status.
+    applyFacts[keyOf(app)] = { pdfOnDisk: disks[keyOf(app)]?.applyPdfReady ?? false, postingUrl: postingUrls[keyOf(app)] ?? "", sharedNumber: sharesNumber(snapshot.applications, app) };
   }
   // Established / in-between: the dual-loop retention dashboard. Show the setup
   // banner whenever ANY prereq is missing (mirrors the core doctor.mjs), so a

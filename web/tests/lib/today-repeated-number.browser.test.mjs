@@ -32,7 +32,7 @@ const tracker = (jobs) => `# Fictional browser fixture
 
 | # | Date | Company | Role | Score | Status | PDF | Report | Notes |
 |---|------|---------|------|-------|--------|-----|--------|-------|
-${jobs.map((j) => `| ${j.n} | 2026-10-02 | ${j.company} | ${j.role} | ${j.score}/5 | Evaluated | — | ${j.report ? `[${parseInt(j.report.file, 10)}](../reports/${j.report.file})` : ""} | Fictional fixture only |`).join("\n")}
+${jobs.map((j) => `| ${j.n} | 2026-10-02 | ${j.company} | ${j.role} | ${j.score}/5 | ${j.status ?? "Evaluated"} | — | ${j.report ? `[${parseInt(j.report.file, 10)}](../reports/${j.report.file})` : ""} | Fictional fixture only |`).join("\n")}
 `;
 // A job with a report of its own, which its Report cell links to. The report
 // numbers are ones no job here has: a job with an empty Report cell finds a
@@ -65,7 +65,8 @@ const APPLY = reported(job(12, "Fixture Alpha", "Engineer", 4.5), "031-fixture-a
 const SKIP = reported(job(12, "Fixture Beta", "Designer", 4.3), "032-fixture-beta.md", {
   call: "Skip", legitimacy: "Suspicious", posting: "https://jobs.example.com/beta", plus: "BETA strength", minus: "BETA gap",
 });
-const NEEDS_CV = (one) => `${one.company}. This offer needs a tailored CV on disk before you can apply.`;
+// Apply next names the job and stops: the form reader finds a job by its number alone.
+const SHARED = (one) => `${one.company}. This offer's number is on more than one tracker row, so the form reader cannot tell which one to open. Give each row its own number first.`;
 const shows = (jobs) => jobs.map((j) => `${j.company} · ${j.role} · ${j.score}/5`);
 
 test("Today tells two scored jobs with one number apart", {
@@ -231,7 +232,7 @@ test("Today tells two scored jobs with one number apart", {
       assert.match(skipped, /BETA gap/);
       assert.equal(await today.group(APPLY), "Recommended");
       assert.equal(await today.group(skip), "Check the posting first");
-      await today.page.getByText(NEEDS_CV(APPLY)).waitFor();
+      await today.page.getByText(SHARED(APPLY)).waitFor();
     });
   }
 
@@ -240,7 +241,7 @@ test("Today tells two scored jobs with one number apart", {
     const apply = { ...APPLY, score: 4 };
     const skip = { ...SKIP, score: 4.4 };
     const today = await openToday(t, [...others, skip, apply]);
-    await today.page.getByText(NEEDS_CV(apply)).waitFor();
+    await today.page.getByText(SHARED(apply)).waitFor();
     // Seven cards, by group: the flagged Skip stands under "Check the posting first", after Recommended.
     assert.deepEqual(await today.listed(), shows([...others, apply, skip]));
     assert.match(await today.says(apply), /Apply/);
@@ -256,36 +257,32 @@ test("Today tells two scored jobs with one number apart", {
       assert.match(await today.card(closed).getByTestId("card-age").innerText(), /Closed/);
       assert.doesNotMatch(await today.card(open).getByTestId("card-age").innerText(), /Closed/);
       // A closed posting is not the next one to apply to.
-      assert.equal(await today.page.getByText(NEEDS_CV(APPLY)).count(), closed === APPLY ? 0 : 1);
+      assert.equal(await today.page.getByText(SHARED(APPLY)).count(), closed === APPLY ? 0 : 1);
     });
   }
 
-  await t.test("Apply next is ready when its own job has the CV, not the other job with its number", async (t) => {
+  await t.test("Apply next does not open the form reader for a job whose number another scored job has", async (t) => {
+    // Both have a CV and a link, and the job that ranks first says Skip. The
+    // form reader would take the first row with number 12 and its CV.
+    put(t, "output/cv-fixture-alpha.pdf", "%PDF-1.1\n");
+    put(t, "output/cv-fixture-beta.pdf", "%PDF-1.1\n");
+    put(t, "data/pdf-index.tsv", "31\toutput/cv-fixture-alpha.pdf\t\t\t2026-10-02\tcv\n32\toutput/cv-fixture-beta.pdf\t\t\t2026-10-02\tcv\n");
+    const skip = { ...SKIP, score: 4.6 };
+    const today = await openToday(t, [skip, APPLY, LAST]);
+    await today.page.getByText(SHARED(APPLY)).waitFor();
+    assert.equal(await today.page.getByRole("button", { name: /^Apply next/ }).count(), 0);
+    // Once each row has its own number, Apply next is ready, by the CV of its own report.
+    await today.reload([{ ...skip, n: 16 }, APPLY, LAST]);
+    await today.page.getByRole("button", { name: `Apply next · ${APPLY.company} ${APPLY.score}/5` }).waitFor();
+    assert.equal(await today.page.getByText(SHARED(APPLY)).count(), 0);
+  });
+
+  await t.test("Apply next does not open the form reader when a row that is not on the page has its number", async (t) => {
     put(t, "output/cv-fixture-alpha.pdf", "%PDF-1.1\n");
     put(t, "data/pdf-index.tsv", "31\toutput/cv-fixture-alpha.pdf\t\t\t2026-10-02\tcv\n");
-    const today = await openToday(t, [APPLY, SKIP, LAST]);
-    await today.page.getByRole("button", { name: `Apply next · ${APPLY.company} ${APPLY.score}/5` }).waitFor();
-    assert.equal(await today.page.getByText(NEEDS_CV(APPLY)).count(), 0);
-  });
-
-  await t.test("Apply next opens its own job's posting when the other job with its number has no link", async (t) => {
-    // Both have the CV, so only the link decides. The other job's report names no posting.
-    put(t, "output/cv-fixture-alpha.pdf", "%PDF-1.1\n");
-    put(t, "output/cv-fixture-beta.pdf", "%PDF-1.1\n");
-    put(t, "data/pdf-index.tsv", "31\toutput/cv-fixture-alpha.pdf\t\t\t2026-10-02\tcv\n33\toutput/cv-fixture-beta.pdf\t\t\t2026-10-02\tcv\n");
-    const unlinked = reported(job(12, "Fixture Beta", "Designer", 4.3), "033-fixture-beta-unlinked.md", {
-      call: "Skip", legitimacy: "Suspicious", plus: "BETA strength", minus: "BETA gap",
-    });
-    const today = await openToday(t, [APPLY, unlinked, LAST]);
-    await today.page.getByRole("button", { name: `Apply next · ${APPLY.company} ${APPLY.score}/5` }).waitFor();
-    assert.equal(await today.page.getByText("This offer has no application link", { exact: false }).count(), 0);
-  });
-
-  await t.test("Apply next is not ready when only the other job with its number has the CV", async (t) => {
-    put(t, "output/cv-fixture-beta.pdf", "%PDF-1.1\n");
-    put(t, "data/pdf-index.tsv", "32\toutput/cv-fixture-beta.pdf\t\t\t2026-10-02\tcv\n");
-    const today = await openToday(t, [APPLY, SKIP, LAST]);
-    await today.page.getByText(NEEDS_CV(APPLY)).waitFor();
+    const applied = { ...job(12, "Fixture Beta", "Designer", 4.3), status: "Applied" };
+    const today = await openToday(t, [APPLY, applied, LAST]);
+    await today.page.getByText(SHARED(APPLY)).waitFor();
     assert.equal(await today.page.getByRole("button", { name: /^Apply next/ }).count(), 0);
   });
 });

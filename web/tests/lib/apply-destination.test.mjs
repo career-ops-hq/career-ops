@@ -45,3 +45,14 @@ test("Apply with a CV but no link does not open the form reader", () => {
   assert.match(dest.message, /no application link/);
   assert.equal(applyOpenArgs({ dest }), null);
 });
+
+test("Apply for a number that is on two tracker rows stops, with no link by that number", () => {
+  const dest = applyDestination({ n: "12", pdfOnDisk: true, postingUrl: "https://jobs.example.com/apply/12", sharedNumber: true });
+  assert.equal(dest.kind, "shared-number");
+  assert.match(dest.message, /more than one tracker row/);
+  assert.equal(dest.nextHref, null);
+  assert.equal(dest.nextLabel, null);
+  assert.equal(applyOpenArgs({ dest }), null);
+  // Also before the CV check, whose link goes to the report by that number.
+  assert.equal(applyDestination({ n: "12", pdfOnDisk: false, sharedNumber: true }).kind, "shared-number");
+});
