@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantResponse } from "../helpers/assistant-stream.mjs";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -33,7 +34,7 @@ test("status confirmations recover from busy writes without replaying ambiguous 
   const fixture = http.createServer(async (req, res) => {
     let text = ""; for await (const chunk of req) text += chunk;
     res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": origin.origin });
-    res.flushHeaders(); replies.set(JSON.parse(text).message, res);
+    res.flushHeaders(); replies.set(JSON.parse(text).message, assistantResponse(res));
   });
   t.after(async () => {
     releases.forEach(resolve => resolve());

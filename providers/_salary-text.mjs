@@ -227,6 +227,9 @@ export function parseAmount(raw) {
   const labelColon = firstDigit === -1 ? -1 : s.lastIndexOf(':', firstDigit);
   if (labelColon !== -1) s = s.slice(labelColon + 1).trim();
   s = s.split('•')[0].trim();
+  // German, French, Spanish, Italian, Portuguese, Dutch, Swedish and Polish range
+  // words, only between two figures: "60.000 € bis 80.000 €", "de 45k€ à 55k€".
+  s = s.replace(/^(?:(?:von|de|da|van|från|od)\s+)?([^\s\d]{0,3}\s?\d[\d.,' \u00a0\u202f]*[km]?\s?(?:€|[A-Z]{3}|zł|kr)?)\s+(?:bis|à|a|tot|till|do)\s+(?=(?:€|[A-Z]{3})?\s?\d)/i, '$1 - ');
   // A bracketed magnitude ("80–100 USD (in thousands)") scales the figure, so
   // it is read before the note strip below, which would drop it and leave
   // thousands read as units.
@@ -251,24 +254,25 @@ export function parseAmount(raw) {
   // annuo"). On its own it states no period, and "4.000 € brutto" is often a
   // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|(?:(?<![a-z])|(?<=\dk))pa|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);
   // Nordic spellings (#6620): a "kr"/"kr." marker, an Indian "Rs"/"Rs."
   // marker, or an upper-case ISO code in
   // front of a bound ("kr 1.100.000 – 1.400.000", "NOK 2 000 000-2 600 000"),
-  // a trailing "kr" ("650 000 kr"), the ",-" that ends a whole-kroner amount
-  // ("650 000,-"), and a space as the thousands separator. Only a single space
+  // a trailing "kr" ("650 000 kr"), the ",-" or Swiss ".-" that ends a whole
+  // amount ("650 000,-", "120'000.-"), and a space as the thousands separator.
+  // Only a single space
   // (or a no-break / thin space) followed by exactly three digits and no fourth
   // is grouping, so "80 - 90k" and other spaced ranges keep their meaning.
   s = s
-    .replace(/(^|[\s–—~〜-])(?:([Kk][Rr]\.?)|([Rr][Ss]\.?)|(zł\.?)|([Kk]č\.?)|([Ff][Tt]\.?)|([A-Z]{3}))\s*(?=\d)/g, (token, lead, kr, rs, zl, kc, ft, code) => (kr || rs || zl || kc || ft || canonicalCurrencyCode(code) ? lead : token))
+    .replace(/(^|[\s–—~〜-])(?:([Kk][Rr]\.?)|([Rr][Ss]\.?)|(zł\.?)|([Kk]č\.?)|([Ff][Tt]\.?)|([A-Z]{3}))\s*(?=[€$£¥₹₩₺฿₪₫₱₽₴₦]?\s*\d)/g, (token, lead, kr, rs, zl, kc, ft, code) => (kr || rs || zl || kc || ft || canonicalCurrencyCode(code) ? lead : token))
     .replace(/(\d)[ \u00a0\u2009\u202f](?=\d{3}(?!\d))/g, '$1')
     // Swiss grouping: 120'000 or 120’000 (apostrophe, same three-digit rule)
     .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
     .replace(/\s*(?:[Kk][Rr]|zł|Kč|Ft|lei)\.?(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi, '')
-    .replace(/,-(?=\s|$|[–—~〜-])/g, '')
+    .replace(/[.,][-–—](?!\s*(?:[A-Z]{0,3}\s?\p{Sc})?\s?\d)(?=\s|$|[–—~〜-])/gu, '')
     // Dollar-family prefixes (R$, S$, A$, C$, US$, CA$, AU$, NZ$, HK$, NT$, MX$)
     .replace(DOLLAR_FAMILY_PREFIX_RE, '')
     .trim();
@@ -454,7 +458,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
+  if (/(?:\/\s*(?:year|yr|y|annum|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
@@ -470,6 +474,7 @@ export function compensationPeriod(raw, { includePcm = true } = {}) {
   // wins.
   const weak = [
     [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
+    [/(?:\d{3}(?:[.,]\d\d)?|\d\s*(?:[km]|lakhs?))\s*(?:(?:\p{Sc}|(?:gbp|eur|usd|cad|aud|nzd|inr|sgd|zar|chf)\b)\s*)?pa\b/iu, 'annual'],
     [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
     [/\ba\s+day\b/i, 'daily'],
     [/\ba\s+week\b/i, 'weekly'],

@@ -103,6 +103,15 @@ export const STATUS_ALIAS = {
   "rejetée": "REJECTED",
   rejete: "REJECTED",
   rejetee: "REJECTED",
+  // Timeout — states.yml `timeout`
+  timed_out: "TIMEOUT",
+  "timed out": "TIMEOUT",
+  no_response: "TIMEOUT",
+  "no response": "TIMEOUT",
+  // Offline — states.yml `offline`
+  closed: "OFFLINE",
+  expired: "OFFLINE",
+  "position closed": "OFFLINE",
   // Discarded — states.yml `discarded`
   descartado: "DISCARDED",
   descartada: "DISCARDED",

@@ -195,7 +195,7 @@ test('a result containing "→ result:" is not read as part of the request', () 
 });
 
 test('--expect-exact on a resolved item takes the request up to its first or its last "→ result:"', () => {
-  // The web inbox page reads a resolved line up to the first one and sends that.
+  // An older web inbox page reads a resolved line up to the first one and sends that.
   for (const expected of ['investigate', MARKED]) {
     withQueue(({ run, readLines }) => {
       assert.equal(run('add', MARKED).status, 0);
