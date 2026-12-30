@@ -74,7 +74,7 @@ test("a resume box that is gone is reported at once, without trying the upload",
     locator: () => ({ count: async () => 0, first: () => ({ setInputFiles: async () => { tried++; throw new Error("Timeout 8000ms exceeded."); } }) }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   const { steps } = await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
   assert.equal(tried, 0);
   assert.deepEqual(steps.map((step) => [step.fieldId, step.ok]), [["resume", false]]);
