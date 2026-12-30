@@ -594,7 +594,7 @@ export function executeJob(root, job, options = {}) {
   const lane = laneInbox(root, CODE_ROOT, env);
   // detect-reposts.mjs reads the history but loads no .env.
   const history = scanHistoryOverride(root, CODE_ROOT, env);
-  const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
+  const historyEnv = { CAREER_OPS_SCAN_HISTORY: history };
   const planned = options.plannedSteps;
   const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane, ...historyEnv } }));
   let lockFd = null;
