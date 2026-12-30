@@ -218,13 +218,18 @@ export function PipelineView({
   // reload or the browser Back button still has it. Tab changes include the
   // typed value immediately, before that pause.
   const qRef = useRef(params.get("q") ?? "");
+  // The query a navigation still under way asked for. The next click builds on
+  // it, so going back to the view on screen before is not taken for no change.
+  const requestedQuery = useRef<string | null>(null);
   const commitParams = useCallback(
     (updates: Record<string, string | number | null>) => {
-      const qs = queryWithLiveSearch(params.toString(), updates, qRef.current);
-      if (qs === params.toString()) return false;
+      const current = requestedQuery.current ?? params.toString();
+      const qs = queryWithLiveSearch(current, updates, qRef.current);
+      if (qs === current) return false;
       const href = `${pathname}${qs ? `?${qs}` : ""}`;
       // Search already filtered the rows. A transition would hide them.
       if (isSearchOnlyWrite(updates)) {
+        if (requestedQuery.current !== null) requestedQuery.current = qs;
         router.replace(href, { scroll: false });
         return true;
       }
@@ -233,6 +238,7 @@ export function PipelineView({
         if ((PIPELINE_TABS as readonly string[]).includes(nextTab)) setPendingTab(nextTab as Tab);
       }
       if (Object.prototype.hasOwnProperty.call(updates, "view")) setPendingView(pipelineViewMode(updates.view == null ? null : String(updates.view)));
+      requestedQuery.current = qs;
       startRouteProgress();
       startNavigation(() => {
         router.replace(href, { scroll: false });
@@ -263,6 +269,7 @@ export function PipelineView({
 
   useEffect(() => {
     if (isPending) return;
+    requestedQuery.current = null;
     setPendingTab(null);
     setPendingView(null);
   }, [isPending]);
