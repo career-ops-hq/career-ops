@@ -460,6 +460,8 @@ export function profileComp(compensation) {
 
 // ── Aggregation for /analytics ─────────────────────────────────────
 
+const MAX_BUCKETS = 24;
+
 /** Linear-interpolated quantile of a sorted numeric array (q in 0..1). */
 export function quantile(sorted, q) {
   if (!sorted.length) return null;
@@ -492,7 +494,7 @@ function scoreOf(row) {
  */
 export function compAnalytics(rows, profile, opts = {}) {
   const fitThreshold = opts.fitThreshold ?? FIT_THRESHOLD;
-  const bucketSize = opts.bucketSize ?? 25_000;
+  let bucketSize = opts.bucketSize ?? 25_000;
   const currency = profile?.currency || "USD";
   const floor = profile?.floor ?? null;
 
@@ -525,8 +527,12 @@ export function compAnalytics(rows, profile, opts = {}) {
   const buckets = [];
   if (withPay.length) {
     const mids = withPay.map((x) => x.range.mid);
-    const start = Math.floor(Math.min(...mids) / bucketSize) * bucketSize;
-    const end = Math.floor(Math.max(...mids) / bucketSize) * bucketSize;
+    const min = Math.min(...mids);
+    const max = Math.max(...mids);
+    // High-denomination currencies would otherwise draw hundreds of bars.
+    while (Math.floor(max / bucketSize) - Math.floor(min / bucketSize) >= MAX_BUCKETS) bucketSize *= 2;
+    const start = Math.floor(min / bucketSize) * bucketSize;
+    const end = Math.floor(max / bucketSize) * bucketSize;
     for (let lo = start; lo <= end; lo += bucketSize) {
       buckets.push({ lo, hi: lo + bucketSize, n: mids.filter((m) => m >= lo && m < lo + bucketSize).length });
     }

@@ -334,3 +334,10 @@ test("compAnalytics: a decimal-comma score counts like a decimal point", () => {
     assert.equal(compAnalytics([row({ score })], profile, { fitThreshold: 3.5 }).fitYesPayNo.length, 1, score);
   }
 });
+
+test("compAnalytics: a wide span keeps the bucket count bounded", () => {
+  const rows = [5_000_000, 20_000_000].map((n, id) => row({ id, comp_min: n, comp_max: n, comp_currency: "JPY" }));
+  const a = compAnalytics(rows, profileComp({ currency: "JPY" }));
+  assert.ok(a.buckets.length <= 24, String(a.buckets.length));
+  assert.equal(a.buckets.reduce((sum, b) => sum + b.n, 0), 2);
+});
