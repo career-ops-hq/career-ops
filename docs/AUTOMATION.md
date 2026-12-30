@@ -322,10 +322,12 @@ editing the file by hand: it takes the lock a scan uses, so neither overwrites t
 other. For a `local:jds/` row, pass that reference as the `--url`.
 
 ```bash
-node inbox-skip.mjs --url '<url>'
+node inbox-skip.mjs --url '<url>' --pipeline '<full path of the inbox>'
 ```
 
-If the `Inbox:` line names another file, add `--pipeline` with its full path.
+Always pass `--pipeline`, even when the inbox is `data/pipeline.md`: without it, a
+`CAREER_OPS_PIPELINE` left in your shell sends the mark to another inbox. Give the
+full path, because a relative one starts at the current folder, not your data root.
 
 Evaluating a single posting does not update the inbox, so an unmarked row shows up in the next shortlist and `/career-ops pipeline` evaluates it again.
 `/career-ops pipeline` evaluates every pending row, not only the shortlisted ones.
