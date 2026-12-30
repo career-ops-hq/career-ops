@@ -60,7 +60,7 @@ Your negotiation scripts live under "Your Negotiation Scripts" in `modes/_profil
 
 > "I'll be weighing this offer on the value it creates for everyone it affects: the team, the company, me, and what it makes possible later. That applies to this offer only. A package that adds to that value will get the most from me, and one that only moves value from one side to the other will get the least. Could you tell me what the team needs from this role in its first year, who else depends on it, and what you could put into it besides salary, such as scope, start date, learning budget or an early review?"
 
-The example follows Step 3 of [S-H 3-Step Negotiation 1.0](https://github.com/GrahamAHarvey/s-h-3-step-negotiation) by Graham Harvey ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Steps 1 and 2 are the preparation. To work through them with your agent before you write the script, ask it to read the [full text](https://raw.githubusercontent.com/GrahamAHarvey/s-h-3-step-negotiation/v1.0-skill/s-h-3-step-negotiation-1-0.md), and keep that link beside the script for next time.
+The example follows Step 3 of [S-H 3-Step Negotiation 1.0](https://github.com/GrahamAHarvey/s-h-3-step-negotiation) by Graham Harvey ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Steps 1 and 2 are the preparation.
 
 Comp research guidance sits just above them, under "Your Comp Targets". Don't put these in `modes/_shared.md`: it is a system file, and an update replaces it.
 
