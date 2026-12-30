@@ -1627,7 +1627,7 @@ test('a backup says which set-aside pack files it does not copy', () => {
   assert.match(warnings[0], /is not copied/);
 });
 
-test('a failed first install that leaves half a copy can be finished with add --force', () => {
+test('a failed first install that leaves half a copy does not block the next add', () => {
   const r = root();
   const real = fs.copyFileSync;
   fs.copyFileSync = (from, to) => { writeFileSync(to, CV.slice(0, 20)); throw new Error('disk full'); };
@@ -1698,4 +1698,35 @@ test('a backup says when a recorded pack file is missing', () => {
   assert.deepEqual(failed, []);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /^templates\/demo\/cv-template\.plain\.html is recorded in templates\.lock but is missing/);
+});
+
+test('a file saved at a pack path before its copy starts is recorded, or moved out of the way', () => {
+  // `before` runs ahead of copy 2, which then finds the file in its way (EEXIST).
+  const failWith = (before, run) => {
+    const real = fs.copyFileSync;
+    let copies = 0;
+    fs.copyFileSync = (from, to, ...rest) => { if (++copies === 2) before(String(to)); return real(from, to, ...rest); };
+    syncBuiltinESMExports();
+    try { assert.throws(run, { code: 'EEXIST' }); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  };
+  const mine = (to) => writeFileSync(to, 'mine');
+
+  // First install: left in place and recorded, so add --force sets it aside and finishes.
+  const first = root();
+  const cover = 'templates/demo/cover-letter-template.plain.html';
+  failWith(mine, () => installPack(first, { entry: reg(), clone: cloner(() => packDir()) }));
+  assert.equal(readFileSync(join(first, cover), 'utf-8'), 'mine');
+  assert.deepEqual(installPack(first, { entry: reg(), clone: cloner(() => packDir()), force: true }).kept, [`${cover}.bak`]);
+  assert.equal(readFileSync(join(first, `${cover}.bak`), 'utf-8'), 'mine');
+
+  // Replacement, at a name only the new version has: moved to .bak, old version back.
+  const second = root();
+  const oneCv = { ...manifest().templates[0], kind: 'cv', files: { cv: 'templates/cv-template.plain.html' }, previews: { cv: 'previews/a.png' } };
+  installPack(second, { entry: reg({ kind: ['cv'] }), clone: cloner(() => packDir(manifest({ templates: [oneCv] }))) });
+  const replace = () => installPack(second, { entry: reg({ version: '0.2.0' }), clone: cloner(() => packDir(manifest({ version: '0.2.0' }))), force: true });
+  failWith(mine, replace);
+  assert.equal(readLock(second).packs.demo.version, '0.1.0');
+  assert.equal(readFileSync(join(second, `${cover}.bak`), 'utf-8'), 'mine');
+  replace();
+  assert.equal(installedPacks(second)[0].version, '0.2.0');
 });
