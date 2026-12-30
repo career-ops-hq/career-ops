@@ -65,7 +65,7 @@ older career-ops ignores the field and still stops `ingest` at 15 seconds.
 | `provider` | `{ id, detect?, fetch(entry, ctx) → Job[] }` | A keyed/auth-gated job source. Same shape as `providers/_types.js`. Runs via `scan` on a `provider: <id>` entry in `portals.yml`. |
 | `ingest` | `(ctx) → Job[]` | Pull postings from a service (email, a board). |
 | `search` | `(query, ctx) → Job[]` | Postings for a query string. |
-| `enrich` | `(url, ctx) → object \| null` | Facts about one posting, such as a drive time. `null` means nothing is known; throw on a failure. |
+| `enrich` | `(url, ctx) → object \| null` | Facts about one posting, such as a drive time, as a plain object that can be written as JSON. `null` means nothing is known; throw on a failure. |
 | `export` | `(snapshot, ctx) → {pushed}` | Push a **read-only** tracker snapshot to your own external store. |
 | `notify` | `(payload, ctx) → void` | Send an outbound notification. |
 
