@@ -5,14 +5,11 @@ import { MAX_ATTEMPTS, scanTimeoutMs } from "./scheduled-scan-timeout.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
-// close expired postings, archive the pending postings, score the new rows, and
-// rebuild the ranked list. A job without `pipeline` scans only, as before.
+// close expired postings, archive the pending postings, and rebuild the ranked
+// list. Scoring is not a step: a batch run needs someone watching it (#2876). A job without `pipeline` scans only, as before.
 
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 // flock -E: its own exit for a lock it could not get, apart from its other errors.
 const LOCK_BUSY_EXIT = 75;
-// batch-runner.sh --fail-on-error: the batch finished, but some offers failed.
-const OFFERS_FAILED_EXIT = 65;
 export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
 
 /**
@@ -35,19 +32,6 @@ export function cleanPipeline(raw, base, options = {}) {
     archivePostings: flag("archivePostings"),
     refresh: flag("refresh"),
   };
-  if (raw.score !== undefined && raw.score !== null) {
-    const score = raw.score;
-    if (typeof score !== "object" || Array.isArray(score)) throw new Error("Invalid scoring step.");
-    const model = typeof score.model === "string" ? score.model.trim() : "";
-    if (model && !MODEL_RE.test(model)) throw new Error("Invalid scoring model.");
-    const limit = Number(score.limit);
-    result.score = {
-      ...(model ? { model } : {}),
-      limit: Number.isFinite(limit) ? Math.min(500, Math.max(1, Math.round(limit))) : 20,
-      livenessGate: score.livenessGate === true,
-      resumePaused: score.resumePaused === true,
-    };
-  }
   return result;
 }
 
@@ -97,27 +81,8 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
   if (pipeline.liveness) {
     steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply", "--uncertain-ok", "--expired-ok"], optional: true, scanLock: true });
   }
-  // Before scoring: it checks scored rows off, and --pipeline archives only pending ones.
   if (pipeline.archivePostings) {
     steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
-  }
-  if (pipeline.score) {
-    const { model, limit, livenessGate, resumePaused } = pipeline.score;
-    // An install with its own batch-input builder keeps using it.
-    const ownBuilder = "batch/pipeline-to-batch-input.mjs";
-    steps.push({ name: "batch input", command: node, args: hasScript(ownBuilder) ? [ownBuilder] : ["sync-batch-input.mjs", ...inbox], optional: false, scanLock: false });
-    const args = [
-      "batch/batch-runner.sh",
-      ...(model ? ["--model", model] : []),
-      "--limit", String(limit),
-      // The runner otherwise exits 0 with failed offers, and the run would count as scored.
-      "--fail-on-error",
-      ...(livenessGate ? ["--liveness-gate"] : []),
-    ];
-    // Some failed offers fail the run, but the scored ones still get the later steps.
-    steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
-    // A default run skips rows paused by a spend or session limit.
-    if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.

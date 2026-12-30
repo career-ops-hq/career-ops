@@ -469,14 +469,13 @@ function runStep(root, step, spawnFn) {
     name: step.name,
     ok: result.status === 0 && !result.error,
     optional: step.optional,
-    continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
   };
 }
 
 /*
  * Scan, then run the job's follow-up steps. The shared scan lock, when one is
  * configured, covers the scan and every step that reaches job boards, and is
- * released before scoring so the next user's scan can start.
+ * released after the last of those so the next user's scan can start.
  */
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
@@ -492,7 +491,7 @@ export function executeJob(root, job, options = {}) {
   try {
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;
-    // Steps without a --pipeline flag (archive, scoring) read the variable.
+    // Steps without a --pipeline flag (archive) read the variable.
     const lane = laneInbox(root, CODE_ROOT, env);
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
@@ -525,7 +524,7 @@ export function executeJob(root, job, options = {}) {
       }
       if (!outcome.ok && !outcome.optional) {
         failed = true;
-        if (!outcome.continues) break;
+        break;
       }
     }
     return {
