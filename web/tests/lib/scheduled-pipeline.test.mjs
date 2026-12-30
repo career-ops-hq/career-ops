@@ -76,7 +76,8 @@ test("follow-up steps run in pipeline order with their flags", () => {
 
     const refreshScripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"];
     for (const script of refreshScripts) fs.writeFileSync(path.join(codeRoot, script), "", "utf8");
-    const refresh = postScanSteps({ pipeline }, codeRoot).filter((step) => step.name === "refresh");
+    const refresh = postScanSteps({ pipeline }, codeRoot).filter((step) => step.name.startsWith("refresh:"));
+    assert.deepEqual(refresh.map((step) => step.name), refreshScripts.map((script) => `refresh:${script}`));
     assert.deepEqual(refresh.map((step) => step.args[0]), refreshScripts);
     assert.equal(refresh.every((step) => !step.optional), true);
     assert.deepEqual(postScanSteps({}, codeRoot), []);
@@ -96,7 +97,7 @@ test("with every option on, the scan flags and step scripts exist in this reposi
     refresh: true,
   });
   const steps = postScanSteps({ pipeline }, repoRoot);
-  assert.deepEqual([...new Set(steps.map((step) => step.name))], ["reposts", "liveness", "archive", "refresh"]);
+  assert.deepEqual([...new Set(steps.map((step) => step.name.split(":")[0]))], ["reposts", "liveness", "archive", "refresh"]);
   assert.deepEqual(steps.map((step) => step.args[0]).filter((script) => !fs.existsSync(path.join(repoRoot, script))), []);
   const scanSource = fs.readFileSync(path.join(repoRoot, "scan.mjs"), "utf8");
   const scanFlags = buildScanCommand({ engine: "portals", filters: {}, pipeline }).args.filter((arg) => arg.startsWith("--"));
