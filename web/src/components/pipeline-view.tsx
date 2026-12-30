@@ -47,6 +47,7 @@ import { PipelineHealthLine, type HealthFact } from "@/components/pipeline-healt
 import type { InboxScoreState } from "@/lib/pipeline-health-server";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { shiftLabel, type ShiftFields } from "@/lib/shift.mjs";
 import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
@@ -106,6 +107,7 @@ const PHONE_SORTS = [
 ] as const;
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
+const NO_SHIFTS: Record<string, ShiftFields> = {};
 // The filter with no limit: every row passes. Used when the plugin is absent,
 // so a commute limit left in the URL cannot hide rows nobody can see a time for.
 const NO_COMMUTE_FILTER = { max: null, remote: true, unknown: true } as const;
@@ -121,6 +123,7 @@ export function PipelineView({
   hiddenRows = NO_HIDDEN_ROWS,
   commute = null,
   commuteError = null,
+  shifts = NO_SHIFTS,
   triage,
   health = [],
   scoreStates = {},
@@ -144,6 +147,8 @@ export function PipelineView({
   commute?: Record<string, CommuteCell> | null;
   /** Why data/commute.tsv could not be used, shown above the table. */
   commuteError?: string | null;
+  /** The shift a row's report records, by row number; a row whose report has no shift fields has no entry. */
+  shifts?: Record<string, ShiftFields>;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
   /** Scan, portal and scoring state, already worded. */
@@ -1541,6 +1546,7 @@ export function PipelineView({
                     archiveBusy={bulkBusy}
                     onArchive={archiveRow}
                     commute={commuteOn ? (commute[r.n] ?? null) : undefined}
+                    shift={shifts[r.n]}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1605,6 +1611,7 @@ const TrackerRow = memo(function TrackerRow({
   archiveBusy,
   onArchive,
   commute,
+  shift,
   detailQuery,
   heldSave,
   onToggle,
@@ -1623,6 +1630,7 @@ const TrackerRow = memo(function TrackerRow({
   onArchive: (r: Application, archive: boolean) => void;
   /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
   commute?: CommuteCell | null;
+  shift?: ShiftFields;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1640,6 +1648,7 @@ const TrackerRow = memo(function TrackerRow({
   const key = applicationKey(r);
   const detailHref = `/pipeline/${encodeURIComponent(r.n)}${detailQuery ? `?${detailQuery}` : ""}`;
   const posting = postingHref(r.url);
+  const shiftText = shiftLabel(t, shift);
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
@@ -1672,6 +1681,10 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {shiftText && (
+            // On the role's own line: the table window needs rows of one height.
+            <span data-shift className="max-w-44 truncate text-xs text-faint" title={shiftText}>{shiftText}</span>
+          )}
           {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a
