@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveTemplate } from '../../cv-templates.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const PRINT_MARGIN_IN = 0.6;
 const FIRST_BULLET = 'Checked delivery schedules for the sample fixtures.';
 const LAST_BULLET = 'Completed the final inventory review.';
 
@@ -40,29 +41,39 @@ test('a longer role starts on the current page when its heading and first bullet
   };
   writeFileSync(input, JSON.stringify(fixture));
   execFileSync(process.execPath, [
-    'build-cv-html.mjs', input, html, resolveTemplate('cv', 'standard'),
+    'build-cv-html.mjs', input, html, resolveTemplate('cv', 'standard', { userDir: null }),
   ], {
     cwd: ROOT,
-    env: { ...process.env, CAREER_OPS_ROOT: testInfo.outputDir },
+    env: {
+      ...process.env,
+      CAREER_OPS_ROOT: testInfo.outputDir,
+      CAREER_OPS_PROFILE: testInfo.outputPath('profile.yml'),
+    },
   });
 
+  // Measure the spacer at the width Chromium will use when printing.
+  await page.setViewportSize({
+    width: Math.floor(210 / 25.4 * 96 - 2 * PRINT_MARGIN_IN * 96),
+    height: 1123,
+  });
+  await page.route(/^https?:\/\//, (route) => route.abort());
   await page.goto(pathToFileURL(html).href);
   await page.emulateMedia({ media: 'print' });
   await page.evaluate(() => document.fonts.ready);
-  await page.addStyleTag({ content: '@page { size: A4; margin: 0.6in; }' });
+  await page.addStyleTag({ content: `@page { size: A4; margin: ${PRINT_MARGIN_IN}in; }` });
 
   // Put the second role near the page boundary with space for its opening
   // lines, but too little for the entire role.
-  await page.locator('.job').nth(1).evaluate((job) => {
+  await page.locator('.job').nth(1).evaluate((job, marginIn) => {
     const spacer = document.createElement('div');
     job.before(spacer);
-    spacer.style.height = 'calc(297mm - 1.2in)';
+    spacer.style.height = `calc(297mm - ${2 * marginIn}in)`;
     const contentHeight = spacer.getBoundingClientRect().height;
     spacer.style.height = '0';
     const roomForOpening = 150;
     const top = job.getBoundingClientRect().top;
     spacer.style.height = `${contentHeight - top - roomForOpening}px`;
-  });
+  }, PRINT_MARGIN_IN);
 
   const readPages = async (name) => {
     const pdf = testInfo.outputPath(`${name}.pdf`);
