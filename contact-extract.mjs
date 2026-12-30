@@ -59,7 +59,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { resolveTrackerPath, writeFileAtomic, normalizeCompany, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
+import { openTrackerTransaction, resolveTrackerPath, writeFileAtomic, normalizeCompany, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -414,21 +414,29 @@ async function main() {
   // The tracker can change while the prompt is open: a dedup run may remove the
   // row this contact was matched to. Re-read it here so the contact never lands
   // under a tracker number that no longer exists, or that now names another
-  // company.
-  const currentRow = loadTrackerApps().find((app) => String(app.num) === String(trackerNum));
-  const sameCompany = currentRow && (normalizeCompany(currentRow.company) === normalizeCompany(company)
-    || companiesMatchIgnoringCorporateForm(currentRow.company, company));
-  if (!sameCompany) {
-    console.error(currentRow
-      ? `Error: tracker #${trackerNum} is now "${currentRow.company}", not "${company}"; nothing was written. Re-run contact-extract to match the reply again.`
-      : `Error: tracker #${trackerNum} no longer exists in data/applications.md; nothing was written. Re-run contact-extract to match the reply again.`);
-    process.exitCode = 1;
-    return;
-  }
+  // company. Check and save under the tracker lock: dedup moves a removed row's
+  // contacts while it holds that lock, so it either ran before the check or
+  // finds this contact in the file.
+  const tracker = await openTrackerTransaction(APPS_FILE);
+  let total;
+  try {
+    const currentRow = loadTrackerApps().find((app) => String(app.num) === String(trackerNum));
+    const sameCompany = currentRow && (normalizeCompany(currentRow.company) === normalizeCompany(company)
+      || companiesMatchIgnoringCorporateForm(currentRow.company, company));
+    if (!sameCompany) {
+      console.error(currentRow
+        ? `Error: tracker #${trackerNum} is now "${currentRow.company}", not "${company}"; nothing was written. Re-run contact-extract to match the reply again.`
+        : `Error: tracker #${trackerNum} no longer exists in data/applications.md; nothing was written. Re-run contact-extract to match the reply again.`);
+      process.exitCode = 1;
+      return;
+    }
 
-  const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
-  const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
-  const total = await appendContact(contact, CONTACTS_PATH, legacySender);
+    const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
+    const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
+    total = await appendContact(contact, CONTACTS_PATH, legacySender);
+  } finally {
+    tracker.close();
+  }
   console.log(`\ndata/contacts.tsv has ${total} contact row(s) after import.`);
 }
 
