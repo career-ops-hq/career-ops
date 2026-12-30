@@ -52,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { cancellationReadings, findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -1459,13 +1459,11 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // interview" over "we have decided not to move you forward to the next round").
   const body = joinWrappedLines(text);
   const evidenceOf = (read) => inviteEvidence({ subject: subject.trim(), text: read, refusalHits: invitePhraseHits(read) });
-  // The words of a joined line can turn a cancellation into a condition ("not
-  // sure whether this reached you" over "your interview has been cancelled"), so
-  // a cancellation in the text as written counts too, and its evidence is kept.
-  const asWritten = String(text || '');
+  // A joined line can turn a cancellation into a condition ("... has been
+  // cancelled" over "if you have any questions"), so a cancellation found in
+  // another reading of the text counts too, and its evidence is kept.
   const joined = evidenceOf(body);
-  const written = !joined.calledOff && asWritten !== body ? evidenceOf(asWritten) : joined;
-  const evidence = written.calledOff ? written : joined;
+  const evidence = (!joined.calledOff && cancellationReadings(text).map(evidenceOf).find((e) => e.calledOff)) || joined;
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';

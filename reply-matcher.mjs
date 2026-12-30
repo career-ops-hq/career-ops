@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { inviteEvidence, joinWrappedLines, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { cancellationReadings, inviteEvidence, joinWrappedLines, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1295,11 +1295,10 @@ export function classifyReply(cand) {
   const evidenceOf = (text) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
   const invite = evidenceOf(body);
   // A cancelled interview, with nothing offered instead, is for the user to read:
-  // the interview words below would suggest Interview. The words of a joined
-  // line can turn a cancellation into a condition ("not sure whether this reached
-  // you" over "your interview has been cancelled"), so one in the body as written counts too.
-  const asWritten = String(cand.body_snippet || '');
-  if (invite.calledOff || (asWritten !== body && evidenceOf(asWritten).calledOff)) {
+  // the interview words below would suggest Interview. A joined line can turn a
+  // cancellation into a condition ("... has been cancelled" over "if you have any
+  // questions"), so one found in another reading of the body counts too.
+  if (invite.calledOff || cancellationReadings(cand.body_snippet).some((read) => evidenceOf(read).calledOff)) {
     return {
       type: 'Unknown',
       evidence: ['interview called off, nothing else invites'],
