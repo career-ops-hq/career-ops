@@ -974,8 +974,9 @@ const REJECTION_PHRASES_STRONG = [
   ]),
 ];
 
-// "If you won't be proceeding with your application" is the reader's choice, no rejection.
-const READER_WITHDRAWS = /\byou(?: will|'ll| may| might)? (?:not|won't) be (?:moving forward|proceeding) with your (?:application|candidacy)/g;
+// "If you won't be proceeding with your application" refuses nothing yet. A later
+// "we" starts the employer's own statement: "if you wonder why we will not be ...".
+const CONDITIONAL_REFUSAL = /\b(?:if|in case|should you)\b(?: we\b)?(?:(?!\bwe\b)[^.!?])*?(?:not|won't) be (?:moving forward|proceeding) with your (?:application|candidacy)/g;
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
@@ -1092,8 +1093,8 @@ function invitePhrasesIn(text) {
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
   const lower = text.toLowerCase().replaceAll('\u2019', "'");
-  const employerText = lower.replace(READER_WITHDRAWS, '');
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => employerText.includes(p));
+  const stated = lower.replace(CONDITIONAL_REFUSAL, '');
+  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;
