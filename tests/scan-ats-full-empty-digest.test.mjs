@@ -39,7 +39,7 @@ const reply = async () => {
   try { await fetchText('https://boards.greenhouse.io/fictional'); } finally { globalThis.fetch = blocked; }
 };
 provider.fetch = async () => {
-  if (${truncated}) await reply();
+  if (${truncated || badRow || structural === 'retry'}) await reply();
   if (${retryFails} && retries++) throw new Error('HTTP 500');
   if (${badRow}) return bad;
   // 'first' cuts only the first board an offline run fetches; 'retry' is transient, then structural.
