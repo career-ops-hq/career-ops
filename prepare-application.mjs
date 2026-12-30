@@ -13,7 +13,7 @@
  *
  * Usage:
  *   node prepare-application.mjs --url <apply_url> --pdf output/<cv>.pdf
- *   node prepare-application.mjs --url <apply_url> --pdf output/<cv>.pdf --cover cover.txt
+ *   node prepare-application.mjs --url <apply_url> --pdf output/<cv>.pdf --cover output/cover.txt
  *
  * Supported ATS:
  *   Greenhouse  boards.greenhouse.io / greenhouse.io
@@ -22,7 +22,7 @@
  */
 
 import { readFileSync, existsSync, statSync } from 'fs';
-import { basename, resolve, dirname, relative, isAbsolute } from 'path';
+import { basename, resolve, dirname, relative, isAbsolute, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
@@ -184,6 +184,11 @@ function readProfile() {
 function readCover() {
   if (!coverPath) return null;
   const abs = resolve(DATA_ROOT, coverPath);
+  const relCover = relative(outputDir, abs);
+  if (relCover === '' || relCover === '..' || relCover.startsWith(`..${sep}`) || isAbsolute(relCover)) {
+    console.error(`Error: --cover must point to a file inside output/ (got ${coverPath})`);
+    process.exit(1);
+  }
   if (!existsSync(abs)) {
     console.error(`Warning: cover letter not found at ${coverPath} — skipping`);
     return null;
