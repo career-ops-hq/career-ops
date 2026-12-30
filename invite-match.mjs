@@ -27,6 +27,12 @@
  * Also reports interview rules found in the invite (`constraints`, #5732):
  * read-only tags like [constraint:no-ai]; --apply never writes them.
  *
+ * An invite in which the employer also says no to a call ("we cannot set up a
+ * phone screen with you") stays an invite, because an interview may still stand,
+ * but `refusedCall` holds that sentence as a warning. --apply then needs --id,
+ * and no clarification draft is made, also when the email offers another time or
+ * a link: a person decides.
+ *
  * Run: node invite-match.mjs < invite.txt          (JSON to stdout)
  *      node invite-match.mjs --file invite.txt
  *      echo "..." | node invite-match.mjs --summary
@@ -46,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -634,6 +640,60 @@ function calledOff(body, index) {
     return true;
   }
   return false;
+}
+
+// The same in German: "abgesagt", "verschoben".
+// "Ein Verschieben des Termins" and "das Absagen" name the act without doing it, while
+// "Leider müssen wir das absagen" does it: after "das" the capital tells them apart.
+const GERMAN_CALL_OFF_TERM = String.raw`(?:[Aa]bgesagt|ABGESAGT|[Vv]erschoben|VERSCHOBEN|(?<!\b(?:[Ee]in|[Kk]ein|[Bb]eim|[Zz]um|[Dd]as)\s)(?:[Aa]bsagen|ABSAGEN|[Vv]erschieben|VERSCHIEBEN)|(?<=\b[Dd]as\s)(?:absagen|verschieben))`;
+const CALLED_OFF_GERMAN = new RegExp(String.raw`\b${GERMAN_CALL_OFF_TERM}\b`);
+const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
+// "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
+const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
+// "If you already arranged travel, please note that this interview has been
+// cancelled": what follows the condition states the call-off as done. "If you do
+// not confirm, your interview will be cancelled" does not.
+const DEFINITE_CALL_OFF = new RegExp([
+  String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
+].join('|'), 'i');
+const DEFINITE_CALL_OFF_GERMAN = new RegExp(String.raw`\b(?:[Ww]urden?|[Hh]aben|[Mm]ussten?|WURDEN?|HABEN|MUSSTEN?)\b[^,]{0,120}?\b${GERMAN_CALL_OFF_TERM}\b`);
+// "If you have not heard, your interview is cancelled" tells the news, whatever the reader
+// knows. "If you have not heard from us by tomorrow, ..." sets a deadline instead.
+const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b(?![^,]*\b(?:by(?!\s+(?:now|e-?mail|phone)\b)|before|until|till|within)\b)/i;
+// "If you already booked, your interview is cancelled": the reader's step is behind them,
+// so "is cancelled" is the state of things, unless a condition of its own follows.
+const PAST_STEP_CONDITION = /^if\s+you(?:\s+have|['’]ve)?\s+already\b/i;
+const IS_CALLED_OFF = new RegExp(String.raw`\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b(?!\s+(?:if|unless)\b)`, 'i');
+const withoutCallOffCondition = (condition) => {
+  const comma = condition.indexOf(',');
+  const mainClause = comma === -1 ? '' : condition.slice(comma);
+  const callsOff = DEFINITE_CALL_OFF.test(mainClause) || DEFINITE_CALL_OFF_GERMAN.test(mainClause)
+    || NEWS_CONDITION.test(condition) || (PAST_STEP_CONDITION.test(condition) && IS_CALLED_OFF.test(mainClause));
+  return callsOff ? mainClause : ' ';
+};
+// "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
+const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
+
+/**
+ * The interview date `--apply` writes to the tracker. The date in the interview
+ * wording comes first. Otherwise it is the day of the time the evidence pass
+ * found, which reads formats extractInterviewDate() does not ("11.01.2027 at
+ * 14:00"). That pass does not read call-offs, so an email that calls anything
+ * off gets no date from it.
+ *
+ * @param {{inviteEvidence?: {when?: string}}} result - analyzeInvite() output.
+ * @param {string} text - The email the result was read from.
+ * @returns {string|null} YYYY-MM-DD
+ */
+export function trackerInterviewDate(result, text) {
+  const date = extractInterviewDate(text);
+  if (date) return date;
+  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN]
+    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''))
+    .replace(CALL_OFF_CONDITION, withoutCallOffCondition);
+  if ([CALLED_OFF, CALLED_OFF_GERMAN, RESCHEDULED_FROM_DATE].some((pattern) => pattern.test(body))) return null;
+  return result.inviteEvidence?.when?.slice(0, 10) || null;
 }
 
 function scheduleDate(candidate) {
@@ -1370,6 +1430,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   const skip = reason => ({ subject: null, body: null, skipped: true, skipReason: reason });
   const invite = typeof text === 'string' ? text : '';
 
+  if (analysis.refusedCall) return skip('the email says no to a call');
+
   const candidates = analysis.candidates || [];
   const confident = candidates.length === 1 && candidates[0].nameScore === 1 ? candidates[0] : null;
 
@@ -1417,7 +1479,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
  * @param {{clarificationDraft?: boolean, readReport?: (row: object) => string}} [options] - clarificationDraft:false suppresses the draft (`--no-clarification-draft`); readReport is injectable for tests.
- * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null}}
+ * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null, refusedCall: string|null}}
+ *   refusedCall: in an invite, the sentence that says no to a call.
  */
 export function analyzeInvite(text, trackerRows = null, options = {}) {
   const company = extractCompany(text);
@@ -1457,18 +1520,19 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
+  const refusedCall = (classification === 'invite' && findRefusedCall(body)) || null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;
   if (options.clarificationDraft !== false) {
     const row = candidates.length === 1 ? rows.find(r => r.num === candidates[0].appNumber) : null;
-    clarificationDraft = buildClarificationDraft(result, text, {
+    clarificationDraft = buildClarificationDraft({ ...result, refusedCall }, text, {
       row,
       readReport: options.readReport ?? (r => readReportHeader(r.report, [dirname(APPS_FILE), CAREER_OPS])),
     });
   }
-  // Additive (#6167): appended last, after clarificationDraft.
-  return { ...result, clarificationDraft, inviteEvidence: evidence };
+  // Additive (#6167): appended last, after clarificationDraft. Then refusedCall.
+  return { ...result, clarificationDraft, inviteEvidence: evidence, refusedCall };
 }
 
 /**
@@ -1569,10 +1633,12 @@ const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
  *
+ * An invite with a `refusedCall` warning is never applied without `--id`.
+ *
  * A sole candidate that clears "one row matched" but not these confidence bars
  * falls back to requiring an explicit `--id`.
  *
- * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string}} result - analyzeInvite() output.
+ * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string, refusedCall?: string|null}} result - analyzeInvite() output.
  * @param {number|null} idArg - Parsed --id value, or null if not passed.
  * @returns {{target: object}|{error: string, code: number, candidate?: object, candidates?: Array<object>}}
  */
@@ -1596,6 +1662,14 @@ export function selectApplyTarget(result, idArg) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
     if (result.classification === 'invite') {
+      if (result.refusedCall) {
+        return {
+          error: `invite-match: this email says no to a call: "${result.refusedCall}" — #${sole.appNumber} is left as it is. `
+            + `If an interview is still on, re-run with --id ${sole.appNumber}.`,
+          code: 2,
+          candidate: sole,
+        };
+      }
       const isStrongInvite = result.phraseStrength === 'strong';
       const status = normalizeStatusKey(sole.status);
       const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
@@ -1625,7 +1699,8 @@ export function selectApplyTarget(result, idArg) {
 
   return {
     error: `invite-match: ${result.candidates.length} candidates matched — ambiguous, refusing to auto-apply. `
-      + `Re-run with --id <#> to disambiguate.`,
+      + `Re-run with --id <#> to disambiguate.`
+      + (result.classification === 'invite' && result.refusedCall ? ` This email says no to a call: "${result.refusedCall}" — check first that an interview is still on.` : ''),
     code: 3,
     candidates: result.candidates,
   };
@@ -1650,6 +1725,10 @@ function printSummary(result) {
   console.log(`${'='.repeat(70)}\n`);
 
   console.log(`  Classification:     ${result.classification}`);
+  if (result.refusedCall) {
+    console.log(`  WARNING: this email says no to a call: "${result.refusedCall}"`);
+    console.log('           Check it before you treat it as an interview.');
+  }
   console.log(`  Matched phrase(s):  ${result.matchedPhrases && result.matchedPhrases.length ? result.matchedPhrases.join(', ') : '(none)'}`);
   console.log(`  Extracted company:  ${result.signals.company || '(not found)'}`);
   console.log(`  Extracted date:     ${result.signals.date || '(not found)'}`);
@@ -1769,7 +1848,7 @@ if (isMainModule(import.meta.url)) {
 
       let applyResult;
       if (result.classification === 'invite') {
-        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
+        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: trackerInterviewDate(result, text) }, {
           expectStatus: target.status,
           expectRow: trackerRowIdentity(trackerRows.find(row => row.num === target.appNumber)),
         });

@@ -135,6 +135,10 @@ try {
     writeFileSync(backup, utf16le('old'));
     writeFileAtomic(backup, 'new\n');
     check(readFileSync(backup, 'utf8') === 'new\n', 'an older backup is still replaced');
+    writeFileSync(file, utf16le('old'));
+    let taken = null;
+    try { writeFileAtomic(file, 'new\n', { noReplace: true }); } catch (e) { taken = e; }
+    check(taken?.code === 'EEXIST' && readFileSync(file).equals(utf16le('old')), 'noReplace still says that a UTF-16 file is there already', taken?.message ?? 'no error');
   }
 
   // ── 3. The commands ──

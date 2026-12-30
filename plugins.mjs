@@ -32,7 +32,7 @@ import {
 import { loadRegistry, findInRegistry, classifySource, sourceBadge, successorFor } from './plugins/_registry.mjs';
 import { readLock, readLockForUpdate, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
 import { installFromRepo, scaffoldNew, parseRepoArg } from './plugin-install.mjs';
-import { appendToPipeline, appendToScanHistory, safePostingUrl, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, safePostingUrl, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { canonicalJobKey } from './url-key.mjs';
@@ -304,7 +304,7 @@ async function cmdRun(args) {
       // Recorded so the next ingest, and every scanner, sees these as known.
       // Only postings: an interview event in scan-history would read as a
       // scanned job everywhere scan-history is counted.
-      if (manifest.jobPostings) await appendToScanHistory(jobs, localToday(), 'added');
+      if (manifest.jobPostings) await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(jobs, localToday(), 'added'));
       // Fewer rows than jobs: another scan added some first, or a link was refused.
       const unsafe = jobs.filter(j => !safePostingUrl(j.url)).length;
       const already = jobs.length - unsafe - added;

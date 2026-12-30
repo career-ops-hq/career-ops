@@ -76,8 +76,10 @@ import {
   COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { SHIFT_FIELDS, readShiftFields } from './lib/shift-fields.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
+import { deriveTitleLevel } from './lib/title-level.mjs';
 
 /**
  * Where the derived SQLite index lives for a given tracker.
@@ -170,8 +172,8 @@ const SCHEMA_FIELDS = {
 // row records its own # cell in `num_cell`, which tells a duplicate row from
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
-// can hold it as Evaluated.
-const SCHEMA_VERSION = '7';
+// can hold it as Evaluated. 8: the shift_* columns are filled from each report.
+const SCHEMA_VERSION = '8';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -331,7 +333,8 @@ const COMP_COLUMN_TYPES = {
 /**
  * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
  * currency, base where an OTE split is stated) and the first-class pay record
- * (lib/pay-record.mjs), derived from each report's Machine Summary on every sync.
+ * (lib/pay-record.mjs), then the stated shift (lib/shift-fields.mjs, #8281), all
+ * derived from each report's Machine Summary on every sync.
  */
 export const SALARY_COLUMN_TYPES = {
   salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
@@ -340,12 +343,14 @@ export const SALARY_COLUMN_TYPES = {
   pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
   period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
   comp_cited: 'TEXT', salary_flags: 'TEXT',
+  shift_class: 'TEXT', shift_start: 'TEXT', shift_end: 'TEXT', shift_weekend: 'TEXT',
+  shift_employment: 'TEXT', shift_fte: 'REAL', shift_raw: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
 const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
 
 /**
- * Add the pay columns to an index created before they existed. Idempotent:
+ * Add the pay and title_level columns to an index created before they existed. Idempotent:
  * only missing columns are added, so it runs on every open. Returns the number
  * of columns added; the rows are refilled by the next sync.
  */
@@ -357,11 +362,11 @@ export function migrateCompColumns(db) {
 
 function missingCompColumns(db) {
   const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
-  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES)];
+  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES), ['title_level', 'TEXT']];
   return wanted.filter(([col]) => !have.has(col));
 }
 
-/** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
+/** comp_*, salary_*, pay_* and shift_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
 export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
   const path = reportFileFor(reportCell, mdPath);
   let md = null;
@@ -369,6 +374,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
   const ms = md ? loadMachineSummary(md) : null;
+  const shift = md ? readShiftFields(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   let statedPeriod;
@@ -396,6 +402,8 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
     salary ? salary.cited : null,
     salary ? salary.flags.join(',') : null,
+    // A hand edit can leave a list or a boolean here, which SQLite cannot bind.
+    ...SHIFT_FIELDS.map((k) => (['string', 'number'].includes(typeof shift?.[k]) ? shift[k] : null)),
   ];
 }
 
@@ -1064,10 +1072,10 @@ function rebuildIndex(db, states, ctx) {
   db.exec('DELETE FROM status_events');
   db.exec('DELETE FROM applications');
 
-  const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
-  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
+  const derivedCols = [...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'];
+  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${derivedCols.join(', ')}) VALUES (${Array(12 + derivedCols.length).fill('?').join(', ')})`);
   const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx), deriveTitleLevel(a.role) || null);
 
   // Status history, rebuilt per row from the ledger plus the observations
   // only a sync made (see buildStatusHistory).
@@ -1281,7 +1289,7 @@ async function query(args, ctx) {
     where.push('id = ?'); params.push(id);
   }
 
-  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS].join(', ')} FROM applications`
+  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'].join(', ')} FROM applications`
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
   // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
   // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
