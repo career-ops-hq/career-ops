@@ -252,8 +252,9 @@ export function parseAmount(raw) {
   const barePeriod = /^(?:(?:paid|gross|net|base|brutto|netto|brut)[\s,]+)*(?:\/\s*|(?:per|an?|pro|par|por)\s+)?(?:calendar\s+)?\S+(?:\s+(?:rate|basis))?$/i;
   const [noteText, bullet] = [note, suffix[0] ?? ''].map((text) => text.replace(/[()]/g, '').trim())
     .map((text) => (barePeriod.test(text) ? text : ''));
-  const lastPeriod = periodOf(s.replace(/^.*\d/s, '').trim()) ?? periodOf(noteText) ?? periodOf(bullet);
-  const mixed = lastPeriod !== null && lastPeriod !== 'annual';
+  const lastPeriod = periodOf(s.replace(/^.*\d/s, '').trim());
+  const periods = lastPeriod ? [lastPeriod] : [periodOf(noteText), periodOf(bullet)];
+  const mixed = periods.some((period) => period !== null && period !== 'annual');
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
   // It may appear on either side of a trailing currency token ("60k CAD per
