@@ -129,3 +129,16 @@ test('a report number another offer also holds keeps its report', () => {
     assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
   });
 });
+
+test("a report number held only by another offer's later state row keeps its report", () => {
+  const others = [row('2', 'skipped'), row('2', 'skipped').replace('\t002\t', '\t001\t')];
+  rerun('failed', { leftovers: ['1'], report: true, others }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
+  });
+});
+
+test("an offer's own duplicate rows do not count as sharing its report number", () => {
+  rerun('failed', { leftovers: ['1'], report: true, others: [row('1', 'failed')] }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-001-acme-2026-01-31.md', '1-rerun-001-1.tsv'] });
+  });
+});

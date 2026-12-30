@@ -1821,9 +1821,12 @@ quarantine_attempt_artifacts() {
   shopt -u nullglob
 }
 
-# True when more than one state row holds this report number.
+# True when more than one offer has a state row with this report number. Every
+# row counts, also one effective_state_rows hides: its files may be that offer's.
 report_num_shared() {
-  effective_state_rows | awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }'
+  awk -F'\t' -v num="$1" '
+    $6 == num { key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR; if (!(key in seen)) { seen[key] = 1; offers++ } }
+    END { exit !(offers > 1) }' "$STATE_FILE"
 }
 
 # True when the tracker links to a report with this number, or cannot be read.
