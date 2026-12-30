@@ -30,7 +30,7 @@ import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
 import { blockedStatusRows, clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
 import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
-import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
+import { moveCursor, OWN_KEYS_SELECTOR, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
 import { appliedPromptStale, appliedSelectionToken, appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
 import { SCORE_FLOORS, keepsPendingNames, keepsStoredNames, normalizeView, omissionAfterAttempt, parseViews, removeView, savedViewPayload, upsertView, viewUpdates, viewsForMutation } from "@/lib/pipeline-views.mjs";
@@ -886,7 +886,7 @@ export function PipelineView({
         tagName: target.tagName,
         type: target instanceof HTMLInputElement ? target.type : undefined,
         isContentEditable: target instanceof HTMLElement && target.isContentEditable,
-        closestDialog: Boolean(target.closest("dialog, [role='dialog']")),
+        closestDialog: Boolean(target.closest(OWN_KEYS_SELECTOR)),
       } : null);
       const command = trackerCommand({
         key: event.key,

@@ -16,9 +16,17 @@ export function inboxCommand(input) {
 const NOT_TYPING_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset"]);
 
 /**
- * A text field, a select, or anything in a dialog takes the keys. A row
- * checkbox does not: it keeps focus after a click, and Shift+X or a tracker
- * status key comes next.
+ * What keeps the keys pressed inside it: a dialog, or a panel that stays open
+ * over the page and marks itself with data-own-keys. The assistant is such a
+ * panel. It is a region, not a dialog, and a key pressed on one of its
+ * buttons or on a reply is not for the list behind it.
+ */
+export const OWN_KEYS_SELECTOR = "dialog, [role='dialog'], [data-own-keys]";
+
+/**
+ * A text field, a select, or anything inside OWN_KEYS_SELECTOR (closestDialog)
+ * takes the keys. A row checkbox does not: it keeps focus after a click, and
+ * Shift+X or a tracker status key comes next.
  * @param {{ tagName?: string, type?: string, isContentEditable?: boolean, closestDialog?: boolean } | null | undefined} target
  */
 export function typingFromTarget(target) {
