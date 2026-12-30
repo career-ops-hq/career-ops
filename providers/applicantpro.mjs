@@ -65,6 +65,7 @@ import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 import { compensationPeriod, parseAmount } from './_salary-text.mjs';
+import { normalizeWorkplaceType } from './_workplace-type.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantpro\.com$/;
 // Platform hosts that are not employer tenants.
@@ -154,6 +155,12 @@ function locationOf(row) {
   return [text(row.city), text(row.abbreviation) || text(row.stateName)].filter(Boolean).join(', ');
 }
 
+/** The list writes "Fully remote", which the shared normalizer does not know. @param {any} row */
+function workplaceTypeOf(row) {
+  const label = typeof row.workplaceType === 'string' ? row.workplaceType.trim() : '';
+  return normalizeWorkplaceType(label.toLowerCase() === 'fully remote' ? 'remote' : label);
+}
+
 /** Annual pay range only; hourly, per-period or zero/missing figures are left off. @param {any} row */
 function salaryOf(row) {
   if (compensationPeriod(row.payTypeFrame) !== 'annual') return undefined;
@@ -197,12 +204,19 @@ export function parseListResponse(json, origin, companyName) {
     seen.add(id);
     const postedAt = toEpochMs(row.startDateRef);
     const salary = salaryOf(row);
+    const workplaceType = workplaceTypeOf(row);
+    let location = locationOf(row);
+    // `location_filter` reads only the location string.
+    if (workplaceType === 'remote' && !/remote/i.test(location)) {
+      location = location ? `${location} · Remote` : 'Remote';
+    }
     jobs.push({
       title,
       url: `${origin}/jobs/${id}`,
       company: companyName,
-      location: locationOf(row),
+      location,
       externalId: id,
+      ...(workplaceType ? { workplaceType } : {}),
       ...(postedAt !== undefined ? { postedAt } : {}),
       ...(salary ? { salary } : {}),
     });
@@ -317,7 +331,10 @@ export default {
         if (detail.description) job.description = detail.description;
         if (job.postedAt === undefined && detail.postedAt !== undefined) job.postedAt = detail.postedAt;
         if (detail.closesAt) job.closesAt = detail.closesAt;
-        if (!job.location && detail.location) job.location = detail.location;
+        // A bare "Remote" still takes the place from the posting page.
+        if (detail.location && (!job.location || job.location === 'Remote')) {
+          job.location = job.location ? `${detail.location} · Remote` : detail.location;
+        }
       } catch { /* optional enrichment: keep the list row */ }
     }
     return jobs;
