@@ -455,7 +455,8 @@ writeFileSync(join(dataRoot, 'portals.yml'), `tracked_companies:
     provider: google
     google: {queries: ["data engineer"]}
 `);
-const env = { ...process.env, CAREER_OPS_ROOT: dataRoot };
+// Trusted proxy egress sends requests through undici, past the fetch stubs below.
+const env = { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_TRUST_PROXY_EGRESS: '0' };
 for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_PORTALS', 'CAREER_OPS_SCAN_HISTORY']) delete env[key];
 const node = (...args) => spawnSync(process.execPath, args, { cwd: tmp, env, encoding: 'utf-8' });
 
