@@ -319,6 +319,25 @@ test('a tool can identify a one-word team deliverable without becoming authored 
   }
 });
 
+test('a relative clause can supply the work item before the tool', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Built dashboards with Tableau.';
+  const team = 'Our team built dashboards with Tableau.\n';
+  assert.equal(check(claim, team + 'I maintained dashboards, which I built with Tableau.').verdict, 'pass');
+  assert.equal(check(claim, team + 'I maintained dashboards, which we built with Tableau.').verdict, 'block');
+  assert.equal(check(claim, team + 'I maintained reports, which I built with Tableau.').verdict, 'block');
+  assert.equal(check(claim, team + 'I maintained dashboards with Tableau, which I built.').verdict, 'block');
+});
+
+test('an article before a tool does not change who built the work item', t => {
+  const { check } = sourceDir(t);
+  const claim = 'Built dashboards with Tableau.';
+  const team = 'Our team built dashboards with Tableau.\n';
+  assert.equal(check(claim, team + 'I built dashboards with the Tableau tool.').verdict, 'pass');
+  assert.equal(check(claim, team + 'I built dashboards using the Power BI tool.').verdict, 'block');
+  assert.equal(check(claim, 'Our team built dashboards via the Tableau tool.').verdict, 'block');
+});
+
 test('keeping a tool in the rewrite preserves the work done with it', t => {
   const { check } = sourceDir(t);
   for (const tool of ['using', 'with', 'via', 'without']) {
