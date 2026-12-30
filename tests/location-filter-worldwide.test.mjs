@@ -58,6 +58,57 @@ test('worldwide labels do not broaden city-only or mixed city/country allow-list
   }
 });
 
+// Every region name isRegionKeyword knows (REGION_KEYWORD in providers/_country.mjs).
+const regions = [
+  'EU', 'European Union', 'Europe', 'EMEA', 'APAC', 'Asia', 'Africa', 'LATAM',
+  'North America', 'South America', 'Latin America', 'Worldwide', 'Global', 'International',
+];
+
+test('a region next to a country does not drop a worldwide label', () => {
+  // modes/_onboarding.md adds "Worldwide" and "Global" to `allow` for a yes to remote roles.
+  for (const names of [['Worldwide', 'Global'], ...regions.map((region) => [region]), regions]) {
+    for (const config of [
+      { always_allow: ['United States', 'USA'], allow: ['United States', 'USA', ...names] },
+      { allow: [...names, 'Germany'] },
+      { always_allow: ['Canada'], allow: names },
+      { always_allow: names, allow: ['Canada'] },
+    ]) {
+      const accepts = buildLocationFilter({ ...config, remote_title_fallback: false });
+      for (const label of worldwideLabels) {
+        assert.equal(accepts(label, '', 'Software Engineer'), true, JSON.stringify({ config, label }));
+      }
+    }
+  }
+});
+
+test('a region admits a worldwide label only next to a country, and only countries and regions may be listed', () => {
+  for (const region of regions.filter((name) => name !== 'Worldwide')) {
+    for (const config of [
+      { allow: [region] },
+      { always_allow: [region], allow: [region] },
+      { allow: ['United States', 'New York', region] },
+      { always_allow: ['New York'], allow: ['United States', region] },
+      { allow: ['Texas', region] },
+      { allow: ['United States', 'TX', region] },
+      { always_allow: ['United States', region] },
+      { strict: true, allow: ['United States', region] },
+      { allow: ['United States', region], block: worldwideLabels },
+      { always_allow: ['United States'], allow: ['United States', region], block_hard: worldwideLabels },
+    ]) {
+      // With no `allow` list everything that is not blocked passes, as before.
+      const expected = !config.allow;
+      const accepts = buildLocationFilter({ ...config, remote_title_fallback: false });
+      for (const label of worldwideLabels) {
+        assert.equal(accepts(label, '', 'Software Engineer'), expected, JSON.stringify({ config, label }));
+      }
+    }
+  }
+  const accepts = buildLocationFilter({ allow: ['United States', 'Europe'] });
+  for (const location of ['Remote', 'Global', 'Canada', 'Not worldwide', 'Worldwide except Canada', 'Lagos, Nigeria']) {
+    assert.equal(accepts(location, '', 'Software Engineer'), false, location);
+  }
+});
+
 test('QO allow-list does not admit Worldwide through the country-only fallback', () => {
   const accepts = buildLocationFilter({ allow: ['QO'], remote_title_fallback: false });
   assert.equal(accepts('Worldwide', '', 'Software Engineer'), false);

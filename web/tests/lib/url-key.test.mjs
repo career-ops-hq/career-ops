@@ -307,3 +307,14 @@ test("web mirror keys one Microsoft requisition the same in both URL shapes, as 
   assert.equal(webRelation(pid, other), "distinct");
   assert.notEqual(webCanonical(tagged), "greenhouse:42");
 });
+
+test('a hash-route posting is one posting in every language', () => {
+  // A single-page careers site keeps its route in the hash, so the language sits
+  // inside the fragment where the query-param loop never looked (#9832).
+  const en = webCanonical('https://jobs.example.com/careers#/jobs/123?lang=en');
+  const de = webCanonical('https://jobs.example.com/careers#/jobs/123?lang=de');
+  const plain = webCanonical('https://jobs.example.com/careers#/jobs/123');
+  assert.equal(en, plain);
+  assert.equal(de, plain);
+  assert.notEqual(de, webCanonical('https://jobs.example.com/careers#/jobs/124?lang=de'));
+});

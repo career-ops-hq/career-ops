@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
+import { readFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -65,7 +65,7 @@ import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
 } from './tracker-parse.mjs';
 import {
-  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
+  canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
   resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
@@ -76,8 +76,10 @@ import {
   COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, parseCompText, readProfileTarget, withoutUnstatedPeriod,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { SHIFT_FIELDS, readShiftFields } from './lib/shift-fields.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
+import { deriveTitleLevel } from './lib/title-level.mjs';
 
 /**
  * Where the derived SQLite index lives for a given tracker.
@@ -170,10 +172,10 @@ const SCHEMA_FIELDS = {
 // row records its own # cell in `num_cell`, which tells a duplicate row from
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
-// can hold it as Evaluated. 8: a pay period or currency the report does not
-// state is stored as unknown, so an index stamped 7 can hold an annual value or
-// a currency that was assumed.
-const SCHEMA_VERSION = '8';
+// can hold it as Evaluated. 8: the shift_* columns are filled from each report.
+// 9: a pay period or currency the report does not state is stored as unknown, so
+// an index stamped 8 can hold an annual value or a currency that was assumed.
+const SCHEMA_VERSION = '9';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -333,7 +335,8 @@ const COMP_COLUMN_TYPES = {
 /**
  * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
  * currency, base where an OTE split is stated) and the first-class pay record
- * (lib/pay-record.mjs), derived from each report's Machine Summary on every sync.
+ * (lib/pay-record.mjs), then the stated shift (lib/shift-fields.mjs, #8281), all
+ * derived from each report's Machine Summary on every sync.
  */
 export const SALARY_COLUMN_TYPES = {
   salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
@@ -342,12 +345,14 @@ export const SALARY_COLUMN_TYPES = {
   pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
   period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
   comp_cited: 'TEXT', salary_flags: 'TEXT',
+  shift_class: 'TEXT', shift_start: 'TEXT', shift_end: 'TEXT', shift_weekend: 'TEXT',
+  shift_employment: 'TEXT', shift_fte: 'REAL', shift_raw: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
 const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
 
 /**
- * Add the pay columns to an index created before they existed. Idempotent:
+ * Add the pay and title_level columns to an index created before they existed. Idempotent:
  * only missing columns are added, so it runs on every open. Returns the number
  * of columns added; the rows are refilled by the next sync.
  */
@@ -359,11 +364,11 @@ export function migrateCompColumns(db) {
 
 function missingCompColumns(db) {
   const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
-  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES)];
+  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES), ['title_level', 'TEXT']];
   return wanted.filter(([col]) => !have.has(col));
 }
 
-/** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
+/** comp_*, salary_*, pay_* and shift_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
 export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
   const path = reportFileFor(reportCell, mdPath);
   let md = null;
@@ -371,6 +376,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
   const ms = md ? loadMachineSummary(md) : null;
+  const shift = md ? readShiftFields(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   // A posted summary skips compFromReport, so clear a stored period its text does not state.
@@ -407,6 +413,8 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
     salary ? salary.cited : null,
     salary ? salary.flags.join(',') : null,
+    // A hand edit can leave a list or a boolean here, which SQLite cannot bind.
+    ...SHIFT_FIELDS.map((k) => (['string', 'number'].includes(typeof shift?.[k]) ? shift[k] : null)),
   ];
 }
 
@@ -1068,10 +1076,10 @@ function rebuildIndex(db, states, ctx) {
   db.exec('DELETE FROM status_events');
   db.exec('DELETE FROM applications');
 
-  const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
-  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
+  const derivedCols = [...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'];
+  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${derivedCols.join(', ')}) VALUES (${Array(12 + derivedCols.length).fill('?').join(', ')})`);
   const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx), deriveTitleLevel(a.role) || null);
 
   // Status history, rebuilt per row from the ledger plus the observations
   // only a sync made (see buildStatusHistory).
@@ -1285,7 +1293,7 @@ async function query(args, ctx) {
     where.push('id = ?'); params.push(id);
   }
 
-  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS].join(', ')} FROM applications`
+  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS, 'title_level'].join(', ')} FROM applications`
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
   // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
   // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
@@ -1575,10 +1583,12 @@ async function exportMd(args, ctx) {
       // leave the tracker lock dir held until it goes stale.
       return 1;
     }
-    // Never silently clobber — whatever was there is backed up first.
+    // Never silently clobber — whatever was there is backed up first. Under the
+    // export's own suffix for every target: a plain `.bak` on a file named
+    // applications.md.pre-delete would land on the delete backup.
     if (existsSync(writeTarget)) {
-      copyFileSync(writeTarget, writeTarget + '.bak');
-      ctx.error(`Existing ${outPath} backed up to ${outPath}.bak`);
+      const backupPath = backupFileAtomically(writeTarget, '.pre-export.bak');
+      ctx.error(`Existing ${outPath} backed up to ${backupPath}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
@@ -1732,7 +1742,7 @@ async function deleteApp(args, ctx) {
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
-  const backupPath = `${trackerTransaction.path}.bak`;
+  const backupPath = `${trackerTransaction.path}.pre-delete.bak`;
   try {
     before = trackerTransaction.read();
     removal = removeRowByNum(before, num);
@@ -1744,8 +1754,9 @@ async function deleteApp(args, ctx) {
     // tracker writer (and this script's own `export`). A delete takes the
     // row's status, report link and notes with it, and nothing else on disk
     // holds them. If the backup cannot be written this throws and the row is
-    // not removed.
-    writeFileAtomic(backupPath, before);
+    // not removed. It takes the tracker's mode: a chmod 600 tracker must not
+    // leave a world-readable copy.
+    writeFileAtomic(backupPath, before, { mode: statSync(trackerTransaction.path).mode & 0o777 });
     trackerTransaction.replace(removal.newContent);
   } finally {
     trackerTransaction.close();

@@ -256,7 +256,7 @@ export async function restoreIndexedFullPdf(reportNum: string, claim: () => bool
 }
 
 type JdArchiveCore = Parameters<typeof pickJobDescription>[0]["archive"];
-type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string }) => { path: string; filename: string; ext: string } | null };
+type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string; companyName?: string | null }) => { path: string; filename: string; ext: string } | null; companyNameFromReport?: (reportText: string) => string | null };
 
 export type StudioReferenceLoad = { reportText: string | null; jd: JobDescription } | { error: true };
 
@@ -279,7 +279,10 @@ export async function loadStudioReference(n: string): Promise<StudioReferenceLoa
     // The report-number lookup check-jd-archive.mjs uses (number plus company
     // slug). A capture linked only from the tracker's notes is not looked up.
     // Only read when the report's own section is not an archive.
-    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug });
+    // id.slug is the report file name's slug, which is folded; the frontmatter
+    // name is what the capture was named from, so both spellings resolve.
+    const companyName = typeof captures.companyNameFromReport === "function" ? captures.companyNameFromReport(reportText) : null;
+    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug, companyName });
     if (found && isRegularContainedFile(found.path, jdsDir)) {
       capture = { file: found.filename, ext: found.ext, text: isInlineCapture(found.ext, 0) ? readCaptureText(found.path) : null };
     }
@@ -339,6 +342,7 @@ type VerifyCvFacts = {
   verifyFacts: (text: string, opts: { sourcePaths: string[]; configPath: string }) => Parameters<typeof unsupportedClaims>[0];
   auditClaims: (text: string, sourceText: string) => Parameters<typeof unsupportedClaims>[1];
   crossEntryToolClaims: (text: string, originalText: string, cvMarkdown: string) => string[];
+  droppedMetricClaims: (text: string, originalText: string) => string[];
 };
 
 type CvVoice = {
@@ -350,7 +354,7 @@ type CvVoice = {
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
 export async function unsupportedRewriteClaims(text: string, bulletText: string): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
-  const { verifyFacts, auditClaims, crossEntryToolClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
+  const { verifyFacts, auditClaims, crossEntryToolClaims, droppedMetricClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
   const cvPath = path.join(root, "cv.md");
   // Checked as the list item it will render as: the PDF gate anchors each
@@ -372,7 +376,10 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   // A tool cv.md names only under another entry is accepted with a warning (#9916).
   const borrowed = crossEntryToolClaims(text, bulletText, cvText);
   const borrowedWarning = borrowed.length ? `cv.md names ${borrowed.join(", ")}, but not under the entry this bullet comes from. Check you used it in this role before keeping the rewrite.` : null;
-  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning].filter(Boolean).join(" ") || null };
+  // A metric the bullet states and the rewrite leaves out is accepted with a warning (#9917).
+  const dropped = droppedMetricClaims(text, bulletText);
+  const droppedWarning = dropped.length ? `This version leaves out ${dropped.join(", ")}.` : null;
+  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning, droppedWarning].filter(Boolean).join(" ") || null };
 }
 
 export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[] } | { ok: false; error: string };

@@ -12,7 +12,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { ROOT, NODE } from './helpers.mjs';
 import { toolRequired } from './required-tools.mjs';
 import {
@@ -23,6 +22,7 @@ import {
   resolvePageFormat,
 } from '../lib/page-format.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 
 // Every workspace this file makes, removed once its tests have run, failed
 // ones included.
@@ -140,20 +140,13 @@ test('resolvePageFormat: a country changes nothing unless auto is asked for', ()
   assert.equal(resolvePageFormat(undefined, { profilePath: none, country: 'DE' }), 'letter');
 });
 
-test('injectPrintPageCss: auto picks the sheet from the country', () => {
-  const cases = [['DE', 'A4'], ['US', 'Letter'], [undefined, 'Letter']];
-  for (const [country, sheet] of cases) {
-    const dir = workspace('auto');
-    const probe = join(dir, 'probe.mjs');
-    writeFileSync(probe, [
-      `import { injectPrintPageCss } from ${JSON.stringify(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href)};`,
-      `process.stdout.write(injectPrintPageCss('<html><head></head><body></body></html>', undefined, ${JSON.stringify(country)}));`,
-      '',
-    ].join('\n'));
-    const res = spawnSync(NODE, [probe], { env: workspaceEnv(dir), encoding: 'utf-8' });
-    assert.equal(res.status, 0, describeSpawn(res));
-    assert.match(res.stdout, new RegExp(`@page \\{ size: ${sheet};`), `${country}: ${res.stdout}${res.stderr}`);
-  }
+test('injectPrintPageCss: auto picks the sheet from the country', async () => {
+  await withPdfWorkspace(workspace('auto'), ({ injectPrintPageCss }) => {
+    for (const [country, sheet] of [['DE', 'A4'], ['US', 'Letter'], [undefined, 'Letter']]) {
+      const html = injectPrintPageCss('<html><head></head><body></body></html>', undefined, country);
+      assert.match(html, new RegExp(`@page \\{ size: ${sheet};`), `${country}: ${html}`);
+    }
+  });
 });
 
 test('build-cv-html: country is a known payload key, not a typo to warn about', () => {
@@ -227,32 +220,28 @@ test('generate-pdf: a malformed --country fails loudly, like a bad --format', ()
 
 const HTML = '<html><head></head><body><p>Hello</p></body></html>';
 
-test('renderHtmlToPdf: auto records the sheet the country calls for', () => {
+test('renderHtmlToPdf: auto records the sheet the country calls for', async (t) => {
   // A stub browser, because the CI test job installs no Chromium. The real
   // resolver, the @page injection and the manifest write all run; the manifest
   // row's format column is where the chosen sheet is observable.
+  t.mock.method(console, 'log', () => {});
+  const launchBrowser = async () => ({
+    async newPage() {
+      return {
+        async goto() {}, async evaluate() {},
+        async pdf() {
+          return Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
+            + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
+        },
+      };
+    },
+    async close() {},
+  });
   for (const [country, sheet] of [['DE', 'a4'], ['US', 'letter'], [undefined, 'letter']]) {
     const dir = workspace('auto');
-    const probe = join(dir, 'probe.mjs');
-    writeFileSync(probe, `
-      import { renderHtmlToPdf } from ${JSON.stringify(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href)};
-      const stub = async () => ({
-        async newPage() {
-          return {
-            async goto() {}, async evaluate() {},
-            async pdf() {
-              return Buffer.from('%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n'
-                + '2 0 obj\\n<< /Type /Pages /Count 1 >>\\nendobj\\n%%EOF');
-            },
-          };
-        },
-        async close() {},
-      });
-      await renderHtmlToPdf(${JSON.stringify(HTML)}, ${JSON.stringify(join(dir, 'output', 'out.pdf'))},
-        { country: ${JSON.stringify(country)}, kind: 'cover', inputPath: ${JSON.stringify(join(dir, 'p.json'))}, launchBrowser: stub });
-    `);
-    const res = spawnSync(NODE, [probe], { env: workspaceEnv(dir), encoding: 'utf-8' });
-    assert.equal(res.status, 0, res.stderr + res.stdout);
+    await withPdfWorkspace(dir, ({ renderHtmlToPdf }) => renderHtmlToPdf(HTML, join(dir, 'output', 'out.pdf'), {
+      country, kind: 'cover', inputPath: join(dir, 'p.json'), launchBrowser,
+    }));
     const rows = readFileSync(join(dir, 'data', 'pdf-index.tsv'), 'utf-8').split('\n').filter((l) => l && !l.startsWith('#'));
     assert.equal(rows.length, 1, rows.join('\n'));
     assert.equal(rows[0].split('\t')[3], sheet, `${country}: ${rows[0]}`);
@@ -277,14 +266,7 @@ function mediaBox(pdfPath) {
   return `${Math.round(Number(m[1]))}x${Math.round(Number(m[2]))}`;
 }
 
-function runBatch(dir, entries) {
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(entries));
-  return spawnSync(NODE, [join(ROOT, 'generate-pdf.mjs'), `--batch=${join(dir, 'manifest.json')}`], {
-    env: workspaceEnv(dir), encoding: 'utf-8',
-  });
-}
-
-function runBatchWithFlags(dir, entries, ...flags) {
+function runBatch(dir, entries, ...flags) {
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(entries));
   return spawnSync(NODE, [join(ROOT, 'generate-pdf.mjs'), `--batch=${join(dir, 'manifest.json')}`, ...flags], {
     env: workspaceEnv(dir), encoding: 'utf-8',
@@ -296,21 +278,17 @@ function entry(dir, name, extra = {}) {
   return { input: join(dir, `${name}.html`), output: join(dir, 'output', `${name}.pdf`), kind: 'cover', ...extra };
 }
 
-test('generate-pdf --batch: each entry takes its own country under auto', { skip: browserSkip }, () => {
+test('generate-pdf --batch: each entry takes its own country under auto, and a malformed one fails alone', { skip: browserSkip }, () => {
   const dir = workspace('auto');
-  const res = runBatch(dir, [entry(dir, 'de', { country: 'DE' }), entry(dir, 'us', { country: 'US' }), entry(dir, 'none')]);
-  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const res = runBatch(dir, [
+    entry(dir, 'bad', { country: 'Germany' }), entry(dir, 'de', { country: 'DE' }), entry(dir, 'us', { country: 'US' }), entry(dir, 'none'),
+  ]);
+  assert.ok(exitedNonZero(res), describeSpawn(res, 'expected a non-zero exit'));
+  assert.match(res.stderr + res.stdout, /invalid country "Germany"/);
+  assert.match(res.stdout, /3 ok, 1 failed/, describeSpawn(res));
   assert.equal(mediaBox(join(dir, 'output', 'de.pdf')), '595x842');
   assert.equal(mediaBox(join(dir, 'output', 'us.pdf')), '612x792');
   assert.equal(mediaBox(join(dir, 'output', 'none.pdf')), '612x792');
-});
-
-test('generate-pdf --batch: a malformed entry country fails that entry only', { skip: browserSkip }, () => {
-  const dir = workspace('auto');
-  const res = runBatch(dir, [entry(dir, 'a', { country: 'Germany' }), entry(dir, 'b', { country: 'DE' })]);
-  assert.ok(exitedNonZero(res), describeSpawn(res, 'expected a non-zero exit'));
-  assert.match(res.stderr + res.stdout, /invalid country "Germany"/);
-  assert.equal(mediaBox(join(dir, 'output', 'b.pdf')), '595x842');
 });
 
 test('generate-cover-letter: the payload country steers auto, and --country outranks it', { skip: browserSkip }, () => {
@@ -374,7 +352,7 @@ test('generate-cover-letter: --format takes only a4 or letter, never auto', () =
 
 test('generate-pdf --batch: a global --country covers an entry with none, and an entry format still wins', { skip: browserSkip }, () => {
   const dir = workspace('auto');
-  const res = runBatchWithFlags(dir, [
+  const res = runBatch(dir, [
     entry(dir, 'bare'),
     entry(dir, 'own', { country: 'US' }),
     entry(dir, 'fmt', { format: 'letter' }),

@@ -1,9 +1,10 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
+import { careerOpsRoot, linkedShiftReader, pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
 import { reportNumberFromCell } from "@/lib/apply/cv-selection.mjs";
+import { readArchiveForView } from "@/lib/pipeline-archive.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
@@ -11,6 +12,7 @@ import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import type { ShiftFields } from "@/lib/shift.mjs";
 import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
@@ -39,6 +41,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
     ? fitted.jobs.map((job) => ({ ...job, eligibility: eligibilityOf(job.location) }))
     : fitted?.jobs ?? null;
   const trackerShape = readTrackerShape();
+  const { keys: archivedKeys, error: archiveError } = readArchiveForView(careerOpsRoot());
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
   // Rows are keyed the way /api/cv-pdf?application= resolves them: through the
@@ -85,6 +88,15 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       commuteError = `${COMMUTE_FILE} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}), so drive times are not shown.`;
     }
   }
+  // The shift each row's own report records. The inbox has no table.
+  const shifts: Record<string, ShiftFields> = {};
+  if (!onInbox) {
+    const shiftOf = linkedShiftReader();
+    for (const app of applications) {
+      const shift = shiftOf(app);
+      if (shift) shifts[app.n] = shift;
+    }
+  }
   return (
     <Suspense>
       <PipelineView
@@ -98,7 +110,10 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         hiddenRows={hiddenRows}
         commute={commute}
         commuteError={commuteError}
+        shifts={shifts}
         triage={triage}
+        archivedKeys={archivedKeys}
+        archiveError={archiveError}
       />
     </Suspense>
   );

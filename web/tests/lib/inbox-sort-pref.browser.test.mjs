@@ -13,6 +13,10 @@ test("Make default saves the sort; picking a sort alone does not; bad values fal
 }, async (t) => {
   const origin = new URL(url);
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  // A logo that is not found is a console error, and this suite allows none. So
+  // its server must not leave that to the internet: this name has no icon there.
+  const logo = await fetch(`${origin.origin}/api/logo?company=zzfixturenologo`);
+  assert.equal(logo.status, 200, "the server looked up a logo on the internet: start it through tests/browser-suites.mjs");
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   t.after(() => browser.close());

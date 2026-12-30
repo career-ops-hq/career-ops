@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { PortalsConfigError, savePortalFilters } from "@/lib/portals-config.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -23,11 +23,10 @@ export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
   const body = await readJsonObject<{ roles?: string[]; location?: string[] }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const roles = (Array.isArray(body.roles) ? body.roles : []).map((r) => String(r).trim()).filter(Boolean).slice(0, 24);
+  const roles = (Array.isArray(body.roles) ? body.roles : []).map((r) => String(r).trim()).filter(Boolean);
   if (roles.length === 0) return Response.json({ error: "no roles" }, { status: 400 });
 
   const root = careerOpsRoot();
-  const file = portalsConfigPath(root);
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
   const lockModule = path.join(codeRoot, "pipeline-lock.mjs");
   const locations = Array.isArray(body.location)
@@ -36,6 +35,9 @@ export async function POST(req: Request) {
 
   let result;
   try {
+    // A linked portals.yml is followed once, so the lock, the read and the write
+    // are all for the same file, also when the link changes meanwhile.
+    const file = resolveUserFileWriteTarget(portalsConfigPath(root));
     result = await savePortalFilters(file, path.join(codeRoot, "templates", "portals.example.yml"), roles, locations, {
       write: atomicWriteWithBackup,
       lockModule: fs.existsSync(lockModule) ? lockModule : undefined,

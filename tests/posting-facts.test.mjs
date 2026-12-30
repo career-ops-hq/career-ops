@@ -43,6 +43,30 @@ test('a headerless history keeps its first row', () => {
   assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), 'https://a.example.com/j/9').firstSeen, '2026-11-01');
 });
 
+test('rows in every shape the file has give the same facts: CRLF, short, spaced cells, a repeated bad day', () => {
+  const url = 'https://boards.example.com/jobs/20';
+  const short = 'https://boards.example.com/jobs/21';
+  const spaced = 'https://boards.example.com/jobs/22';
+  const text = [
+    HEADER,
+    row({ url, first_seen: 'garbage', status: 'added', posted_at: '2026-13-45' }),
+    row({ url, first_seen: ' 2026-11-10 ', status: 'added', posted_at: ' 2026-11-01 ' }),
+    row({ url, first_seen: 'garbage', status: 'skipped_dup', posted_at: '2026-13-45' }),
+    row({ url: spaced, first_seen: '2026-11-01', status: ' added ' }),
+    row({ url: spaced, first_seen: '2026-11-10', status: ' added ' }),
+    row({ url, first_seen: '2026-11-10', status: 'added', posted_at: '2026-11-08' }),
+    // A row from before the posted_at column, then a blank and a tabs-only line.
+    `${short}\t2026-10-02\tportal\tTitle\tAcme\tadded`,
+    '',
+    '\t\t',
+  ].join('\r\n');
+  const index = postingFactsIndex(text, '');
+  assert.equal(index.size, 3);
+  assert.deepEqual(postingFactsForUrl(index, url), { firstSeen: '2026-11-10', postedAt: '2026-11-01', repostedAt: '2026-11-08', check: null });
+  assert.deepEqual(postingFactsForUrl(index, spaced), { firstSeen: '2026-11-01', postedAt: '', repostedAt: '2026-11-10', check: null });
+  assert.deepEqual(postingFactsForUrl(index, short), { firstSeen: '2026-10-02', postedAt: '', repostedAt: '', check: null });
+});
+
 test('liveness log: latest conclusive verdict per posting wins', () => {
   let log = '';
   log = mergeLivenessLog(log, [{ url: 'https://a.example.com/j/1', result: 'active', code: 'ok' }], '2026-11-20');
@@ -60,7 +84,66 @@ test('liveness log: uncertain and unreadable verdicts never overwrite a conclusi
   ], '2026-11-22');
   const parsed = parseLivenessLog(log);
   assert.deepEqual(parsed.get('https://a.example.com/j/1'), { result: 'active', day: '2026-11-20', at: '2026-11-20' });
-  assert.equal(parsed.has('https://a.example.com/j/2'), false);
+  // An unreadable "expired" is not closure evidence: it is kept as uncertain, never as closed.
+  assert.deepEqual(parsed.get('https://a.example.com/j/2'), {
+    result: 'uncertain', day: '2026-11-22', at: '2026-11-22', code: 'insufficient_content',
+  });
+});
+
+test('liveness log: an uncertain verdict is kept with its code while the posting has no answer (#8824)', () => {
+  const url = 'https://a.example.com/j/1';
+  const log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-22');
+  assert.match(log, /^url\tchecked_at\tresult\tcode\n/);
+  assert.ok(log.includes(`${url}\t2026-11-22\tuncertain\tblocked\n`), log);
+  assert.deepEqual(postingFactsForUrl(postingFactsIndex('', log), url).check, { result: 'uncertain', day: '2026-11-22', code: 'blocked' });
+});
+
+test('liveness log: a conclusive verdict replaces an uncertain one, and an uncertain one never comes back over it', () => {
+  const url = 'https://a.example.com/j/1';
+  let log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-22');
+  log = mergeLivenessLog(log, [{ url, result: 'active', code: 'ok' }], '2026-11-23');
+  assert.deepEqual(parseLivenessLog(log).get(url), { result: 'active', day: '2026-11-23', at: '2026-11-23' });
+  assert.ok(!log.includes('uncertain'), 'the uncertain row is gone once there is an answer');
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'timeout' }], '2026-11-24');
+  assert.deepEqual(parseLivenessLog(log).get(url), { result: 'active', day: '2026-11-23', at: '2026-11-23' });
+});
+
+test('liveness log: a conclusive verdict observed before an uncertain one still wins when committed late', () => {
+  const url = 'https://a.example.com/j/1';
+  let log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'blocked', checkedAt: '2026-11-23T10:00:00' }], '2026-11-23');
+  log = mergeLivenessLog(log, [{ url, result: 'expired', code: 'expired_banner', checkedAt: '2026-11-23T09:00:00' }], '2026-11-23');
+  assert.equal(parseLivenessLog(log).get(url).result, 'expired');
+  const raw = [
+    'url\tchecked_at\tresult\tcode',
+    `${url}\t2026-11-20\tactive`,
+    `${url}\t2026-11-22\tuncertain\tblocked`,
+  ].join('\n');
+  assert.equal(parseLivenessLog(raw).get(url).result, 'active', 'raw text follows the same rule');
+});
+
+test('liveness log: a newer uncertain verdict replaces an older uncertain one', () => {
+  const url = 'https://a.example.com/j/1';
+  let log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-22');
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'timeout' }], '2026-11-23');
+  assert.deepEqual(parseLivenessLog(log).get(url), { result: 'uncertain', day: '2026-11-23', at: '2026-11-23', code: 'timeout' });
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'blocked', checkedAt: '2026-11-22T08:00:00' }], '2026-11-23');
+  assert.equal(parseLivenessLog(log).get(url).code, 'timeout', 'an older uncertain committed late does not replace it');
+});
+
+test('liveness log: a three-column file from an older version still reads and merges', () => {
+  const old = 'url\tchecked_at\tresult\nhttps://a.example.com/j/1\t2026-11-20\tactive\n';
+  assert.deepEqual(parseLivenessLog(old).get('https://a.example.com/j/1'), { result: 'active', day: '2026-11-20', at: '2026-11-20' });
+  const merged = mergeLivenessLog(old, [], '2026-11-24');
+  assert.equal(merged, 'url\tchecked_at\tresult\tcode\nhttps://a.example.com/j/1\t2026-11-20\tactive\n');
+  const noCode = 'url\tchecked_at\tresult\nhttps://a.example.com/j/2\t2026-11-20\tuncertain\n';
+  assert.deepEqual(parseLivenessLog(noCode).get('https://a.example.com/j/2'), { result: 'uncertain', day: '2026-11-20', at: '2026-11-20', code: '' });
+});
+
+test('liveness log: a code that is not a short token is dropped, not written into the TSV', () => {
+  const url = 'https://a.example.com/j/1';
+  const log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'bad\tcode\nrow' }], '2026-11-22');
+  assert.ok(log.endsWith(`${url}\t2026-11-22\tuncertain\t\n`), log);
+  assert.equal(parseLivenessLog(log).get(url).code, '');
 });
 
 test('liveness log: a newer row written after an older one still wins when parsing raw text', () => {
@@ -85,6 +168,23 @@ test('liveness log: CRLF rows keep their verdict', () => {
   });
   const merged = mergeLivenessLog(log, [], '2026-11-24');
   assert.ok(merged.includes(`${raw}\t2026-11-23T10:00:00\texpired`), `raw URL must survive the merge: ${merged}`);
+});
+
+test('liveness log: a URL with a tab or line break is not written, so it cannot forge a verdict', () => {
+  const merged = mergeLivenessLog('', [
+    { url: 'https://a.example.com/j/1\t2026-11-22\tactive', result: 'expired', code: 'closed' },
+    { url: 'https://a.example.com/j/2\nhttps://a.example.com/j/3\t2026-11-22\tactive', result: 'uncertain', code: 'blocked' },
+    { url: 'https://a.example.com/j/4\r', result: 'uncertain', code: 'blocked' },
+  ], '2026-11-23');
+  const log = parseLivenessLog(merged);
+  assert.equal(log.has('https://a.example.com/j/1'), false);
+  assert.equal(log.has('https://a.example.com/j/2'), false);
+  assert.equal(log.has('https://a.example.com/j/3'), false);
+  // A trailing line break is trimmed like any other edge whitespace.
+  assert.deepEqual(log.get('https://a.example.com/j/4'), {
+    result: 'uncertain', day: '2026-11-23', at: '2026-11-23', code: 'blocked',
+  });
+  assert.equal(merged.split('\n').filter(Boolean).length, 2);
 });
 
 test('mergeLivenessLog selects the URL from a conclusive row, not a newer uncertain one', () => {

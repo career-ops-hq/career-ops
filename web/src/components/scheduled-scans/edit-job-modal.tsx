@@ -8,7 +8,7 @@ import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, updateScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
-import { FILTER_FALLBACK_NOTE, scanEngineLabel } from "@/lib/schedule-label.mjs";
+import { FILTER_FALLBACK_NOTE, scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
 
 export function EditJobModal({
   job,
@@ -128,6 +128,7 @@ export function EditJobModal({
                 <option value="full">{scanEngineLabel("full")}</option>
                 <option value="portals">{scanEngineLabel("portals")}</option>
               </select>
+              <p className="mt-1 text-[11px] text-faint">{scanEngineDetail(engine)}</p>
             </div>
 
             <div>
@@ -161,7 +162,7 @@ export function EditJobModal({
 
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
-            <FilterBuilder filters={filters} onChange={setFilters} />
+            <FilterBuilder filters={filters} onChange={setFilters} hidePreset hideSourceControls={engine === "portals"} />
             <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 

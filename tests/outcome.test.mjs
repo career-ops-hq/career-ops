@@ -131,7 +131,7 @@ try {
   const testMappings = [
     { type: 'hired', expectedState: 'Hired' },
     { type: 'rejected', expectedState: 'Rejected' },
-    { type: 'no_response', expectedState: 'Discarded' },
+    { type: 'no_response', expectedState: 'Timeout' },
     { type: 'offer_declined', expectedState: 'Discarded' },
   ];
 
