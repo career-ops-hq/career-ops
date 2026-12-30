@@ -83,8 +83,8 @@ test('only an answer to the update can apply or dismiss the release', () => {
   assert.match(prompt, /if unclear.*do neither/i);
 });
 
-test('the web notice stays manual and explicit requests still use update mode', () => {
+test('the web notice names the opt-in and explicit requests still use update mode', () => {
   assert.match(prompt, /`web\.status`.*`stale`.*any core status/i);
-  assert.match(prompt, /docs\/SCRIPTS\.md.*update:check.*never run/i);
+  assert.match(prompt, /`web\/` stays at v\{web\.local\}.*`--include-web` only if the user asks to update `web\/`/i);
   assert.match(prompt, /after dismissal.*rollback.*`main`.*`modes\/update\.md`/i);
 });

@@ -27,6 +27,7 @@ import {
   MANIFEST_USER_PATH_OVERLAPS,
   isSafeManifestPath,
   manifestTreeFiles,
+  linkRetryBackup,
   pruneOldBackupBranches,
   pruneStaleTargetRefs,
   targetRefForBackup,
@@ -317,6 +318,80 @@ function rejectedBy(fn) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(linked, { recursive: true, force: true });
+  }
+}
+
+// ── 5c. A second run of an update is linked to the first run's backup ──
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-backup-retry-link-' });
+  try {
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    g('add', 'seed.txt');
+    g('commit', '-qm', 'seed');
+    const c0 = g('rev-parse', 'HEAD');
+    const commitOn = (parent, message) => g('commit-tree', `${parent}^{tree}`, '-p', parent, '-m', message);
+    const target = commitOn(c0, 'the target');
+    const elsewhere = commitOn(c0, 'another target');
+    const name = (n) => `backup-pre-update-1.2.3-2026090${n}T120000Z`;
+    // A backup taken at `at`, paired with `pairedTo`; `installed` is the commit its run's core update made.
+    const backup = (n, at, pairedTo, installed = '') => {
+      g('branch', name(n), at);
+      g('update-ref', targetRefForBackup(name(n)), pairedTo);
+      if (installed) g('update-ref', `refs/backup-pre-update-installed/${name(n)}`, installed);
+      return name(n);
+    };
+    const hasRef = (ref) => {
+      try { g('show-ref', '--verify', '--quiet', ref); return true; }
+      catch { return false; }
+    };
+    const linkOf = (branch) => g('for-each-ref', '--format=%(refname)', `refs/backup-pre-update-continues/${branch}/`);
+
+    const c1 = commitOn(c0, 'core update');
+    const first = backup(1, c0, target, c1);
+    // Attempts in between that never committed: to another target, and one
+    // refused before its commit. Neither hides the first run.
+    backup(2, c1, elsewhere);
+    backup(3, c1, target);
+    const c2 = commitOn(c1, 'second run');
+    const second = backup(4, c1, target, c2);
+    check(
+      linkRetryBackup(second, target, ctx) === first && linkOf(second) === `refs/backup-pre-update-continues/${second}/${first}`,
+      'a run starting from the commit an earlier run to the same target made is linked to it, past attempts that never committed',
+      `second run linked to ${linkOf(second) || 'nothing'}`,
+    );
+    const c3 = commitOn(c2, 'third run');
+    const third = backup(5, c2, target, c3);
+    const fourth = backup(6, c3, target);
+    check(
+      linkRetryBackup(third, target, ctx) === first && linkRetryBackup(fourth, target, ctx) === first,
+      'each later run links to the first run\'s backup, one step, not to the run before it',
+      `third ${linkOf(third)}, fourth ${linkOf(fourth)}`,
+    );
+    const independent = backup(7, commitOn(c3, 'a commit of the user\'s'), target);
+    check(
+      linkRetryBackup(independent, target, ctx) === '' && linkOf(independent) === '',
+      'a run that starts from any other commit is not linked: a rollback point of its own',
+      `independent run linked to ${linkOf(independent)}`,
+    );
+    g('branch', '-D', independent);
+    g('update-ref', '-d', targetRefForBackup(independent));
+
+    const deleted = pruneOldBackupBranches(ctx);
+    check(
+      hasRef(`refs/heads/${first}`) && [fourth, third, second].every((b) => hasRef(`refs/heads/${b}`))
+        && deleted.includes(name(2)) && deleted.includes(name(3)) && linkOf(fourth) !== '',
+      'retention keeps the first run\'s backup that the newest links to, so pruning cannot break the link',
+      `deleted ${JSON.stringify(deleted)}; first kept ${hasRef(`refs/heads/${first}`)}`,
+    );
+    g('branch', '-D', second);
+    pruneStaleTargetRefs(ctx);
+    check(
+      linkOf(second) === '' && !hasRef(`refs/backup-pre-update-installed/${second}`) && hasRef(`refs/backup-pre-update-installed/${first}`),
+      'a deleted backup\'s link and installed refs are pruned with it',
+      `left: ${linkOf(second)} ${hasRef(`refs/backup-pre-update-installed/${second}`)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -1075,10 +1150,13 @@ function readMaybe(path) {
       'rollback succeeds with more restored files than one command line can name',
       `bulk rollback failed (status ${result.status}): ${output.slice(-600)}`,
     );
+    // Rollback checks out the backup by its commit id, read once, so a moving
+    // branch cannot change what it restores.
+    const backupCommit = execFileSync('git', ['rev-parse', `${fixture.backup}^{commit}`], { cwd: dir, encoding: 'utf8' }).trim();
     const checkouts = readFileSync(trace, 'utf8').trim().split('\n')
       .map((line) => JSON.parse(line))
       .filter((event) => event.event === 'start' && event.argv.includes('checkout')
-        && event.argv.includes(fixture.backup))
+        && event.argv.includes(backupCommit))
       .map((event) => event.argv.slice(1));
     check(
       checkouts.length > 0 && checkouts.length <= 10,

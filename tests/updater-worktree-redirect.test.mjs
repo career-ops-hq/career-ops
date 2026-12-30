@@ -183,7 +183,7 @@ function runUpdater(cwd, args, env) {
     const before = 'edited locally\n';
     writeFileSync(join(fx.main, 'VERSION'), before);
 
-    for (const cmd of [['apply', '--confirm'], ['rollback']]) {
+    for (const cmd of [['apply', '--confirm'], ['rollback'], ['rollback-pinned']]) {
       const res = runUpdater(fx.wt, cmd, fx.env);
       const branches = fx.g(fx.main, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
       const version = readFileSync(join(fx.main, 'VERSION'), 'utf-8');
