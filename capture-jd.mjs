@@ -728,9 +728,12 @@ function sameDirectory(a, b) {
  *   uncommitted?: {file: string, why: 'outside-repo' | 'ignored' | 'not-added'}[]}}
  */
 export function commitCapture({ dataRoot, files, message, push = false }) {
+  const git = (args) => spawnSync('git', args, { cwd: dataRoot, encoding: 'utf-8' });
   // A file name is a name, never a pattern: `pipeline[1].md` must not stand for
-  // `pipeline1.md` as well.
-  const git = (args) => spawnSync('git', ['--literal-pathspecs', ...args], { cwd: dataRoot, encoding: 'utf-8' });
+  // `pipeline1.md` as well. Each path says so itself. The `--literal-pathspecs`
+  // option would say it to the user's Git hooks too, and their patterns would
+  // match nothing.
+  const lit = (p) => `:(literal)${p}`;
 
   const top = git(['rev-parse', '--show-toplevel']);
   if (top.status !== 0) {
@@ -760,14 +763,13 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
   // also where `git add` balks at it (a folder Git ignores, a sparse checkout).
   // A new file is added. One in a repository of its own is passed over without
   // an error, so Git is asked again whether it knows the file.
-  const known = (p) => git(['ls-files', '--error-unmatch', '--', p]).status === 0;
-  const takes = (p) => known(p) || (git(['add', '--', p]).status === 0 && known(p));
+  const known = (p) => git(['ls-files', '--error-unmatch', '--', lit(p)]).status === 0;
+  const takes = (p) => known(p) || (git(['add', '--', lit(p)]).status === 0 && known(p));
   const whyNot = (p) => {
     const rel = path.relative(repo, inRealFolder(p));
     if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'outside-repo';
-    // `check-ignore` takes file names as they are, and refuses the option above.
-    const ignored = spawnSync('git', ['check-ignore', '-q', '--', p], { cwd: dataRoot, encoding: 'utf-8' });
-    return ignored.status === 0 ? 'ignored' : 'not-added';
+    // `check-ignore` takes file names as they are.
+    return git(['check-ignore', '-q', '--', p]).status === 0 ? 'ignored' : 'not-added';
   };
   const taken = new Set();
   const uncommitted = [];
@@ -789,10 +791,10 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
   const inRepo = [...taken];
   if (inRepo.length === 0) return nothing;
 
-  const changes = git(['status', '--porcelain', '--', ...inRepo]);
+  const changes = git(['status', '--porcelain', '--', ...inRepo.map(lit)]);
   if (!String(changes.stdout).trim()) return nothing;
 
-  const commit = git(['commit', '-m', message, '--', ...inRepo]);
+  const commit = git(['commit', '-m', message, '--', ...inRepo.map(lit)]);
   if (commit.status !== 0) {
     return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}` };
   }

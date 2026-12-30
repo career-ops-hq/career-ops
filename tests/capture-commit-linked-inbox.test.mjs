@@ -3,7 +3,7 @@
 // left out and named, and never stops the rest of the commit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -290,6 +290,38 @@ test('a new inbox whose name reads like a pattern is committed, and only that fi
   assert.equal('uncommitted' in result, false);
   assert.deepEqual(inHead(git), ['data/pipeline[1].md']);
   assert.equal(git('status', '--porcelain').stdout.trim(), 'M data/pipeline1.md');
+});
+
+test('the commit step leaves the patterns in a Git hook of the user working', () => {
+  const { root, git } = repo();
+  commitAll(git);
+  // The hook lets a commit through only when its own pattern finds the staged file.
+  const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+  writeFileSync(hook, '#!/bin/sh\ntest -n "$(git diff --cached --name-only -- "*.md")"\n');
+  chmodSync(hook, 0o755);
+  writeFileSync(path.join(root, 'store', 'pipeline.md'), `${SKELETON}\n- [ ] https://acme.test/jobs/hook | Acme | Engineer\n`);
+  process.env.GIT_CONFIG_VALUE_0 = path.dirname(hook);
+
+  let result;
+  try {
+    result = commitCapture({ dataRoot: root, files: [path.join(root, 'store', 'pipeline.md')], message: 'capture' });
+  } finally {
+    process.env.GIT_CONFIG_VALUE_0 = hooks;
+  }
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(inHead(git), ['store/pipeline.md']);
+
+  // The hook does run: it stops a commit that stages nothing its pattern finds.
+  writeFileSync(path.join(root, 'notes.txt'), 'no match for the pattern\n');
+  process.env.GIT_CONFIG_VALUE_0 = path.dirname(hook);
+  try {
+    result = commitCapture({ dataRoot: root, files: [path.join(root, 'notes.txt')], message: 'capture' });
+  } finally {
+    process.env.GIT_CONFIG_VALUE_0 = hooks;
+  }
+  assert.equal(result.committed, false);
+  assert.match(result.reason, /^commit-failed/);
 });
 
 test('a link to a folder commits the link, not what the folder holds', (t) => {
