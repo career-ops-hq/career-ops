@@ -273,17 +273,17 @@ test('the three required checks are each reported by exactly one job', () => {
 });
 
 test('a failed or skipped classifier cannot stop a required check', () => {
-  for (const id of ['test', 'suite-ubuntu']) {
-    assert.match(jobs[id].if, /^\$\{\{ !cancelled\(\) \}\}$/, id);
-  }
+  // The Ubuntu shards and their gate do not wait for it at all.
+  assert.equal(jobs['suite-ubuntu'].needs, undefined);
+  assert.equal(jobs['suite-ubuntu'].if, undefined);
+  assert.equal(jobs.test.needs, 'suite-ubuntu');
+  assert.equal(jobs.test.if, '${{ !cancelled() }}');
   // Off on a pull request only, where their shards never run: GitHub counts a
   // job skipped by its if: as a passed required check. A docs_only condition
   // here would let a queue run go green without the gate.
   for (const id of ['test-macos', 'test-windows']) {
     assert.equal(jobs[id].if, "${{ !cancelled() && github.event_name != 'pull_request' }}", id);
   }
-  assert.equal(jobs['suite-ubuntu'].needs, 'changes');
-  assert.deepEqual(jobs.test.needs, ['changes', 'suite-ubuntu']);
 });
 
 test('Ubuntu runs the whole suite for every change, in two shards, and its gate never accepts a skip', () => {

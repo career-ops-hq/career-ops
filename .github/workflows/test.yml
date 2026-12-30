@@ -70,11 +70,9 @@ jobs:
     # Ubuntu runs the whole suite on every pull request and in the merge
     # queue, docs-only changes included (about 45 test files read docs-type
     # files, and the inline sections scan every tracked file), split in two so
-    # a pull request's result comes in about half the time. !cancelled() and
-    # not the implicit success(): a failed or skipped `changes` must still run
-    # it.
-    needs: changes
-    if: ${{ !cancelled() }}
+    # a pull request's result comes in about half the time. No `needs: changes`:
+    # nothing here reads its answer, and waiting for it would queue for a runner
+    # twice.
     strategy:
       # One shard failing must not cancel the other's evidence.
       fail-fast: false
@@ -184,7 +182,7 @@ jobs:
     # name). It runs no tests itself: it passes only when both Ubuntu shards
     # passed. Unlike the macOS and Windows gates it never accepts a skip: the
     # Ubuntu shards run for every change.
-    needs: [changes, suite-ubuntu]
+    needs: suite-ubuntu
     if: ${{ !cancelled() }}
     strategy:
       matrix:
