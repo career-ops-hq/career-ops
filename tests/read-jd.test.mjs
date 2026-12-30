@@ -330,6 +330,10 @@ test('an employer segment that shares the job\'s first number is not compared wi
     [`jobs/company/${owner}/${job}`, `company/${owner}/jobs/${job}`, true], [`company/${owner}/jobs/${job}`, `jobs/company/${owner}/${job}`, true],
     [`jobs/company/${owner}/${job}`, `jobs/${job}`, true], [`jobs/company/${owner}/${job}`, `company/${owner}/jobs/${other}`, false],
     [`jobs/company/${owner}/${job}`, `jobs/company/${owner}/${other}`, false], [`jobs/location/${job}`, `jobs/location/${other}`, false],
+    // Another number beside it does not make it the employer's.
+    [`jobs/location/${job}/20000`, `jobs/location/${other}/20000`, false], [`jobs/location/${job}/20000`, `jobs/${other}/20000`, false],
+    [`jobs/${job}/20000`, `jobs/location/${other}/20000`, false], [`jobs/location/${job}/20000`, `jobs/location/${job}/20000?lang=en`, true],
+    [`jobs/location/${job}/10000-pune-44444`, `jobs/location/${other}/10000-pune-44444`, false],
     // A segment the landing adds behind the job does not hide that the job changed.
     ['jobs/10000-engineer-100003', 'jobs/10000-engineer-100004/company/20000-company-33333', false],
     ['jobs/10000-engineer-100003', 'jobs/10000-engineer-100003/company/20000-company-33333', true],
@@ -431,6 +435,14 @@ test('a short API description gives way to a fuller page, and is kept when there
   assert.equal(fuller.results[job].method, 'browser:page');
   const none = await inBrowser([job], { acme: () => ({ api: info, at: [[0, 'Menu']] }) });
   assert.equal(none.results[job].method, 'browser:workday');
+
+  // The API was asked for this posting by its id, so records of other jobs on the page do not cast doubt on its text.
+  const records = [1, 2].map((id) => ({ '@type': 'JobPosting', title: `Job ${id}`, description: `<p>${JD}</p>` }));
+  stubFetch({ 'boards-api.greenhouse.io': api(stub), 'job-boards.greenhouse.io': () => html(`<script type="application/ld+json">${JSON.stringify(records)}</script>`) });
+  assert.equal((await readJdPlain(url)).method, 'api:greenhouse');
+  const several = await inBrowser([job], { acme: () => ({ api: info, jobPostings: records, at: [[0, JD]] }) }, { retries: 0 });
+  assert.equal(several.results[job].method, 'browser:workday');
+  assert.equal((await inBrowser([job], { acme: () => ({ jobPostings: records, at: [[0, JD]] }) }, { retries: 0 }, { pageOnly: true })).results[job].code, 'ambiguous', 'without the API text the page is ambiguous');
 });
 
 test('a response that arrives while the page is read does not speak for it', async () => {

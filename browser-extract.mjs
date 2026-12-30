@@ -1637,18 +1637,21 @@ function addsJobId(ids, url) {
 
 /**
  * The path segments with a number in front and another behind it, 10000-engineer-100003:
- * those after /jobs/ (`underJobs`), or all of them when no id is there. A labelled
- * one after /jobs/, /jobs/company/10000-company-11111/, is not the job when another is there.
+ * those after /jobs/ (`underJobs`), or all of them when no id is there. A labelled one
+ * after /jobs/, /jobs/company/10000-company-11111/, is left out when an unlabelled one
+ * beside it has the same first number: that one is the job. `labelled` has every labelled
+ * one with its label.
  * @param {URL} url
  */
 function twoNumberSegments(url) {
   const segments = pathSegments(url);
   const jobs = segments.findIndex((segment) => JOB_SEGMENT_RE.test(segment));
-  const withId = segments.map((segment, i) => ({ segment, i })).filter(({ segment, i }) => jobs !== -1 && i > jobs && segmentIds(segment).length > 0);
-  const unlabelled = withId.filter(({ i }) => !OWNER_LABEL_RE.test(segments[i - 1]));
-  const after = (unlabelled.length > 0 ? unlabelled : withId).map(({ segment }) => segment);
-  const underJobs = after.length > 0;
-  return { underJobs, list: (underJobs ? after : segments).filter((segment) => /^\d{5,}-.*\d{5,}/.test(segment)) };
+  const named = segments.map((segment, i) => ({ segment, i, label: i > 0 && OWNER_LABEL_RE.test(segments[i - 1]) ? segments[i - 1] : '' }));
+  const underJobs = jobs !== -1 && named.some(({ segment, i }) => i > jobs && segmentIds(segment).length > 0);
+  const all = named.filter(({ segment }) => /^\d{5,}-.*\d{5,}/.test(segment));
+  const after = all.filter(({ i }) => i > jobs);
+  const isJob = (/** @type {{ segment: string, label: string }} */ one) => !one.label || !after.some((x) => !x.label && segmentIds(x.segment)[0] === segmentIds(one.segment)[0]);
+  return { underJobs, list: (underJobs ? after.filter(isJob) : all).map(({ segment }) => segment), labelled: all.filter(({ label }) => label) };
 }
 
 /**
@@ -1656,12 +1659,14 @@ function twoNumberSegments(url) {
  * /jobs/10000-engineer-100004. Only segments whose first number is in both paths are
  * compared, so a /20000-company-33333 the landing adds hides nothing. Each one after
  * /jobs/ must have its match. Elsewhere an employer's /10000-company-11111/ may stand in
- * front of the job on one side only, so those are paired from the end.
+ * front of the job on one side only, so those are paired from the end. Two under one label,
+ * /location/10000-engineer-100003 and /location/10000-engineer-100004, are always compared.
  * @param {URL} from @param {URL} to
  */
 function sharesOnlyFirstNumber(from, to) {
   const [a, b] = [twoNumberSegments(from), twoNumberSegments(to)];
   const sameFirst = (/** @type {string} */ x, /** @type {string} */ y) => segmentIds(x)[0] === segmentIds(y)[0];
+  if (a.labelled.some((x) => b.labelled.some((y) => x.label === y.label && sameFirst(x.segment, y.segment) && numbersDiffer(x.segment, y.segment)))) return true;
   const shared = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.filter((x) => others.some((y) => sameFirst(x, y)));
   const [asked, landed] = [shared(a.list, b.list), shared(b.list, a.list)];
   const unmatched = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.some((x) => !others.some((y) => sameFirst(x, y) && !numbersDiffer(x, y)));
