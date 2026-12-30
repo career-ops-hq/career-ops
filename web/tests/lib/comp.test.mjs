@@ -327,3 +327,10 @@ test("readCompRows passes the web's resolved profile path to the tracker query",
   const src = readFileSync(new URL("../../src/lib/comp-server.ts", import.meta.url), "utf8");
   assert.match(src, /env: coreProfileEnv\(careerOpsRoot\(\)\)/);
 });
+
+test("compAnalytics: a decimal-comma score counts like a decimal point", () => {
+  const profile = profileComp({ minimum: "$300K" });
+  for (const score of ["3.8/5", "3,8/5"]) {
+    assert.equal(compAnalytics([row({ score })], profile, { fitThreshold: 3.5 }).fitYesPayNo.length, 1, score);
+  }
+});

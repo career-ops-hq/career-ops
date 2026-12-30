@@ -476,7 +476,7 @@ export function summarize(values) {
 }
 
 function scoreOf(row) {
-  const m = String(row.score ?? "").match(/(\d+(?:\.\d+)?)/);
+  const m = String(row.score ?? "").replace(",", ".").match(/(\d+(?:\.\d+)?)/);
   return m ? parseFloat(m[1]) : NaN;
 }
 
