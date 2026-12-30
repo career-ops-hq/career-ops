@@ -41,6 +41,8 @@ const nowIso = () => new Date().toISOString();
 export const nextFutureRun = nextScheduledRun;
 
 export function enqueueDueJobs(store, nowMs = Date.now()) {
+  // First, or a dead run still in the queue would stand in for the run now due.
+  endAbandonedRuns(store, nowMs);
   let queued = 0;
   for (const job of store.jobs) {
     if (job.status !== "active") continue;
@@ -66,10 +68,56 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
   return queued;
 }
 
+const unfinished = (run) => run.state === "running" || run.state === "queued";
+
+/** Keep the newest MAX_RUNS runs, and every run still going. */
+function trimRuns(store) {
+  if (store.runs.length > MAX_RUNS) store.runs = store.runs.filter((run, index) => index < MAX_RUNS || unfinished(run));
+}
+
 function claimIsStale(item, nowMs) {
   if (!item.claimToken || !item.claimedAt) return false;
   const claimedMs = Date.parse(item.claimedAt);
   return !Number.isFinite(claimedMs) || nowMs - claimedMs >= QUEUE_CLAIM_STALE_MS;
+}
+
+/**
+ * End the runs no worker will finish. A run whose worker died is retried by the
+ * next claim, but that never comes when the job was paused or deleted meanwhile,
+ * and a job that takes the runner down each time was retried for ever, first in
+ * the queue, so the jobs behind it never ran.
+ * Called only just before a claim: main() holds the runner lock then, so no
+ * worker is alive. A run keeps the time it started. The scan may have saved
+ * roles before its worker died, so the message says only what is known.
+ */
+function endAbandonedRuns(store, nowMs) {
+  const end = (run, state, message) => Object.assign(run, { state, message });
+  store.queue = store.queue.filter((item) => {
+    if (!claimIsStale(item, nowMs)) return true;
+    const job = store.jobs.find((candidate) => candidate.id === item.jobId);
+    const run = store.runs.find((candidate) => candidate.id === item.runId);
+    const tries = run?.attempt || 0;
+    if (job?.status === "active" && tries < MAX_ATTEMPTS) return true;
+    const message = job?.status === "active"
+      ? `The runner stopped ${tries} times in a row before it recorded a result.`
+      : "The runner stopped before it recorded a result, and the job was paused.";
+    if (run) end(run, "failed", message);
+    if (job) job.lastError = message;
+    if (job?.status !== "paused") return false;
+    // Still queued, so resuming the job runs it at the next check, as a new run.
+    delete item.claimToken;
+    delete item.claimedAt;
+    delete item.runId;
+    return true;
+  });
+  for (const run of store.runs) {
+    if (!unfinished(run)) continue;
+    if (store.queue.some((item) => item.runId === run.id)) continue;
+    const kept = store.jobs.some((job) => job.id === run.jobId && job.status !== "deleted");
+    if (kept) end(run, "failed", "The runner stopped before it recorded a result.");
+    else end(run, "cancelled", "The job was deleted before a result was recorded.");
+  }
+  trimRuns(store);
 }
 
 function claimQueueItem(store, item, job, nowMs) {
@@ -88,7 +136,6 @@ function claimQueueItem(store, item, job, nowMs) {
   const run = store.runs.find((candidate) => candidate.id === item.runId);
   if (run) {
     run.state = "running";
-    run.at = new Date(nowMs).toISOString();
     run.attempt = (run.attempt || 0) + 1;
   } else {
     store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full" });
@@ -109,6 +156,7 @@ export function claimDueJob(store, nowMs = Date.now()) {
 export function claimManualJob(store, jobId, nowMs = Date.now()) {
   const job = store.jobs.find((candidate) => candidate.id === jobId && candidate.status !== "deleted");
   if (!job) return null;
+  endAbandonedRuns(store, nowMs);
   let item = store.queue.find((candidate) => candidate.jobId === jobId);
   if (!item) {
     item = { id: randomUUID(), jobId, queuedAt: new Date(nowMs).toISOString() };
@@ -319,6 +367,11 @@ export function completionOutput(claim, result) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
+/** A lock timeout that means a live holder, not a folder this user cannot write. */
+export function heldByAnotherRun(error) {
+  return error?.code === "LOCK_TIMEOUT" && !["EACCES", "EPERM"].includes(error.lastMkdirError);
+}
+
 function runScan(root, job, options) {
   const spawnFn = options.spawnFn;
   const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
@@ -343,6 +396,7 @@ function runScan(root, job, options) {
             ...process.env,
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
+            CAREER_OPS_PIPELINE: options.lane,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -351,13 +405,14 @@ function runScan(root, job, options) {
             // scanner spreads its first request to the career-ops index.
             // With it, the time limit below: the spread takes at most half of it.
             ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
-            // The lane the follow-up steps were planned with, whatever .env says by now.
-            ...(options.lane === undefined ? {} : { CAREER_OPS_PIPELINE: options.lane }),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
+          // The scanner holds the shared lock too, so it lasts as long as the
+          // scanner does, even when this process is killed.
+          ...(Number.isInteger(options.lockFd) ? { stdio: ["pipe", "pipe", "pipe", options.lockFd] } : {}),
           timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
@@ -487,14 +542,13 @@ function runStep(root, job, step, spawnFn) {
       name: step.name,
       ok: result.status === 0 && !result.error,
       optional: step.optional,
-      continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
       added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
       // scan-dayforce.mjs exits 0 when only some boards fail.
       unread: Number(/^Errors \((\d+)\):/m.exec(output)?.[1] || 0),
     };
   } catch (error) {
     process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
-    return { name: step.name, ok: false, optional: step.optional, continues: false, added: 0 };
+    return { name: step.name, ok: false, optional: step.optional, added: 0 };
   } finally {
     if (portals) removeOverlay(portals);
   }
@@ -503,14 +557,14 @@ function runStep(root, job, step, spawnFn) {
 /*
  * Scan, then run the job's follow-up steps. The shared scan lock, when one is
  * configured, covers the scan and every step that reaches job boards, and is
- * released before scoring so the next user's scan can start.
+ * released after the last of those so the next user's scan can start.
  */
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
   const env = options.env || process.env;
   const startedAt = Date.now();
   // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
-  // Steps without a --pipeline flag (archive, scoring) read the variable.
+  // Steps without a --pipeline flag (archive) read the variable.
   const lane = laneInbox(root, CODE_ROOT, env);
   const planned = options.plannedSteps;
   const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
@@ -522,7 +576,7 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn, lane });
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane });
     if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
@@ -554,7 +608,7 @@ export function executeJob(root, job, options = {}) {
       }
       if (!outcome.ok && !outcome.optional) {
         failed = true;
-        if (!outcome.continues) break;
+        break;
       }
     }
     const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
@@ -576,6 +630,10 @@ export function executeJob(root, job, options = {}) {
   }
 }
 
+function runResult(at, job, result) {
+  return { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" };
+}
+
 export async function recordCompletion(storePath, claim, result, inMemoryStore = null) {
   const at = nowIso();
   const apply = (store) => {
@@ -583,7 +641,13 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     const queueItem = claim.queueId && store.queue.find((item) => item.id === claim.queueId && item.claimToken === claim.claimToken);
     // A stale worker may finish after another worker reclaimed the item. Its
     // result must not overwrite the newer claim's run or job metadata.
-    if (claim.queueId && !queueItem) return;
+    if (claim.queueId && !queueItem) {
+      // Deleting the job takes its queue item, and no other worker has this run.
+      const orphan = store.queue.some((item) => item.id === claim.queueId) ? null
+        : store.runs.find((item) => item.id === claim.runId && item.state === "running");
+      if (orphan) Object.assign(orphan, runResult(at, job, result));
+      return;
+    }
     const current = store.jobs.find((item) => item.id === job.id);
     if (current) {
       current.lastRunAt = at;
@@ -594,10 +658,10 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     }
 
     const run = store.runs.find((item) => item.id === claim.runId && item.jobId === job.id);
-    if (run) Object.assign(run, { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
-    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
+    if (run) Object.assign(run, runResult(at, job, result));
+    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, ...runResult(at, job, result) });
     store.queue = store.queue.filter((item) => !(item.id === claim.queueId && item.claimToken === claim.claimToken));
-    if (store.runs.length > MAX_RUNS) store.runs = store.runs.slice(0, MAX_RUNS);
+    trimRuns(store);
   };
   if (inMemoryStore) apply(inMemoryStore);
   else await withScheduledStore(storePath, apply);
@@ -694,7 +758,7 @@ async function main() {
       { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
     );
   } catch (error) {
-    if (!entered && !manualJobId && error?.code === "LOCK_TIMEOUT") return { status: "busy" };
+    if (!entered && !manualJobId && heldByAnotherRun(error)) return { status: "busy" };
     throw error;
   }
 }
