@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -155,6 +156,9 @@ var canonicalDiscardReasons = []string{
 	"size_mismatch",
 	"company_culture",
 	"posting_closed",
+	"role_mismatch",
+	"industry_mismatch",
+	"product_fit",
 }
 
 type reportSummary struct {
@@ -275,6 +279,8 @@ func getStatusPairs(currentNormalized string) []StatusPair {
 		{i18n.Current.StatusOffer, "Offer"},
 		{i18n.Current.StatusHired, "Hired"},
 		{i18n.Current.StatusRejected, "Rejected"},
+		{"Timeout", "Timeout"},
+		{"Offline", "Offline"},
 		{i18n.Current.StatusDiscarded, "Discarded"},
 		{i18n.Current.StatusSkip, "Skip"},
 	}
@@ -1182,7 +1188,10 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 			m.discardCustomText = ""
 		case "backspace", "ctrl+h":
 			if len(m.discardCustomText) > 0 {
-				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-1]
+				// Drop one rune, not one user-perceived character: decomposed
+				// text, ZWJ emoji and flags take one press per cluster component.
+				_, size := utf8.DecodeLastRuneInString(m.discardCustomText)
+				m.discardCustomText = m.discardCustomText[:len(m.discardCustomText)-size]
 			}
 		default:
 			if len(msg.Runes) > 0 {
@@ -1504,6 +1513,10 @@ func (m *PipelineModel) applyFilterAndSort() {
 			}
 		case filterOther:
 			if !data.IsCanonicalStatusName(norm) {
+				filtered = append(filtered, app)
+			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
 				filtered = append(filtered, app)
 			}
 		default:
@@ -1953,6 +1966,10 @@ func (m PipelineModel) countForFilter(filter string) int {
 			if !data.IsCanonicalStatusName(norm) {
 				count++
 			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
+				count++
+			}
 		default:
 			if norm == filter {
 				count++
@@ -1975,6 +1992,10 @@ func (m PipelineModel) renderMetrics() string {
 
 	for _, status := range statusGroupOrder {
 		count, ok := m.metrics.ByStatus[status]
+		if status == "rejected" {
+			count += m.metrics.ByStatus["timeout"] + m.metrics.ByStatus["offline"]
+			ok = count > 0
+		}
 		if !ok || count == 0 {
 			continue
 		}
@@ -3134,14 +3155,14 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 	} else {
 		numPredicted := m.discardPredictedCount
 
-		heading := i18n.Current.DiscardReasonHeading
-		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
+		var rows []string
+		cursorRow := 0
 		if numPredicted > 0 {
-			picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
+			rows = append(rows, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
 		}
 		for i, opt := range m.discardOptions {
 			if i == numPredicted && numPredicted > 0 {
-				picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
+				rows = append(rows, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
 			}
 			style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
 			if i == m.discardCursor {
@@ -3150,6 +3171,7 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			prefix := "  "
 			if i == m.discardCursor {
 				prefix = "> "
+				cursorRow = len(rows)
 			}
 			label := opt
 			if i < numPredicted {
@@ -3158,8 +3180,22 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			// A label wider than the row would wrap, and MaxHeight(1) would keep
 			// only its first line. Cut it to the row instead.
 			label = ansi.Truncate(label, max(1, pickerWidth-2), "...")
-			picker = append(picker, padStyle.Render(style.Render(prefix+label)))
+			rows = append(rows, padStyle.Render(style.Render(prefix+label)))
 		}
+
+		// Draw only the rows that fit under the heading and one body row. The
+		// window follows from the cursor on every draw, so a resize or a search
+		// row cannot leave the selected reason outside it.
+		heading := i18n.Current.DiscardReasonHeading
+		visible := max(1, m.height-m.chromeRowsFixed()-1)
+		if len(rows) > visible {
+			start := min(max(0, cursorRow-visible/2), len(rows)-visible)
+			rows = rows[start : start+visible]
+			position := fmt.Sprintf(" %d/%d", m.discardCursor+1, len(m.discardOptions))
+			heading = ansi.Truncate(heading, max(0, m.width-4-len(position)), "") + position
+		}
+		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
+		picker = append(picker, rows...)
 	}
 
 	bodyLines = append(bodyLines, picker...)
