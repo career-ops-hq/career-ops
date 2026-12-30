@@ -578,3 +578,33 @@ test("a .env edit during the scan does not move the later steps to another inbox
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a scan history set only in the data root's .env reaches the scan and repost detection", () => {
+  const temp = tempRoot("career-ops-history-dotenv-");
+  const before = process.env.CAREER_OPS_SCAN_HISTORY;
+  delete process.env.CAREER_OPS_SCAN_HISTORY;
+  const envFile = path.join(temp, ".env");
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({}) };
+    const run = (env) => {
+      fs.writeFileSync(envFile, "CAREER_OPS_SCAN_HISTORY=data/lane-history.tsv\n", "utf8");
+      const seen = [];
+      executeJob(temp, job, {
+        env,
+        spawnFn: (_command, args, options) => {
+          seen.push([args[0], options.env.CAREER_OPS_SCAN_HISTORY]);
+          // A later edit must not split the run across two histories.
+          if (args[0] === "scan.mjs") fs.writeFileSync(envFile, "CAREER_OPS_SCAN_HISTORY=data/other.tsv\n", "utf8");
+          return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        },
+      });
+      return seen;
+    };
+    assert.deepEqual(run({}), [["scan.mjs", "data/lane-history.tsv"], ["detect-reposts.mjs", "data/lane-history.tsv"]]);
+    // A variable that is set wins over the file, even when empty.
+    assert.deepEqual(run({ CAREER_OPS_SCAN_HISTORY: "" }), [["scan.mjs", undefined], ["detect-reposts.mjs", undefined]]);
+  } finally {
+    if (before !== undefined) process.env.CAREER_OPS_SCAN_HISTORY = before;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

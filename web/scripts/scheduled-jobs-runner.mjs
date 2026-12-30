@@ -19,12 +19,14 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
 import {
   acquireScanLock,
   pipelineMessage,
   pipelineScanArgs,
   laneInbox,
   postScanSteps,
+  scanHistoryOverride,
   releaseScanLock,
   STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
@@ -174,13 +176,20 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
   return Math.min(maximum, Math.max(minimum, Math.round(number)));
 }
 
-export function buildScanCommand(job) {
+export function buildScanCommand(job, root) {
   const filters = job.filters || {};
   const sinceDays = numericFilter(filters.sinceDays, 7, 1);
   if (job.engine === "portals") {
     return {
       script: "scan.mjs",
       args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job)],
+    };
+  }
+
+  if (job.fullScan) {
+    return {
+      script: "scan-ats-full.mjs",
+      args: ["--since", String(sinceDays), ...fullScanArgs(job, root), "--json"],
     };
   }
 
@@ -333,6 +342,7 @@ function outageStoppedMessage(parsed) {
   if (parsed.outageCheckpointWritten === true) {
     message += " The next run continues this sweep.";
   }
+  if (parsed.reportError) message += ` The digest was not written: ${parsed.reportError}`;
   return message;
 }
 
@@ -383,7 +393,7 @@ function runScan(root, job, options) {
     let tempPortals = null;
     try {
       tempPortals = writeJobPortals(root, job);
-      const command = buildScanCommand(job);
+      const command = buildScanCommand(job, root);
       const args = [...command.args];
       if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
       const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
@@ -397,6 +407,7 @@ function runScan(root, job, options) {
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
             CAREER_OPS_PIPELINE: options.lane,
+            ...options.historyEnv,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -426,6 +437,11 @@ function runScan(root, job, options) {
           if (parsed?.stoppedByOutage === true) {
             return outageStoppedResult(startedAt, attempt, parsed);
           }
+          // A sweep that read no board is a failed run, not a success with zero matches.
+          if (parsed && parsed.stoppedEarly !== true && parsed.companiesScanned > 0 && parsed.boardsRead === 0) {
+            lastError = `Every board failed (${parsed.companiesScanned} of ${parsed.companiesScanned}), so no board could be read.`;
+            continue;
+          }
           if (parsed && parsed.stoppedEarly !== true) {
             const rolesFound = extractRolesFound(engine, result.stdout || "");
             return {
@@ -433,7 +449,13 @@ function runScan(root, job, options) {
               attempt,
               rolesFound,
               durationMs: Date.now() - startedAt,
-              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+              message: [
+                `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+                parsed.reportError && `The digest was not written: ${parsed.reportError}.`,
+                // With no matches, the digest error already says the search was incomplete.
+                parsed.incompleteSearch && !String(parsed.reportError ?? "").includes("incomplete")
+                  && "The search was incomplete: a company list or seed portfolio could not be loaded.",
+              ].filter(Boolean).join(" "),
             };
           }
           if (parsed?.stoppedEarly === true) {
@@ -568,8 +590,11 @@ export function executeJob(root, job, options = {}) {
   // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
   // Steps without a --pipeline flag (archive) read the variable.
   const lane = laneInbox(root, CODE_ROOT, env);
+  // detect-reposts.mjs reads the history but loads no .env.
+  const history = scanHistoryOverride(root, CODE_ROOT, env);
+  const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
   const planned = options.plannedSteps;
-  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
+  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane, ...historyEnv } }));
   let lockFd = null;
   try {
     lockFd = acquireScanLock(env, spawnFn);
@@ -578,7 +603,7 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane });
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane, historyEnv });
     if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
