@@ -587,19 +587,19 @@ try {
     };
     const inner = await run('16', { rate_limit_budget_ms: 40_000 });
     inner.waits.length === 2 && inner.lines.length === 2
-      && /waiting 16s to retry after HTTP 429 \(24s of retry budget left\)/.test(inner.lines[0])
-      && /\(8s of retry budget left\)/.test(inner.lines[1])
+      && /waiting 16s to retry after HTTP 429 \(retry budget: 16s used, 24s left\)/.test(inner.lines[0])
+      && /\(retry budget: 32s used, 8s left\)/.test(inner.lines[1])
       ? pass('eightfold announces the waits inside one request, with the budget left (#10305)')
       : fail(`inner wait lines: waits=${inner.waits.join(',')} lines=${JSON.stringify(inner.lines)}`);
     const walk = await run('60', { rate_limit_budget_ms: 60_000 });
     walk.waits.length === 1 && walk.lines.length === 1
-      && walk.lines[0].includes(TENANT.name) && /waiting 60s .*\(0s of retry budget left\)/.test(walk.lines[0])
+      && walk.lines[0].includes(TENANT.name) && /waiting 60s .*\(retry budget: 60s used, 0s left\)/.test(walk.lines[0])
       && walk.jobs.length === 10 && walk.jobs.eightfoldTruncated === true
       ? pass('eightfold announces a walk-level wait, and stops at rate_limit_budget_ms with the pages it read (#10305)')
       : fail(`walk wait lines: waits=${walk.waits.join(',')} lines=${JSON.stringify(walk.lines)} jobs=${walk.jobs.length}`);
     // Short waits add up to a line instead of printing one each.
     const short = await run('4', { rate_limit_budget_ms: 20_000 });
-    short.lines.length === 1 && /\(8s of retry budget left\)/.test(short.lines[0])
+    short.lines.length === 1 && /waiting 4s .*\(retry budget: 12s used, 8s left\)/.test(short.lines[0])
       ? pass('eightfold announces short waits once they add up to 10 seconds (#10305)')
       : fail(`short wait lines: ${JSON.stringify(short.lines)}`);
     const dropped = await run('', undefined, Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }));

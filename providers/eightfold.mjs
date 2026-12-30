@@ -581,8 +581,8 @@ export default {
       if (silentMs < ANNOUNCE_WAIT_MS) return;
       silentMs = 0;
       const why = err?.status ? `HTTP ${err.status}` : `a network error (${err?.cause?.code ?? err?.code ?? err?.message})`;
-      const leftMs = retryBudget.maxMs - retryBudget.spentMs;
-      providerInfo(ctx, `ℹ️  eightfold: ${entry.name} waiting ${Math.round(waitMs / 1000)}s to retry after ${why} (${Math.round(leftMs / 1000)}s of retry budget left)`);
+      const usedMs = retryBudget.spentMs;
+      providerInfo(ctx, `ℹ️  eightfold: ${entry.name} waiting ${Math.ceil(waitMs / 1000)}s to retry after ${why} (retry budget: ${Math.round(usedMs / 1000)}s used, ${Math.round((retryBudget.maxMs - usedMs) / 1000)}s left)`);
     };
     let transientAttempt = 0;
     // Errors thrown by an HTTP request (not by body validation): only these
