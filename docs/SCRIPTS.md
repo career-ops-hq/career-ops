@@ -19,6 +19,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
+| `node backfill-shifts.mjs` | `backfill-shifts.mjs` | Add the shift, hours, weekend work and employment type a saved JD states to existing reports (dry run by default) |
 | `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency. Use `npm run sync-check -- --review-brief-comp` to review an existing triage brief alongside the configured compensation policy. |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
@@ -1575,6 +1576,28 @@ Company profile text (sector, description, HQ, headcount, funding) is BuildList'
 
 ---
 
+## backfill-shifts
+
+Adds the seven `shift_*` fields to the `## Machine Summary` of reports that already exist (#8281). For each report it finds the JD text saved in `jds/` for the report's `**URL:**` and parses the shift, hours, weekend work and employment type that text states (`lib/shift-fields.mjs`). It makes no LLM call and no network request.
+
+```bash
+node backfill-shifts.mjs                        # dry run: count what would change
+node backfill-shifts.mjs --apply --expect 12    # write; 12 is the dry run's "would write" count
+node backfill-shifts.mjs --json                 # the same counts as JSON
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --apply            # one report
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --jd jd.txt --apply # read this JD instead
+```
+
+Only `.md` and `.txt` captures that `archive-posting.mjs` or `capture-jd.mjs` named after the posting URL are read. A report with no such capture is counted as "no saved JD text" and left alone, because nothing is guessed from the report's own prose. A posting that says nothing about a field gets `not stated`, except `shift_start`, `shift_end`, `shift_fte` and `shift_raw`, which are `null`. The saved JD is the source, so a run replaces a `shift_*` value that differs from it, a hand edit included.
+
+A batch run needs no backfill: `batch-runner.sh` calls the `--file --jd` form with the JD the worker read. It also runs `lib/shift-fields.mjs --gate`, which adds a `Parsed shift:` line to the worker's message when the profile's `dealbreakers` hold a shift rule such as `1st shift only`.
+
+The fields appear as `shift_*` columns in `node tracker.mjs query --json`, on the Pipeline row and on the report page of the web app.
+
+**Exit codes:** `0` done, `1` a report or JD could not be read or written, `2` usage error, `3` `--expect` does not match the live count (nothing is written).
+
+---
+
 ## tracker
 
 SQLite **derived index** for the applications tracker (RFC #918, phase 1). `data/applications.md` stays the source of truth; `data/applications.db` is built from it (and from the status-log ledger, see below) by `sync` and is safe to delete at any time — it regenerates on the next sync, losing only status changes no ledger row explains. All writes keep going to the markdown exactly as today (`merge-tracker.mjs`, hand edits); the index is read-only infrastructure.
@@ -1606,6 +1629,8 @@ node tracker.mjs delete --num 42          # remove row 42 from applications.md (
 `delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.pre-delete.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
 
 `query --csv` prints one row per application with a header row: `id,date,company,role,score,status,pdf,report,notes`. The score is a plain number (empty when the row has none), `pdf` is `yes` or `no`, and `report` is the report's path. A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet does not run it as a formula. Every other `query` flag filters the rows the same way.
+
+`query --json` also prints `title_level`, the level word of the role title (`C-Level`, `EVP`, `SVP`, `VP`, `AVP`, `Head`, `Senior Director`, `Director`, `Principal`, `Staff`, `Senior Manager`, `Manager`, `Lead`, `Sr`, `III`, `II`, `I`, `Jr` or `Intern`), or `null` when the title names none. It is read from the English words and abbreviations on every sync and is only in the index.
 
 `export` is the inverse of `sync`. It writes to stdout by default and never touches `applications.md` unless you explicitly pass it as `--out`. Phase 2 of #918 (DB becomes source of truth, markdown becomes a rendered view) is a separate, explicit per-user opt-in — not part of this script yet.
 

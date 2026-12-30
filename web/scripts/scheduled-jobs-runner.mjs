@@ -19,6 +19,7 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
 import {
   acquireScanLock,
   pipelineMessage,
@@ -175,13 +176,20 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
   return Math.min(maximum, Math.max(minimum, Math.round(number)));
 }
 
-export function buildScanCommand(job) {
+export function buildScanCommand(job, root) {
   const filters = job.filters || {};
   const sinceDays = numericFilter(filters.sinceDays, 7, 1);
   if (job.engine === "portals") {
     return {
       script: "scan.mjs",
       args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job)],
+    };
+  }
+
+  if (job.fullScan) {
+    return {
+      script: "scan-ats-full.mjs",
+      args: ["--since", String(sinceDays), ...fullScanArgs(job, root), "--json"],
     };
   }
 
@@ -334,6 +342,7 @@ function outageStoppedMessage(parsed) {
   if (parsed.outageCheckpointWritten === true) {
     message += " The next run continues this sweep.";
   }
+  if (parsed.reportError) message += ` The digest was not written: ${parsed.reportError}`;
   return message;
 }
 
@@ -384,7 +393,7 @@ function runScan(root, job, options) {
     let tempPortals = null;
     try {
       tempPortals = writeJobPortals(root, job);
-      const command = buildScanCommand(job);
+      const command = buildScanCommand(job, root);
       const args = [...command.args];
       if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
       const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
@@ -428,6 +437,11 @@ function runScan(root, job, options) {
           if (parsed?.stoppedByOutage === true) {
             return outageStoppedResult(startedAt, attempt, parsed);
           }
+          // A sweep that read no board is a failed run, not a success with zero matches.
+          if (parsed && parsed.stoppedEarly !== true && parsed.companiesScanned > 0 && parsed.boardsRead === 0) {
+            lastError = `Every board failed (${parsed.companiesScanned} of ${parsed.companiesScanned}), so no board could be read.`;
+            continue;
+          }
           if (parsed && parsed.stoppedEarly !== true) {
             const rolesFound = extractRolesFound(engine, result.stdout || "");
             return {
@@ -435,7 +449,13 @@ function runScan(root, job, options) {
               attempt,
               rolesFound,
               durationMs: Date.now() - startedAt,
-              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+              message: [
+                `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+                parsed.reportError && `The digest was not written: ${parsed.reportError}.`,
+                // With no matches, the digest error already says the search was incomplete.
+                parsed.incompleteSearch && !String(parsed.reportError ?? "").includes("incomplete")
+                  && "The search was incomplete: a company list or seed portfolio could not be loaded.",
+              ].filter(Boolean).join(" "),
             };
           }
           if (parsed?.stoppedEarly === true) {
