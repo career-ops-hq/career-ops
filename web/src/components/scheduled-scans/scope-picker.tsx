@@ -3,7 +3,7 @@
 import type { ScanScope } from "@/lib/scheduled-jobs";
 import { scanScopeDetail, scanScopeLabel } from "@/lib/schedule-label.mjs";
 
-const SCOPES: ScanScope[] = ["broad", "company-only"];
+const SCOPES: ScanScope[] = ["broad", "no-web-search", "company-only"];
 
 /** Search scope of a saved-company scan. Broad is the default. */
 export function ScopePicker({ value, onChange }: { value: ScanScope; onChange: (scope: ScanScope) => void }) {

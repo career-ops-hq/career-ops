@@ -40,15 +40,16 @@ export function cleanPipeline(raw, base, options = {}) {
 /**
  * What a saved-company scan looks at. "broad" also runs the portals.yml
  * search_queries, so discovery is not limited to the saved list.
- * "company-only" checks the saved list and nothing else. A job with no scope
- * is broad. The full-board engine is always broad.
+ * "no-web-search" keeps the job boards and the career-ops index and leaves out
+ * only the search_queries. "company-only" checks the saved list and nothing
+ * else. A job with no scope is broad. The full-board engine is always broad.
  */
-export const SCAN_SCOPES = Object.freeze(["broad", "company-only"]);
+export const SCAN_SCOPES = Object.freeze(["broad", "no-web-search", "company-only"]);
 
 /** @param {{ engine?: string, scope?: string } | null | undefined} job */
 export function scanScope(job) {
   if (job?.engine !== "portals") return "broad";
-  return job.scope === "company-only" ? "company-only" : "broad";
+  return SCAN_SCOPES.includes(job.scope) ? job.scope : "broad";
 }
 
 /**
@@ -63,13 +64,14 @@ export function cleanScope(raw, base) {
 
 /**
  * A new saved-company job is broad unless it asks otherwise. A job saved before
- * `scope` existed stays company-only, so an edit cannot start search queries.
+ * `scope` existed becomes no-web-search, so an edit cannot start search queries
+ * and the job keeps its job boards and the career-ops index.
  *
  * @param {unknown} raw the request's `scope` value
  * @param {{ engine?: string, scope?: string } | undefined} saved the job being edited
  */
 export function resolveScope(raw, saved) {
-  return cleanScope(raw, saved?.scope) ?? (saved?.engine === "portals" ? "company-only" : "broad");
+  return cleanScope(raw, saved?.scope) ?? (saved?.engine === "portals" ? "no-web-search" : "broad");
 }
 
 /** Extra scan.mjs flags. The full-board engine takes none of these. */

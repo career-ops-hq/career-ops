@@ -37,7 +37,7 @@ export function EditJobModal({
     if (job) {
       setName(job.name || "");
       setEngine(job.engine || "full");
-      setScope(job.engine === "portals" && job.scope !== "broad" ? "company-only" : "broad");
+      setScope(job.engine === "portals" ? job.scope ?? "no-web-search" : "broad");
       setEvery(job.every || 6);
       setUnit(job.unit || "hours");
       setWeekdays(job.weekdays || []);

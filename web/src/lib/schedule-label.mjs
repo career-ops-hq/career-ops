@@ -26,28 +26,31 @@ export function scanEngineDetail(engine) {
 }
 
 /**
- * @param {string | undefined} scope "company-only" checks the saved list alone; anything else is broad.
+ * @param {string | undefined} scope "company-only" checks the saved list alone, "no-web-search" leaves out
+ * the search queries, and anything else is broad.
  */
 export function scanScopeLabel(scope) {
-  return scope === "company-only" ? "Saved companies only" : "Broad search";
+  if (scope === "company-only") return "Saved companies only";
+  return scope === "no-web-search" ? "No web searches" : "Broad search";
 }
 
 /**
  * The full-board engine stores no scope and is always broad. A saved-company job
- * stored before scopes existed stays company-only.
+ * stored before scopes existed runs no web searches.
  *
  * @param {{ engine?: string, scope?: string }} job
  */
 export function jobScopeLabel(job) {
-  return scanScopeLabel(job.engine === "portals" ? job.scope ?? "company-only" : "broad");
+  return scanScopeLabel(job.engine === "portals" ? job.scope ?? "no-web-search" : "broad");
 }
 
 /**
  * @param {string | undefined} scope
  */
 export function scanScopeDetail(scope) {
-  return scope === "company-only"
-    ? "Checks only the companies you saved. Your search queries do not run."
+  if (scope === "company-only") return "Checks only the companies you saved. Your search queries do not run.";
+  return scope === "no-web-search"
+    ? "Checks your saved companies, job boards, and the career-ops index. Your search queries do not run."
     : "Checks your saved companies. With the claude CLI it also runs the search_queries in portals.yml, so new employers can show up.";
 }
 

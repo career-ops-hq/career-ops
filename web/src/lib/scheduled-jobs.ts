@@ -16,7 +16,7 @@ export type JobStatus = "active" | "paused" | "deleted";
 export type ScanEngine = "full" | "portals";
 export type ScheduleUnit = "minutes" | "hours" | "days";
 /** Saved-company scans only: "broad" also runs portals.yml search_queries (web/src/lib/scheduled-pipeline.mjs). */
-export type ScanScope = "broad" | "company-only";
+export type ScanScope = "broad" | "no-web-search" | "company-only";
 
 /** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */
 export type ScheduledFullScan = {
@@ -245,7 +245,6 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     if (!fields.fullScan) delete current.fullScan;
     if (!fields.pipeline) delete current.pipeline;
     if (!fields.scope) delete current.scope;
-    if (!fields.fullScan) delete current.fullScan;
     if (startChanged) current.nextRunAt = fields.startAt;
     else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone, fields.weekdays) || current.nextRunAt;
     return current;

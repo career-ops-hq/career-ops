@@ -180,15 +180,16 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
 }
 
 /**
- * Saved jobs from before `scope` existed become company-only, so no job starts
- * running search queries on its own. The old pipeline.searchQueries switch goes:
- * scope alone decides whether they run. Returns the number of jobs changed.
+ * Saved jobs from before `scope` existed become no-web-search: they keep their
+ * job boards and the career-ops index, and no job starts running search queries
+ * on its own. The old pipeline.searchQueries switch goes: scope alone decides
+ * whether they run. Returns the number of jobs changed.
  */
 export function migrateScanScope(store) {
   let changed = 0;
   for (const job of store.jobs) {
     if (job.engine !== "portals" || job.scope !== undefined) continue;
-    job.scope = "company-only";
+    job.scope = "no-web-search";
     if (job.pipeline && "searchQueries" in job.pipeline) delete job.pipeline.searchQueries;
     changed += 1;
   }
@@ -226,13 +227,6 @@ export function buildScanCommand(job, root, env = process.env) {
       script: "scan.mjs",
       args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job), ...scope.args],
       ...(scope.note ? { note: scope.note } : {}),
-    };
-  }
-
-  if (job.fullScan) {
-    return {
-      script: "scan-ats-full.mjs",
-      args: ["--since", String(sinceDays), ...fullScanArgs(job, root), "--json"],
     };
   }
 
