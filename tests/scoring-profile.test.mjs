@@ -152,6 +152,8 @@ test('saved companies in portals.yml count as preferred employers, beside the pr
     assert.equal(rules.preferred_employer.test('Acme Labs'), true);
     assert.equal(rules.preferred_employer.test('  acme   labs '), true);
     assert.equal(rules.preferred_employer.test('Globex Corp'), true);
+    // Matched the way the tracker matches names: accents and punctuation aside.
+    assert.equal(rules.preferred_employer.test('Ácme-Labs'), true);
     // Inverse case: a disabled saved company is rejected.
     assert.equal(rules.preferred_employer.test('Initech'), false);
     assert.equal(rules.preferred_employer.test('Umbrella'), false);
