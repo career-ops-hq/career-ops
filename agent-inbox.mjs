@@ -209,6 +209,12 @@ async function add() {
   // pending items it named stayed pending. Every occurrence is checked and taken
   // out; the first one's prefix is used.
   const args = process.argv.slice(3);
+  // A "--" separator ends flag parsing: everything after it is request text,
+  // never a flag. The web API passes its request text after "--" so text that
+  // begins with "--supersede=..." is queued as data.
+  const dashDash = args.indexOf('--');
+  const literalAfterDash = dashDash === -1 ? null : args.slice(dashDash + 1);
+  if (dashDash !== -1) args.splice(dashDash);
   let supersede = null;
   let at;
   while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
@@ -222,7 +228,7 @@ async function add() {
     supersede ??= value;
     args.splice(at, spaced ? 2 : 1);
   }
-  const text = oneLine(args.join(' '));
+  const text = oneLine([...args, ...(literalAfterDash ?? [])].join(' '));
   if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
   // Append rather than rewrite. This is the queue's concurrent path — anything
   // running in the background can drop an item in — and a read-whole-file /

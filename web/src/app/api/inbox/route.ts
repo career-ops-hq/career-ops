@@ -125,7 +125,9 @@ export async function POST(req: Request) {
         return Response.json({ error: "Request text is required" }, { status: 400 });
       }
       const singleLine = request.replace(/[\r\n\t]+/g, " ").trim();
-      cliArgs = ["add", singleLine];
+      // "--" ends flag parsing: the request text is data, never an agent-inbox
+      // flag (e.g. text starting with "--supersede=" must not be consumed).
+      cliArgs = ["add", "--", singleLine];
     } else if (action === "resolve" || action === "toggle") {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
