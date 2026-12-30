@@ -265,7 +265,11 @@ A model can judge titles the literal rules miss, such as "Member of Technical
 Staff". This prompt writes the same file, but it is a model call that reads the
 whole queue, so a long queue costs more. It never opens a URL, fetches a JD,
 generates a PDF, or spawns a subagent. Paste it to your CLI agent (or wire it into
-a scheduled `claude -p` / `codex exec` call after the scan):
+a scheduled `claude -p` / `codex exec` call after the scan).
+
+Do not run it while a scan is running. The prompt checks `data/shortlist.md` and
+writes it later without the lock `first-glance.mjs` holds, so if that file is also a
+scan's inbox, rows the scan adds in between are lost.
 
 ```text
 Triage my pending job queue. Read only config/profile.yml, data/pipeline.md and, if
