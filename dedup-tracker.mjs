@@ -1060,7 +1060,7 @@ try {
       // the move pending until the user merges it, as for follow-ups below.
       // Moving again is safe: the rows moved above no longer cite the old number.
       const strayLedger = findStray('contacts.tsv');
-      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLedger.resolved} and delete it, otherwise move it out of ${dirname(strayLedger.stray)}`);
+      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLedger.resolved} and delete it, otherwise keep it (this move stays pending while it is there)`);
     },
     followups: async (moves) => {
       const { recordFollowupRedirects } = await import('./followup-seed.mjs');

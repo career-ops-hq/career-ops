@@ -968,7 +968,7 @@ function checkStrayLedgers() {
   for (const { name, stray: file, resolved } of stray ?? []) {
     warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
       `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
-      + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
+      + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : 'keep it (dedup-tracker holds contact moves while it is there)'));
   }
   if (stray?.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 }

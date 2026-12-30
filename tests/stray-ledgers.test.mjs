@@ -282,7 +282,10 @@ test('no advice deletes a ledger that may be another tracker\'s', () => {
     const { warnings } = JSON.parse(run('doctor.mjs', ['--json'], root, lanes).stdout);
     assert.ok(warnings.some((w) => w.includes(`otherwise keep ${stray}`)), JSON.stringify(warnings));
     const dedup = run('dedup-tracker.mjs', [], root, lanes);
-    assert.match(dedup.stderr, /contacts\.tsv is no longer read; if it belongs to this tracker/);
+    assert.match(dedup.stderr, /contacts\.tsv is no longer read; if it belongs to this tracker.*otherwise keep it/);
+    // The default tracker reads data/contacts.tsv, so moving it hides them there.
+    const verify = run('verify-pipeline.mjs', [], root, lanes);
+    assert.match(verify.stdout, /contacts\.tsv belongs to this tracker.*otherwise keep it/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
