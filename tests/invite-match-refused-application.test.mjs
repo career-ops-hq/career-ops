@@ -23,6 +23,10 @@ const REFUSALS = [
   'We regret to inform you that you won\u2019t be proceeding with your application.',
   'If you wonder why we will not be moving forward with your application, reply to this email.',
   'If you wonder why we decided not to proceed with your application, reply to this email.',
+  'If you do not know why we will not be moving forward with your application, reply to this email.',
+  'We will not be moving forward with your application at this time and will keep your resume on file until a new role opens.',
+  'We will not be moving forward with your application at this time, so your profile stays on file until 2028.',
+  'We keep your details unless you ask us to delete them, but we will not be moving forward with your application.',
   'Please reply if you have questions; the hiring team will not be proceeding with your application.',
   'Please reply if you have questions\n\nThe hiring team will not be proceeding with your application.',
   'If you ask, the hiring team decided not to move forward and will not be proceeding with your application.',
@@ -34,6 +38,23 @@ for (const refusal of REFUSALS) {
       const { classification, phraseStrength } = classifyEmail(text);
       assert.deepEqual([classification, phraseStrength], ['rejection', 'strong'], text);
     }
+  });
+}
+
+const PENDING = [
+  'Unless we hear from you by Friday, we will not be moving forward with your application.',
+  'If we do not hear from you by Friday, we will not be moving forward with your application.',
+  'We will not be moving forward with your application until we receive your transcript.',
+  'If you don\u2019t reply by Friday, we won\u2019t be proceeding with your application.',
+  'Should we not hear from you by Friday, we will not be proceeding with your candidacy.',
+  'We will not be proceeding with your application for the Backend Engineer role unless you send us your transcript.',
+  'We will not be moving forward with your application if we do not hear from you by Friday.',
+  'We will not be moving forward with your application at this stage, unless we hear from you by Friday.',
+];
+
+for (const notice of PENDING) {
+  test(`"${notice}" is no rejection yet`, () => {
+    assert.notEqual(classifyEmail(notice).classification, 'rejection');
   });
 }
 
