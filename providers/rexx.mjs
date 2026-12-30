@@ -6,6 +6,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { postedDateMs } from './_posted-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { isPublicNamedHost } from './_public-host.mjs';
 
 // rexx systems provider — the server-rendered job portal ("Jobportal") that
 // rexx systems' recruiting suite hosts for each customer. Single-company:
@@ -114,22 +115,6 @@ export function resolveListUrl(entry) {
   let path = u.pathname || '/';
   if (path.endsWith('/')) path += DEFAULT_LIST_PAGE;
   return { host, listUrl: `https://${host}${path}` };
-}
-
-/**
- * A rexx portal is a public https site on the employer's named domain. Branded
- * hosts cannot be allowlisted, so the check is the one providers/successfactors.mjs
- * applies to branded RMK domains: no single-label name, no IP literal in any
- * spelling, no localhost/internal-style suffix. Private resolved addresses are
- * still the shared IP guard's job; this refuses the obvious ones before any
- * request, without DNS.
- * @param {string} host - lowercased, trailing dot removed
- */
-export function isPublicNamedHost(host) {
-  if (!host || !host.includes('.') || host.startsWith('[')) return false; // single-label or IPv6 literal
-  if (/^\d+(?:\.\d+){0,3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return false; // IPv4 in any spelling
-  if (/(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(host)) return false;
-  return true;
 }
 
 /** Page URL for a 0-based posting offset. */
