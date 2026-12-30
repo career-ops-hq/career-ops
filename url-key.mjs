@@ -173,18 +173,25 @@ const AGGREGATOR_SUPPLEMENT = [
   'himalayas.app',      // multi-employer remote board, board-controlled URLs; providers/himalayas.mjs
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
+  'jobspresso.co',      // multi-employer remote board, board-controlled URLs; providers/jobspresso.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'cryptocurrencyjobs.co', // multi-employer crypto board, board-controlled URLs; providers/cryptocurrencyjobs.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
+  'builtinchicago.com',   // board (the same site's .com host)
   'builtinnyc.com',       // board (Built In city site)
   'builtinseattle.com',   // board (Built In city site)
   'builtincharlotte.com', // board (Built In city site)
   'builtinlondon.uk',     // board (Built In city site)
   'builtinbristol.uk',    // board (Built In city site)
+  'web3.career',          // board (crypto/web3)
+  'cryptojobslist.com',   // board (crypto/web3)
+  'realworkfromanywhere.com', // board (remote)
+  'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
   'dejobs.org',           // board (DirectEmployers network)
@@ -235,6 +242,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.solana.com',      // portfolio board (Solana ecosystem)
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
@@ -393,18 +401,41 @@ const AGGREGATOR_POSTING_ID = {
   // number providers/builtin.mjs reads as the job id. Without it two requisitions
   // at one title read as UNKNOWN and could fold into one tracker row.
   ...Object.fromEntries(
-    ['builtin.com', 'builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+    ['builtin.com', 'builtinchicago.org', 'builtinchicago.com', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
       .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
   ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobspresso.co/job/{slug}/: a WordPress post slug, unique on the site (a
+  // repeat title gets -2), so the slug names one listing. providers/jobspresso.mjs
+  // emits these permalinks from the board's job feed.
+  'jobspresso.co': (u) => /^\/job\/([^/]+)\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   // wellfound.com/jobs/{id}-{slug}: the leading number is the listing `id`,
   // and the id alone names the posting (one id is served under one slug at a
   // time; any other slug answers 404). /company/{slug}/jobs/{id}-{slug}
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
+  // with the same id answers a redirect to the canonical slug.
+  'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // realworkfromanywhere.com/jobs/{slug}-{id}: the trailing number is the listing id.
+  'realworkfromanywhere.com': (u) => /^\/jobs\/[^/]+-(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobs.solana.com/companies/{company}/jobs/{id}-{slug}: Getro's leading job id.
+  'jobs.solana.com': (u) => /^\/companies\/[^/]+\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // These three carry no number: the job slug is the posting (title-at-company on
+  // cryptojobslist, company-title on cryptocurrencyjobs, title plus a random
+  // suffix on removiet), like Himalayas' job slug.
+  'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // remotehunter.com/apply-with-ai/{uuid}: the UUID names the listing. Any other
+  // path carries no posting id and stays UNKNOWN.
+  'remotehunter.com': (u) => /^\/apply-with-ai\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // haystackapp.io/jobs/{uuid}, plus the flow pages under it (/auto-apply/trial):
+  // the UUID names the listing on every one of them.
+  'haystackapp.io': (u) => /^\/jobs\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/[^?#]*)?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
@@ -495,6 +526,30 @@ export function fragmentPostingId(hash) {
   const match = FRAGMENT_POSTING_ROUTE.exec(hash);
   if (!match) return null;
   try { return decodeURIComponent(match[1]) || null; } catch { return null; }
+}
+
+/**
+ * normalizeUrl()'s key plus the query of a recognized posting route, which
+ * that key drops. Two URLs that share it are two spellings of one link: the
+ * query is folded the way normalizeUrl() folds a URL's own (tracking params,
+ * param order, encoding). Its language is left out: the key has that already.
+ * It tells `#/jobs/detail?id=101` and `?id=202` apart where isLossyPostingKey()
+ * says the plain key does not.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {string} '' when the URL has no key or no posting route.
+ */
+export function fragmentRouteKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return '';
+  const { hash } = new URL(raw.trim());
+  if (!fragmentPostingId(hash)) return '';
+  const query = FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '';
+  const { searchParams } = new URL(normalizeUrl(`https://fragment.invalid/?${query}`));
+  for (const name of [...searchParams.keys()]) {
+    if (LANGUAGE_PARAMS.includes(name.toLowerCase())) searchParams.delete(name);
+  }
+  return `${key}#${searchParams}`;
 }
 
 /**
@@ -644,12 +699,33 @@ export function normalizeUrl(raw) {
 const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
 
 /**
+ * Whether normalizeUrl() drops a part of this fragment that may name the
+ * posting: a route it does not recognize (`#/position/101`), or a recognized
+ * one whose word after `job/` has no digit and whose query holds more than
+ * language and tracking params (`#/jobs/detail?id=101`). `detail` is a page
+ * there and the id is in the query. A word with a digit is read as the id, and
+ * its query (`?tab=a`) as a view of that posting.
+ *
+ * @param {string} hash - A URL's `hash`, leading `#` included.
+ * @returns {boolean}
+ */
+function dropsFragmentIdentity(hash) {
+  if (hash.length <= 1) return false;
+  const id = fragmentPostingId(hash);
+  if (!id) return true;
+  if (/\d/.test(id)) return false;
+  const query = new URLSearchParams(FRAGMENT_POSTING_ROUTE.exec(hash)[2] ?? '');
+  return [...query.keys()].some((name) => !LANGUAGE_PARAMS.includes(name.toLowerCase())
+    && !TRACKING_PARAMS.some((re) => re.test(name)));
+}
+
+/**
  * True when normalizeUrl(raw) is a key that may stand for more than one
- * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
- * posting route, which is how a hash-routed board (`/#/position/101`) names
- * its postings; or the key is an index page with no query. Two different
- * postings can share such a key, so an equal key alone does not prove one
- * posting.
+ * posting. Two cases: normalizeUrl dropped a part of the fragment that may
+ * name the posting (dropsFragmentIdentity()), which is how a hash-routed board
+ * (`/#/position/101`, `/#/jobs/detail?id=101`) names its postings; or the key
+ * is an index page with no query. Two different postings can share such a key,
+ * so an equal key alone does not prove one posting.
  *
  * @param {string} raw - A posting URL.
  * @returns {boolean} false when normalizeUrl yields no key.
@@ -658,7 +734,7 @@ export function isLossyPostingKey(raw) {
   const key = normalizeUrl(raw);
   if (!key) return false;
   const { hash } = new URL(raw.trim());
-  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  if (dropsFragmentIdentity(hash)) return true;
   const keyed = new URL(key);
   return !keyed.search && INDEX_PATH.test(keyed.pathname);
 }
@@ -1104,6 +1180,11 @@ export function canonicalJobKey(raw) {
       u.searchParams.delete(key);
     }
   }
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment (`#/jobs/123?lang=de`) where the
+  // query loop above never looks. normalizeUrl() copies the route's parameters
+  // into the key, which made each language its own posting (#9832).
+  stripFragmentLanguage(u);
   const normalized = normalizeUrl(u.href);
   if (!normalized) return '';
   const out = new URL(normalized);

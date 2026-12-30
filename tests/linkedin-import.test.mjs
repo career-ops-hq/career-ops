@@ -585,6 +585,84 @@ test('a transfer-encoding header is not taken as the job title', () => {
   assert.doesNotMatch(offer.title, /transfer-encoding/i);
 });
 
+test('a transfer-encoding header folded onto a second line reads like the one-line header', () => {
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const source = (header, eol) => ['Content-Type: text/html', header, '', Buffer.from(html, 'utf8').toString('base64'), ''].join(eol);
+  for (const eol of ['\n', '\r\n']) {
+    const oneLine = decodeBase64Parts(source('Content-Transfer-Encoding: base64', eol));
+    for (const [name, fold] of [['space', `${eol} `], ['tab', `${eol}\t`]]) {
+      const mail = source(`Content-Transfer-Encoding:${fold}base64`, eol);
+      // The same text, so a leftover "base64" line cannot become the job title.
+      assert.equal(decodeBase64Parts(mail), oneLine, name);
+      const root = sandbox();
+      try {
+        const file = join(root, 'alert.eml');
+        writeFileSync(file, mail);
+        const result = runCli(root, ['--file', file, '--json']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}\n${result.stdout}`);
+        assert.equal(JSON.parse(result.stdout).added, 1, name);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('only a folded base64 transfer-encoding header is joined', () => {
+  for (const text of [
+    'Content-Transfer-Encoding:\n quoted-printable\n\nbody',
+    'Content-Transfer-Encoding:\nbase64\n\nQUJD',
+    'Subject:\n base64\n\nQUJD',
+    'Content-Transfer-Encoding:\n base64 is an encoding\n\nQUJD',
+  ]) assert.equal(decodeBase64Parts(text), text);
+});
+
+test('a base64 part is read when the line under its headers holds spaces, or a mark opens the file', () => {
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const encoded = Buffer.from(html, 'utf8').toString('base64');
+  const header = 'Content-Transfer-Encoding: base64';
+  for (const eol of ['\n', '\r\n']) {
+    for (const [name, top] of [
+      ['a space', [header, ' ']],
+      ['a tab', [header, '\t']],
+      ['two lines of spaces', [header, ' ', '  ']],
+      ['a byte order mark', [`\uFEFF${header}`, '']],
+      ['a byte order mark and a folded header', ['\uFEFFContent-Transfer-Encoding:', ' base64', '']],
+    ]) {
+      const root = sandbox();
+      try {
+        const file = join(root, 'alert.eml');
+        writeFileSync(file, [...top, encoded, ''].join(eol));
+        const result = runCli(root, ['--file', file, '--json']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}\n${result.stdout}`);
+        assert.equal(JSON.parse(result.stdout).added, 1, name);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('a line of spaces ends the headers only when base64 follows it', () => {
+  // Words are letters too, so they would decode to noise.
+  const words = `Content-Transfer-Encoding: base64\n \nData Analyst\nNorthwind\nhttps://www.linkedin.com/jobs/view/${A}\n`;
+  assert.equal(decodeBase64Parts(words), words);
+  // One in the middle of the headers does not hide the blank line below it.
+  const encoded = Buffer.from(`https://www.linkedin.com/comm/jobs/view/${B}?trk=eml`, 'utf8').toString('base64');
+  for (const rest of [['Content-Type: text/plain'], [` ${'aB3'.repeat(14)}`]]) {
+    const mail = ['Content-Transfer-Encoding: base64', 'X-Token:', ' ', ...rest, '', encoded, ''].join('\n');
+    assert.deepEqual(linkedInJobsFromText(decodeBase64Parts(mail)).map((job) => job.id), [B], rest[0]);
+  }
+});
+
+test('one huge base64 line is cut at the size limit, not a crash', () => {
+  const huge = 'A'.repeat(7_000_000);
+  for (const top of [' ', '\nQUJD\n']) {
+    const decoded = decodeBase64Parts(`Content-Transfer-Encoding: base64\n${top}\n${huge}`);
+    assert.equal(decoded.length, 2_000_001);
+  }
+});
+
 test('a paste over the size limit is still refused as too large', () => {
   const root = sandbox();
   try {

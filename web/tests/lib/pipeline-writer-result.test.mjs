@@ -24,6 +24,13 @@ test("the writer's own answer passes through", () => {
   );
 });
 
+test("a failed history write is passed on beside the count, not as an error", () => {
+  assert.deepEqual(
+    pipelineWriterResult('{"added":2,"historyError":"disk full"}', "", { code: 0, signal: null }),
+    { added: 2, historyError: "disk full" },
+  );
+});
+
 test("a stray line before the answer does not hide it", () => {
   assert.deepEqual(pipelineWriterResult('[dotenv] loaded\n{"added":2}', "", { code: 0, signal: null }), { added: 2 });
 });
