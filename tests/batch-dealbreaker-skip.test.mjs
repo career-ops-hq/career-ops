@@ -166,6 +166,7 @@ handle_result
     ['a glued row that is not SKIP', glue(skipRow({ status: 'Evaluated' }))],
     ['a glued row with another number than the reserved one', glue(skipRow({ num: '041' }))],
     ['a glued row without the quoted rule', glue(skipRow({ notes: 'on-site' }))],
+    ['a glued row whose URL ends a longer URL', glue(skipRow().replace(/(?=https:[^\t\n]*\n$)/, 'https://redirect.example.test/?next='))],
     ['a row missing a tab elsewhere', skipRow().replace('N/A\t', 'N/A')],
     ['a row missing two tabs', glue(skipRow()).replace('N/A\t', 'N/A')],
     ['a row that is not SKIP', skipRow({ status: 'Evaluated' })],

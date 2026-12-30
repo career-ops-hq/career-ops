@@ -2827,8 +2827,9 @@ process_offer() {
           const head = lines[0].split("\t");
           const row = lines[1].split("\t");
           // A worker can drop the one tab between the last two columns, so the
-          // url ends the field before it. Split there, then check as usual.
-          const glued = row.length === head.length - 1 && head.at(-1) === "url" && row.at(-1) !== url && row.at(-1).endsWith(url);
+          // url ends the field before it, right after the closing quote of the
+          // notes. Split there, then check as usual.
+          const glued = row.length === head.length - 1 && head.at(-1) === "url" && row.at(-1) !== url && row.at(-1).endsWith(`"${url}`);
           if (glued) row.push(row.pop().slice(0, -url.length), url);
           const field = (name) => row[head.indexOf(name)] ?? "";
           if (field("status") !== "SKIP" || field("url") !== url || !field("notes").startsWith("Dealbreaker: \"")) process.exit(1);
