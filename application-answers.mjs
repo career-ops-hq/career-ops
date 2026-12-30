@@ -396,6 +396,19 @@ function sliceGroups(body, headingPrefix = '###') {
   return (headingPrefix === '###' && groupsPastOldValues(body)) || cutGroups(body, body, headingPrefix);
 }
 
+/**
+ * Whether the answer groups of a section are, line for line, how this script
+ * writes `normalized` now or wrote it before: until 2026-12-07 the further lines
+ * of a value had no indent. Blank lines and trailing spaces do not count.
+ */
+function groupsHoldSnapshot(groups, normalized) {
+  const lines = ({ freeText, selections, fieldValues, files }) => JSON.stringify(
+    [freeText, selections, fieldValues, files].map((group) => group.split('\n').map((line) => line.trimEnd()).filter(Boolean)),
+  );
+  return [COMPACT_CONTINUATION, OLD_COMPACT_CONTINUATION, '']
+    .some((indent) => lines(groups) === lines(sliceGroups(formatSnapshotGroups(normalized, '###', indent))));
+}
+
 const SECTION_META_LINE_RE = /^\*\*(?:Date|State|Version|Content-Hash|Observed-Hash|Provenance|Supersedes):\*\*/;
 
 /**
@@ -926,17 +939,6 @@ function upsertAsLf(reportText, snapshot) {
   const hasBlankQuestion = prevParsed.freeText.some((entry) => !entry.question);
   const sameContent = prevHash === nextHash && !hasBlankQuestion;
 
-  // A prior section whose entries cannot be read back would be archived as a
-  // lossy parse and the original lines lost. Refuse instead of dropping them.
-  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted' || hasBlankQuestion) && !sameContent) {
-    parseBodySnapshot(span.body, strictRead);
-  }
-
-  // A submitted section is never demoted by a write that omits the state.
-  if (snapshot?.state === undefined && prevState === 'submitted' && prevHash !== nextHash) {
-    throw new Error('Application answers are submitted: pass an explicit state (for example --state filled) to change their content');
-  }
-
   // Guard against accidental replay without --state: keep existing 'submitted'
   // state when incoming content is identical and caller omitted state.
   const effectiveState = (snapshot?.state === undefined && prevState === 'submitted' && prevHash === nextHash)
@@ -944,10 +946,26 @@ function upsertAsLf(reportText, snapshot) {
     : normalized.state;
   const effectiveNormalized = effectiveState === normalized.state ? normalized : { ...normalized, state: effectiveState };
 
-  // Text outside the parsed groups would vanish from the rewritten section and
-  // from the archive. A pure replay (same content, same state) rewrites nothing.
+  // A pure replay (same content, same state) rewrites nothing.
   const isReplay = sameContent && (strictReadable || existingMeta.hasVersionMeta)
     && prevState === effectiveState && (existingMeta.hasVersionMeta || prevState === 'submitted');
+
+  // A line that cannot be read back is in neither the archive nor the hashes, so
+  // rewriting the section would drop it without a trace. Refuse, unless nothing
+  // goes to the archive and this script wrote every line itself, in a form its
+  // reader does not take. So such a filled form can still be marked submitted.
+  if (!strictReadable && !isReplay) {
+    const archives = prevState === 'submitted' || (existingMeta.hasVersionMeta && !sameContent);
+    if (archives || !groupsHoldSnapshot(existingGroups, normalized)) parseBodySnapshot(span.body, strictRead);
+  }
+
+  // A submitted section is never demoted by a write that omits the state.
+  if (snapshot?.state === undefined && prevState === 'submitted' && prevHash !== nextHash) {
+    throw new Error('Application answers are submitted: pass an explicit state (for example --state filled) to change their content');
+  }
+
+  // Text outside the parsed groups would vanish from the rewritten section and
+  // from the archive.
   // A stub with no group headings, no version metadata and no submission (the
   // pre-answers placeholder) has nothing structured to lose; replacing it is the
   // long-standing behavior.
@@ -1007,7 +1025,8 @@ function upsertAsLf(reportText, snapshot) {
       ? `Version ${currentVersion} (${sealedContentHash ?? prevHash})`
       : `prior-on-disk (${prevObservedHash})`;
   } else {
-    // Legacy unsealed non-submitted section that fails strict parsing (corrupted bytes).
+    // An unsealed filled section with an unreadable line, let through above
+    // because the new section holds the same answers: nothing to archive.
     nextVersion = 1;
     supersedes = null;
   }
