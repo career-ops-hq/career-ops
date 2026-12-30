@@ -1692,10 +1692,10 @@ const TrackerRow = memo(function TrackerRow({
               <ExternalLink className="size-3 shrink-0" />
             </a>
           )}
+          {rowOnPipelineTab(r.status, "SKIP") && r.notes && (
+            <span className="min-w-0 max-w-64 flex-1 truncate text-xs text-faint" title={r.notes}>{t("Reason: {reason}", { reason: r.notes })}</span>
+          )}
         </div>
-        {rowOnPipelineTab(r.status, "SKIP") && r.notes && (
-          <span className="mt-0.5 block line-clamp-2 text-xs text-faint [overflow-wrap:anywhere]" title={r.notes}>{t("Reason: {reason}", { reason: r.notes })}</span>
-        )}
       </td>
       <td className="px-4 py-3">
         {scoreCell(r.score).scored ? (

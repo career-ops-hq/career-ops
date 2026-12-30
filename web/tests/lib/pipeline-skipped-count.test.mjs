@@ -29,3 +29,10 @@ test("a skip reason shows for every spelling the Skip tab accepts", () => {
   assert.equal(rowOnPipelineTab("Applied", "SKIP"), false);
   assert.match(view, /\{rowOnPipelineTab\(r\.status, "SKIP"\) && r\.notes && \(/);
 });
+
+test("a skip reason sits on the role's line, so a SKIP row keeps the shared row height", () => {
+  const reason = view.indexOf('{rowOnPipelineTab(r.status, "SKIP") && r.notes && (');
+  const cell = view.lastIndexOf('<div className="flex min-w-0 items-center gap-2">', reason);
+  assert.doesNotMatch(view.slice(cell, reason), /<\/div>/);
+  assert.match(view.slice(reason, view.indexOf("</td>", reason)), /min-w-0 [^"]*truncate[^>]*title=\{r\.notes\}/);
+});
