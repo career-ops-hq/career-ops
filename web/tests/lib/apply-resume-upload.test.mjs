@@ -54,7 +54,7 @@ for (const exactFails of [false, true]) {
       }),
       evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
     };
-    const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+    const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
     const result = await withSession(frame, page, (id) => fillSession(id, {}, [cover, resume], "/fixture/cv.pdf"));
     assert.deepEqual(uploads, exactFails ? [] : [{ selector: '[data-co-field="resume"]', file: "/fixture/cv.pdf" }]);
     assert.equal(result.steps.length, 1);
@@ -81,7 +81,7 @@ test("CV upload carries the display name and leaves the file on disk as it was",
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   const result = await withSession(frame, page, (id) => fillSession(id, {}, [resume], onDisk, "Jane-Doe-Data-Engineer-CV.pdf"));
   assert.equal(result.steps[0].ok, true);
   assert.equal(uploads.length, 1);
@@ -103,7 +103,7 @@ test("CV upload without a display name still sends the path", async () => {
     }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
-  const page = { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
+  const page = { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] };
   await withSession(frame, page, (id) => fillSession(id, {}, [resume], "/fixture/cv.pdf"));
   assert.deepEqual(uploads, ["/fixture/cv.pdf"]);
 });
@@ -132,7 +132,7 @@ function liveResume({ stuck = false, replaced = false, swappedFor = null } = {})
     locator: () => ({ count: async () => 0, first: () => input }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [], unverified: [] }),
   };
-  return { live, frame, page: { screenshot: async () => Buffer.from("fixture"), frames: () => [frame] } };
+  return { live, frame, page: { on() {}, off() {}, screenshot: async () => Buffer.from("fixture"), frames: () => [frame] } };
 }
 const codes = (result) => result.issues.map((issue) => issue.code);
 const namesOn = (live) => live.files.map((file) => file.name);
@@ -360,7 +360,7 @@ for (const readFails of [false, true]) {
     await withSession(frame, page, async (id) => {
       await fillSession(id, {}, [resume], "/fixture/cv.pdf");
       const started = overlap(frame.locator('"resume"').first(), () => fillSession(id, {}, [resume2], "/fixture/other-cv.pdf"), readFails);
-      assert.deepEqual(codes(await fillSession(id, {}, [resume])), [readFails ? "cv-may-remain" : "cv-removed"]);
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), [readFails ? "cv-may-remain" : "cv-removed", "fill-ended"]);
       await started.second;
       assert.deepEqual(namesOn(two), ["other-cv.pdf"]);
       assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2])), ["cv-removed"]);

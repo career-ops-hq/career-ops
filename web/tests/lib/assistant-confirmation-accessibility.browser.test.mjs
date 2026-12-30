@@ -199,6 +199,7 @@ test("assistant confirmations report settled writes and an empty launch accurate
     await writeResponse.fulfill({ status, json });
     if (status === 200) {
       await latest.getByText("✓ saved", { exact: true }).waitFor();
+      await latest.getByRole("status").filter({ hasText: /^Save your profile.*✓ saved$/ }).waitFor({ state: "attached", timeout: 5_000 });
       await saveNote.waitFor();
     } else {
       await latest.getByRole("alert").filter({ hasText: /Profile was changed/ }).waitFor();

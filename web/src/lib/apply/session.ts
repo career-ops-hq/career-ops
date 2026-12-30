@@ -8,7 +8,8 @@ import { restoreAgentTags } from "./agent-interpret";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
-import { handOver } from "./drive-action.mjs";
+import { armSubmitBlock, endDrive, handOver, stillHeld, takeDrive, watchFrame } from "./drive-action.mjs";
+import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
@@ -188,7 +189,7 @@ type SentCv = { field: string; file: string };
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; cvStep?: Promise<unknown>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvFiles?: SentCv[]; moved?: boolean; handoffHosts?: string[] };
 
 // Which question each field id stands for (askedAs), kept as long as the session:
 // the page may still hold the fields of an earlier read. One list per reader.
@@ -650,13 +651,11 @@ function settleUpload(sent: SentCv[], field: string, held: string[]): void {
   if (at >= 0) sent.splice(at, 1);
 }
 
-/** Run the CV steps of one form one at a time. Two fills can overlap when the
- *  connection drops during the first, and the form and the list of uploads must
- *  not change in between. */
-function oneCvStep<T>(s: Session, step: () => Promise<T>): Promise<T> {
-  const run = (s.cvStep ?? Promise.resolve()).then(step);
-  s.cvStep = run.catch(() => {});
-  return run;
+/** The warning for a CV of an earlier try that may still be on the form, if there is one. */
+export function earlierCvLeft(id: string): ApplyIssue[] {
+  return SESSIONS.get(id)?.cvFiles?.length
+    ? [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }]
+    : [];
 }
 
 /** Take a CV this session attached on an earlier try off the form, for a try
@@ -665,19 +664,15 @@ function oneCvStep<T>(s: Session, step: () => Promise<T>): Promise<T> {
  *  An employer's form can also take the upload and swap the input, or stop
  *  listing a field, so unless every upload is accounted for in the field it went
  *  to, the user is told to look. */
-export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
-  const s = SESSIONS.get(id);
-  return s ? oneCvStep(s, () => takeEarlierCvOff(s, fieldsMeta)) : [];
-}
-
-async function takeEarlierCvOff(s: Session, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
+async function removeEarlierCv(s: Session, frame: Frame, fieldsMeta: ApplyField[], mayFill: () => Promise<boolean>): Promise<ApplyIssue[]> {
   if (!s.cvFiles?.length) return [];
   const ours = s.cvFiles.map((cv) => cv.file);
   let removed = false;
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
-    const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+    const input = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
     try {
+      if (!(await mayFill())) break;
       const before = await clearIfOurs(input, ours);
       if (!before.some((file) => ours.includes(file))) {
         // Empty says nothing. A file here is the user's own, in place of ours.
@@ -692,44 +687,25 @@ async function takeEarlierCvOff(s: Session, fieldsMeta: ApplyField[]): Promise<A
     }
   }
   // An upload that was never read back ("") is never settled either.
-  if (s.cvFiles.length) {
-    return [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }];
-  }
+  if (s.cvFiles.length) return earlierCvLeft(s.id);
   return removed
     ? [{ level: "warn", code: "cv-removed", message: "career-ops took off the CV it added to this form on an earlier try. Attach the right one yourself before you submit." }]
     : [];
 }
 
-/** Fill the real form with verified answers, screenshotting after each field.
- *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
- *  submit/apply control — only fills/selects/checks/attaches. */
-export async function fillSession(
-  id: string,
+/** The fields themselves, and what became of an earlier CV. `mayFill` is asked before
+ *  each one: false leaves it to the human. */
+async function fillFields(
+  s: Session,
+  frame: Frame,
   answers: Record<string, string>,
   fieldsMeta: ApplyField[],
+  mayFill: () => Promise<boolean>,
   cvPath?: string,
   cvUploadName?: string,
-  /** Answers to compare at read-back. Defaults to the map this call typed. */
-  readbackAnswers?: Record<string, string>,
-): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
-  const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found (it may have expired)");
-  if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
-    return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
-  }
+): Promise<{ steps: FillStep[]; cvIssues: ApplyIssue[] }> {
   const byId = new Map(fieldsMeta.map((f) => [f.id, f]));
   const steps: FillStep[] = [];
-  // Belt-and-suspenders: if filling ever navigates the page (i.e. something got
-  // submitted), the URL path changes. We never submit by construction, but we
-  // report it so the caller can flag it instead of silently "succeeding".
-  const startPath = (() => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
-    }
-  })();
-
   const shoot = async () => {
     try {
       const buf = await s.page.screenshot({ type: "jpeg", quality: 38 });
@@ -743,7 +719,8 @@ export async function fillSession(
   //    answer). The real <input type=file> was tagged data-co-field at extract
   //    time; setInputFiles works even when the ATS visually hides it behind a
   //    dropzone. Other file fields (cover letter, portfolio) are left to the user.
-  if (cvPath) await oneCvStep(s, async () => {
+  let cvIssues: ApplyIssue[] = [];
+  if (cvPath) {
     // The employer sees the uploaded file's name, so send cvUploadName when
     // given; the file on disk keeps its own name (#6399).
     const cvFile = cvUploadFile(cvPath, cvUploadName);
@@ -751,7 +728,8 @@ export async function fillSession(
       if (!isResumeField(meta)) continue;
       let ok = false;
       try {
-        const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+        if (!(await mayFill())) throw new Error("not filled");
+        const input = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
         const replaced = await filesOn(input).catch(() => []);
         await input.setInputFiles(cvFile);
         ok = true;
@@ -773,9 +751,9 @@ export async function fillSession(
       }
       steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
     }
-  });
-
-  const earlierCv = cvPath ? [] : await removeEarlierCv(id, fieldsMeta);
+  } else {
+    cvIssues = await removeEarlierCv(s, frame, fieldsMeta, mayFill);
+  }
 
   for (const [fid, raw] of Object.entries(answers)) {
     const meta = byId.get(fid);
@@ -789,15 +767,16 @@ export async function fillSession(
       steps.push({ fieldId: fid, label: `${meta.label} — you confirm`, ok: false, thumb: undefined });
       continue;
     }
-    // Nothing on the page asks this any more (restoreTags): nothing to wait for.
-    if (!(await s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).count().catch(() => 0))) {
+    // Nothing on the page asks this any more (restoreTags): nothing to wait for. Only
+    // asked while the page may be filled: one that has moved on may never answer.
+    if (!(await mayFill()) || !(await frame.locator(`[data-co-field="${cssAttr(fid)}"]`).count().catch(() => 0))) {
       steps.push({ fieldId: fid, label: meta.label, ok: false, thumb: undefined });
       continue;
     }
     let ok = false;
     let gaveUp = false;
     try {
-      const loc = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
+      const loc = frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
       if (meta.combobox) {
         // react-select: open, type to filter, CLICK the matching option. We never
         // press Enter — in a form, Enter can submit. Clicking an option can't.
@@ -811,7 +790,7 @@ export async function fillSession(
         });
         await s.page.waitForTimeout(300);
         const menu = '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"]';
-        const options = s.frame.locator(menu);
+        const options = frame.locator(menu);
         const pick = pickComboboxOption(await options.allInnerTexts(), value);
         if (pick >= 0) {
           await options.nth(pick).click();
@@ -828,7 +807,7 @@ export async function fillSession(
       } else if (meta.type === "checkbox" && meta.options?.length) {
         const wanted = checkboxSelections(value, meta.options);
         const consent = (label: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(label);
-        const boxes = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
+        const boxes = frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
         const count = await boxes.count();
         let checked = 0;
         let missed = 0;
@@ -863,7 +842,7 @@ export async function fillSession(
             done = true;
           } else {
             const cid = await loc.getAttribute("id").catch(() => null);
-            const lab = cid ? s.frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
+            const lab = cid ? frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
             if (lab && (await lab.count())) {
               await lab.click().catch(() => {});
               done = true;
@@ -879,11 +858,11 @@ export async function fillSession(
         }
         gaveUp = !done;
       } else if (meta.type === "radio") {
-        const r = s.frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
+        const r = frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
         await r.check({ timeout: 3000 }).catch(async () => {
           await r.check({ force: true }).catch(async () => {
             const rid = await r.getAttribute("id").catch(() => null);
-            if (rid) await s.frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
+            if (rid) await frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
             else gaveUp = true;
           });
         });
@@ -908,30 +887,133 @@ export async function fillSession(
     }
     steps.push({ fieldId: fid, label: meta.label, ok, thumb: await shoot() });
   }
-  const endPath = (() => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
+  return { steps, cvIssues };
+}
+
+/** `takenOver` says whether another fill has started on the page since. */
+type FillResult = { steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[]; takenOver?: () => boolean };
+
+/** The answer to a fill of a page that an earlier one left blocked, and that does not
+ *  answer. Null when the page can be filled. */
+export async function heldFill(id: string): Promise<FillResult | null> {
+  const s = SESSIONS.get(id);
+  if (!s || !(await stillHeld(s.page))) return null;
+  return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...(s.moved ? [fillIssue("page-moved")] : []), fillIssue("submit-held")] };
+}
+
+/** Fill the real form with verified answers, screenshotting after each field.
+ *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
+ *  submit/apply control — only fills/selects/checks/attaches. A form can submit
+ *  itself once it has its answers, so the page's own submission is blocked from
+ *  before the first field until the page is quiet again (armSubmitBlock lists what
+ *  that leaves). */
+export async function fillSession(
+  id: string,
+  answers: Record<string, string>,
+  fieldsMeta: ApplyField[],
+  cvPath?: string,
+  cvUploadName?: string,
+  /** Answers to compare at read-back. Defaults to the map this call typed. */
+  readbackAnswers?: Record<string, string>,
+  /** Run once this fill has the page, right before its first field. False: the page is
+   *  not to be filled. */
+  prepare?: () => Promise<boolean>,
+): Promise<FillResult> {
+  const s = SESSIONS.get(id);
+  if (!s) throw new Error("apply session not found (it may have expired)");
+  const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
+  // One fill or drive at a time on this page: the first to finish would take the
+  // block off under the other.
+  // An AI drive that is just ending can find the form in another frame. This fill keeps
+  // to its own, and stops then.
+  const { frame } = s;
+  const run = await takeDrive(s.page, frame);
+  // The earlier one may have left a page that no longer answers.
+  const held = await heldFill(id);
+  if (held) return held;
+  let ready = run.ended;
+  const wall: ApplyIssue[] = [];
+  try {
+    if (!ready && (!prepare || await prepare())) {
+      // Closed meanwhile, by the refusal of an earlier fill or because it expired.
+      if (SESSIONS.get(id) !== s) throw new Error("apply session not found (it may have expired)");
+      ready = !formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) && !(await pageHasPassword(s.page));
+      if (!ready) wall.push({ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE });
     }
-  })();
-  // Read the real form back: did every answer actually land? any validation
-  // error? — so we warn the user about silent divergence before the handoff.
-  const issues = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
-    { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
-  ] as ApplyIssue[]);
-  return { steps, navigated: endPath !== startPath, issues: [...earlierCv, ...issues] };
+  } finally {
+    if (!ready) await endDrive(s.page, run);
+  }
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutMove()] };
+  // Belt-and-suspenders: if the page moves on during the fill, something may have
+  // been submitted after all. The URL path shows it, or the document, which is a
+  // new one even when the form posts back to its own address. We report it so the
+  // caller can flag it instead of silently "succeeding". `moved` keeps it for
+  // every later fill, by the AI too: the application may still have been sent.
+  // `navigated` is that memory, `movedNow` is about this fill alone.
+  const watch = watchFrame(s.page, frame);
+  let finished = () => {};
+  run.acting = new Promise<void>((resolve) => { finished = resolve; });
+  let blockable = true;
+  // Before every field: a page that rewrites itself with document.open() loses the
+  // block's listeners. False leaves the rest of the form alone. A new document has
+  // none of these fields, and each would wait out its timeout.
+  const mayFill = async () => {
+    if (run.ended || !blockable || watch.replaced || s.frame !== frame) return false;
+    blockable = await frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
+    return blockable && !run.ended && !watch.replaced && s.frame === frame;
+  };
+  let steps: FillStep[];
+  let cvIssues: ApplyIssue[];
+  let late = 0;
+  let readback: ApplyIssue[] = [];
+  try {
+    try {
+      ({ steps, cvIssues } = await fillFields(s, frame, answers, fieldsMeta, mayFill, cvPath, cvUploadName));
+      // The settling time runs from the end of the last field, not from its start.
+      if (steps.length || cvIssues.length) await mayFill();
+    } finally {
+      // The human submits from this page next, so the block never outlives the fill,
+      // unless the page is still trying to submit.
+      finished();
+      late = await endDrive(s.page, run);
+    }
+    // Read the real form back: did every answer actually land? any validation
+    // error? — so we warn the user about silent divergence before the handoff.
+    // A page that is still blocked is not opened, and it may never answer.
+    if (!run.ended && !run.held && !watch.replaced) {
+      readback = await verifyFill(frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+        { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
+      ] as ApplyIssue[]);
+    }
+  } finally {
+    watch.stop();
+  }
+  // Only now: the page can also move while it is read.
+  const movedNow = watch.moved;
+  const navigated = (s.moved ||= movedNow);
+  // A new document has none of the fields that were filled.
+  const issues: ApplyIssue[] = [...cvIssues, ...(watch.replaced ? [] : readback), ...aboutMove()];
+  // A page that moved could not be blocked because it was on its way out.
+  if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
+  // Another fill started, perhaps only while this one read the form back: handing the
+  // page over would end that one.
+  const takenOver = () => run.ended || s.frame !== frame;
+  if (takenOver()) issues.push(fillIssue("fill-ended"));
+  if (run.held) issues.push(fillIssue("submit-held"));
+  else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
+  return { steps, navigated, movedNow, issues, takenOver };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The
  *  window was kept OFF-SCREEN during fill, so bringToFront alone wouldn't make it
- *  visible — we reposition it on-screen via CDP first. We never submit. */
-export async function handoffSession(id: string): Promise<void> {
+ *  visible — we reposition it on-screen via CDP first. We never submit. False when
+ *  the form keeps trying to submit itself: it stays blocked, and off-screen. */
+export async function handoffSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found");
+  if (!s) throw new Error("apply session not found (it may have expired)");
   // A drive that is still running would act on the human's page and stop their
   // submit. A client that lost its stream can get here through a plain fill.
-  await handOver(s.page, async () => {
+  return await handOver(s.page, async () => {
     try {
       const cdp = await s.context.newCDPSession(s.page);
       const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };

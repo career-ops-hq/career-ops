@@ -101,8 +101,9 @@ function ensureGitignored() {
 }
 
 function oneLine(s) {
-  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs
-  return String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs.
+  // Pasted text can also hold the invisible line breaks U+2028 and U+2029.
+  return String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
@@ -130,12 +131,15 @@ function ensureFile() {
 
 // Parse the checklist into items, in file order. `num` is the stable 1-based
 // item number used by `list` and `resolve` — it is the position in the FULL
-// list, so resolving an item never renumbers the others.
+// list, so resolving an item never renumbers the others. The text is
+// `[^\r]*`, not `.*`: a dot also stops at U+2028 and U+2029, which pasted text can
+// hold, and the item was lost. web/src/lib/agent-inbox-parse.mjs has to count the
+// same items.
 function parseItems() {
   if (!existsSync(PATH)) return [];
   const items = [];
   readFileSync(PATH, 'utf8').split('\n').forEach((line, i) => {
-    const m = /^- \[([ xX])\]\s*(.*)$/.exec(line.trim());
+    const m = /^- \[([ xX])\]\s*([^\r]*)$/.exec(line.trim());
     if (m) items.push({ num: items.length + 1, line: i, done: m[1].toLowerCase() === 'x', text: m[2] });
   });
   return items;
@@ -321,8 +325,9 @@ function list() {
  * Extract the displayed timestamp and request text from a parsed checklist item
  * by stripping any completion result suffix and splitting the local timestamp.
  * A resolved item gives two requests, up to its last "→ result:" and up to its
- * first. They differ only when the request contains the text, and the web inbox
- * page (web/src/lib/agent-inbox-parse.mjs) sends the request up to the first.
+ * first. They differ only when the request contains the text. The web inbox page
+ * (web/src/lib/agent-inbox-parse.mjs) sends the request up to the last; an older
+ * web/, which updates separately from this script, sends it up to the first.
  */
 function extractItemIdentity(target) {
   const marks = target.done ? resultMarks(target.text) : [];
