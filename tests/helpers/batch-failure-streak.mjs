@@ -60,7 +60,6 @@ function runnerIn(dir) {
           pause)
             for _ in {1..600}; do [[ ! -f all-started ]] || break; command sleep 0.05; done
             echo "You've hit your session limit"; return 1 ;;
-          row) echo row > batch/tracker-additions/1.tsv; echo 'Login expired'; return 1 ;;
           finish)
             echo report > "reports/$(printf '%03d' "$(cat report-counter)")-role.md"
             echo finished > batch/tracker-additions/1.tsv

@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { rmSync } from './helpers.mjs';
 import { withFailureStreakRunner } from './helpers/batch-failure-streak.mjs';
 
 // An outage, an expired login or a broken install fails every offer in the
@@ -77,24 +76,11 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.doesNotMatch(next.output, /Batch paused/);
 }));
 
-test('a run that stops before the second copy of an offer merges what the first one finished, not what it left', () => withFailureStreakRunner(({ dir, run }) => {
-  const additions = join(dir, 'batch/tracker-additions');
-  // The input lists offer 1 twice. The run finishes the first copy and stops
-  // before the second, so the result waiting to merge is this run's own.
-  const twice = run({ ids: [1, 2, 3, 4, 1], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
-  assert.match(twice.output, /=== Stopped:/, twice.output);
-  assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
-  assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
-
-  // Here its first copy writes a row, fails and uses up its retries. The limit in
-  // the notice gets the next run to it; the same limit would skip it and merge the row.
-  rmSync(additions, { recursive: true, force: true });
-  mkdirSync(additions, { recursive: true });
-  const spent = run({ ids: [1, 2, 3, 1], acts: ['row', 'outage', 'outage'], args: '--parallel 1 --max-retries 1' });
-  assert.doesNotMatch(spent.output, /merge sees/, spent.output);
-  const limits = [...spent.output.matchAll(/offer #1 was cut off or failed.* with --max-retries (\d+) or higher /g)].map(m => m[1]);
-  assert.deepEqual(limits, ['2', '2'], spent.output);
-  const reached = run({ ids: [1, 2, 3, 1], acts: Array(4).fill('decline'), args: `--parallel 1 --max-retries ${limits[0]}`, state: spent.rows.map(r => r.join('\t')) });
-  assert.match(reached.output, /^merge sees: *$/m, reached.output);
-  assert.deepEqual(readdirSync(additions), [], reached.output);
+test('an offer the input lists twice is evaluated once and keeps its result', () => withFailureStreakRunner(({ run }) => {
+  for (const parallel of [1, 2]) {
+    const twice = run({ ids: [1, 1], acts: ['finish', 'decline'], args: `--parallel ${parallel}` });
+    assert.equal(twice.calls, 1, twice.output);
+    assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
+    assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
+  }
 }));

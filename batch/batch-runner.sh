@@ -3049,8 +3049,7 @@ unstarted_offer_holding_merge() {
   local id report_num tsv
   for id in "$@"; do
     case "$(get_status "$id")" in
-      # The input can list an id twice, so this run may have finished it.
-      none|completed|skipped) continue ;;
+      none) continue ;;
       processing|rate_limited) echo "$id"; return 0 ;;
     esac
     report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
@@ -3062,17 +3061,10 @@ unstarted_offer_holding_merge() {
   done
 }
 
-# "$@" are the offers the run did not start.
 print_merge_held() {
-  # Name options that select them: one that failed is skipped at a limit it has
-  # used up, and only --resume-paused takes a paused one.
-  local id retries limit=$MAX_RETRIES options
-  for id in "$@"; do
-    [[ "$(get_status "$id")" == "failed" ]] || continue
-    retries=$(get_retries "$id")
-    if (( retries >= limit )); then limit=$((retries + 1)); fi
-  done
-  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  # Name options that select the held offer: one that failed is skipped at a
+  # lower limit, and only --resume-paused takes a paused one.
+  local options="with --max-retries $MAX_RETRIES or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
   if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
     options="with --resume-paused and without --limit, --company or --start-from"
   fi
@@ -3458,6 +3450,12 @@ main() {
       fi
     fi
 
+    # Two workers for one id would overwrite each other's state row.
+    if [[ " ${pending_ids[*]-} " == *" $id "* ]]; then
+      echo "SKIP #$id: an earlier row already uses this id. A different posting needs its own id ($url)"
+      continue
+    fi
+
     if (( LIMIT > 0 )) && (( ${#pending_ids[@]} >= LIMIT )); then
       break
     fi
@@ -3638,7 +3636,7 @@ main() {
     MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
   fi
   if [[ -n "$MERGE_HELD_BY" ]]; then
-    print_merge_held "${pending_ids[@]:$done_jobs}"
+    print_merge_held
   else
     merge_tracker
   fi
@@ -3650,7 +3648,7 @@ main() {
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     print_failure_streak_stop
     if [[ -n "$MERGE_HELD_BY" ]]; then
-      print_merge_held "${pending_ids[@]:$done_jobs}"
+      print_merge_held
     fi
   fi
 

@@ -56,8 +56,4 @@ test('a run that stops before an offer whose last attempt left a row merges noth
   const rowless = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('failed', []) });
   assert.match(rowless.output, /=== Stopped:[\s\S]*^merge sees: 6\.tsv$/m, rowless.output);
   assert.doesNotMatch(rowless.output, /Results not merged yet/);
-
-  // The limit covers every offer the run did not start, not only the named one.
-  const both = run({ ids: [1, 2, 3, 5, 1], acts: Array(3).fill('outage'), args: '--parallel 1 --max-retries 1', state: earlier('processing', ['5.tsv']) });
-  assert.match(both.output, /offer #5 was cut off or failed.* instead of the same command, .* with --max-retries 2 or higher /, both.output);
 }));
