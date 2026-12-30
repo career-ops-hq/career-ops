@@ -92,6 +92,30 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(crlfRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
+test('compression preserves code spans delimited by matching backtick runs', () => {
+  const literal = '``the literal `in order to`  label``';
+  const triple = '```the literal ``in order to``  label```';
+  for (const mode of ['caveman', 'ultracave']) {
+    assert.equal(cavemanCompressMarkdown(`In order to test, emit ${literal} and ${triple}.`, { mode }).text,
+      `to test, emit ${literal} and ${triple}.`);
+  }
+});
+
+test('compression preserves a code span across lines of one paragraph', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const literal = `\`the label${eol}in order to compare\``;
+    assert.equal(cavemanCompressMarkdown(`In order to test, emit ${literal}.`).text, `to test, emit ${literal}.`);
+  }
+});
+
+test('unmatched backticks leave prose compressible and do not consume a valid span', () => {
+  const input = 'Keep unmatched `` in order to demonstrate `the exact  status`.\n\n'
+    + 'In order to start a new paragraph, another `` follows.';
+  assert.equal(cavemanCompressMarkdown(input).text,
+    'Keep unmatched `` to demonstrate `the exact  status`.\n\n'
+    + 'to start new paragraph, another `` follows.');
+});
+
 test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates, DEAD_POSTING, market boundary, and all A-H report rules', () => {
   const rawOferta = readFileSync(join(ROOT, 'modes', 'oferta.md'), 'utf-8');
   const { text, prunedSections } = pruneHeadlessOfertaSections(rawOferta);
