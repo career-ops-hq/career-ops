@@ -262,6 +262,24 @@ test('a one-line project item passes, and its description may not be split', asy
   assert.match(await runLatexLockedSections(split, { root }), /split, merged/);
 });
 
+test('a bold project name ends the heading, whatever punctuation it holds', async (t) => {
+  for (const [line, name] of [['**Ledger CLI:** Keeps books from the command line', 'Ledger CLI:'],
+    ['**Ledger CLI - Pro** -- Keeps books from the command line', 'Ledger CLI - Pro']]) {
+    const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line', `- ${line}`);
+    const root = workspace(t, { cv, locked: ['Projects'] });
+    const project = (bullets) => build(root, (p) => { p.projects = [{ name, dates: '', bullets }]; });
+    assert.equal(await runLatexLockedSections(project(['Keeps books from the command line']), { root }), null, line);
+    assert.match(await runLatexLockedSections(project(['Keeps books', 'from the command line']), { root }), /split, merged/, line);
+  }
+});
+
+test('a code span inside a link keeps the link target hidden', async (t) => {
+  const cv = CV.replace('- Keeps books from the command line', '- Keeps books with [`ledger`](docs/ledger.md)');
+  const root = workspace(t, { cv, locked: ['Projects'] });
+  const tex = build(root, (p) => { p.projects[0].bullets = ['Keeps books with `ledger`']; });
+  assert.equal(await runLatexLockedSections(tex, { root }), null);
+});
+
 test('a heading may not take the start of a bullet', async (t) => {
   const root = workspace(t, { locked: ['Projects'] });
   const tex = build(root, (p) => { p.projects[0].name = 'Ledger CLI Keeps books'; p.projects[0].bullets = ['from the command line']; });
