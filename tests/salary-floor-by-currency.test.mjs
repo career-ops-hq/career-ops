@@ -64,6 +64,21 @@ check('a skipped entry leaves its currency unfiltered', bad({ max: 1, currency: 
   check('an empty-string floor leaves its currency unfiltered', blanks({ max: 1, currency: 'EUR' }), true);
 }
 
+// A name that is no known code warns, and its floor still applies to a job
+// that states that same text.
+for (const [name, own, warns] of [['USD, EUR', 'USD, EUR', 1], ['US Dollar', 'US DOLLAR', 1], ['$', '$', 1], ['NIS', 'NIS', 1], [' gbp ', 'GBP', 0]]) {
+  const warned = [];
+  console.error = (...a) => warned.push(a.join(' '));
+  const named = buildSalaryFilter({ min_by_currency: { [name]: 100_000, EUR: 50_000 } });
+  console.error = origError;
+  const label = JSON.stringify(name);
+  check(`the name ${label} gives ${warns} warning(s)`, warned.length, warns);
+  check(`a warning for ${label} names the entry`, warned.every((w) => w.includes(`min_by_currency.${name} `)), true);
+  check(`the floor under ${label} leaves a USD job unfiltered`, named({ max: 60_000, currency: 'USD' }), true);
+  check(`the floor under ${label} applies to a job that states it`, named({ max: 60_000, currency: own }), false);
+  check(`the floor beside ${label} still applies`, named({ max: 10_000, currency: 'EUR' }), false);
+}
+
 // An array is not a map: warn and ignore it instead of reading it as entries.
 {
   const warned = [];

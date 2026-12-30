@@ -1912,6 +1912,9 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // lists are empty, so a "passed" below covers metrics and facts only.
   if (factCheck.configMissing) {
     console.warn('⚠️  No config/cv-facts.json — forbidden/advisory phrase checks did not run.');
+    if (strictFactCheck) {
+      throw new Error(`Fact check failed for ${label} (--strict-fact-check: missing config/cv-facts.json)`);
+    }
   }
   if (factCheck.verdict === 'warn') {
     console.warn(`⚠️  CV fact check warning: ${label}`);

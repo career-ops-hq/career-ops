@@ -124,6 +124,7 @@ Workers write one TSV per offer to `batch/tracker-additions/`. The merge script 
 - Column order conversion (TSV has status before score; applications.md has score before status)
 - In-place updates when a re-evaluation scores higher than the existing entry
 - Moving processed TSVs to `tracker-additions/merged/`
+- Leaving `{id}.tsv` where it is, with a warning, while `batch-state.tsv` marks that offer `failed`
 
 Run `npm run merge` manually if you need to merge outside of a batch run.
 
@@ -136,6 +137,8 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 ## Resumability
 
 `batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`, `needs_confirmation`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty, or when a waiting result belongs to an unfinished offer that is no longer in it. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+
+An offer whose row you take out of `batch-input.tsv` while a run is going, by hand or with `node sync-batch-input.mjs --prune`, is skipped if the run has not started it yet and it has no row in `batch-state.tsv`. A missing file, or one with nothing in it (not even the header), does not count as taking offers out: to end a run, stop it.
 
 Stopping a run with Ctrl+C or a TERM signal, or by closing its terminal, ends its workers first and then releases `batch-runner.pid`, which can take a few seconds. The offers they were working on stay `processing` (or `rate_limited`) and are evaluated again on the next run. A runner killed with SIGKILL cannot do this: its workers finish on their own, so wait for them before starting another run.
 
@@ -154,7 +157,7 @@ If the result cannot be saved in `batch-state.tsv`, or the worker is killed firs
 ./batch/batch-runner.sh --resume-paused
 ```
 
-If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. If an earlier attempt at an offer the run did not get to was cut off, or failed and left a tracker row, the results wait in `batch/tracker-additions/` instead, and the runner says so: the merge takes every waiting row. Next, run the batch with the options that the notice names, so that it gets to that offer and can merge them. A run that does not get to it, and `node merge-tracker.mjs`, can merge that attempt's row too. Keep `batch-state.tsv` until then: a new batch that starts its ids over can write over a waiting result. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before the next run: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
+If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. If an earlier attempt at an offer the run did not get to was cut off, or failed and left a tracker row, the results wait in `batch/tracker-additions/` instead, and the runner says so: the merge takes every waiting row. Next, run the batch with the options that the notice names, so that it gets to that offer and can merge them. A run that does not get to it, and `node merge-tracker.mjs`, can merge a cut-off attempt's row too. Keep `batch-state.tsv` until then: a new batch that starts its ids over can write over a waiting result. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before the next run: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
 
 Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 

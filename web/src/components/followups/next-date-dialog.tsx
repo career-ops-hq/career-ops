@@ -113,7 +113,7 @@ export function NextDateDialog({
           <p className="text-xs leading-relaxed text-faint">
             {t("Overrides the computed schedule until you log a follow-up, which resumes the normal cadence.")}
           </p>
-          {error && <p className="text-xs text-red-500">{error}</p>}
+          {error && <p role="alert" className="break-words text-xs text-red-500">{error}</p>}
           <div className="flex items-center justify-end gap-2 pt-1">
             {entry.nextOverride && (
               <button
