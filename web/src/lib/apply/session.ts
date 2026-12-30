@@ -921,6 +921,8 @@ export async function fillSession(
 ): Promise<FillResult> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
+  // Said on every way out before the clean-up: the page drops the warning it showed.
+  const aboutEarlierCv = () => (cvPath ? [] : earlierCvLeft(id));
   const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
   // One fill or drive at a time on this page: the first to finish would take the
   // block off under the other.
@@ -930,7 +932,7 @@ export async function fillSession(
   const run = await takeDrive(s.page, frame);
   // The earlier one may have left a page that no longer answers.
   const held = await heldFill(id);
-  if (held) return held;
+  if (held) return { ...held, issues: [...held.issues, ...aboutEarlierCv()] };
   let ready = run.ended;
   const wall: ApplyIssue[] = [];
   try {
@@ -943,7 +945,7 @@ export async function fillSession(
   } finally {
     if (!ready) await endDrive(s.page, run);
   }
-  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutMove()] };
+  if (!ready) return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...wall, ...aboutEarlierCv(), ...aboutMove()] };
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the

@@ -230,6 +230,38 @@ test("an earlier CV is reported when the form no longer lists a resume field", a
   });
 });
 
+test("a retry that stops at a sign-in box says that the earlier CV may remain, until it is taken off", async () => {
+  const { live, frame, page } = liveResume();
+  let signIn = false;
+  const fields = frame.locator;
+  frame.locator = (selector) => (selector.includes("password") ? { count: async () => (signIn ? 1 : 0) } : fields(selector));
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    signIn = true;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["login-wall", "cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/cv.pdf")), ["login-wall"]);
+    signIn = false;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+    assert.deepEqual(live.files, []);
+    signIn = true;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["login-wall"]);
+  });
+});
+
+test("a retry on a page that an earlier fill left blocked says that the earlier CV may remain", async () => {
+  const { live, frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    // The page kept trying to submit, so its block stayed on, and it no longer answers.
+    globalThis.__coApplyDrives.set(page, { ended: false, held: true, frames: new Set([frame]), acting: Promise.resolve() });
+    frame.isDetached = page.isClosed = () => false;
+    frame.evaluate = async () => { throw new Error("no answer"); };
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["submit-held", "cv-may-remain"]);
+    assert.deepEqual(namesOn(live), ["cv.pdf"]);
+  });
+});
+
 /** A form with two resume inputs, each holding what was last set on it. */
 function twoResumes() {
   const one = liveResume();

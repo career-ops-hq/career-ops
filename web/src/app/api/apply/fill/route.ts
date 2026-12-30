@@ -1,4 +1,4 @@
-import { fillSession, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
+import { fillSession, earlierCvLeft, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
 import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
@@ -49,7 +49,10 @@ export async function POST(req: Request) {
       edited,
     });
     const held = await heldFill(sessionId);
-    if (held) return Response.json({ ...held, handedOff: false, cvAttached: !!cvPath });
+    if (held) {
+      const issues = [...held.issues, ...(cvPath ? [] : earlierCvLeft(sessionId)), ...(cvAmbiguous ? [CV_ROLES_ISSUE] : [])];
+      return Response.json({ ...held, issues, handedOff: false, cvAttached: !!cvPath });
+    }
     // A page that moved onto a refused host (Workday, iCIMS, UKG or
     // apply.handoff_hosts) since the session opened is not filled: its window is
     // closed and the answer is the same refusal the session open and the drive

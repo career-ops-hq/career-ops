@@ -88,11 +88,6 @@ export async function POST(req: Request) {
           ];
           const notFilled = (reason: string, before: ApplyIssue[] = []) =>
             emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage()] });
-          // A page that is still blocked may never answer, so it is not read again.
-          if (!result.reached || result.held) {
-            notFilled(result.reason);
-            return;
-          }
           // Open the window only when required screening answers have values and a claimed résumé file landed.
           const company = typeof body.company === "string" ? body.company : undefined;
           const application = typeof body.application === "string" ? body.application : undefined;
@@ -107,6 +102,12 @@ export async function POST(req: Request) {
           } catch (error) {
             cvPath = null;
             cvResolveError = error instanceof Error ? error.message.slice(0, 160) : "Could not resolve the résumé.";
+          }
+          // A page that is still blocked may never answer, so it is not read again. A fill
+          // that has taken the page over reports an earlier CV itself.
+          if (!result.reached || result.held) {
+            notFilled(result.reason, cvPath || result.takenOver?.() ? [] : earlierCvLeft(s.id));
+            return;
           }
           // Snapshot first: finalizing replaces s.fields.
           const beforeFields = Array.isArray(s.fields) ? s.fields.slice() : [];
