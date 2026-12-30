@@ -241,10 +241,33 @@ test('text inside iffalse does not count', async (t) => {
   assert.match(await runLatexLockedSections(tex, { root }), /Missing words: community award/);
 });
 
+test('a one-line project item passes, and its description may not be split', async (t) => {
+  const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line',
+    '- **Ledger CLI** (Open Source) -- Keeps books from the command line\n- **Tally** (Go) -- Counts things');
+  const root = workspace(t, { cv, locked: ['Projects'] });
+  const projects = (p, ledger) => {
+    p.projects = [{ name: 'Ledger CLI', context: 'Open Source', dates: '', bullets: ledger },
+      { name: 'Tally', context: 'Go', dates: '', bullets: ['Counts things'] }];
+  };
+  assert.equal(await runLatexLockedSections(build(root, (p) => projects(p, ['Keeps books from the command line'])), { root }), null);
+  const split = build(root, (p) => projects(p, ['Keeps books', 'from the command line']));
+  assert.match(await runLatexLockedSections(split, { root }), /split, merged/);
+});
+
+test('escaped characters, code spans and URL case are read as shown', async (t) => {
+  const cv = CV.replace('- Keeps books from the command line', '- Keeps books from `ledger<T>` at https://example.com/~jane/Docs');
+  const root = workspace(t, { cv, locked: ['Projects'] });
+  const bullet = (text) => build(root, (p) => { p.projects[0].bullets = [text]; });
+  assert.equal(await runLatexLockedSections(bullet('Keeps books from `ledger<T>` at https://example.com/~jane/Docs'), { root }), null);
+  assert.match(await runLatexLockedSections(bullet('Keeps books from `ledger<T>` at https://example.com/~jane/docs'), { root }),
+    /Missing links: example\.com\/~jane\/Docs[\s\S]*Added links: example\.com\/~jane\/docs/);
+});
+
 test('texToText keeps the text and drops layout', () => {
   const text = (tex) => texToText(tex).replace(/\s+/g, ' ').trim();
   assert.equal(text(String.raw`\vspace{-3pt}\href{https://example.com/a}{\textbf{R\&D}} 35\%`), 'R&D 35%');
   assert.equal(text(String.raw`\begin{itemize}[leftmargin=0.1in, label={}]\item One\\[4pt] Two\end{itemize}`), 'One Two');
+  assert.equal(text(String.raw`a\textasciitilde{}b \textless{}T\textgreater{} x\textbar y`), 'a~b <T> x|y');
   assert.equal(text(String.raw`\begin{tabularx}{\textwidth}{@{}lX@{}}Go & Rust\end{tabularx}`), 'Go & Rust');
 });
 
