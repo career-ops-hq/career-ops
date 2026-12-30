@@ -133,6 +133,34 @@ test('renderHtmlToPdf uses the shared browser when the batch asks it to', async 
   }
 });
 
+test('sourceMtime survives the shared-renderer round trip', async () => {
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-source-mtime-'));
+  const socketPath = testSocket(dir);
+  let receivedMtime;
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, html, outputPath, opts) => {
+      receivedMtime = opts.sourceMtime;
+      writeFileSync(outputPath, html);
+      return { outputPath, pageCount: 1, size: Buffer.byteLength(html) };
+    },
+  });
+  try {
+    const sourceMtime = 1700000000123;
+    await serverMod.requestPdfRender(socketPath, {
+      html: '<p>mtime</p>',
+      outputPath: join(dir, 'mtime.pdf'),
+      opts: { sourceMtime },
+    });
+    assert.equal(receivedMtime, sourceMtime);
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a painter that is gone reads as unavailable, so the caller paints locally', async () => {
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-gone-'));

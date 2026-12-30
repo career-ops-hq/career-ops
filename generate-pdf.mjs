@@ -82,8 +82,8 @@
  */
 
 import { resolve, dirname, relative, sep, isAbsolute, basename, join } from 'path';
-import { readFile } from 'fs/promises';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { open, readFile } from 'fs/promises';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
@@ -1769,8 +1769,12 @@ export function inferReportNumber(outputPath, inputPath) {
  * and the incoming one is left out. A row without a start time never holds the
  * slot, nor does one from the future (the clock was set back).
  *
+ * A Studio save of an older CV can start after a newer CV's render and still
+ * finish last. The newer source keeps the row when it is named, even though
+ * its render started first.
+ *
  * @param {string[]} existingLines - Current manifest lines, comments included.
- * @param {{reportNum: string, pdf: string, html: string, format: string, date: string, kind?: 'cv'|'cover', startedAt?: number}} row
+ * @param {{reportNum: string, pdf: string, html: string, format: string, date: string, kind?: 'cv'|'cover', startedAt?: number, sourceMtime?: number}} row
  * @returns {string[]} Data lines to write, the incoming row last.
  */
 export function applyManifestRow(existingLines, row) {
@@ -1794,14 +1798,46 @@ export function applyManifestRow(existingLines, row) {
     const existingKind = (fields[5] || '').trim();
     if ((incomingKind === 'cover') !== (existingKind === 'cover')) return true;
     const existingStart = Number(fields[6]);
+    const existingSource = Number(fields[7]);
+    const incomingSource = Number(row.sourceMtime);
+    // A newer source keeps the row. A save of the old CV can start after the
+    // new CV's render and still be the older document.
+    if (existingSource > incomingSource && existingSource <= now) {
+      superseded = true;
+      return true;
+    }
+    if (incomingSource > existingSource && incomingSource <= now) return false;
     if (!(existingStart > row.startedAt && existingStart <= now)) return false;
     superseded = true;
     return true;
   });
 
   if (superseded) return kept;
-  kept.push([row.reportNum || '', row.pdf, row.html, row.format, row.date, incomingKind, ...(row.startedAt ? [row.startedAt] : [])].join('\t'));
+  kept.push([row.reportNum || '', row.pdf, row.html, row.format, row.date, incomingKind, ...(row.startedAt ? [row.startedAt, ...(row.sourceMtime ? [row.sourceMtime] : [])] : [])].join('\t'));
   return kept;
+}
+
+function readSourceMtime(filePath) {
+  if (!filePath) return undefined;
+  try {
+    const mtimeMs = statSync(filePath).mtimeMs;
+    return Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readHtmlWithSourceMtime(filePath) {
+  let handle;
+  try {
+    handle = await open(filePath, 'r');
+    const st = await handle.stat();
+    const html = await handle.readFile('utf-8');
+    const mtimeMs = Number.isFinite(st.mtimeMs) && st.mtimeMs > 0 ? st.mtimeMs : undefined;
+    return { html, sourceMtime: mtimeMs };
+  } finally {
+    await handle?.close();
+  }
 }
 
 /**
@@ -1825,7 +1861,7 @@ export function applyManifestRow(existingLines, row) {
  *
  * @returns {Promise<'indexed'|'replaced'|'superseded'>}
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt) {
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt, sourceMtime) {
   const manifestPath = resolvePdfIndexPath(trackerPath);
   const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
@@ -1851,6 +1887,7 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, sta
       date,
       kind,
       startedAt,
+      sourceMtime,
     });
 
     writeFileAtomic(
@@ -1988,7 +2025,7 @@ async function generatePDF() {
   // No flag seen yet: null, not a paper size. The default belongs to
   // lib/page-format.mjs, which ranks it below the user's config/profile.yml.
   let inputPath, outputPath, format = null, country = null, reportNum = '', allowReorder = false, allowNonChronological = false;
-  let maxPages = 2, maxPagesInput = '2', maxPagesSupplied = false, strictPages = false, batchManifestPath = null, batchSupplied = false;
+  let maxPages = 2, maxPagesInput = '2', maxPagesSupplied = false, strictPages = false, batchManifestPath = null, batchSupplied = false, sourceMtime;
 
   for (const arg of args) {
     if (arg.startsWith('--format=')) {
@@ -2043,6 +2080,8 @@ async function generatePDF() {
       maxPagesSupplied = true;
       maxPagesInput = '';
       maxPages = NaN;
+    } else if (arg.startsWith('--source-mtime=')) {
+      sourceMtime = Number(arg.slice('--source-mtime='.length));
     } else if (arg.startsWith('--max-pages=')) {
       maxPagesSupplied = true;
       maxPagesInput = arg.slice('--max-pages='.length);
@@ -2253,7 +2292,7 @@ async function generatePDF() {
   const budgetSource = budget.fromProfile.length > 0 ? ` — ${budget.fromProfile.join(' and ')} from config/profile.yml` : '';
   console.log(`📐 Page budget: ${budget.maxPages}${budget.strictPages ? ' (strict)' : ' (warning only)'}${budgetSource}`);
 
-  let html = await readFile(inputPath, 'utf-8');
+  let { html, sourceMtime: inputSourceMtime } = await readHtmlWithSourceMtime(inputPath);
   let cvMarkdown = '';
   try {
     cvMarkdown = await readFile(resolve(workspaceRoot, 'cv.md'), 'utf-8');
@@ -2296,6 +2335,10 @@ async function generatePDF() {
     else warnFactGateNotRun();
   }
 
+  const effectiveSourceMtime = Number.isFinite(sourceMtime) && sourceMtime > 0
+    ? sourceMtime
+    : inputSourceMtime;
+
   const result = await renderHtmlToPdf(html, outputPath, {
     format,
     baseDir: dirname(inputPath),
@@ -2305,6 +2348,7 @@ async function generatePDF() {
     maxPages: budget.maxPages,
     strictPages: budget.strictPages,
     styleTokens: readStyleTokens(workspaceProfilePath()),
+    sourceMtime: effectiveSourceMtime,
   });
 
   // The manual-upload copy: a CV only, and only once the output path holds
@@ -2491,7 +2535,7 @@ async function runBatchFromManifest(manifestPath, globals) {
         throw new Error(`output escapes the tracker workspace: ${entryOutput}`);
       }
 
-      let html = await readFile(entryInput, 'utf-8');
+      let { html, sourceMtime: inputSourceMtime } = await readHtmlWithSourceMtime(entryInput);
       // Same order as the single render: strip the bare-header sections, then
       // reorder, so the guard judges the document that will actually be
       // printed. Without this the batch path rendered N CVs with cv.sections
@@ -2510,6 +2554,10 @@ async function runBatchFromManifest(manifestPath, globals) {
       if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [] });
       const entryBudget = pageBudgetFor(resolveArtifactKind(entryKind, entryOutput).kind, globals.flagBudget, globals.profileBudget);
 
+      const entrySourceMtime = Number.isFinite(Number(spec.sourceMtime)) && Number(spec.sourceMtime) > 0
+        ? Number(spec.sourceMtime)
+        : inputSourceMtime;
+
       entries.push({
         _idx: i,
         html,
@@ -2522,6 +2570,7 @@ async function runBatchFromManifest(manifestPath, globals) {
         maxPages: entryBudget.maxPages,
         strictPages: entryBudget.strictPages,
         styleTokens,
+        sourceMtime: entrySourceMtime,
       });
     } catch (err) {
       console.error(`❌ Skipping batch entry ${i} (${spec?.output ?? '?'}): ${err.message}`);
@@ -2687,6 +2736,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
     verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }),
     popplerPath: absoluteSearchPath(opts.popplerPath ?? process.env.PATH),
     startedAt: opts.startedAt ?? Date.now(),
+    sourceMtime: opts.sourceMtime,
   };
   opts.signal?.throwIfAborted();
   // A passed launchBrowser is a test double and always paints in this process.
@@ -2925,6 +2975,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   ) ? requestedBaseDir : resolve(outputRoot);
   const reportNum = opts.reportNum || '';
   const inputPath = opts.inputPath || '';
+  const sourceMtime = Number.isFinite(opts.sourceMtime) && opts.sourceMtime > 0
+    ? opts.sourceMtime
+    : readSourceMtime(inputPath);
   // Every render path converges here, so the manifest's kind is decided here
   // too rather than in each caller (#3887). A null kind means the caller
   // declared one this manifest cannot key on: the CLI and the batch loop
@@ -3100,7 +3153,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
     let indexing;
     try {
-      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt);
+      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt, sourceMtime);
       if (indexing === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
       else reportIndexing(indexing, outputPath, reportNum);
     } catch (err) {

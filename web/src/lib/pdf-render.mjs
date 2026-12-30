@@ -128,10 +128,10 @@ export function pdfFingerprint(file) {
  * this render has a new identity, one that was kept or never written has the
  * old one (or none). Every caller reads `delivered`, so the judgement lives
  * here and not in one of them.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum: string, dataRoot?: string}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum: string, dataRoot?: string, sourceMtime?: number}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, dataRoot }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, dataRoot, sourceMtime }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -145,7 +145,7 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
       // from the template's fixed markup order, so this guard would otherwise
       // hard-fail every web-triggered render — same bypass a human already
       // applies manually via the CLI when this diverges.
-      [path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`, `--report=${reportNum}`, "--allow-reorder"],
+      [path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`, `--report=${reportNum}`, "--allow-reorder", ...(sourceMtime ? [`--source-mtime=${sourceMtime}`] : [])],
       // windowsHide: see api/doctor/route.ts — a stale inherited console
       // kills every child with 0xC0000142 on Windows; never inherit one.
       {
@@ -315,7 +315,9 @@ export function keepTailoredHtml(pdfPaths, warnings) {
     fs.rmSync(published, { force: true });
     stagingDir = fs.mkdtempSync(path.join(path.dirname(published), ".cv-html-"));
     const staged = path.join(stagingDir, "tailored.html");
+    const { atime, mtime } = fs.statSync(pdfPaths.html);
     fs.copyFileSync(pdfPaths.html, staged);
+    fs.utimesSync(staged, atime, mtime);
     fs.renameSync(staged, published);
   } catch (err) {
     warnings.push(`PDF rendered, but its HTML was not kept for the CV Studio: ${err.message}`);

@@ -110,6 +110,7 @@ export async function POST(req: Request, { params }: RouteContext) {
       recordPdfExport(load.reportNum, null);
       return NextResponse.json({ ...result, revision: stored.revision });
     }
+    if (result.error === "changed") return refusal("changed");
     const error = result.error.slice(0, 600);
     recordPdfExport(load.reportNum, { ok: false, error });
     return NextResponse.json({ error, revision: stored.revision }, { status: 422 });

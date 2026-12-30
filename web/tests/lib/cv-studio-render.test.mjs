@@ -24,8 +24,22 @@ const HTML = `<html><body><div class="section">
 
 function setup(file, { fail, overflow = false }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cv-studio-render-"));
-  fs.mkdirSync(path.join(root, "output"));
+  for (const dir of ["data", "reports", "output"]) fs.mkdirSync(path.join(root, dir));
   fs.writeFileSync(path.join(root, "output", file), HTML);
+  fs.writeFileSync(path.join(root, "data", "applications.md"), [
+    "# Applications Tracker",
+    "",
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|------|---------|------|-------|--------|-----|--------|-------|",
+    "| 7 | 2026-10-01 | Acme | Engineer | 4.0/5 | Evaluated | ✅ | [7](../reports/007-acme-2026-10-01.md) | |",
+    "",
+  ].join("\n"));
+  fs.writeFileSync(path.join(root, "reports", "007-acme-2026-10-01.md"), "# Evaluation: Acme -- Engineer\n\n**Score:** 4.0/5\n");
+  fs.writeFileSync(path.join(root, "data", "pdf-index.tsv"), [
+    "# report\tpdf\thtml\tformat\tdate",
+    `007\toutput/${file.replace(/\.html$/i, ".pdf")}\toutput/${file}\tletter\t2026-10-01`,
+    "",
+  ].join("\n"));
   fs.writeFileSync(
     path.join(root, "generate-pdf.mjs"),
     fail
@@ -107,6 +121,23 @@ test("a failed re-render keeps the edited HTML that matches the previous PDF", a
   }
 });
 
+
+test("a changed tailored CV is refused without overwriting existing edited HTML", async () => {
+  const { load, out, marked, cleanup } = setup("cv-acme.html", { fail: false });
+  try {
+    fs.writeFileSync(out("cv-acme-edited.html"), "html of the last good render");
+    fs.writeFileSync(out("cv-acme-edited.pdf"), "%PDF last good render");
+    const staleLoad = { ...load, file: "cv-old.html" };
+    fs.writeFileSync(out("cv-old.html"), HTML);
+    const result = await renderEditedPdf(staleLoad, staleLoad.edits);
+    assert.deepEqual(result, { ok: false, error: "changed" });
+    assert.equal(fs.readFileSync(out("cv-acme-edited.html"), "utf8"), "html of the last good render");
+    assert.equal(fs.existsSync(out("cv-old-edited.html")), false);
+    assert.equal(marked(), false);
+  } finally {
+    cleanup();
+  }
+});
 
 test("a render over a warn-only page budget is not a success: no edited PDF, tracker not marked, edited HTML restored", async () => {
   // generate-pdf.mjs exits 0 but kept the render as a sibling draft (#6377):
