@@ -56,4 +56,21 @@ test('a run that stops before an offer whose last attempt left a row merges noth
   const rowless = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('failed', []) });
   assert.match(rowless.output, /=== Stopped:[\s\S]*^merge sees: 6\.tsv$/m, rowless.output);
   assert.doesNotMatch(rowless.output, /Results not merged yet/);
+
+  // The worker of a killed run can still write the row of its offer while this
+  // run is going: here it does so during the first call.
+  const outlived = (row) => `
+    eval "stub_$(declare -f claude)"
+    claude() {
+      [[ -s calls.log ]] || sed -i $'s|^5\\t.*|${row.replaceAll('\t', '\\t')}|' batch/batch-state.tsv
+      stub_claude "$@"
+    }`;
+  const spent = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('processing', ['5.tsv']),
+    setup: outlived('5\thttps://example.com/job/5\tfailed\t-\t-\t905\t-\t-\t2') });
+  assert.match(spent.output, /offer #5 was cut off or failed.* with --max-retries 3 or higher /, spent.output);
+
+  const done = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('processing', ['5.tsv']),
+    setup: outlived('5\thttps://example.com/job/5\tcompleted\t-\t-\t905\t4.2\t-\t1') });
+  assert.match(done.output, /^merge sees: 5\.tsv 6\.tsv$/m, done.output);
+  assert.doesNotMatch(done.output, /Results not merged yet/);
 }));

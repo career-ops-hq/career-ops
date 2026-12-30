@@ -76,11 +76,13 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.doesNotMatch(next.output, /Batch paused/);
 }));
 
-test('an offer the input lists twice is evaluated once and keeps its result', () => withFailureStreakRunner(({ run }) => {
+test('an offer the input lists twice is evaluated once and keeps its result', () => {
   for (const parallel of [1, 2]) {
-    const twice = run({ ids: [1, 1], acts: ['finish', 'decline'], args: `--parallel ${parallel}` });
-    assert.equal(twice.calls, 1, twice.output);
-    assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
-    assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
+    withFailureStreakRunner(({ run }) => {
+      const twice = run({ ids: [1, 1], acts: ['finish', 'decline'], args: `--parallel ${parallel}` });
+      assert.equal(twice.calls, 1, twice.output);
+      assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
+      assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
+    });
   }
-}));
+});

@@ -3049,7 +3049,8 @@ unstarted_offer_holding_merge() {
   local id report_num tsv
   for id in "$@"; do
     case "$(get_status "$id")" in
-      none) continue ;;
+      # The worker of a killed run may have finished it in the meantime.
+      none|completed|skipped) continue ;;
       processing|rate_limited) echo "$id"; return 0 ;;
     esac
     report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
@@ -3061,10 +3062,17 @@ unstarted_offer_holding_merge() {
   done
 }
 
+# "$@" are the offers the run did not start.
 print_merge_held() {
-  # Name options that select the held offer: one that failed is skipped at a
-  # lower limit, and only --resume-paused takes a paused one.
-  local options="with --max-retries $MAX_RETRIES or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  # Name options that select them: one that failed is skipped at a limit it has
+  # used up, and only --resume-paused takes a paused one.
+  local id retries limit=$MAX_RETRIES options
+  for id in "$@"; do
+    [[ "$(get_status "$id")" == "failed" ]] || continue
+    retries=$(get_retries "$id")
+    if (( retries >= limit )); then limit=$((retries + 1)); fi
+  done
+  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
   if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
     options="with --resume-paused and without --limit, --company or --start-from"
   fi
@@ -3636,7 +3644,7 @@ main() {
     MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
   fi
   if [[ -n "$MERGE_HELD_BY" ]]; then
-    print_merge_held
+    print_merge_held "${pending_ids[@]:$done_jobs}"
   else
     merge_tracker
   fi
@@ -3648,7 +3656,7 @@ main() {
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     print_failure_streak_stop
     if [[ -n "$MERGE_HELD_BY" ]]; then
-      print_merge_held
+      print_merge_held "${pending_ids[@]:$done_jobs}"
     fi
   fi
 
