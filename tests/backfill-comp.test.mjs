@@ -150,3 +150,36 @@ test('an ATS figure is held back when Block D has an unattributed range', () => 
     assert.equal(readFileSync(path, 'utf8'), md);
   });
 });
+
+// Each of these once fell through to the whole reports/ folder and wrote there.
+for (const [name, args] of [
+  ['a mistyped flag', ['--apply', '--flie=reports/002-contoso.md']],
+  ['an empty --reports=', ['--apply', '--reports=']],
+  ['--reports with no value', ['--reports', '--apply']],
+  ['a report named without --file', ['--apply', 'reports/002-contoso.md']],
+  ['--ats without --file', ['--apply', '--ats=90000-100000 USD']],
+]) {
+  test(`${name} is refused before any report is written`, () => {
+    withDir((root) => {
+      mkdirSync(join(root, 'reports'));
+      const path = join(root, 'reports', '001-northwind.md');
+      writeFileSync(path, POSTED);
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('../backfill-comp.mjs', import.meta.url)), ...args],
+        { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+      assert.equal(readFileSync(path, 'utf8'), POSTED);
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+    });
+  });
+}
+
+test('a correct --apply --reports still writes the folder', () => {
+  withDir((root) => {
+    mkdirSync(join(root, 'reports'));
+    const path = join(root, 'reports', '001-northwind.md');
+    writeFileSync(path, POSTED);
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../backfill-comp.mjs', import.meta.url)), '--apply', '--reports', 'reports'],
+      { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(path, 'utf8'), /comp_min: 180000/);
+  });
+});
