@@ -19,6 +19,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
+| `node backfill-shifts.mjs` | `backfill-shifts.mjs` | Add the shift, hours, weekend work and employment type a saved JD states to existing reports (dry run by default) |
 | `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency. Use `npm run sync-check -- --review-brief-comp` to review an existing triage brief alongside the configured compensation policy. |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
@@ -168,6 +169,8 @@ npm run dedup             # apply changes
 npm run dedup -- --dry-run  # preview without writing
 ```
 
+A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, when its Status may be another cell, or when it may have a job link that is read as part of the note. The run names it: remove the extra `|` and run it again.
+
 Saves `applications.md` as `applications.md.pre-dedup.bak` before writing.
 
 **Exit codes:** `0` always.
@@ -183,7 +186,7 @@ npm run fix-report-links             # apply changes
 npm run fix-report-links -- --dry-run  # list the rows (#, company, role, dead link), write nothing
 ```
 
-A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand". Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
+A Report cell that is anything other than exactly one link (two links, or a link plus text) is never rewritten; it is listed under "skipped, please check by hand", and so is a row with a cell too many when its Report cell may be another one. Cells that are `—`, `N/A` or empty are left alone. Saves `applications.md` as `applications.md.pre-fix-links.bak` before writing, and writes through the shared tracker lock. It does not guess why a report is missing and does not regenerate it. A second run changes nothing.
 
 **Exit codes:** `0` always (changes or no changes), `1` on an unknown flag or when the tracker lock cannot be acquired.
 
@@ -201,7 +204,7 @@ node merge-tracker.mjs --backfill-urls            # explicitly add/backfill the 
 node merge-tracker.mjs --backfill-urls --dry-run  # preview the schema migration and fills
 ```
 
-Processed TSVs are moved to `batch/tracker-additions/merged/`.
+Processed TSVs are moved to `batch/tracker-additions/merged/`. When that directory already holds the same file name for another report, the new one is archived as `<name>.2.tsv` (then `.3`, and so on), so neither is lost.
 
 `--backfill-urls` is an explicit, idempotent migration for legacy trackers. If
 the tracker has no `URL` header, it appends the column and empty cells first,
@@ -1001,6 +1004,7 @@ A row is a candidate when its status resolves to `Applied` (aliases such as `Sen
 | `open-follow-up` | `data/follow-ups.md` has a follow-up logged for this row within the last `--days` days, or an uncleared `next #N` pin dated today or later (the pin `followup-seed.mjs` writes at apply time is long past on a stale row and does not count) |
 | `previously-auto-closed` | the note tag or a `close-stale` ledger line is already present: a row you reopened stays open |
 | `duplicate-num` | two rows share the tracker # (#1704), so the ledger cannot say which one a transition belongs to |
+| `extra-cell` | the row has a cell too many, and its Status cell may be another one: remove the extra `\|` from the row |
 
 Every other state (Evaluated, Responded, Assessment, Interview, Offer, Hired, Rejected, Discarded, SKIP) is never touched.
 
@@ -1568,6 +1572,28 @@ Company profile text (sector, description, HQ, headcount, funding) is BuildList'
 
 ---
 
+## backfill-shifts
+
+Adds the seven `shift_*` fields to the `## Machine Summary` of reports that already exist (#8281). For each report it finds the JD text saved in `jds/` for the report's `**URL:**` and parses the shift, hours, weekend work and employment type that text states (`lib/shift-fields.mjs`). It makes no LLM call and no network request.
+
+```bash
+node backfill-shifts.mjs                        # dry run: count what would change
+node backfill-shifts.mjs --apply --expect 12    # write; 12 is the dry run's "would write" count
+node backfill-shifts.mjs --json                 # the same counts as JSON
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --apply            # one report
+node backfill-shifts.mjs --file reports/042-acme-2026-01-15.md --jd jd.txt --apply # read this JD instead
+```
+
+Only `.md` and `.txt` captures that `archive-posting.mjs` or `capture-jd.mjs` named after the posting URL are read. A report with no such capture is counted as "no saved JD text" and left alone, because nothing is guessed from the report's own prose. A posting that says nothing about a field gets `not stated`, except `shift_start`, `shift_end`, `shift_fte` and `shift_raw`, which are `null`. The saved JD is the source, so a run replaces a `shift_*` value that differs from it, a hand edit included.
+
+A batch run needs no backfill: `batch-runner.sh` calls the `--file --jd` form with the JD the worker read. It also runs `lib/shift-fields.mjs --gate`, which adds a `Parsed shift:` line to the worker's message when the profile's `dealbreakers` hold a shift rule such as `1st shift only`.
+
+The fields appear as `shift_*` columns in `node tracker.mjs query --json`, on the Pipeline row and on the report page of the web app.
+
+**Exit codes:** `0` done, `1` a report or JD could not be read or written, `2` usage error, `3` `--expect` does not match the live count (nothing is written).
+
+---
+
 ## tracker
 
 SQLite **derived index** for the applications tracker (RFC #918, phase 1). `data/applications.md` stays the source of truth; `data/applications.db` is built from it (and from the status-log ledger, see below) by `sync` and is safe to delete at any time — it regenerates on the next sync, losing only status changes no ledger row explains. All writes keep going to the markdown exactly as today (`merge-tracker.mjs`, hand edits); the index is read-only infrastructure.
@@ -1599,6 +1625,8 @@ node tracker.mjs delete --num 42          # remove row 42 from applications.md (
 `delete` removes the row numbered `--num` from `applications.md` under the same lock as `merge-tracker.mjs`, after copying the tracker to `applications.md.pre-delete.bak`, and then rebuilds the index. `--dry-run` previews and writes nothing, the backup included. The row's report file is left on disk and named in the output.
 
 `query --csv` prints one row per application with a header row: `id,date,company,role,score,status,pdf,report,notes`. The score is a plain number (empty when the row has none), `pdf` is `yes` or `no`, and `report` is the report's path. A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet does not run it as a formula. Every other `query` flag filters the rows the same way.
+
+`query --json` also prints `title_level`, the level word of the role title (`C-Level`, `EVP`, `SVP`, `VP`, `AVP`, `Head`, `Senior Director`, `Director`, `Principal`, `Staff`, `Senior Manager`, `Manager`, `Lead`, `Sr`, `III`, `II`, `I`, `Jr` or `Intern`), or `null` when the title names none. It is read from the English words and abbreviations on every sync and is only in the index.
 
 `export` is the inverse of `sync`. It writes to stdout by default and never touches `applications.md` unless you explicitly pass it as `--out`. Phase 2 of #918 (DB becomes source of truth, markdown becomes a rendered view) is a separate, explicit per-user opt-in — not part of this script yet.
 
@@ -2380,7 +2408,7 @@ Exit codes (the shared `CLI_EXIT` contract in `tracker-utils.mjs`, so these valu
 - `0` success, including an idempotent no-op re-run that changed nothing.
 - `1` for an invalid or conflicting selector, or a non-canonical state.
 - `2` when the selector matches no tracker row.
-- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
+- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, a row has a cell too many and its Status cell may be another one (`malformed-row`), or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
 - `4` when the shared tracker lock is busy — retryable, unlike the others.
 
 Nothing is written on any non-zero exit.
@@ -2405,8 +2433,8 @@ leaves an already-ready row unchanged. Writes use the same shared tracker lock
 and atomic replacement as `set-status.mjs`, so concurrent tracker updates do
 not overwrite one another. Exit status `0` covers a successful mark and an
 idempotent no-op; `1` is a usage, column, or write error; `2` means the tracker
-or report row was not found; `3` means the report matched more than one row;
-and `4` means the tracker lock timed out and the operation should be retried.
+or report row was not found; `3` means the report matched more than one row,
+or the row has a cell too many and its PDF cell may be another one; and `4` means the tracker lock timed out and the operation should be retried.
 
 ---
 
