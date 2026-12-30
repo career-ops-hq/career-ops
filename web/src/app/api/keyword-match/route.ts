@@ -1,7 +1,8 @@
 import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { careerOpsRoot, rootScript, findReportFile, pdfPathStatusForReport } from "@/lib/career-ops";
+import { careerOpsRoot, rootScript, findReportFile } from "@/lib/career-ops";
+import { resolveTailoredCv } from "@/lib/apply/cv";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { tailoredCvForKeywordMatch } from "@/lib/keyword-match-cv.mjs";
 
@@ -28,8 +29,11 @@ export async function GET(req: Request) {
   const script = rootScript("keyword-match");
   if (!fs.existsSync(script)) return Response.json({ available: false, reason: "no-script", result: null });
 
-  const indexed = await pdfPathStatusForReport(id);
-  const cvPath = indexed.status === "found" ? tailoredCvForKeywordMatch(indexed.path) : null;
+  // The id is a tracker row number, or the report number when the report has no
+  // row. The CV index is keyed by report number, so resolveTailoredCv converts a
+  // row number first. Looked up by row number, a report could be scored on cv.md
+  // or another role's CV instead of its own.
+  const cvPath = tailoredCvForKeywordMatch(await resolveTailoredCv(undefined, id));
   const args = [script, file, "--json"];
   if (cvPath) args.push("--cv", cvPath);
 

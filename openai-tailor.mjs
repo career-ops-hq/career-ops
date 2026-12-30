@@ -33,6 +33,7 @@ import { untrustedInput } from './lib/untrusted-input.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { cavemanCompressMarkdown, resolveCavemanMode } from './lib/token-optimizer.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -232,12 +233,14 @@ function readFile(path, label, required = false) {
 // ---------------------------------------------------------------------------
 console.log('\\n📂  Loading context files...');
 
-const sharedContext  = readFile(PATHS.shared, 'modes/_shared.md', false);
+const cavemanMode = resolveCavemanMode();
+const compactInstr = (text) => (cavemanMode === 'off' ? text : cavemanCompressMarkdown(text, { mode: cavemanMode }).text);
+const sharedContext  = compactInstr(readFile(PATHS.shared, 'modes/_shared.md', false));
 // Writing guardrails (Voice DNA / Writing Style / Professional Writing) live in
 // _writing.md since #1710 — a CV-tailoring script needs them, unlike the eval
 // engines that read the eval-core _shared.md alone.
-const writingContext = readFile(PATHS.writing, 'modes/_writing.md', false);
-const pdfModeLogic   = readFile(PATHS.pdfMode, 'modes/pdf.md', false);
+const writingContext = compactInstr(readFile(PATHS.writing, 'modes/_writing.md', false));
+const pdfModeLogic   = compactInstr(readFile(PATHS.pdfMode, 'modes/pdf.md', false));
 // Opt-in privacy filter (privacy.redact_contact_info in config/profile.yml):
 // keep name/contact details out of the prompt sent to the model.
 const profileYmlRaw  = readFile(PATHS.profile, 'config/profile.yml', true);

@@ -1886,7 +1886,14 @@ blacklist_hold_line() {
     const [, project, file, url, notes] = process.argv;
     const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
     const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
-    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    let list;
+    try {
+      list = loadBlacklist(file);
+    } catch (err) {
+      console.error(`    ❌ ${err.message}`);
+      process.exit(1);
+    }
+    const entry = findBlacklistEntry(list, companyOfNotes(notes).trim(), url);
     if (entry) {
       const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
       const since = entry.since ? ` (since ${one(entry.since)})` : "";
@@ -1919,14 +1926,15 @@ process_offer() {
   # gets. A domain rule matches the URL; a company rule matches the company in
   # the notes. The worker checks the JD's company again (batch-prompt.md Step
   # 1.4). No file means no gate; a check that cannot run leaves the offer
-  # pending.
+  # pending. loadBlacklist decides which of the two it is: `-f` is also false
+  # for a list in a folder that cannot be opened and for a broken link.
   local blacklist_hold=""
   local blacklist_file
   if ! blacklist_file=$(blacklist_path); then
     echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
-  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
+  if [[ -n "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -2067,11 +2075,11 @@ process_offer() {
           ${_egress_pin:+--resolve "$_egress_pin"} \
           -- "$current_url" 2>/dev/null || curl_status=$?
         redirect_location=""
+        # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
         if [[ "$curl_status" -eq 47 ]]; then
-          redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+          redirect_location="$(LC_ALL=C awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")" || redirect_location=""
         elif [[ "$curl_status" -eq 22 ]]; then
           # The last status line: a proxy's CONNECT reply or a 103 can come before it.
-          # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
           jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
@@ -3024,8 +3032,8 @@ merge_leftover_results() {
 # that keeps its results from merging. The merge takes every waiting row, and
 # only starting an offer again moves aside what its last attempt left. So the
 # merge waits for an offer that is unfinished, for the reason given above
-# merge_leftover_results, and for one that failed with a row waiting: a skip row
-# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# merge_leftover_results, and for one that failed with a row waiting:
+# merge-tracker.mjs refuses <id>.tsv, but not every row under another name.
 # Nothing is moved: a status can be out of date, and the next run sorts it out.
 unstarted_offer_holding_merge() {
   local id report_num tsv

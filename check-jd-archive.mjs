@@ -19,7 +19,9 @@
  *
  * A gambit report (`**Mode:** gambit`, modes/gambit.md) is out of scope: it has
  * no posting (`**URL:** N/A (no posting)`), and the synthetic role it evaluates
- * is written in the report itself, so there is nothing to archive.
+ * is written in the report itself, so there is nothing to archive. A file named
+ * only by a date (`2026-11-01.md`) is out of scope too: it is the scan digest
+ * `scan-ats-full.mjs --md-out reports` writes, not a report.
  *
  * (b) reuses jd-capture.mjs's findCaptureForReport — the same report-number
  * lookup outcome.mjs already relies on — rather than inventing a new slug
@@ -83,6 +85,7 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { findCaptureForReport, companyNameFromReport } from './jd-capture.mjs';
+import { isBareDateName } from './lib/output-names.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import {
@@ -105,7 +108,7 @@ const STATES_FILE = join(CAREER_OPS, 'templates/states.yml');
 // lifecycle-ordering purposes (tracker-sync-check.mjs) — an offer in hand is
 // still an active, undecided application, not a closed file, and the JD may
 // still be needed for negotiation or comparison.
-const RETROACTIVE_TERMINAL_LABELS = new Set(['Rejected', 'Discarded', 'SKIP', 'Hired']);
+const RETROACTIVE_TERMINAL_LABELS = new Set(['Rejected', 'Timeout', 'Offline', 'Discarded', 'SKIP', 'Hired']);
 
 // Below this many non-whitespace characters, a "## Job Description" section
 // is treated as an unfilled placeholder, not an archive — a bare heading
@@ -621,6 +624,7 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
     .sort();
 
   for (const file of files) {
+    if (isBareDateName(file)) continue; // a scan digest, not a report
     reportsScanned += 1;
 
     let content;
