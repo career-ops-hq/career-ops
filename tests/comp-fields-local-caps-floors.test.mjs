@@ -81,3 +81,46 @@ test('the end of a longer word is not a cap or floor, however far the figure is'
   assert.deepEqual(read(`Grab${' '.repeat(22)}€60.000`), exact(60000));
   assert.deepEqual(read('Grab €60.000'), exact(60000));
 });
+
+const ceiling = (max) => ({ min: null, max, upTo: true, floorOnly: false });
+const floor = (min) => ({ min, max: null, upTo: false, floorOnly: true });
+
+test('höchstens is a cap', () => {
+  assert.deepEqual(read('höchstens 60.000 €'), ceiling(60000));
+});
+
+test('maximaal is a cap', () => {
+  assert.deepEqual(read('maximaal 60.000 €'), ceiling(60000));
+});
+
+test('tot is a cap', () => {
+  assert.deepEqual(read('tot € 5.000 per maand'), ceiling(60000));
+});
+
+test('tot maximaal is a cap', () => {
+  assert.deepEqual(read('tot maximaal 60.000 €'), ceiling(60000));
+});
+
+test('máximo is a cap', () => {
+  assert.deepEqual(read('máximo 60.000 €'), ceiling(60000));
+});
+
+test('massimo is a cap', () => {
+  assert.deepEqual(read('massimo 50.000 €'), ceiling(50000));
+});
+
+test('au mieux is a cap', () => {
+  assert.deepEqual(read('au mieux 60.000 €'), ceiling(60000));
+});
+
+test('mindestens is a floor', () => {
+  assert.deepEqual(read('mindestens 50.000 €'), floor(50000));
+});
+
+test('dès is a floor', () => {
+  assert.deepEqual(read('dès 45.000 €'), floor(45000));
+});
+
+test('ten minste is a floor', () => {
+  assert.deepEqual(read('ten minste 40.000 €'), floor(40000));
+});

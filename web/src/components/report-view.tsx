@@ -24,10 +24,12 @@ import { ScoreLevers } from "@/components/score-levers";
 import { PrepPack } from "@/components/prep-pack";
 import { GeneratePdfButton } from "@/components/generate-pdf-button";
 import { CoverDraftButton } from "@/components/cover-draft-button";
+import { RescoreButton } from "@/components/rescore-button";
 import { ApplyButton } from "@/components/apply-button";
 import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { DeleteFromTracker } from "@/components/delete-from-tracker";
-import { ReportMarkdown } from "@/components/report-markdown";
+import { ReportMarkdown, type MatchNotes } from "@/components/report-markdown";
+import { MatchNote } from "@/components/match-note";
 import { KeywordCoverage } from "@/components/keyword-coverage";
 import { CompanyEvidence } from "@/components/company-evidence";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
@@ -65,6 +67,7 @@ export async function ReportView({
   id,
   app,
   report,
+  file = null,
   canDelete = false,
   pdfFileReady = false,
   applyPdfReady = false,
@@ -73,12 +76,13 @@ export async function ReportView({
   backHref = "/pipeline",
   applyHref,
   reportNum = null,
+  matchNotes,
 }: {
   id: string;
   app: Application | null;
   report: string | null;
-  /** kept in the props contract (the page passes it) but no longer surfaced —
-   *  the raw .md filename is a dev artifact, not header content. */
+  /** Not shown: the raw .md filename is a dev artifact, not header content. It
+   *  tells apart two jobs that had the same number, for unsaved answers. */
   file?: string | null;
   canDelete?: boolean;
   /** A tailored CV file is on disk (index or a matching cv-* name). Not the tracker mark. */
@@ -93,6 +97,8 @@ export async function ReportView({
   backHref?: string;
   applyHref?: string;
   reportNum?: number | null;
+  /** Saved "What I did" notes for this report's CV Match requirements. */
+  matchNotes?: MatchNotes;
 }) {
   const t = await getT();
   const meta = report ? parseReport(report) : null;
@@ -106,6 +112,8 @@ export async function ReportView({
   const recommended = line === "Recommended";
   const quietApply = applyCtaQuiet({ score, legitimacy: meta?.legitimacy });
   const applyUrl = applyPostingUrl(url, app?.url, app?.applyLink) || undefined;
+  // Never the separate apply link: the tracker row is matched on the posting URL.
+  const rescoreUrl = applyPostingUrl(url, app?.url);
   const disk = cvDiskState({ onDisk: pdfFileReady, trackerMarked: trackerMarkedPdf });
   const spend = reportSpendActions(Boolean(report));
   const company = app ? companyPresentation(app) : null;
@@ -169,6 +177,7 @@ export async function ReportView({
             const rest = sections.filter((s) => s !== verdictSection);
             const machine = rest.filter((s) => isMachine(s.heading));
             const mainSections = rest.filter((s) => !isMachine(s.heading));
+            const cvMatch = mainSections.find(isLeadSection);
             const reason = verdictReason({
               report,
               intro: sections.length ? intro : "",
@@ -200,9 +209,10 @@ export async function ReportView({
               <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
                 {app && <StatusSelect n={id} current={app.status} />}
                 {spend.generateCv && (
-                  <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
+                  <GeneratePdfButton n={id} reportNum={reportNum} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
+                {app && report && rescoreUrl && <RescoreButton n={id} url={rescoreUrl} company={companyName} role={app.role} />}
                 {spend.checklist && applyHref && (
                   <Link
                     href={applyHref}
@@ -263,7 +273,12 @@ export async function ReportView({
                     return (
                       <article key={i} className="report-prose mt-6">
                         <h2>{cleanHeading(s.heading)}</h2>
-                        <ReportMarkdown>{s.content}</ReportMarkdown>
+                        <ReportMarkdown notes={s === cvMatch ? matchNotes : undefined}>{s.content}</ReportMarkdown>
+                        {s === cvMatch && matchNotes && (
+                          <div className="mt-3 print:hidden">
+                            <MatchNote id={id} requirement="" revision={matchNotes.revision} saved={matchNotes.texts[""] ?? ""} unreadable={matchNotes.unreadable.includes("")} />
+                          </div>
+                        )}
                       </article>
                     );
                   }
@@ -319,7 +334,7 @@ export async function ReportView({
               block, and it must work even when the apply flow cannot open the
               employer's form. */}
           <div className="print:hidden">
-            <ApplicationQuestions n={id} />
+            <ApplicationQuestions key={file ?? id} n={id} file={file ?? id} />
           </div>
           <div className="print:hidden">
             <ScoreMethodology />

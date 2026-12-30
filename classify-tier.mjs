@@ -44,14 +44,19 @@ export function classifyTier(title) {
     .replace(/\bi\/o\b/ig, 'IO')
     // "Semi Senior" is the Spanish name of the rung "Pleno" names below, so it
     // is read as that word: left alone, its "senior" half matches the senior
-    // band here and in the guards.
-    .replace(/\bsemi[\s-]?s[eéê]nior\b/ig, 'Pleno');
+    // band here and in the guards. "Semi Sr" is the same rung abbreviated. Two
+    // separator characters cover "Semi/ Senior"; a spaced dash ("Semi - Senior")
+    // is left alone, since it usually splits a title into two parts.
+    .replace(/\bsemi[\s.\/\u2010-\u2015-]{0,2}(?:s[eéê]nior|snr|sr)\b/ig, 'Pleno');
 
   // "distinguished" is senior only when it modifies a role, not an event or
   // series ("Distinguished Lecture Series"); up to two qualifiers may sit
   // between ("Distinguished Software Engineer").
   const DISTINGUISHED_ROLE = "distinguished\\s+(?:[\\w-]+\\s+){0,2}(?:engineer|scientist|architect|fellow|researcher|developer|professor|lecturer|designer)";
   const DISTINGUISHED_ROLE_RE = new RegExp(`\\b${DISTINGUISHED_ROLE}\\b`, 'i');
+  // In accounting, law, healthcare, and hospitality, "staff" marks a regular
+  // non-management employee rather than the senior engineering band (#10485).
+  const STAFF_SENIOR_ROLE = "staff(?![\\s-]+(?:accountant|attorney|nurse|pharmacist|cook)s?\\b)";
 
   // Define matchers with tier and weight (higher weight wins)
   const matchers = [
@@ -61,7 +66,7 @@ export function classifyTier(title) {
     { pattern: /\bvice\s+president\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bdirector\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bprincipal\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\bstaff\b/i, tier: 'senior', weight: 4 },
+    { pattern: new RegExp(`\\b${STAFF_SENIOR_ROLE}\\b`, 'i'), tier: 'senior', weight: 4 },
     { pattern: /\blead\b(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))/i, tier: 'senior', weight: 4 },
     { pattern: /\bsenior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
     // Spanish and Portuguese spell it with an accent ("Sénior", "Sênior").
@@ -227,7 +232,7 @@ export function classifyTier(title) {
     // "Coordinator - Generation Director" still splits (#8990 review).
     const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|${STAFF_SENIOR_ROLE}|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|(?:sr|snr)\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
     }
   }

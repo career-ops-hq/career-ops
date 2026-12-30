@@ -1280,7 +1280,13 @@ async function main() {
     process.exit(0);
   }
 
-  const blacklist = loadBlacklist(BLACKLIST_PATH);
+  let blacklist;
+  try {
+    blacklist = loadBlacklist(BLACKLIST_PATH);
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
   const pre = partitionBlacklisted(companies, blacklist);
   const discovered = await runDiscovery(pre.allowed, { vendors: opts.vendors, includeWorkday: opts.includeWorkday });
   const unresolved = discovered.unresolved;
