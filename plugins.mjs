@@ -392,7 +392,10 @@ function formatFacts(result) {
   // A Map or a class instance would print as {} or lose fields without a word.
   const proto = typeof result === 'object' ? Object.getPrototypeOf(result) : undefined;
   if (proto !== Object.prototype && proto !== null) throw new Error('expected an object of facts or null');
-  return JSON.stringify(result);
+  // Its own toJSON can still turn the facts into something else.
+  const text = JSON.stringify(result);
+  if (!text?.startsWith('{')) throw new Error('expected an object of facts or null');
+  return text;
 }
 
 // An empty result list means the selected plugin never ran. The integrity

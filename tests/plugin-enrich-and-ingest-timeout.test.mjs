@@ -56,6 +56,10 @@ test('enrich reports null, a dry run and a failure as different outcomes', (t) =
     { name: 'no return value', body: '', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
     { name: 'a string', body: 'return "40 min";', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
     { name: 'a Map, which JSON would print as {}', body: 'return new Map([["min", 40]]);', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
+    { name: 'a toJSON that returns a list', body: 'return { toJSON: () => [1] };', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
+    { name: 'a toJSON that returns null', body: 'return { toJSON: () => null };', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
+    { name: 'a toJSON that returns nothing', body: 'return { toJSON: () => undefined };', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
+    { name: 'a toJSON that returns a string', body: 'return { toJSON: () => "{}" };', status: 1, line: `${ID} enrich failed: expected an object of facts or null` },
     { name: 'facts JSON cannot hold', body: 'return { min: 40n };', status: 1, line: `${ID} enrich failed: ` },
   ];
   for (const c of cases) {
