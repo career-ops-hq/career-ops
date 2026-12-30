@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { inviteEvidence, joinWrappedLines, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1127,8 +1127,9 @@ function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywor
 }
 
 export function classifyReply(cand) {
-  const subject = cand.subject || '';
-  const body = cand.body_snippet || '';
+  // A phrase is the same phrase when its sentence wraps onto the next line.
+  const subject = joinWrappedLines(cand.subject || '');
+  const body = joinWrappedLines(cand.body_snippet || '');
   const text = `${cand.from || ''} ${subject} ${body}`;
   const subjectAt = String(cand.from || '').length + 1;
   const textLower = text.toLowerCase();

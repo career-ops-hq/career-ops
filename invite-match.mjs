@@ -52,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, inviteEvidence, joinWrappedLines, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -1071,6 +1071,8 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
+  // A phrase is the same phrase when its sentence wraps onto the next line.
+  text = joinWrappedLines(text);
   const lower = text.toLowerCase();
   const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
@@ -1455,7 +1457,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // body that refuses the interview and invites nowhere else stays a refusal,
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
-  const body = String(text || '');
+  const body = joinWrappedLines(text);
   const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
