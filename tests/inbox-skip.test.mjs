@@ -234,8 +234,8 @@ try {
     const reset = () => writeFileSync(file, FIXTURE);
     const read = () => readFileSync(file, 'utf8');
 
-    check('the exit statuses are 3 (nothing to change) and 4 (no such Pending row)',
-      SKIP_EXIT.UNCHANGED === 3 && SKIP_EXIT.NOT_PENDING === 4);
+    check('the exit statuses are 3 (nothing to change), 4 (no such Pending row) and 5 (another number of rows)',
+      SKIP_EXIT.UNCHANGED === 3 && SKIP_EXIT.NOT_PENDING === 4 && SKIP_EXIT.COUNT_CHANGED === 5);
 
     reset();
     const skip = runCli([`--url=${BETA}`, `--pipeline=${file}`]);
@@ -261,6 +261,17 @@ try {
     check('a row whose URL is not the first cell exits 4 and is untouched',
       later.exitCode === 4 && readFileSync(laterFile, 'utf8') === laterCell);
 
+    writeFileSync(file, twice);
+    const extra = runCli([`--url=${BETA}`, '--expect-open=1', `--pipeline=${file}`]);
+    check('--expect-open exits 5 and writes nothing when another row has the URL', extra.exitCode === 5 && read() === twice);
+    reset();
+    const fewer = runCli([`--url=${BETA}`, '--expect-open', '2', `--pipeline=${file}`]);
+    check('--expect-open exits 5 and writes nothing when a row is gone', fewer.exitCode === 5 && read() === FIXTURE);
+    const badCount = runCli([`--url=${BETA}`, '--expect-open=0', `--pipeline=${file}`]);
+    check('--expect-open rejects a count that is not a positive integer', badCount.exitCode === 1 && read() === FIXTURE);
+    const expected = runCli([`--url=${BETA}`, '--expect-open=1', `--pipeline=${file}`]);
+    check('--expect-open skips the row when the count matches', expected.exitCode === 0 && read() === SKIPPED);
+    reset();
     const missing = runCli([`--url=${BETA}`, `--pipeline=${join(TMP, 'absent.md')}`]);
     check('no pipeline file exits 4 and creates none', missing.exitCode === 4 && !existsSync(join(TMP, 'absent.md')));
 
