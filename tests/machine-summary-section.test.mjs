@@ -16,6 +16,7 @@ import { extractJobFacts } from '../evaluation-cache.mjs';
 import { parseReportGaps } from '../upskill.mjs';
 import { parseReport } from '../evals/record-claude.mjs';
 import { writeShiftFields } from '../lib/shift-fields.mjs';
+import { companyNameFromReport } from '../jd-capture.mjs';
 
 // A core-only checkout has no web/, so its readers load only when it is there (#3269).
 const WEB = existsSync(join(ROOT, 'web', 'src'));
@@ -115,6 +116,7 @@ const READERS = {
   'upskill parseReportGaps': (r) => (parseReportGaps(r).hasMachineSummary ? 'Northwind' : null),
   'evaluation-cache extractJobFacts': (r) => extractJobFacts(r)?.company ?? null,
   'evals parseReport': (r) => (parseReport(r).score === 3.1 ? 'Northwind' : null),
+  'jd-capture companyNameFromReport': (r) => companyNameFromReport(r),
   'shift-fields writeShiftFields': (r) => (writeShiftFields(r, {}) === null ? null : 'Northwind'),
 };
 const WEB_READERS = {
@@ -256,13 +258,25 @@ test('a fence the posting opens hides a heading in the JD in a CRLF report too',
   assert.equal(machineSummaryStart(report.replace(/\n/g, '\r\n')), -1);
 });
 
+const shippedModules = () =>
+  execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', '*.mjs', '*.js', '*.ts', '*.tsx'], { encoding: 'utf8' })
+    .split('\0')
+    .filter((p) => p && !p.startsWith('tests/') && !p.startsWith('web/tests/') && p !== 'test-all.mjs');
+
 test('no shipped module matches the Machine Summary fence with a pattern of its own', () => {
   // A fence pattern opens a tag group after the backticks (```(?:yaml|yml)? or
   // ```ya?ml); fixture strings in self-tests do not. A new reader calls
   // machineSummaryFence() or loadMachineSummary() instead.
-  const tracked = execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', '*.mjs', '*.js', '*.ts', '*.tsx'], { encoding: 'utf8' })
-    .split('\0')
-    .filter((p) => p && !p.startsWith('tests/') && !p.startsWith('web/tests/') && p !== 'test-all.mjs');
-  const offenders = tracked.filter((p) => /Machine Summary[^\n]*```(?:\(\?:|ya\?ml)/.test(readFileSync(join(ROOT, p), 'utf8')));
+  const offenders = shippedModules().filter((p) => /Machine Summary[^\n]*```(?:\(\?:|ya\?ml)/.test(readFileSync(join(ROOT, p), 'utf8')));
+  assert.deepEqual(offenders, []);
+});
+
+test('no shipped module takes the summary section to match a fence itself', () => {
+  // A reader that asks for the section still has to find the fence, so it ends
+  // up with a pattern of its own that the test above cannot see, because the
+  // heading and the fence are matched in two steps (jd-capture.mjs did).
+  const offenders = shippedModules()
+    .filter((p) => !p.endsWith('lib/machine-summary-section.mjs'))
+    .filter((p) => /\bmachineSummarySection\b/.test(readFileSync(join(ROOT, p), 'utf8')));
   assert.deepEqual(offenders, []);
 });

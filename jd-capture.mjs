@@ -19,8 +19,7 @@ import { createHash } from 'crypto';
 import { lstatSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';
 import { asciiFold } from './lib/ascii-fold.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 
 const SLUG_MAX = 60;
 
@@ -93,29 +92,6 @@ export function companySpellings(name) {
  * @param {unknown} reportText
  * @returns {string | null}
  */
-/**
- * A YAML value without its trailing comment: `company: Ørsted # EU entity` names
- * Ørsted, and keeping the comment in the name made a folded `orsted` report miss
- * its own capture (CodeRabbit on #8903). A `#` inside a quoted value stays part
- * of the name.
- */
-function companyFromSummary(fenceText) {
-  // The block is YAML, so it is read with the parser the rest of the repo uses
-  // rather than a hand parser: an escaped quote ('Café d''Or', "Acme \"Labs\""),
-  // a trailing comment and a quoted "#" all behave as written. Malformed YAML is
-  // no name, which leaves the Evaluation title to answer.
-  let document;
-  try {
-    document = loadYaml(fenceText);
-  } catch {
-    return null;
-  }
-  if (!document || typeof document !== 'object') return null;
-  const company = document.company;
-  if (company == null || typeof company === 'object') return null;
-  return String(company);
-}
-
 export function companyNameFromReport(reportText) {
   const text = String(reportText ?? '');
   // Placeholders and quoted values are not names: `{company}` in a template and
@@ -125,17 +101,10 @@ export function companyNameFromReport(reportText) {
     return name === '' || /[\[\]{}]/.test(name) ? null : name;
   };
   // The report's own block, not an example the archived JD pasted in: a posting
-  // can carry its own "## Machine Summary" heading and YAML fence, and reading
-  // that one returned the example's employer (#8903).
-  const section = machineSummarySection(text);
-  const heading = /^##[ \t]*Machine Summary[ \t]*\r?$/m.exec(section);
-  const fence = heading
-    ? /^[ \t]*```[^\n]*\r?\n([\s\S]*?)^[ \t]*```/m.exec(section.slice(heading.index + heading[0].length))
-    : null;
-  if (fence) {
-    const name = usable(companyFromSummary(fence[1]));
-    if (name) return name;
-  }
+  // can carry its own "## Machine Summary" heading and YAML fence (#8903).
+  const company = loadMachineSummary(text)?.company;
+  const name = typeof company === 'object' ? null : usable(company);
+  if (name) return name;
   const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);
   return title ? usable(title[1].split('\u2014')[0]) : null;
 }
