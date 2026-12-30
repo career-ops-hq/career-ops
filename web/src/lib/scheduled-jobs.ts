@@ -18,6 +18,14 @@ export type ScheduleUnit = "minutes" | "hours" | "days";
 /** Saved-company scans only: "broad" also runs portals.yml search_queries (web/src/lib/scheduled-pipeline.mjs). */
 export type ScanScope = "broad" | "company-only";
 
+/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */
+export type ScheduledFullScan = {
+  vendors?: string[];
+  skipVendors?: string[];
+  liveness: boolean;
+  report: boolean;
+};
+
 /** Steps a job runs after a successful scan (web/src/lib/scheduled-pipeline.mjs). */
 export type ScheduledPipeline = {
   verify: boolean;
@@ -53,6 +61,7 @@ export type ScheduledJob = {
   scanTimeoutMinutes?: number;
   /** Days the job may run, 0 = Sunday, on its timezone's calendar. Absent = every day. */
   weekdays?: number[];
+  fullScan?: ScheduledFullScan;
   pipeline?: ScheduledPipeline;
   fullScan?: ScheduledFullScan;
   createdAt: string;
@@ -173,6 +182,13 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid full scan options.");
   }
 
+  let fullScan: ScheduledFullScan | undefined;
+  try {
+    fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
+  } catch (error) {
+    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid full scan options.");
+  }
+
   if (!cadenceReachesWeekdays(startAt, every, unit, timezone, weekdays)) {
     throw new ScheduledJobValidationError("No run of this schedule falls on a selected day. Change the days or the repeat interval.");
   }
@@ -226,6 +242,7 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     Object.assign(current, fields, input.status ? { status: input.status } : {}, { updatedAt: new Date().toISOString() });
     if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
     if (!fields.weekdays) delete current.weekdays;
+    if (!fields.fullScan) delete current.fullScan;
     if (!fields.pipeline) delete current.pipeline;
     if (!fields.scope) delete current.scope;
     if (!fields.fullScan) delete current.fullScan;

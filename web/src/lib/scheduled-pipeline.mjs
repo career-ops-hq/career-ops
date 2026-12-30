@@ -106,19 +106,29 @@ function commutePluginEnabled(dataRoot) {
 }
 
 /**
- * The lane inbox scan.mjs writes: the environment's, else the one in the
+ * A setting as scan.mjs sees it: the environment's, else the one in the
  * data-root .env, which scan.mjs loads and this process does not.
  */
-export function laneInbox(root, codeRoot, env = process.env) {
+function scanSetting(name, root, codeRoot, env) {
   // As dotenv does: a set variable wins, even when empty.
-  if (env.CAREER_OPS_PIPELINE !== undefined || !root) return env.CAREER_OPS_PIPELINE?.trim() || "";
+  if (env[name] !== undefined || !root) return env[name] || "";
   try {
     // scan.mjs's own parser. Without it, scan.mjs loads no .env either.
     const { parse } = createRequire(path.join(codeRoot, "package.json"))("dotenv");
-    return parse(fs.readFileSync(path.join(root, ".env"), "utf8")).CAREER_OPS_PIPELINE?.trim() || "";
+    return parse(fs.readFileSync(path.join(root, ".env"), "utf8"))[name] || "";
   } catch {
     return "";
   }
+}
+
+/** The lane inbox scan.mjs writes. */
+export function laneInbox(root, codeRoot, env = process.env) {
+  return scanSetting("CAREER_OPS_PIPELINE", root, codeRoot, env).trim();
+}
+
+/** The scan history override scan.mjs writes, or "" for the default file. */
+export function scanHistoryOverride(root, codeRoot, env = process.env) {
+  return scanSetting("CAREER_OPS_SCAN_HISTORY", root, codeRoot, env);
 }
 
 /**
@@ -168,7 +178,8 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root, codeRo
     for (const script of scripts) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       // reconcile-pipeline.mjs reads the lane from the environment itself.
-      steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
+      // One name per script: --steps admits only the steps the time limit counted.
+      steps.push({ name: `refresh:${script}`, command: node, args: [script, ...summary], optional: false, scanLock: false });
     }
   }
   return steps;
@@ -248,6 +259,6 @@ export function pipelineMessage(scanMessage, outcomes) {
   const failed = outcomes.filter((outcome) => !outcome.ok);
   if (!outcomes.length) return scanMessage;
   if (!failed.length) return `${scanMessage} Ran ${outcomes.length} follow-up step${outcomes.length === 1 ? "" : "s"}.`;
-  const names = [...new Set(failed.map((outcome) => outcome.name))].join(", ");
+  const names = [...new Set(failed.map((outcome) => outcome.name.split(":")[0]))].join(", ");
   return `${scanMessage} Follow-up step failed: ${names}.`;
 }

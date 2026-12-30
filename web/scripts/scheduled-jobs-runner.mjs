@@ -19,19 +19,20 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
 import {
   acquireScanLock,
   pipelineMessage,
   pipelineScanArgs,
   laneInbox,
   postScanSteps,
+  scanHistoryOverride,
   releaseScanLock,
   scanScope,
   STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
 import { searchQueryTargets, unsupportedSearchCli } from "../../lib/websearch-queries.mjs";
 import { readRememberedCli } from "../../lib/agent-cli.mjs";
-import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
 import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../src/lib/scheduled-scan-timeout.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -225,6 +226,13 @@ export function buildScanCommand(job, root, env = process.env) {
       script: "scan.mjs",
       args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job), ...scope.args],
       ...(scope.note ? { note: scope.note } : {}),
+    };
+  }
+
+  if (job.fullScan) {
+    return {
+      script: "scan-ats-full.mjs",
+      args: ["--since", String(sinceDays), ...fullScanArgs(job, root), "--json"],
     };
   }
 
@@ -463,6 +471,7 @@ function runScan(root, job, options) {
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
             CAREER_OPS_PIPELINE: options.lane,
+            ...options.historyEnv,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -599,7 +608,9 @@ function stepEnv(root) {
   };
 }
 
-function runStep(root, job, step, spawnFn) {
+function runStep(root, job, step, spawnFn, lockFd) {
+  // As for the scanner: a job-board step keeps the lock if this process is killed.
+  const lock = (step.scanLock || step.relock) && Number.isInteger(lockFd) ? [lockFd] : [];
   let portals = null;
   try {
     // The job's own title and location filters, as the main scan read them.
@@ -609,7 +620,7 @@ function runStep(root, job, step, spawnFn) {
       env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
       // Step output goes to the runner's stderr, which the scheduler logs.
-      stdio: ["ignore", capture ? "pipe" : 2, 2],
+      stdio: ["ignore", capture ? "pipe" : 2, 2, ...lock],
       maxBuffer: MAX_OUTPUT_BYTES,
       timeout,
       windowsHide: true,
@@ -657,11 +668,14 @@ export function executeJob(root, job, options = {}) {
   const startedAt = Date.now();
   // Read once, so a .env edit during the scan cannot move the follow-up steps.
   const lane = laneInbox(root, CODE_ROOT, env);
-  // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
+  // detect-reposts.mjs reads the history but loads no .env.
+  const history = scanHistoryOverride(root, CODE_ROOT, env);
+  const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
   // Steps without a --pipeline flag (archive) read the variable.
-  const inboxEnv = { CAREER_OPS_PIPELINE: lane };
+  const stepsEnv = { CAREER_OPS_PIPELINE: lane, ...historyEnv };
+  // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
   const planned = options.plannedSteps;
-  const steps = plannedOnly(postScanSteps(job, CODE_ROOT, root, lane), planned).map((step) => ({ ...step, env: inboxEnv }));
+  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: stepsEnv }));
   let lockFd = null;
   try {
     lockFd = acquireScanLock(env, spawnFn);
@@ -670,7 +684,7 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane });
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane, historyEnv });
     if (scan.state !== "success") return scan;
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
@@ -685,7 +699,7 @@ export function executeJob(root, job, options = {}) {
       if (step.relock && lockFd === null) {
         try {
           lockFd = acquireScanLock(env, spawnFn);
-          outcome = runStep(root, job, step, spawnFn);
+          outcome = runStep(root, job, step, spawnFn, lockFd);
         } catch (error) {
           process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
           outcome = { name: step.name, ok: false, optional: step.optional, added: 0 };
@@ -693,7 +707,7 @@ export function executeJob(root, job, options = {}) {
         releaseScanLock(lockFd);
         lockFd = null;
       } else {
-        outcome = runStep(root, job, step, spawnFn);
+        outcome = runStep(root, job, step, spawnFn, lockFd);
       }
       outcomes.push(outcome);
       if (index === lastLocked) {
@@ -772,18 +786,6 @@ async function takeDueJob(storePath) {
 function requestedJobId(args) {
   const index = args.indexOf("--job");
   return index >= 0 ? args[index + 1] || null : null;
-}
-
-/** Names repeat (every refresh script is "refresh"), so each planned name admits one step. */
-export function plannedOnly(steps, planned) {
-  if (!planned) return steps;
-  const left = [...planned];
-  return steps.filter((step) => {
-    const index = left.indexOf(step.name);
-    if (index < 0) return false;
-    left.splice(index, 1);
-    return true;
-  });
 }
 
 /** The step names a "Run now" request budgeted for, or null when the runner was started without them. */
