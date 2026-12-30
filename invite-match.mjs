@@ -975,7 +975,7 @@ const REJECTION_PHRASES_STRONG = [
 ];
 
 const REFUSED_APPLICATION = String.raw`(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)`;
-const NO_REPLY = String.raw`if (?:we|you) (?:(?:do|have) not|(?:do|have)n't|can(?:not|'t))|should (?:we|you) not`;
+const NO_REPLY = String.raw`(?!if you have(?: not|n't) (?:already |yet )?heard(?: already| yet)?,)if (?:we|you) (?:(?:do|have) not|(?:do|have)n't|can(?:not|'t))|should (?:we|you) not`;
 const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
 // "If you won't be proceeding with your application" refuses nothing yet. A later
 // "we" starts the employer's own statement: "if you wonder why we will not be ...".
@@ -983,7 +983,7 @@ const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
 const CONDITIONAL_REFUSAL = new RegExp([
   String.raw`(?<=\b(?:if|in case|should you)\b(?: we\b)?${clauseWithout(String.raw`\bwe\b`)}{0,300})${REFUSED_APPLICATION}`,
   String.raw`(?<=\b(?:unless|${NO_REPLY})\b${clauseWithout(String.raw`\b(?:why|but|and we)\b`)}{0,300})${REFUSED_APPLICATION}`,
-  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`,(?!\s*(?:until|unless|if|should)\b)|\b(?:and|but|as|because|since)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
+  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:until|unless|if|should)\b)|\((?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
 ].join('|'), 'g');
 
 // Corroborating-only: too generic to trigger a `rejection` classification by

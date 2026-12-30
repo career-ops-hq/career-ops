@@ -26,6 +26,10 @@ const REFUSALS = [
   'If you do not know why we will not be moving forward with your application, reply to this email.',
   'We will not be moving forward with your application at this time and will keep your resume on file until a new role opens.',
   'We will not be moving forward with your application at this time, so your profile stays on file until 2028.',
+  'We will not be moving forward with your application (we will keep it on file until 2028).',
+  'We will not be moving forward with your application (your data stays on file until 2028).',
+  'We will not be moving forward with your application - your data stays on file until 2028.',
+  'If you have not already heard, we will not be moving forward with your application.',
   'We keep your details unless you ask us to delete them, but we will not be moving forward with your application.',
   'Please reply if you have questions; the hiring team will not be proceeding with your application.',
   'Please reply if you have questions\n\nThe hiring team will not be proceeding with your application.',
@@ -50,6 +54,9 @@ const PENDING = [
   'We will not be proceeding with your application for the Backend Engineer role unless you send us your transcript.',
   'We will not be moving forward with your application if we do not hear from you by Friday.',
   'We will not be moving forward with your application at this stage, unless we hear from you by Friday.',
+  'We will not be moving forward with your application (REF-123) until we receive your transcript.',
+  'We will not be moving forward with your application (unless we hear from you by Friday).',
+  'If you have not heard from us by Friday, we will not be moving forward with your application.',
 ];
 
 for (const notice of PENDING) {
