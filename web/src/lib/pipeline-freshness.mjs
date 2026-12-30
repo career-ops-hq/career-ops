@@ -66,3 +66,18 @@ export function listedRows(rows, hidden, tab, showHidden) {
   if (showHidden || !tabHidesRows(tab)) return rows;
   return rows.filter((r) => !isHiddenRow(r, hidden) && (tab !== "ALL" || !INACTIVE.has(statusToken(r.status))));
 }
+
+/**
+ * Rows the Kanban board lists. It has a column for every stage, so each row
+ * follows its own stage tab: skipped and discarded rows always show, and an
+ * open decision whose posting closed shows only with the toggle.
+ * @template {{n: string, status: string}} T
+ * @param {T[]} rows
+ * @param {Record<string, string>} hidden row number -> reason
+ * @param {boolean} showHidden
+ * @returns {T[]}
+ */
+export function boardRows(rows, hidden, showHidden) {
+  if (showHidden) return rows;
+  return rows.filter((r) => !isHiddenRow(r, hidden) || INACTIVE.has(statusToken(r.status)));
+}

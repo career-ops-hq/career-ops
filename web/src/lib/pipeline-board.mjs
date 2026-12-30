@@ -5,10 +5,25 @@
 
 import { statusToken } from "./pipeline-sankey.mjs";
 
-export const PIPELINE_DISPLAY_MODES = ["table", "kanban", "timeline"];
+export const PIPELINE_DISPLAY_MODES = /** @type {const} */ (["table", "kanban", "timeline"]);
 
 /**
- * Group filtered applications by canonical tracker status columns.
+ * How /pipeline shows the tracker, read from `?view=` so a reload, a shared
+ * link and the way back from a role keep it.
+ * @param {string | string[] | null | undefined} raw
+ * @returns {(typeof PIPELINE_DISPLAY_MODES)[number]}
+ */
+export function pipelineViewMode(raw) {
+  const value = String((Array.isArray(raw) ? raw[0] : raw) ?? "").toLowerCase();
+  return PIPELINE_DISPLAY_MODES.find((mode) => mode === value) ?? "table";
+}
+
+/** Statuses that end an application. They share the board's Closed column. */
+const CLOSED_STATUSES = new Set(["REJECTED", "TIMEOUT", "OFFLINE", "DISCARDED", "SKIP"]);
+
+/**
+ * Group filtered applications by canonical tracker status columns, with every
+ * ending in one `"Closed"` column where the first of them would stand.
  * Uses `statusToken` from `pipeline-sankey.mjs` so aliases such as
  * `"screening"` and dated cells like `"Aplicado 2026-08-20"` map into their
  * canonical stages, matching the pipeline tabs, while genuinely custom or blank
@@ -17,16 +32,22 @@ export const PIPELINE_DISPLAY_MODES = ["table", "kanban", "timeline"];
  * @template {{ status?: string }} T
  * @param {readonly T[]} apps
  * @param {readonly string[]} canonicalStates
- * @returns {{ stage: string; isOther: boolean; apps: T[] }[]}
+ * @returns {{ stage: string; isClosed: boolean; isOther: boolean; apps: T[] }[]}
  */
 export function groupApplicationsByStatus(apps, canonicalStates) {
-  const columns = canonicalStates.map((stage) => ({
-    stage,
-    key: statusToken(stage),
-    isOther: false,
-    apps: /** @type {T[]} */ ([]),
-  }));
-  const byKey = new Map(columns.map((col) => [col.key, col]));
+  /** @type {{ stage: string; isClosed: boolean; isOther: boolean; apps: T[] }[]} */
+  const columns = [];
+  const byKey = new Map();
+  for (const state of canonicalStates) {
+    const key = statusToken(state);
+    const isClosed = CLOSED_STATUSES.has(key);
+    let column = isClosed ? columns.find((col) => col.isClosed) : undefined;
+    if (!column) {
+      column = { stage: isClosed ? "Closed" : state, isClosed, isOther: false, apps: [] };
+      columns.push(column);
+    }
+    byKey.set(key, column);
+  }
   const otherApps = /** @type {T[]} */ ([]);
 
   for (const app of Array.isArray(apps) ? apps : []) {
@@ -40,15 +61,10 @@ export function groupApplicationsByStatus(apps, canonicalStates) {
     }
   }
 
-  const result = columns.map(({ stage, isOther, apps: colApps }) => ({
-    stage,
-    isOther,
-    apps: colApps,
-  }));
   if (otherApps.length > 0) {
-    result.push({ stage: "Other", isOther: true, apps: otherApps });
+    columns.push({ stage: "Other", isClosed: false, isOther: true, apps: otherApps });
   }
-  return result;
+  return columns;
 }
 
 /**

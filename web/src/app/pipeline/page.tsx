@@ -8,6 +8,7 @@ import { readArchiveForView } from "@/lib/pipeline-archive.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
+import { pipelineViewMode } from "@/lib/pipeline-board.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
@@ -18,9 +19,10 @@ export const dynamic = "force-dynamic"; // always read fresh local files
 
 // Tracker tabs show the inbox only as a count, so they get the count and not
 // the postings. The inbox is most of the page payload on a large pipeline.
-export default async function PipelinePage({ searchParams }: { searchParams: Promise<{ tab?: string | string[] }> }) {
-  const { tab } = await searchParams;
-  const onInbox = pipelineTab(tab) === "INBOX";
+export default async function PipelinePage({ searchParams }: { searchParams: Promise<{ tab?: string | string[]; view?: string | string[] }> }) {
+  const { tab, view } = await searchParams;
+  // The Kanban board shows the tracker whatever the tab is.
+  const onInbox = pipelineTab(tab) === "INBOX" && pipelineViewMode(view) !== "kanban";
   const summary = pipelineSummary();
   const reportUrlOf = reportUrlReader();
   const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), linkedReportUrlOf);

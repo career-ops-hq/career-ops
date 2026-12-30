@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rowHiddenReason, listedRows, tabHidesRows, isHiddenRow } from "../../src/lib/pipeline-freshness.mjs";
+import { boardRows, rowHiddenReason, listedRows, tabHidesRows, isHiddenRow } from "../../src/lib/pipeline-freshness.mjs";
 import { awaitingAge } from "../../src/lib/home/awaiting-age.mjs";
 
 const TODAY = "2026-11-27";
@@ -72,4 +72,17 @@ test("a row saved as Applied after it was hidden is listed and not counted as hi
   assert.deepEqual(listedRows([saved], hidden, "ALL", false).map((r) => r.n), ["11"]);
   assert.equal(isHiddenRow({ ...saved, status: "Evaluated" }, hidden), true);
   assert.deepEqual(listedRows([{ ...saved, status: "Evaluated" }], hidden, "ALL", false), []);
+});
+
+test("the board lists skipped and discarded rows, and hides an open decision whose posting closed", () => {
+  const rows = [
+    { n: "1", status: "Evaluated" },
+    { n: "2", status: "Discarded" },
+    { n: "3", status: "SKIP" },
+    { n: "4", status: "Speculative" },
+    { n: "5", status: "Applied" },
+  ];
+  const hidden = { 1: "closed", 2: "closed", 4: "closed", 5: "closed" };
+  assert.deepEqual(boardRows(rows, hidden, false).map((r) => r.n), ["2", "3", "5"]);
+  assert.deepEqual(boardRows(rows, hidden, true), rows);
 });

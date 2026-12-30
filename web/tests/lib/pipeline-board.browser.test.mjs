@@ -1,0 +1,119 @@
+// Live-browser check for the Kanban view of the whole pipeline (disposable data
+// only). Generate a root with node tests/fixtures/pipeline-board.mjs, start the
+// web server with CAREER_OPS_ROOT set to it, then set PIPELINE_BOARD_TEST_URL
+// and PIPELINE_BOARD_TEST_ROOT. tests/browser-suites.mjs does all of that.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { liveServerSkip } from "../helpers/live-server.mjs";
+
+const url = process.env.PIPELINE_BOARD_TEST_URL;
+const root = process.env.PIPELINE_BOARD_TEST_ROOT;
+
+test("the Kanban view shows the whole pipeline and stays in the address", { skip: liveServerSkip("PIPELINE_BOARD_TEST_URL", "PIPELINE_BOARD_TEST_ROOT"), timeout: 120_000 }, async (t) => {
+  const { origin, hostname } = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  assert.equal(fs.readFileSync(path.join(root, ".inline-status-fixture"), "utf8").trim(), "fictional-only");
+  const tracker = path.join(root, "data/applications.md");
+  const statusOf = (n) => fs.readFileSync(tracker, "utf8").split("\n").find((line) => line.startsWith(`| ${n} |`))?.split("|")[6]?.trim();
+
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  const board = page.locator('[aria-label="Applications Kanban board"]');
+  const column = (name) => board.getByRole("group", { name, exact: true });
+  const mode = (name) => page.getByRole("group", { name: "Pipeline view mode" }).getByRole("button", { name });
+  const stageTab = (name) => page.getByRole("button", { name: new RegExp(`^${name}\\s*\\d+$`) });
+  const closedToggle = column("Closed").getByRole("button", { name: "Closed", exact: true });
+  async function until(check) {
+    const start = Date.now();
+    while (!await check()) {
+      if (Date.now() - start > 15_000) assert.fail("UI did not reach expected state");
+      await page.waitForTimeout(50);
+    }
+  }
+
+  await t.test("every stage shows, whichever tab was open", async () => {
+    await page.goto(`${origin}/pipeline?tab=APPLIED`);
+    await mode("Kanban").click();
+    await page.waitForURL(/view=kanban/);
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    await column("Applied").getByText("Fixture Beta").waitFor();
+    assert.equal(await stageTab("APPLIED").count(), 0, "the board has no stage tabs");
+    assert.equal(await board.getByText("Fixture Eta").count(), 0, "an archived role stays off the board");
+  });
+
+  await t.test("endings share one Closed column, folded until opened", async () => {
+    assert.equal(await closedToggle.getAttribute("aria-expanded"), "false");
+    assert.match(await column("Closed").innerText(), /\b3\b/);
+    assert.equal(await board.getByText("Fixture Gamma").count(), 0);
+    await closedToggle.click();
+    for (const name of ["Fixture Gamma", "Fixture Delta", "Fixture Epsilon"]) await column("Closed").getByText(name).waitFor();
+    for (const name of ["Rejected", "Discarded", "SKIP"]) assert.equal(await column(name).count(), 0);
+  });
+
+  await t.test("a stage with no roles is a narrow strip, and a search does not fold the others", async () => {
+    const width = async (name) => (await column(name).boundingBox()).width;
+    assert.ok(await width("Offer") < 60);
+    assert.ok(await width("Applied") > 200);
+    await page.getByLabel("Search applications").fill("Alpha");
+    await until(async () => await board.getByText("Fixture Beta").count() === 0);
+    assert.ok(await width("Applied") > 200);
+    await page.getByLabel("Search applications").fill("");
+    await column("Applied").getByText("Fixture Beta").waitFor();
+  });
+
+  await t.test("a closed posting is hidden until asked for", async () => {
+    assert.equal(await board.getByText("Fixture Zeta").count(), 0);
+    await page.getByRole("button", { name: "Show 1 closed posting", exact: true }).click();
+    await column("Evaluated").getByText("Fixture Zeta").waitFor();
+    await page.getByRole("button", { name: "Hide 1 closed posting", exact: true }).click();
+    await until(async () => await board.getByText("Fixture Zeta").count() === 0);
+  });
+
+  await t.test("a reload, and the way back from a role, keep the board", async () => {
+    await page.reload();
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    await column("Closed").getByText("Fixture Gamma").waitFor();
+    await column("Evaluated").getByRole("link", { name: /Fixture Alpha/ }).click();
+    await page.waitForURL(/\/pipeline\/1\?/);
+    assert.match(page.url(), /view=kanban/);
+    await page.goBack();
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+  });
+
+  await t.test("a role moved to a folded column leaves the focus on that column", async () => {
+    await closedToggle.click();
+    assert.equal(await closedToggle.getAttribute("aria-expanded"), "false");
+    await column("Applied").getByRole("button", { name: /^Edit status for Fixture Beta/ }).click();
+    await column("Applied").getByRole("combobox").selectOption("Rejected");
+    await until(() => statusOf(2) === "Rejected");
+    await until(() => closedToggle.evaluate((element) => document.activeElement === element));
+    assert.match(await column("Closed").innerText(), /\b4\b/);
+  });
+
+  await t.test("the Table comes back on the tab it was left on", async () => {
+    await mode("Table").click();
+    await until(() => !page.url().includes("view="));
+    await until(async () => await stageTab("APPLIED").getAttribute("aria-pressed") === "true");
+  });
+
+  await t.test("?view=kanban opens the board with no tab in the address", async () => {
+    await page.goto(`${origin}/pipeline?view=kanban`);
+    await column("Evaluated").getByText("Fixture Alpha").waitFor();
+    await mode("Table").click();
+    await until(async () => await stageTab("INBOX").getAttribute("aria-pressed") === "true");
+    // The board never loads the inbox, so leaving it has to.
+    await until(async () => await page.getByText("Loading inbox…").count() === 0);
+  });
+
+  assert.deepEqual(errors, []);
+});

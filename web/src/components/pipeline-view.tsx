@@ -19,7 +19,7 @@ import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
-import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { boardRows, isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, ARCHIVE_MAX_KEYS, inBatches } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
@@ -44,6 +44,7 @@ import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
+import { pipelineViewMode } from "@/lib/pipeline-board.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -158,7 +159,7 @@ export function PipelineView({
   const t = useT();
   const [isPending, startNavigation] = useTransition();
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
-  const [displayMode, setDisplayMode] = useState<"table" | "kanban" | "timeline">("table");
+  const [pendingView, setPendingView] = useState<ReturnType<typeof pipelineViewMode> | null>(null);
   // Starts AFTER the POST succeeds. React replays the confirmed save over
   // intervening snapshots and discards it when the refresh transition settles.
   const [visibleApplications, showSavedStatus] = useOptimistic(applications, applySavedStatus<Application>);
@@ -191,8 +192,13 @@ export function PipelineView({
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
-  const tab: Tab = pipelineTab(params.get("tab"));
-  const visibleTab = isPending && pendingTab ? pendingTab : tab;
+  // The view is in the URL too. The board shows every stage, so it ignores the
+  // tab, which stays in the URL for the way back to the table.
+  const displayMode = isPending && pendingView ? pendingView : pipelineViewMode(params.get("view"));
+  const onBoard = displayMode === "kanban";
+  const urlTab: Tab = pipelineTab(params.get("tab"));
+  const tab: Tab = onBoard ? "ALL" : urlTab;
+  const visibleTab: Tab = !onBoard && isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
@@ -220,6 +226,7 @@ export function PipelineView({
         const nextTab = String(updates.tab ?? "INBOX").toUpperCase();
         if ((PIPELINE_TABS as readonly string[]).includes(nextTab)) setPendingTab(nextTab as Tab);
       }
+      if (Object.prototype.hasOwnProperty.call(updates, "view")) setPendingView(pipelineViewMode(updates.view == null ? null : String(updates.view)));
       startRouteProgress();
       startNavigation(() => {
         router.replace(href, { scroll: false });
@@ -249,7 +256,9 @@ export function PipelineView({
   }
 
   useEffect(() => {
-    if (!isPending) setPendingTab(null);
+    if (isPending) return;
+    setPendingTab(null);
+    setPendingView(null);
   }, [isPending]);
 
   useLayoutEffect(() => {
@@ -267,7 +276,8 @@ export function PipelineView({
     const observer = new ResizeObserver(place);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [tab]);
+    // The board has no strip, so leaving it mounts a new one.
+  }, [tab, onBoard]);
 
   useEffect(() => {
     try {
@@ -309,7 +319,7 @@ export function PipelineView({
   }
 
   function saveCurrentView(name: string) {
-    const view = normalizeView({ name, tab, q, min: minFilter, sort: sort.key, dir: sort.dir });
+    const view = normalizeView({ name, tab: urlTab, q, min: minFilter, sort: sort.key, dir: sort.dir });
     if (!view) {
       setViewError(t("Name the view first."));
       return;
@@ -494,8 +504,14 @@ export function PipelineView({
     if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
   }, [visibleApplications, tab, archivedSet]);
-  const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
-  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
+  // The ALL tab's rule and the board's differ on skipped and discarded rows.
+  const listRows = useCallback(
+    (rows: Application[], listTab: string, withHidden: boolean) =>
+      onBoard ? boardRows(rows, hiddenRows, withHidden) : listedRows(rows, hiddenRows, listTab, withHidden),
+    [onBoard, hiddenRows],
+  );
+  const tabRows = useMemo(() => listRows(onTab, tab, showHidden), [listRows, onTab, tab, showHidden]);
+  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listRows(onTab, tab, false).length : 0;
 
   const filtered = useMemo(
     () =>
@@ -520,12 +536,12 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
+    () => listRows(activeRows(visibleApplications, archivedSet), "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, listRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
+    () => (showHidden ? 0 : listRows(activeRows(visibleApplications, archivedSet), "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, listRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
     filtered.length > 0
@@ -550,7 +566,7 @@ export function PipelineView({
       minFilter,
       maxCommute,
       showAll: () => setParams({ tab: "ALL" }),
-      showHidden: () => setParams({ tab: "ALL", closed: "1" }),
+      showHidden: () => setParams(onBoard ? { closed: "1" } : { tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
       clearCommute,
@@ -1000,7 +1016,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "table"}
-                onClick={() => setDisplayMode("table")}
+                onClick={() => setParams({ view: null })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "table" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1012,7 +1028,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "kanban"}
-                onClick={() => setDisplayMode("kanban")}
+                onClick={() => setParams({ view: "kanban" })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "kanban" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1024,7 +1040,7 @@ export function PipelineView({
               <button
                 type="button"
                 aria-pressed={displayMode === "timeline"}
-                onClick={() => setDisplayMode("timeline")}
+                onClick={() => setParams({ view: "timeline" })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
                   displayMode === "timeline" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
@@ -1132,7 +1148,7 @@ export function PipelineView({
           </label>
         )}
         {views.map((view) => {
-          const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
+          const active = view.tab === urlTab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
           return (
             <span key={view.name} className={cn("inline-flex items-center rounded-full border", active ? "border-brand/40 bg-brand-soft" : "border-border bg-surface/60")}>
               <button type="button" onClick={() => applySaved(view)} className="px-2.5 py-1 text-xs font-medium text-foreground">
@@ -1171,8 +1187,8 @@ export function PipelineView({
         {removalWarning && <span role="alert" className="text-xs text-red-500">{removalWarning}</span>}
       </div>
 
-      {/* tabs */}
-      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
+      {/* tabs: the board is every stage at once, so it has none */}
+      {!onBoard && <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
         {PIPELINE_TABS.map((tabKey) => {
           const count =
             tabKey === "INBOX"
@@ -1220,7 +1236,7 @@ export function PipelineView({
             {showEmptyTabs ? "Hide empty stages" : `+ ${emptyTabs.length} empty ${emptyTabs.length === 1 ? "stage" : "stages"}`}
           </button>
         )}
-      </div>
+      </div>}
 
       {tab !== "INBOX" && hiddenOnTab > 0 && (
         <button
@@ -1229,12 +1245,12 @@ export function PipelineView({
           onClick={() => setParams({ closed: showHidden ? null : "1" })}
           className="mt-2 text-xs text-brand-text underline-offset-2 hover:underline max-sm:min-h-[44px]"
         >
-          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
+          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" && !onBoard ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
         </button>
       )}
 
       {/* What the open tab means, in the reader's words, with the full key one tap away. */}
-      <details className="group mt-2 text-[13px] text-muted">
+      {!onBoard && <details className="group mt-2 text-[13px] text-muted">
         <summary className="flex cursor-pointer list-none items-baseline gap-2 py-1 max-sm:min-h-[44px] max-sm:items-center">
           <span className="min-w-0 flex-1">
             <span className="font-medium text-foreground">{visibleTab}:</span> {tabMeaning(visibleTab)}
@@ -1256,7 +1272,7 @@ export function PipelineView({
             ))}
           </dl>
         </div>
-      </details>
+      </details>}
 
       <p role="status" className="sr-only">{announcement}</p>
 
@@ -1421,9 +1437,10 @@ export function PipelineView({
           )}
         </>
       ) : isPending || filtered.length > 0 ? (
-        displayMode === "kanban" ? (
+        onBoard ? (
           <PipelineKanbanView
             apps={filtered}
+            unfiltered={tabRows}
             detailQuery={detailQuery}
             heldSaves={heldSaves}
             onStatusSaved={onStatusSaved}

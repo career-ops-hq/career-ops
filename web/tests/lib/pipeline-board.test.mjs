@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupApplicationsByStatus, timelineApplications } from "../../src/lib/pipeline-board.mjs";
+import { groupApplicationsByStatus, pipelineViewMode, timelineApplications } from "../../src/lib/pipeline-board.mjs";
 
 const CANONICAL = ["Evaluated", "Applied", "Responded", "Assessment", "Interview", "Offer", "Rejected", "Discarded", "SKIP"];
 
@@ -42,4 +42,28 @@ test("timelineApplications sorts newest first using appliedDate then evaluation 
     { n: "4" },
   ]);
   assert.deepEqual(ordered.map((a) => a.n), ["2", "3", "1", "4"]);
+});
+
+test("groupApplicationsByStatus puts every ending in one Closed column, in the order given", () => {
+  const states = ["Evaluated", "Offer", "Rejected", "Timeout", "Offline", "Discarded", "SKIP"];
+  const columns = groupApplicationsByStatus([
+    { n: "1", status: "SKIP" },
+    { n: "2", status: "Rejected" },
+    { n: "3", status: "Evaluated" },
+    { n: "4", status: "Offline" },
+    { n: "5", status: "discarded 2026-09-01" },
+    { n: "6", status: "Timeout" },
+    { n: "7", status: "On Hold" },
+  ], states);
+  assert.deepEqual(columns.map((c) => c.stage), ["Evaluated", "Offer", "Closed", "Other"]);
+  const closed = columns.find((c) => c.isClosed);
+  assert.equal(closed?.stage, "Closed");
+  assert.deepEqual(closed.apps.map((a) => a.n), ["1", "2", "4", "5", "6"]);
+});
+
+test("pipelineViewMode reads ?view= and falls back to the table", () => {
+  assert.equal(pipelineViewMode("kanban"), "kanban");
+  assert.equal(pipelineViewMode("Timeline"), "timeline");
+  assert.equal(pipelineViewMode(["kanban", "timeline"]), "kanban");
+  for (const raw of [null, undefined, "", "table", "cards"]) assert.equal(pipelineViewMode(raw), "table");
 });
