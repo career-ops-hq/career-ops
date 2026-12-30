@@ -448,9 +448,8 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   // A request the browser left stops the ATS children too, not only the saved-boards child.
   assert.match(scan, /\}, signal, saved\)\.catch\(/, "the combined run hands its signal and its snapshot to the ATS run");
   assert.equal((scan.match(/roleTargets, signal\)/g) || []).length, 2, "every ATS child gets the signal");
-  // stopChildOn's behaviour is tested in child-stop.test.mjs; each ATS child goes through it.
-  assert.match(scan, /const guard = stopChildOn\(child, \{ timeoutMs, signal \}\);/);
-  assert.match(scan, /guard\.dispose\(\);/);
+  // Each ATS child stops on the request's abort (explore-discover-abort.test.mjs drives it).
+  assert.match(scan, /signal\?\.addEventListener\("abort", onAbort, \{ once: true \}\);/);
   // The count is the unique offers both sources returned, with or without an ATS summary.
   assert.match(scan, /matches: offers\.length, sourceId: SAVED_BOARDS_SOURCE/);
   assert.match(scan, /datedOffers\(\s*offersFromReceipt\(run\.receipt, \{ cutoffMs \}\)/, "saved-board offers pass the ATS date rule and cutoff");

@@ -72,7 +72,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
-import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
+import { makeHttpCtx, httpReplyCount, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
 import { createPaceMeter, paceMeterWaitedMs, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
@@ -87,7 +87,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, saveOrWarn, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, safePostingUrl, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -828,7 +828,13 @@ const USAGE = `Usage:
   node scan-ats-full.mjs --md-out <dir>       # also write a dated markdown digest to <dir>
   node scan-ats-full.mjs --resume             # continue an interrupted sweep from its checkpoint
   node scan-ats-full.mjs --resume-if-compatible # resume when it matches; otherwise start fresh
-  node scan-ats-full.mjs --help               # print this usage block and exit`;
+  node scan-ats-full.mjs --help               # print this usage block and exit
+
+Exit status: 0 when the sweep ran, or stopped early after DNS failures or
+throttling (it says so, and --resume continues it); 1 on a configuration or
+fatal error; 2 when it ran to its end and reached nothing (no company list could
+be downloaded, or not one board it tried answered). A Workable that refuses its
+feed did answer.`;
 
 export function parseArgs(argv) {
   const args = argv.slice(2);
@@ -1267,6 +1273,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
       // Only a refusal that delivered nothing can fall back: once part of the
       // feed reached the caller, the copy would be read on top of it.
       if (!delivered && existsSync(file)) {
+        console.error(`⚠️  workable: could not download the feed (${err.message}); reading the saved copy`);
         from = 'stale-cache';
         return readCopy(onText);
       }
@@ -1794,11 +1801,12 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
  * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
+ * @param {string[]} [failedSeeds]  Gets this seed when its portfolio could not be downloaded.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
 // still sees them) and is returned as `offers`.
-export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress) {
+export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress, failedSeeds) {
   const source = SEED_SOURCES[seedId];
   if (!source) throw new Error(`runSeedScan: unknown seed "${seedId}"`);
 
@@ -1807,6 +1815,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
     companies = await source.fetch();
   } catch (err) {
     console.error(`⚠️  ${seedId}: could not fetch portfolio — ${err.message}`);
+    failedSeeds?.push(seedId);
     return [];
   }
 
@@ -2303,6 +2312,20 @@ async function main() {
   // content_filter.by_title_keyword the same way scan.mjs does.
   opts.titleFilterConfig = fullTitleFilterConfig;
 
+  // The exit code needs to know whether any board replied. Every reply counts as
+  // a board's, except one to a request made to find boards: a company-list
+  // download or a host probe. Neither runs while boards are being read. The
+  // Workable feed is no such request: it holds the postings.
+  let findingReplies = 0;
+  const findingBoards = async (find) => {
+    const before = httpReplyCount();
+    try {
+      return await find();
+    } finally {
+      findingReplies += httpReplyCount() - before;
+    }
+  };
+
   // User-layer history is an opt-in additive board directory. It fills vendors
   // that have no public community dataset without changing the tracker schema,
   // but an ordinary reverse scan never reads the user's application history.
@@ -2312,9 +2335,9 @@ async function main() {
   // Opt-in (#5739): one plain GET per distinct unknown host, verdict cached;
   // a failed probe leaves the hostname label as it was.
   if (opts.probeUnknownHosts && historySeeds.length) {
-    historySeeds = await classifyUnknownHostSeeds(historySeeds, {
+    historySeeds = await findingBoards(() => classifyUnknownHostSeeds(historySeeds, {
       probe: makeHeadProbe(fetchTextHead),
-    });
+    }));
   }
 
   const atsSummary = opts.ats.length ? `ats: ${opts.ats.join(', ')}` : '';
@@ -2371,6 +2394,11 @@ async function main() {
   // the two sides of that comparison on different clocks.
   const date = localToday();
 
+  const failedSeeds = [];
+  // The Workable feed is a list and its postings in one, so its companies are
+  // never asked themselves.
+  let feedCompanies = 0;
+
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
   // and throw on the next line, instead of degrading to an empty resume.
@@ -2394,7 +2422,7 @@ async function main() {
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
-    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
+    const loaded = await findingBoards(() => loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl }));
     comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
@@ -2770,9 +2798,10 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
+    const loadList = () => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter, domainFilter });
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
-      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter, domainFilter });
+      : await (source.loadDataset ? loadList() : findingBoards(loadList));
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
@@ -2824,6 +2853,7 @@ async function main() {
     }
     const entries = entriesAll.slice(startAt);
     totalCompaniesScanned += entries.length;
+    if (source.loadDataset) feedCompanies += entries.length;
     log(`\n⚙  ${name} — ${entriesAll.length} companies${status !== 'ok' ? ` (dataset: ${status})` : ''}${startAt ? ` — resuming at ${startAt}` : ''}`);
 
     // This source's slice of the provider id cache (provider-id-cache.mjs).
@@ -3314,7 +3344,7 @@ async function main() {
       const seedSource = SEED_SOURCES[seedId];
       log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
       const before = newOffers.length;
-      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
+      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters, failedSeeds);
       if (result && result.offers) {
         totalCompaniesScanned += result.total || 0;
         totalErrors += result.errors || 0;
@@ -3412,12 +3442,12 @@ async function main() {
   let saved = false;
   if (offers.length && !opts.dryRun) {
     const added = await appendToPipeline(offers);
-    await appendToScanHistory(offers, date);
+    const recorded = await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(offers, date));
     saved = true;
     // A sweep can run for hours, so another scan may have added some of these.
     const unsafe = offers.filter((o) => !safePostingUrl(o.url)).length;
     const already = offers.length - unsafe - added;
-    log(`\nResults saved to ${PIPELINE_PATH} and data/scan-history.tsv`);
+    log(`\nResults saved to ${PIPELINE_PATH}${recorded ? ' and data/scan-history.tsv' : ''}`);
     if (already) log(`  ${already} of ${offers.length} already in the pipeline`);
     if (unsafe) log(`  ${unsafe} of ${offers.length} dropped: no safe http(s) URL`);
 
@@ -3451,6 +3481,28 @@ async function main() {
   if (!opts.dryRun && !stoppedByOutage) {
     const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
     if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
+  }
+
+  // A sweep that reached nothing exits 2, as scan.mjs does when every target
+  // failed: exiting 0 told cron and the web scheduler that an outage was a
+  // clean run with no matches. Any reply from a board, even a 404 or a page it
+  // could not read, means the network works. A stopped sweep says so itself and
+  // keeps its checkpoint. Companies scanned before a --resume count as answered,
+  // those of a saved Workable feed too: the checkpoint doesn't tell them apart.
+  // The line goes to stderr last, where a scheduler reads the cause.
+  const savedFeeds = Object.keys(datasetStatus).filter((name) => SOURCES[name].loadDataset && datasetStatus[name] === 'stale');
+  // A feed read from its saved copy was not downloaded.
+  const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
+  const boardsTried = totalCompaniesScanned - feedCompanies;
+  const nothingReached = !stoppedByOutage && httpReplyCount() === findingReplies && (boardsTried > 0
+    ? !cc.totalCompaniesScanned && totalErrors >= boardsTried
+    : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
+  const exitCode = nothingReached ? 2 : 0;
+  if (nothingReached) {
+    const read = savedFeeds.length ? `only the saved ${savedFeeds.join(', ')} feed was read` : 'nothing was read';
+    console.error(boardsTried > 0
+      ? `Error: no board answered (${boardsTried} tried), so ${read}. --verbose lists the errors.`
+      : `Error: no company list could be downloaded (${failedLists.join(', ')}), so ${read}. See the errors above.`);
   }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
@@ -3515,18 +3567,19 @@ async function main() {
         source: o.source,
       })),
     }) + '\n');
-    return;
+    return exitCode;
   }
 
   if (!offers.length) {
-    log('\nNothing new.');
-    return;
+    if (!nothingReached) log('\nNothing new.');
+    return exitCode;
   }
   if (opts.dryRun) {
     log('\n(dry run — run without --dry-run to save results)');
-    return;
+    return exitCode;
   }
   log(`\n→ Run /career-ops pipeline to evaluate new offers.`);
+  return exitCode;
 }
 
 // Only run main() when invoked directly, not when imported by tests.
@@ -3559,7 +3612,7 @@ if (isMainModule(import.meta.url)) {
     }, EXIT_BACKSTOP_MS).unref();
   };
   main()
-    .then(() => exitWhenDrained(0))
+    .then((code) => exitWhenDrained(code ?? 0))
     .catch(err => {
       console.error('Fatal:', err.message);
       exitWhenDrained(1);

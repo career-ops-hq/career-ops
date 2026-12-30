@@ -13,7 +13,6 @@ import { ATS_LABEL, ATS_SOURCES, SAVED_BOARDS_LABEL, SAVED_BOARDS_SOURCE, type A
 import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
-import { stopChildOn } from "./child-stop.mjs";
 import { datedOffers, receiptUndatedCount, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays, scannerSourceListsOffers } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
@@ -227,18 +226,44 @@ function runScanner(
 
     // A broad ATS sweep can legitimately outlast the default budget (the scanner
     // probes every company in a source, not just --limit of them). Extend it in
-    // config/profile.yml via scan.timeout_seconds. If our own timer fires, the
-    // guard remembers it so the caller can say so honestly (and the scanner
-    // flushes the matches found so far as a partial --json result on SIGTERM).
-    // The guard also stops the child when the browser leaves (the route aborts).
-    const guard = stopChildOn(child, { timeoutMs, signal });
+    // config/profile.yml via scan.timeout_seconds. If our own timer fires, remember
+    // it so the caller can say so honestly (and the scanner flushes the
+    // matches found so far as a partial --json result on SIGTERM).
+    let timedOut = false;
+    let hardKiller: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const settle = (run: ScannerRun) => {
       if (settled) return;
       settled = true;
-      guard.dispose();
+      clearTimeout(killer);
+      clearTimeout(hardKiller);
+      signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
+
+    const stop = () => {
+      if (settled || hardKiller) return;
+      // Arm before kill: close can be emitted synchronously by a failed child.
+      hardKiller = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* already exited */ }
+        // Descendants can inherit these pipes even after the scanner is killed.
+        // Release our handles rather than waiting indefinitely for their EOF.
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finalize();
+      }, 5_000);
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* ignore */
+      }
+    };
+    const onAbort = stop;
+    const killer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, timeoutMs);
 
     // Live progress (atsStart / progress / atsDone) — in --json mode these human
     // lines arrive on STDERR; in legacy mode on STDOUT (handled inside handleLine).
@@ -346,7 +371,7 @@ function runScanner(
     });
 
     child.on("error", (e) => {
-      settle({ json: null, timedOut: guard.timedOut(), failed: e instanceof Error ? e.message : "scanner failed to start" });
+      settle({ json: null, timedOut, failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
     const finalize = () => {
       if (settled) return;
@@ -356,18 +381,22 @@ function runScanner(
       }
       if (useJson) {
         const j = parseScanJsonStdout(jsonOut) as ScanJson | null;
-        settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut: guard.timedOut() });
+        settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut });
         return;
       }
       if (outBuf.trim()) handleLine(outBuf);
-      settle({ json: null, timedOut: guard.timedOut() });
-    });
+      settle({ json: null, timedOut });
+    };
+    child.on("close", finalize);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
 const NO_OUTPUT = "The scanner returned no readable output.";
 
 export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void, signal?: AbortSignal, policyFrom?: SavedBoardsSnapshot | null): Promise<DiscoveredOffer[]> {
+  signal?.throwIfAborted();
   // With Explore's snapshot, the ATS scan runs under the same workplace policy
   // as the saved boards beside it, not a later re-read of portals.yml (#9444).
   const tempPortals = writeTempPortals(filters, policyFrom ?? undefined, { boards: false });
@@ -389,6 +418,7 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
       // arrive, so the ones collected so far are returned; a deadline kill still
       // says so instead of ending silently.
       const run = await runScanner(ats, false, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal);
+      signal?.throwIfAborted();
       if (run.failed) onEvent({ kind: "error", message: run.failed });
       else if (run.timedOut) onEvent({ kind: "error", message: scanTimeoutMessage(timeoutMs) });
       return sink.offers;
