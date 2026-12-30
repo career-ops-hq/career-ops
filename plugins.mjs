@@ -253,7 +253,12 @@ async function cmdRun(args) {
   }
 
   // Pick the hook: explicit 2nd arg, else the single runnable hook.
-  let hook = positional[1] && HOOK_KINDS.includes(positional[1]) ? positional[1] : null;
+  // `enrich` is newer than the others, so `run <id> enrich` may be a query or a
+  // message for a plugin without that hook. Not for ingest or export: they take
+  // no text and would run on a mistyped hook name.
+  const enrichIsText = !manifest.hooks.includes('enrich') && runnable.length === 1 && ['search', 'notify'].includes(runnable[0]);
+  const namesHook = HOOK_KINDS.includes(positional[1]) && !(positional[1] === 'enrich' && enrichIsText);
+  let hook = namesHook ? positional[1] : null;
   const hookArgStart = hook ? 2 : 1;
   if (!hook) {
     if (runnable.length === 1) hook = runnable[0];

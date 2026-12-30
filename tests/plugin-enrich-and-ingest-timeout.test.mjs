@@ -77,6 +77,31 @@ test('enrich refuses anything but exactly one web address, before the plugin run
   }
 });
 
+test('enrich is text for a plugin whose only hook takes text, and an error for the rest', (t) => {
+  const code = `const ran = (kind, result) => async (arg) => { console.log('RAN ' + kind + ' ' + (arg?.message ?? arg)); return result; };
+export default { search: ran('search', []), notify: ran('notify'), ingest: ran('ingest', []), export: ran('export', { pushed: 0 }) };\n`;
+  const cases = [
+    { hooks: ['search'], args: ['enrich'], ran: 'RAN search enrich' },
+    { hooks: ['search'], args: ['enrich', 'data'], ran: 'RAN search enrich data' },
+    { hooks: ['search'], args: ['search', 'enrich'], ran: 'RAN search enrich' },
+    { hooks: ['notify'], args: ['enrich'], ran: 'RAN notify enrich' },
+    { hooks: ['ingest'], args: ['enrich', URL_ARG], refused: 'enrich' },
+    { hooks: ['export'], args: ['enrich', URL_ARG], refused: 'enrich' },
+    { hooks: ['search', 'export'], args: ['enrich', URL_ARG], refused: 'enrich' },
+    { hooks: ['ingest'], args: ['export'], refused: 'export' },
+    { hooks: ['search'], args: ['export'], refused: 'export' },
+  ];
+  for (const { hooks, args, ran, refused } of cases) {
+    const r = run(dataRoot(t, { hooks, code }), ...args);
+    const label = `[${hooks}] ${args.join(' ')}: ${r.stdout}${r.stderr}`;
+    assert.equal(r.status, refused ? 1 : 0, label);
+    if (refused) {
+      assert.match(r.stderr, new RegExp(`does not expose a "${refused}" hook`), label);
+      assert.doesNotMatch(r.stdout, /RAN/, label);
+    } else assert.ok(r.stdout.split('\n').includes(ran), label);
+  }
+});
+
 test('ingestTimeoutMs must be a whole number from 15000 to 120000', (t) => {
   const warnings = [];
   t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
