@@ -37,6 +37,7 @@ import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelin
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
+import { findReportNames } from './lib/output-names.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
@@ -195,10 +196,7 @@ function findReportFile(reportNum) {
   if (!reportNum || reportNum === '-') return null;
   const n = parseInt(reportNum, 10);
   if (Number.isNaN(n)) return null;
-  return reportFiles.find(f => {
-    const m = f.match(/^(\d+)-/);
-    return m && parseInt(m[1], 10) === n;
-  }) || null;
+  return findReportNames(n, reportFiles)[0] || null;
 }
 
 function readReportField(reportFile, field) {
