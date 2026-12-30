@@ -356,6 +356,9 @@ function runScan(root, job, options) {
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
+          // The scanner holds the shared lock too, so it lasts as long as the
+          // scanner does, even when this process is killed.
+          ...(Number.isInteger(options.lockFd) ? { stdio: ["pipe", "pipe", "pipe", options.lockFd] } : {}),
           timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
@@ -489,7 +492,7 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn });
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd });
     if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive) read the variable.
     const lane = laneInbox(root, CODE_ROOT, env);
