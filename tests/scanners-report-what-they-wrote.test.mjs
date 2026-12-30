@@ -149,7 +149,7 @@ console.log('added ' + await addToPipeline(${JSON.stringify([
   },
 ];
 
-function runTool(t, tool, { saveFails = false, emptied = false, flushFails = false } = {}) {
+function runTool(t, tool, { failing = '', emptied = false, flushFails = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-reports-written-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'data'), { recursive: true });
@@ -175,7 +175,7 @@ fs.fsyncSync = (fd) => {
   return fsync(fd);
 };
 fs.mkdirSync = (path, ...rest) => {
-  if (${saveFails} && String(path).endsWith('pipeline.md.lock')) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+  if (${JSON.stringify(Boolean(failing))} && String(path).endsWith(${JSON.stringify(`${failing}.lock`)})) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
   if (${emptied} && added && String(path).endsWith('pipeline.md.lock')) fs.writeFileSync(${JSON.stringify(pipeline)}, '# Pipeline\\n\\n## Pending\\n');
   if (!added && String(path).endsWith('pipeline.md.lock')) {
     added = true;
@@ -209,9 +209,50 @@ for (const tool of TOOLS) {
   });
 }
 
+// The postings are saved before the scan history and the run log. When only one of
+// those cannot be written, the run says so and still reports what it saved.
+const SAVES_THEN_RECORDS = [
+  ...['scan-hn', 'scan-seek', 'scan-topdev', 'scan-dayforce', 'scan-ats-full', 'openrouter-runner scan'].map((name) => [name, 'scan-history.tsv']),
+  ['scan-seek', 'scan-runs.tsv'],
+];
+
+for (const [name, file] of SAVES_THEN_RECORDS) {
+  const tool = TOOLS.find((entry) => entry.name === name);
+  test(`${name} reports what it saved when ${file} cannot be written`, (t) => {
+    const { result, data } = runTool(t, tool, { failing: file });
+    assert.equal(result.status, 0, describeSpawn(result));
+    for (const url of tool.urls) assert.equal(data('pipeline.md').split(url).length, 2, `${url} is not in the pipeline once: ${describeSpawn(result)}`);
+    for (const line of tool.says) assert.match(result.stdout, line);
+    assert.deepEqual(result.stderr.match(/^.*could not save.*$/gm), [`⚠️  could not save ${file}: no space left`]);
+    assert.doesNotMatch(result.stdout, /saved to .*scan-history/);
+  });
+}
+
+for (const name of new Set(SAVES_THEN_RECORDS.map(([tool]) => tool))) {
+  const tool = TOOLS.find((entry) => entry.name === name);
+  test(`${name} still fails when the postings themselves cannot be saved`, (t) => {
+    const { result, data } = runTool(t, tool, { failing: 'pipeline.md' });
+    assert.equal(result.status, 1, describeSpawn(result));
+    assert.match(result.stderr, /no space left/);
+    assert.doesNotMatch(result.stderr, /could not save/);
+    for (const url of tool.urls) assert.ok(!data('pipeline.md').includes(url));
+  });
+}
+
+for (const name of ['scan-topdev', 'scan-dayforce']) {
+  test(`${name} warns once when the rows for skipped postings cannot be written either`, (t) => {
+    const tool = TOOLS.find((entry) => entry.name === name);
+    const { result } = runTool(t, { ...tool, portals: `${tool.portals}title_filter:\n  positive: ["platform"]\n` }, { failing: 'scan-history.tsv' });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.match(result.stdout, /^Filtered by title: +1$/m);
+    assert.match(result.stdout, /^New offers: +1$/m);
+    assert.equal(result.stderr.match(/could not save scan-history\.tsv/g)?.length, 1, describeSpawn(result));
+  });
+}
+
 test('scan-interamt does not call an offer it could not save new or a duplicate', (t) => {
   const tool = TOOLS.find(({ name }) => name === 'scan-interamt');
-  const { result, data } = runTool(t, tool, { saveFails: true });
+  const { result, data } = runTool(t, tool, { failing: 'pipeline.md' });
   assert.match(result.stdout, /^Duplicates: +0$/m, describeSpawn(result));
   assert.match(result.stdout, /^New offers: +0$/m);
   assert.match(result.stdout, /"Engineer": no space left/);

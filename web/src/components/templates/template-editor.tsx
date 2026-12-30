@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { LeftText, PutBackNote } from "@/components/unsaved-text";
+import { dropLeft, openDraft, readDraft, templateDraftKey, writeDraft } from "@/lib/session-draft.mjs";
 
 // Edit the body of one of your own templates. Saving goes through the server,
 // which accepts the edit only when the template still resolves and answers with
@@ -15,13 +17,16 @@ type Props = {
   onSaved: () => void;
 };
 
-export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
+export function TemplateEditor({ kind, name, title, onClose: closeEditor, onSaved }: Props) {
   const fieldId = useId();
   const [text, setText] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [saved, setSaved] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [putBack, setPutBack] = useState(false);
+  const [left, setLeft] = useState("");
+  const draftKey = templateDraftKey(kind, name);
 
   useEffect(() => {
     let live = true;
@@ -33,7 +38,10 @@ export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
       })
       .then((j) => {
         if (!live) return;
-        setText(j.text);
+        const kept = openDraft(draftKey, j.version, (content) => (content === j.text ? "" : content));
+        setText(kept.content ?? j.text);
+        setPutBack(kept.content !== null);
+        setLeft(kept.left);
         setSaved(j.text);
         setVersion(j.version);
       })
@@ -41,7 +49,7 @@ export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
     return () => {
       live = false;
     };
-  }, [kind, name]);
+  }, [kind, name, draftKey]);
 
   const save = async () => {
     if (text === null) return;
@@ -58,6 +66,11 @@ export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
       else {
         setVersion(j.version);
         setSaved(text);
+        setPutBack(false);
+        // The page may have been left during the save, and then no effect runs any more.
+        // The same text typed over another version is a later visit's, and not saved.
+        const kept = readDraft(draftKey);
+        if (kept?.base === version && kept.content === text) writeDraft(draftKey, null);
         onSaved();
       }
     } catch {
@@ -67,6 +80,17 @@ export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
   };
 
   const dirty = text !== null && text !== saved;
+  // Kept for when the page is left before a save. Not before the template has
+  // loaded: there is nothing to compare with yet.
+  useEffect(() => {
+    if (text !== null) writeDraft(draftKey, dirty ? { base: version, content: text } : null);
+  }, [text, dirty, version, draftKey]);
+  // Only what is on screen is discarded: a template that did not load has shown
+  // no draft, so its draft stays.
+  const onClose = () => {
+    if (dirty) writeDraft(draftKey, null);
+    closeEditor();
+  };
   // The editor opens below the whole gallery, so take focus (which also scrolls it
   // into view) once there is a textarea to focus.
   const loaded = text !== null;
@@ -80,6 +104,24 @@ export function TemplateEditor({ kind, name, title, onClose, onSaved }: Props) {
       <label htmlFor={fieldId} className="text-sm font-medium">
         {title} (HTML)
       </label>
+      {putBack && dirty && (
+        <PutBackNote
+          busy={busy}
+          onDiscard={() => {
+            setText(saved);
+            setPutBack(false);
+          }}
+        />
+      )}
+      {left && (
+        <LeftText
+          text={left}
+          onDiscard={() => {
+            dropLeft(draftKey);
+            setLeft("");
+          }}
+        />
+      )}
       {text === null && !error ? (
         <Loader2 className="mt-2 size-4 animate-spin text-muted" aria-label="Opening template" />
       ) : (
