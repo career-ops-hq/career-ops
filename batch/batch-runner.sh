@@ -2321,6 +2321,9 @@ process_offer() {
                 jd_thin_retryable=1
                 jd_thin_note="browser-extract: closure text on an HTTP $be_status page — retryable"
                 ;;
+              *)
+                jd_thin_note="browser-extract: the posting is closed or no longer available"
+                ;;
             esac
             ;;
           sign_in_required)

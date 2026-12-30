@@ -148,7 +148,7 @@ if (!bash || !detect || !act) {
     if (/^skip=1 retryable=1 .*empty_text/.test(emptyText.out)) pass('browser-extract: empty_text is on the retry allowlist');
     else fail(`browser-extract empty_text: ${emptyText.out}`);
     const gone = run({ action: 'browser-extract', mode: 'unavailable' });
-    if (/^skip=1 retryable=0 .*needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: any code off the allowlist (unavailable) stays terminal');
+    if (/^skip=1 retryable=0 .*closed or no longer available/.test(gone.out) && !/needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: a closed posting (unavailable) stays terminal and its note says so');
     else fail(`browser-extract unavailable: ${gone.out}`);
     // A sign-in wall (LinkedIn's, logged out) is terminal: the LinkedIn JD
     // loading guard (#4121) allows one browser attempt per posting. The note

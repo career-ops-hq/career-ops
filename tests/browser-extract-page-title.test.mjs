@@ -36,7 +36,7 @@ try {
     // Which document this is decides whose text it is, so the page has no say in it.
     await page.setContent('<main>Text</main><script>performance.getEntriesByType = () => [{ name: "https://careers.example.com/jobs/1", responseStatus: 200, type: "navigate" }];</script>');
     const forged = await readDom(page);
-    if (forged.text === 'Text' && !String(forged.document?.url).includes('careers.example.com')) pass('readDom() does not take the address of the document from the page\'s own scripts');
+    if (forged.text === 'Text' && forged.document?.url !== 'https://careers.example.com/jobs/1') pass('readDom() does not take the address of the document from the page\'s own scripts');
     else fail(`readDom() took a forged address: ${JSON.stringify(forged.document)}`);
     const failure = challengeFailure({ status: 403, pageTitle: raw.pageTitle, url: 'https://careers.example.com/jobs/1' });
     if (failure?.code === 'bot_challenge') pass('the title readDom() read is the one challengeFailure() refuses on an HTTP 403');

@@ -1637,13 +1637,16 @@ function addsJobId(ids, url) {
 
 /**
  * The path segments with a number in front and another behind it, 10000-engineer-100003:
- * those after /jobs/ (`underJobs`), or all of them when no id is there.
+ * those after /jobs/ (`underJobs`), or all of them when no id is there. A labelled
+ * one after /jobs/, /jobs/company/10000-company-11111/, is not the job when another is there.
  * @param {URL} url
  */
 function twoNumberSegments(url) {
   const segments = pathSegments(url);
   const jobs = segments.findIndex((segment) => JOB_SEGMENT_RE.test(segment));
-  const after = jobs === -1 ? [] : segments.slice(jobs + 1).filter((segment) => segmentIds(segment).length > 0);
+  const withId = segments.map((segment, i) => ({ segment, i })).filter(({ segment, i }) => jobs !== -1 && i > jobs && segmentIds(segment).length > 0);
+  const unlabelled = withId.filter(({ i }) => !OWNER_LABEL_RE.test(segments[i - 1]));
+  const after = (unlabelled.length > 0 ? unlabelled : withId).map(({ segment }) => segment);
   const underJobs = after.length > 0;
   return { underJobs, list: (underJobs ? after : segments).filter((segment) => /^\d{5,}-.*\d{5,}/.test(segment)) };
 }
