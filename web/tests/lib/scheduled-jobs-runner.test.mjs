@@ -25,6 +25,7 @@ import {
   executeJob,
   extractRolesFound,
   MAX_RUNS,
+  migrateScanScope,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
@@ -1508,6 +1509,35 @@ test("a company-only scan reads neither job boards nor the career-ops index", ()
     const broad = read("broad");
     assert.equal(broad.job_boards.length, 1);
     assert.notEqual(broad.index, false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a job saved before scopes existed keeps its job boards and the career-ops index, without web searches", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-legacy-scope-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nindex: on\njob_boards:\n  - name: Example Board\nsearch_queries:\n  - name: Example\n    query: engineer remote\n    enabled: true\n", "utf8");
+    const store = { jobs: [{ id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC" }], runs: [], queue: [] };
+    migrateScanScope(store);
+    const scan = (job) => {
+      let seen = null;
+      const result = executeJob(temp, job, {
+        env: { CAREER_OPS_CLI: "claude" },
+        spawnFn: (_node, command, options) => {
+          seen = { args: command, overlay: yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8")) };
+          return { status: 0, stdout: "New offers added: 1", stderr: "" };
+        },
+      });
+      assert.equal(result.state, "success");
+      return seen;
+    };
+    const legacy = scan(store.jobs[0]);
+    assert.equal(legacy.overlay.job_boards.length, 1);
+    assert.equal(legacy.overlay.index, "on");
+    assert.equal(legacy.args.includes("--search-queries"), false);
+    // The same portals.yml does run its web searches for a broad job.
+    assert.equal(scan({ ...store.jobs[0], scope: "broad" }).args.includes("--search-queries"), true);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

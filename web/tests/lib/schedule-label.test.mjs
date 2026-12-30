@@ -73,18 +73,22 @@ test("the filter note says an empty list uses the portals.yml list", () => {
   assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
 });
 
-test("search scope reads as broad or saved companies only", () => {
+test("each search scope has its own words", () => {
   assert.equal(scanScopeLabel("broad"), "Broad search");
   assert.equal(scanScopeLabel("company-only"), "Saved companies only");
+  assert.equal(scanScopeLabel("no-web-search"), "No web searches");
   assert.equal(scanScopeLabel(undefined), "Broad search");
   assert.match(scanScopeDetail("broad"), /search_queries/);
   assert.match(scanScopeDetail("broad"), /with the claude CLI/i);
   assert.doesNotMatch(scanScopeDetail("broad"), /rank/);
   assert.doesNotMatch(scanScopeDetail("company-only"), /search_queries run/);
+  assert.match(scanScopeDetail("no-web-search"), /job boards.*career-ops index/);
+  assert.match(scanScopeDetail("no-web-search"), /search queries do not run/);
 });
 
-test("a full-board job reads as broad, and an unscoped saved-company job as saved companies only", () => {
+test("a full-board job reads as broad, and an unscoped saved-company job as no web searches", () => {
   assert.equal(jobScopeLabel({ engine: "full" }), "Broad search");
-  assert.equal(jobScopeLabel({ engine: "portals" }), "Saved companies only");
+  assert.equal(jobScopeLabel({ engine: "portals" }), "No web searches");
+  assert.equal(jobScopeLabel({ engine: "portals", scope: "company-only" }), "Saved companies only");
   assert.equal(jobScopeLabel({ engine: "portals", scope: "broad" }), "Broad search");
 });

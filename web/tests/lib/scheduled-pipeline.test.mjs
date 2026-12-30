@@ -91,15 +91,17 @@ test("scan flags reach scan.mjs and leave the full-board scan alone", () => {
   }
 });
 
-test("search scope: a portals job is broad unless it says company-only, and bad values are refused", () => {
+test("search scope: a portals job is broad unless it names a narrower scope, and bad values are refused", () => {
   assert.equal(scanScope({ engine: "portals" }), "broad");
   assert.equal(scanScope({ engine: "portals", scope: "broad" }), "broad");
   assert.equal(scanScope({ engine: "portals", scope: "company-only" }), "company-only");
+  assert.equal(scanScope({ engine: "portals", scope: "no-web-search" }), "no-web-search");
   assert.equal(scanScope({ engine: "portals", pipeline: { searchQueries: false } }), "broad");
   assert.equal(scanScope({ engine: "full" }), "broad");
   assert.equal(cleanScope(undefined, "company-only"), "company-only");
   assert.equal(cleanScope("broad", "company-only"), "broad");
   assert.equal(cleanScope("company-only"), "company-only");
+  assert.equal(cleanScope("no-web-search"), "no-web-search");
   assert.throws(() => cleanScope("everything"), /Invalid search scope/);
   assert.throws(() => cleanScope(true), /Invalid search scope/);
 });
@@ -191,7 +193,7 @@ test("a broad scan with no search queries or no claude CLI says that no web sear
   }
 });
 
-test("the store migration marks unscoped saved-company jobs company-only and drops the old search flag", () => {
+test("the store migration turns off only the web searches of unscoped saved-company jobs and drops the old search flag", () => {
   const store = {
     jobs: [
       { id: "a", engine: "portals", pipeline: { verify: true, searchQueries: false, refresh: true } },
@@ -203,7 +205,7 @@ test("the store migration marks unscoped saved-company jobs company-only and dro
     queue: [],
   };
   assert.equal(migrateScanScope(store), 1);
-  assert.equal(store.jobs[0].scope, "company-only");
+  assert.equal(store.jobs[0].scope, "no-web-search");
   assert.deepEqual(store.jobs[0].pipeline, { verify: true, refresh: true });
   assert.equal(store.jobs[1].scope, "company-only");
   assert.equal(store.jobs[2].scope, undefined);
@@ -214,8 +216,9 @@ test("the store migration marks unscoped saved-company jobs company-only and dro
 test("only a new saved-company job defaults to broad", () => {
   assert.equal(resolveScope(undefined, undefined), "broad");
   assert.equal(resolveScope(undefined, { engine: "full" }), "broad");
-  assert.equal(resolveScope(undefined, { engine: "portals" }), "company-only");
+  assert.equal(resolveScope(undefined, { engine: "portals" }), "no-web-search");
   assert.equal(resolveScope(undefined, { engine: "portals", scope: "broad" }), "broad");
+  assert.equal(resolveScope(undefined, { engine: "portals", scope: "no-web-search" }), "no-web-search");
   assert.equal(resolveScope("broad", { engine: "portals" }), "broad");
 });
 
