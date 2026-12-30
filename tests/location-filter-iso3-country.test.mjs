@@ -67,3 +67,13 @@ test('a list that already names the code keeps matching it', () => {
   assert.equal(buildLocationFilter({ block: ['PHL'] })('Quezon City, PHL', undefined, 'Engineer'), false);
   assert.equal(buildLocationFilter({ allow: ['exact:Ottawa, ON, CAN'] })('Ottawa, ON, CAN', undefined, 'Engineer'), true);
 });
+
+test('a trailing USA matches a list that names the United States', () => {
+  const allow = buildLocationFilter({ allow: ['United States'] });
+  const block = buildLocationFilter({ block: ['United States'] });
+  for (const place of ['St Louis, MO, USA', 'Milford, CT 06460, USA', 'Austin, TX, USA; Remote']) {
+    assert.equal(allow(place), true, `allow ${place}`);
+    assert.equal(block(place), false, `block ${place}`);
+  }
+  assert.equal(allow('Usa, Oita, JP'), false);
+});
