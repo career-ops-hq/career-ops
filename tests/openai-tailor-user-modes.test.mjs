@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import { NODE, ROOT } from './helpers.mjs';
+import { BANNED_PHRASES } from '../cv-voice.mjs';
 
 const HTML = '<!DOCTYPE html><html><body><h1>Test Candidate</h1></body></html>';
 const bodies = [];
@@ -88,6 +89,15 @@ test('the request carries modes/_profile.md and modes/_custom.md from the data r
   assert.ok(r.body, 'no request reached the endpoint');
   assert.ok(r.body.includes('PROFILE-MARKER-7Q2'), 'modes/_profile.md is missing from the request');
   assert.ok(r.body.includes('HOUSE-RULE-MARKER-4K9'), 'modes/_custom.md is missing from the request');
+});
+
+test('the system prompt names every phrase checked at render time', async () => {
+  const r = await run(makeRoot({}));
+  assert.equal(r.code, 0, r.out.slice(-400));
+  const { content } = JSON.parse(r.body).messages.find((m) => m.role === 'system');
+  const prompt = typeof content === 'string' ? content : content.map((part) => part.text).join('\n');
+  const missing = BANNED_PHRASES.filter((phrase) => !prompt.includes(JSON.stringify(phrase)));
+  assert.deepEqual(missing, []);
 });
 
 test('an absent modes/_custom.md adds no house-rules section and no warning', async () => {
