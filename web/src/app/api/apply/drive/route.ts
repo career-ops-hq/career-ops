@@ -68,22 +68,25 @@ export async function POST(req: Request) {
           }
         };
         const budget = goal === "full" ? 16 : 7;
+        // The AI types into the main frame. On the way to a form, moving on is the point.
+        // A refusal closes the window, and so does the end of the session: no move.
+        if (goal === "full") watch = watchFrame(page, page.mainFrame(), () => getSession(s.id) !== s);
+        // The page went somewhere that no press of the AI asked for, in this fill or an
+        // earlier one. Asked again after every wait.
+        const moved = () => !!watch && !!(s.moved || watch.moved);
         // A refused host (Workday, iCIMS, UKG or apply.handoff_hosts) ends the
         // drive with the same refusal panel the session open shows; its window
-        // is already closed by then.
-        // `sent`: the page moved by itself, in this fill or an earlier one. The refusal
-        // closes the window, so it has to say itself that the application may have been sent.
-        const refuse = (hit: { vendor: string; label: string; postingUrl: string }, sent = false) => {
+        // is already closed by then, so the refusal has to say itself when the
+        // application may have been sent.
+        const refuse = (hit: { vendor: string; label: string; postingUrl: string }) => {
           const answer = unsupportedSessionJson(hit, body.application, true);
-          emit({ t: "unsupported", ...answer, message: sent ? `${fillIssue("page-moved").message} ${answer.message}` : answer.message });
+          emit({ t: "unsupported", ...answer, message: moved() ? `${fillIssue("page-moved").message} ${answer.message}` : answer.message });
         };
-        // The AI types into the main frame. On the way to a form, moving on is the point.
-        if (goal === "full") watch = watchFrame(page, page.mainFrame());
         const result = await driveSession(page, cliId, goal, isFormReady, (step) => emit({ t: "step", ...step }), budget, safeAnswers, () => refusedDestination(s.id), watch);
         // Whatever the page does from here on, no press of the AI asked for it.
         if (watch) watch.pressed = false;
         if (result.unsupported) {
-          refuse(result.unsupported, s.moved || watch?.moved);
+          refuse(result.unsupported);
           return;
         }
 
@@ -91,7 +94,7 @@ export async function POST(req: Request) {
           // What the person has to know about the page, however the drive ended. Asked
           // again after every wait: the page can move, or another fill can start.
           const aboutPage = (): ApplyIssue[] => [
-            ...((s.moved ||= watch?.moved) ? [fillIssue("page-moved")] : []),
+            ...(moved() ? [fillIssue("page-moved")] : []),
             ...(result.takenOver?.() ? [fillIssue("fill-ended")] : []),
             ...(result.unblockable ? [fillIssue("submit-unblockable")] : []),
             ...(result.held ? [fillIssue("submit-held")] : []),
@@ -104,7 +107,7 @@ export async function POST(req: Request) {
             const shows = () => !!watch?.moved && !result.held && !result.unblockable && !result.takenOver?.();
             const movedTo = shows() ? await refusedDestination(s.id) : null;
             if (movedTo) {
-              refuse(movedTo, true);
+              refuse(movedTo);
               return;
             }
             const blocked = shows() && (await handoffSession(s.id)) === false;
@@ -116,7 +119,8 @@ export async function POST(req: Request) {
             await notFilled(result.reason);
             return;
           }
-          // Open the window only when required screening answers have values and a claimed résumé file landed.
+          // Open the window only when required screening answers have values and a claimed
+          // résumé file landed, or when the page moved: then the person has to see it.
           const company = typeof body.company === "string" ? body.company : undefined;
           const application = typeof body.application === "string" ? body.application : undefined;
           // A throw here used to skip the gate and return t:error. The résumé is
@@ -134,7 +138,7 @@ export async function POST(req: Request) {
           const beforeFields = Array.isArray(s.fields) ? s.fields.slice() : [];
           const fin = await finalizeDrivenSession(s.id, cliId);
           if (fin && "unsupported" in fin) {
-            refuse(fin.unsupported, s.moved || watch?.moved);
+            refuse(fin.unsupported);
             return;
           }
           if (!fin) {
@@ -147,8 +151,6 @@ export async function POST(req: Request) {
             await notFilled("ended");
             return;
           }
-          // Remembered here, so that the fill below repeats it.
-          s.moved ||= watch?.moved;
           const cvUploadName = cvPath ? uploadNameForCv({ application, title: s.title }) : undefined;
           const refreshed = answersForRefreshedFields(beforeFields, s.fields, safeAnswers);
           const supplied = refreshed.answers;
@@ -173,7 +175,7 @@ export async function POST(req: Request) {
           // filled by now, and another fill can have started during that check.
           const movedTo = decision.handoff && (attached.movedNow || watch?.moved) ? await refusedDestination(s.id) : null;
           if (movedTo) {
-            refuse(movedTo, true);
+            refuse(movedTo);
             return;
           }
           const takenOver = decision.handoff && !!attached.takenOver?.();
@@ -181,7 +183,7 @@ export async function POST(req: Request) {
           const readback = readbackIssues(attached.issues);
           if (decision.handoff && !handedOff) readback.push(fillIssue(takenOver ? "fill-ended" : "submit-held"));
           // The page can also move after the last look at it, until its window is open.
-          if ((s.moved ||= watch?.moved) && !readback.some((issue) => issue.code === "page-moved")) readback.push(fillIssue("page-moved"));
+          if (moved() && !readback.some((issue) => issue.code === "page-moved")) readback.push(fillIssue("page-moved"));
           const dropped = Array.isArray(refreshed.dropped) ? refreshed.dropped : [];
           const unmatched = dropped.length
             ? [{
@@ -236,7 +238,7 @@ export async function POST(req: Request) {
         // Whatever failed after that, a page that moved by itself may have sent the application.
         emit({ t: "error", message: watch?.moved ? `${fillIssue("page-moved").message} (${failure})` : failure });
       } finally {
-        // Later fills repeat it, also after a failure.
+        // Later fills repeat it, whichever way this one ended.
         if (watch?.moved) s.moved = true;
         watch?.stop();
         controller.close();

@@ -549,14 +549,17 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
  *  `replaced` means a new document came, or the frame or its page went away. `moved`
  *  means that, or another path in the same document: the application may have been
  *  sent then. In the same document, a change of the query or the fragment alone is no
- *  move. Set `pressed` while a link or button that the AI pressed is the last thing it
- *  did: where that leads is the next page of the form, so it does not count as moved.
+ *  move. Set `pressed` from the AI's press of a link or button until its next action on
+ *  a control: where that press leads is the next page of the form, so it does not count
+ *  as moved.
  *
  *  @typedef {{ replaced: boolean, moved: boolean, pressed: boolean, stop: () => void }} FrameWatch
  *  @param {import("playwright-core").Page} page
  *  @param {import("playwright-core").Frame} frame
+ *  @param {() => boolean} [closedHere] whether career-ops closed the page itself, as it
+ *    does when it refuses a site: the page did not go anywhere then
  *  @returns {FrameWatch} */
-export function watchFrame(page, frame) {
+export function watchFrame(page, frame, closedHere) {
   const placeNow = () => {
     try {
       const { protocol, host, pathname, href } = new URL(frame.url());
@@ -599,6 +602,7 @@ export function watchFrame(page, frame) {
     if (detached === frame) onGone();
   };
   const onGone = () => {
+    if (closedHere?.()) return;
     watch.replaced = watch.moved = true;
   };
   const watch = {

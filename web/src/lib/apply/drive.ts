@@ -357,8 +357,9 @@ Reply ONE action JSON.`;
     run.acting = acting;
     const { detail, note, refusal } = await acting;
     // A refusal or a note means that nothing was pressed, or that the press was stopped
-    // from submitting. After any other press the flag stays on: a form often saves first
-    // and only then goes to its next page.
+    // from submitting. After any other press the flag stays on, also when the click
+    // failed, since it may have pressed all the same: a form often saves first and only
+    // then goes to its next page.
     if (watch && (refusal || note)) watch.pressed = false;
     await page.waitForTimeout(700);
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };

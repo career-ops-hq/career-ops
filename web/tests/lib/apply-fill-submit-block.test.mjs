@@ -695,6 +695,21 @@ test("a form that submits itself during a fill is not sent, and the human can st
       await form.close();
     });
 
+    add("a refused site that the AI's own press of Next leads to is refused with no word about a sent application", async () => {
+      const site = "https://acme.wd5.myworkdayjobs.com/en-US/jobs/job/1";
+      const form = await open(`${NAME}<button type="button" onclick="location.href = '${site}'">Next</button>`);
+      await form.page.route(site, (route) => route.fulfill({ contentType: "text/html", body: "Loading" }));
+
+      const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
+
+      assert.ok(steps.some((step) => step.action === "click"), JSON.stringify(steps.map((step) => step.detail)));
+      assert.equal(done.t, "unsupported", JSON.stringify(done));
+      // The refusal closes the window itself. That is not the page going away.
+      assert.doesNotMatch(done.message, /may already have been sent/);
+      assert.equal(form.page.isClosed(), true);
+      await form.close();
+    });
+
     add("a page that closes during an AI fill may have sent the application, and the result says so", async () => {
       const form = await open(NAME + CITY);
       const filling = form.aiFills();
