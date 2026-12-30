@@ -1,21 +1,6 @@
-/**
- * generate-pdf checks a CV's facts against the cv.md of the workspace it
- * renders for, and says so when it cannot check at all.
- *
- * generate-pdf reads cv.md, for the section-order and locked-section guards
- * and to decide whether the fact gate runs, from its workspace root, which
- * follows CAREER_OPS_TRACKER outside the data root (#2471, #3169). The gate
- * itself, called with no sourcePaths, read verify-cv-facts' defaults: the DATA
- * root's cv.md. With the tracker in an external workspace, a CV claiming 40
- * engineers, against a workspace cv.md that says 4, passed the gate on the
- * data root's copy and rendered. A workspace with no cv.md skipped the gate
- * without a word, which reads exactly like a render that passed.
- *
- * Same sandbox arrangement as generate-pdf-batch-fact-gate.test.mjs: a copy
- * of generate-pdf.mjs and its imports with a stubbed Chromium.
- */
+/** Candidate sources stay in the data root; artifacts belong to the tracker workspace. */
 import { spawnSync } from 'child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync as fsRmSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync as fsRmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { pass, fail, rmSync, linkRepoPackage, ROOT, NODE, SANDBOX_DATA_ROOT } from './helpers.mjs';
 
@@ -61,54 +46,63 @@ writeFileSync(join(workspace, 'data', 'pdf-index.tsv'), '', 'utf-8');
 writeFileSync(join(code, 'data', 'pdf-index.tsv'), '', 'utf-8');
 
 const cvDoc = (bullet) => `<!doctype html>\n<html>\n  <body>\n    <main><h1>Jordan Example</h1><p>${bullet}</p></main>\n  </body>\n</html>\n`;
-// The two cv.md files disagree on the one number the CV claims.
-writeFileSync(join(code, 'cv.md'), '# Jordan Example\n\n- Led a team of 40 engineers.\n', 'utf-8');
-const WORKSPACE_CV = '# Jordan Example\n\n- Led a team of 4 engineers.\n';
-writeFileSync(join(workspace, 'inflated.html'), cvDoc('Led a team of 40 engineers.'), 'utf-8');
-writeFileSync(join(workspace, 'honest.html'), cvDoc('Led a team of 4 engineers.'), 'utf-8');
+// A owns facts and disclosure decisions. B deliberately contradicts each one.
+mkdirSync(join(code, 'config'), { recursive: true });
+mkdirSync(join(workspace, 'config'), { recursive: true });
+writeFileSync(join(code, 'cv.md'), '# Jordan Example\n\n- Led a team of 4 engineers.\n\n## Experience\n\n### Secret Labs -- Austin\n<!-- visibility: hidden -->\n- Built services.\n\n### Pending Labs -- Austin\n<!-- visibility: ask -->\n- Built tools.\n');
+writeFileSync(join(code, 'article-digest.md'), '- Reduced latency by 30%.\n');
+writeFileSync(join(code, 'voice-dna.md'), 'Spearheaded service delivery.\n');
+writeFileSync(join(code, 'config', 'cv-facts.json'), JSON.stringify({ forbidden_phrases: ['ninja rockstar'], allow_metrics: [], allow_facts: [], warn_phrases: [] }));
+writeFileSync(join(workspace, 'cv.md'), '# Jordan Example\n\n- Led a team of 40 engineers.\n- Worked at Secret Labs and Pending Labs.\n');
+writeFileSync(join(workspace, 'article-digest.md'), '- Reduced latency by 90%.\n');
+writeFileSync(join(workspace, 'voice-dna.md'), 'Leveraged service delivery.\n');
+writeFileSync(join(workspace, 'config', 'cv-facts.json'), JSON.stringify({ forbidden_phrases: [], allow_metrics: ['40', '90%'], allow_facts: ['Secret Labs', 'Pending Labs'], warn_phrases: [] }));
+const claims = {
+  honest: 'Led a team of 4 engineers.', inflated: 'Led a team of 40 engineers.',
+  digest: 'Reduced latency by 30%.', badDigest: 'Reduced latency by 90%.',
+  hidden: 'Previously at Secret Labs.', ask: 'Previously at Pending Labs.',
+  forbidden: 'A ninja rockstar.', voice: 'Spearheaded service delivery.', badVoice: 'Leveraged service delivery.',
+};
+for (const [name, claim] of Object.entries(claims)) writeFileSync(join(workspace, `${name}.html`), cvDoc(claim));
 
-function render(input) {
-  const output = join(workspace, 'output', input.replace(/\.html$/, '.pdf'));
+function render(name, { root = code, tracker = join(workspace, 'data', 'applications.md'), target = workspace } = {}) {
+  const output = join(target, 'output', `${name}.pdf`);
   fsRmSync(output, { force: true });
-  const result = spawnSync(NODE, [script, join(workspace, input), output], {
-    cwd: code,
-    encoding: 'utf-8',
-    timeout: 30_000,
-    env: { ...process.env, CAREER_OPS_ROOT: code, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: join(workspace, 'data', 'applications.md') },
+  const result = spawnSync(NODE, [script, join(target, `${name}.html`), output], {
+    cwd: code, encoding: 'utf-8', timeout: 30_000,
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: tracker },
   });
   return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}`, rendered: existsSync(output) };
 }
-
-console.log('\ngenerate-pdf — the fact gate reads the workspace it renders for');
+function check(result, allowed, label) {
+  const expected = allowed ? result.status === 0 && result.rendered && /Fact check passed/.test(result.output)
+    : result.status !== 0 && !result.rendered && /(?:Fact|Voice) check failed/.test(result.output);
+  if (expected) pass(label);
+  else fail(`${label}: status=${result.status} rendered=${result.rendered}\n${result.output}`);
+}
 
 try {
-  writeFileSync(join(workspace, 'cv.md'), WORKSPACE_CV, 'utf-8');
-
-  // The other direction of the same split: checked against the data root's
-  // cv.md ("40"), the honest "4" was blocked as an invented metric.
-  const honest = render('honest.html');
-  if (honest.status === 0 && honest.rendered && /Fact check passed: honest\.html/.test(honest.output)) {
-    pass('a CV that matches the workspace cv.md passes, though the data root cv.md says otherwise');
-  } else {
-    fail(`honest CV against the workspace cv.md: status=${honest.status} rendered=${honest.rendered}\n${honest.output.trim()}`);
-  }
-
-  // THE BUG: the gate read the data root's cv.md ("40") and passed.
-  const inflated = render('inflated.html');
-  if (inflated.status !== 0 && !inflated.rendered && /Fact check failed for inflated\.html/.test(inflated.output)) {
-    pass('a number absent from the workspace cv.md is blocked, though the data root cv.md has it');
-  } else {
-    fail(`inflated CV against the workspace cv.md: status=${inflated.status} rendered=${inflated.rendered}\n${inflated.output.trim()}`);
-  }
-
+  for (const name of ['honest', 'digest', 'voice']) check(render(name), true, `${name}: candidate data root authorizes the render`);
+  for (const name of ['inflated', 'badDigest', 'hidden', 'ask', 'forbidden', 'badVoice']) check(render(name), false, `${name}: conflicting workspace cannot authorize the claim`);
   fsRmSync(join(workspace, 'cv.md'));
-  const unchecked = render('honest.html');
-  const notice = `Fact check did not run: no cv.md at ${join(workspace, 'cv.md')}`;
-  if (unchecked.output.includes(notice) && !/Fact check passed/.test(unchecked.output)) {
-    pass('with no workspace cv.md the render says the gate did not run');
-  } else {
-    fail(`no workspace cv.md: expected "${notice}"\n${unchecked.output.trim()}`);
-  }
+  check(render('inflated'), false, 'absent workspace CV cannot skip the data-root gate');
+  const manifest = join(workspace, 'batch.json');
+  writeFileSync(manifest, JSON.stringify(['honest', 'inflated', 'hidden', 'ask'].map(name => ({ input: `${name}.html`, output: `output/batch-${name}.pdf` }))));
+  const batch = spawnSync(NODE, [script, `--batch=${manifest}`], {
+    cwd: code, encoding: 'utf-8', timeout: 30_000,
+    env: { ...process.env, CAREER_OPS_ROOT: code, CAREER_OPS_PROFILE: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: join(workspace, 'data', 'applications.md') },
+  });
+  const rows = JSON.parse(readFileSync(`${manifest}.results.json`, 'utf-8'));
+  if (batch.status === 1 && rows[0].ok && rows.slice(1).every(row => !row.ok && /Fact check failed/.test(row.error))
+      && existsSync(join(workspace, 'output', 'batch-honest.pdf'))
+      && ['inflated', 'hidden', 'ask'].every(name => !existsSync(join(workspace, 'output', `batch-${name}.pdf`)))) pass('batch uses A fact gate with no B CV and publishes only valid entries');
+  else fail(`split-root batch: ${JSON.stringify(rows)}\n${batch.stdout}${batch.stderr}`);
+  const index = readFileSync(join(workspace, 'data', 'pdf-index.tsv'), 'utf-8');
+  if (index.includes('output/honest.pdf') && index.includes('output/batch-honest.pdf') && !/inflated|badDigest|hidden|ask|forbidden|badVoice/.test(index)
+      && readFileSync(join(code, 'data', 'pdf-index.tsv'), 'utf-8') === '' && !existsSync(join(code, 'output'))) pass('validated PDFs and index remain exclusively in tracker workspace B');
+  else fail(`artifact ownership: ${index}`);
+  writeFileSync(join(code, 'honest.html'), cvDoc(claims.honest));
+  check(render('honest', { tracker: '', target: code }), true, 'unsplit candidate rendering stays supported');
 } finally {
   rmSync(base, { recursive: true, force: true });
 }

@@ -86,7 +86,7 @@ import { readFile } from 'fs/promises';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateCvExperienceOrder } from './cv-experience-order.mjs';
@@ -110,21 +110,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const trackerPath = resolveTrackerPath(getCareerOpsRoot());
 // Derive the workspace root from the uncanonicalized tracker path (#3169): a
 // repo that symlinks only its data/ out (the #524 workaround) must still resolve
-// cv.md, config/ and output/ inside the repo, not follow data/ to the symlink
-// target. resolveWorkspaceRootFor canonicalizes the derived root itself, so the
+// output/ inside the repo, not follow data/ to the symlink target.
+// resolveWorkspaceRootFor canonicalizes the derived root itself, so the
 // spelling the rest of the module compares against stays canonical as before.
 const workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot());
 const PDF_PAGE_MARGIN = '0.6in';
 
 /**
- * The profile a render reads. An explicit root is the workspace the caller
- * named, so the environment does not redirect it. Otherwise CAREER_OPS_PROFILE
- * names the file outright, and without it the profile sits in the workspace
- * (which CAREER_OPS_TRACKER can move off the data root, #2471).
+ * Candidate settings come from the configured data root (or CAREER_OPS_PROFILE),
+ * never from the tracker-selected artifact workspace.
  */
-function workspaceProfilePath(explicitRoot) {
-  if (explicitRoot) return getProfilePath(explicitRoot);
-  return hasProfileOverride() ? getProfilePath() : getProfilePath(workspaceRoot);
+function candidateProfilePath() {
+  return getProfilePath();
 }
 
 // Canonical tracker workspace: realpath so a symlinked ancestor (e.g. macOS
@@ -1631,7 +1628,7 @@ export function injectPrintPageCss(html, format, country) {
   // lib/page-format.mjs so a caller that passes nothing gets the user's
   // configured size instead of a fallback private to this file.
   const pageSize = PAGE_CSS_SIZE[resolvePageFormat(format, {
-    profilePath: workspaceProfilePath(),
+    profilePath: candidateProfilePath(),
     country,
   })];
   // Read --page-margin (set by the template's own :root default, and overridden
@@ -1825,11 +1822,12 @@ export function applyManifestRow(existingLines, row) {
  *
  * @returns {Promise<'indexed'|'replaced'|'superseded'>}
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt) {
-  const manifestPath = resolvePdfIndexPath(trackerPath);
-  const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt, explicitWorkspace) {
+  const artifactRoot = explicitWorkspace || workspaceRoot;
+  const manifestPath = resolvePdfIndexPath(explicitWorkspace ? join(explicitWorkspace, 'data', 'applications.md') : trackerPath);
+  const toRel = (p) => relative(artifactRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
-  const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);
+  const relHTML = workspaceRelativeManifestPath(htmlPath, artifactRoot);
   const date = localToday();
 
   mkdirSync(dirname(manifestPath), { recursive: true });
@@ -1900,9 +1898,9 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   const inputs = factGateInputs();
   // The voice check allows wording the CV, voice-dna.md, and the cv-facts
   // allow lists already have. article-digest.md backs facts, not phrasing.
-  const cvPath = resolve(workspaceRoot, 'cv.md');
+  const cvPath = resolve(getCareerOpsRoot(), 'cv.md');
   const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
-  const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
+  const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(getCareerOpsRoot())}`);
   const voiceError = voiceTellMessage(found, label);
   if (voiceError) throw new Error(voiceError);
   const dashWarning = voiceDashWarning(found, label);
@@ -1936,24 +1934,15 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
 }
 
 /**
- * The files the fact gate checks a CV against, from the same workspace this
- * render reads cv.md and the profile from.
- *
- * verify-cv-facts defaults to the DATA root's cv.md, article-digest.md and
- * config/cv-facts.json. This module reads cv.md (the probe that decides
- * whether the gate runs, and the section-order and locked-section guards) and
- * config/profile.yml from workspaceRoot, which is a different directory
- * whenever CAREER_OPS_TRACKER points outside the data root (#2471, #3169). With
- * the defaults one render read two cv.md files: the guards and the run-or-skip
- * decision used the workspace's, the fact check the data root's, so a number
- * absent from the CV this render validated could still pass.
+ * Candidate sources and fact policy share the data root with the CV guards.
+ * CAREER_OPS_TRACKER selects artifacts, not a different candidate authority.
  *
  * @returns {{sourcePaths: string[], configPath: string}}
  */
 function factGateInputs() {
   return {
-    sourcePaths: [resolve(workspaceRoot, 'cv.md'), resolve(workspaceRoot, 'article-digest.md')],
-    configPath: resolve(workspaceRoot, 'config', 'cv-facts.json'),
+    sourcePaths: [resolve(getCareerOpsRoot(), 'cv.md'), resolve(getCareerOpsRoot(), 'article-digest.md')],
+    configPath: resolve(getCareerOpsRoot(), 'config', 'cv-facts.json'),
   };
 }
 
@@ -1963,7 +1952,7 @@ function factGateInputs() {
  * explicit opt-out and stays quiet.
  */
 function warnFactGateNotRun() {
-  console.warn(`⚠️  Fact check did not run: no cv.md at ${resolve(workspaceRoot, 'cv.md')} — this CV was not checked against your sources.`);
+  console.warn(`⚠️  Fact check did not run: no cv.md at ${resolve(getCareerOpsRoot(), 'cv.md')} — this CV was not checked against your sources.`);
 }
 
 /**
@@ -2123,7 +2112,7 @@ async function generatePDF() {
   // #6325: cv.max_pages / cv.strict_pages in config/profile.yml, read once and
   // applied per document by pageBudgetFor().
   const flagBudget = { maxPages, maxPagesSupplied, strictPages };
-  const profileBudget = readCvPageBudget(workspaceProfilePath());
+  const profileBudget = readCvPageBudget(candidateProfilePath());
 
   // Resolve the format before the batch branch, so a batch and a single render
   // inherit the same configured size and a bad --format fails the same way in
@@ -2151,7 +2140,7 @@ async function generatePDF() {
   // The pre-resolution flag travels to the batch so an entry's own country can
   // still steer `auto`; the resolved size below would already have settled it.
   const flagFormat = format;
-  format = resolvePageFormat(format, { profilePath: workspaceProfilePath(), country });
+  format = resolvePageFormat(format, { profilePath: candidateProfilePath(), country });
 
   // Batch mode (#2384): render every document in the manifest through one
   // Chromium. Applies the global --max-pages/--strict-pages/--allow-reorder/
@@ -2256,7 +2245,7 @@ async function generatePDF() {
   let html = await readFile(inputPath, 'utf-8');
   let cvMarkdown = '';
   try {
-    cvMarkdown = await readFile(resolve(workspaceRoot, 'cv.md'), 'utf-8');
+    cvMarkdown = await readFile(resolve(getCareerOpsRoot(), 'cv.md'), 'utf-8');
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
@@ -2271,16 +2260,13 @@ async function generatePDF() {
 
   // Apply the user's declared section order (config/profile.yml `cv.sections`)
   // before the guard runs, so the guard judges the document that will be
-  // printed. Anchored to workspaceRoot, NOT __dirname: readStyleTokens() reads
-  // the same file from workspaceRoot, and cv.md is read from there too, so an
-  // __dirname anchor made CAREER_OPS_TRACKER split one logical profile across
-  // two files — style from the workspace, section order from the checkout —
-  // and validated the workspace's CV against the checkout's declared order.
-  html = reorderCvSections(html, readCvSectionOrder(workspaceProfilePath()));
+  // printed. Section order, style and locked sections share the candidate's
+  // profile; the tracker workspace only owns the rendered artifacts.
+  html = reorderCvSections(html, readCvSectionOrder(candidateProfilePath()));
 
   validateCvSectionOrder(html, cvMarkdown, { allowReorder });
   validateCvExperienceOrder(html, { allowNonChronological });
-  validateLockedSections(html, cvMarkdown, readLockedSections(workspaceProfilePath(), sectionKey));
+  validateLockedSections(html, cvMarkdown, readLockedSections(candidateProfilePath(), sectionKey));
 
   const rawHtml = html;
   // Normalize text for ATS compatibility (issue #1)
@@ -2304,12 +2290,12 @@ async function generatePDF() {
     inputPath,
     maxPages: budget.maxPages,
     strictPages: budget.strictPages,
-    styleTokens: readStyleTokens(workspaceProfilePath()),
+    styleTokens: readStyleTokens(candidateProfilePath()),
   });
 
   // The manual-upload copy: a CV only, and only once the output path holds
   // the render (an overflow draft is not the CV anyone should send).
-  const upload = readUploadCopySettings(workspaceProfilePath());
+  const upload = readUploadCopySettings(candidateProfilePath());
   if (upload.invalid) console.warn(`⚠️  ${upload.invalid}; no upload copy from config/profile.yml. Pass --upload-copy for this render.`);
   if ((uploadCopyFlag || upload.uploadCopy) && !result.draftPath) {
     if (resolveArtifactKind(kindFlag, outputPath).kind === 'cv') {
@@ -2425,15 +2411,15 @@ async function runBatchFromManifest(manifestPath, globals) {
   // manifest index through renderBatch; prep failures land at their own index.
   let cvMarkdown = '';
   try {
-    cvMarkdown = await readFile(resolve(workspaceRoot, 'cv.md'), 'utf-8');
+    cvMarkdown = await readFile(resolve(getCareerOpsRoot(), 'cv.md'), 'utf-8');
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
   // Once for the batch, not once per entry.
   if (!globals.skipFactCheck && !cvMarkdown) warnFactGateNotRun();
-  // Read one workspace profile for the batch. The working directory must not
+  // Read one candidate profile for the batch. The working directory must not
   // choose a different theme from the single-document render.
-  const profilePath = workspaceProfilePath();
+  const profilePath = candidateProfilePath();
   const cvSectionOrder = readCvSectionOrder(profilePath);
   const styleTokens = readStyleTokens(profilePath);
   const lockedKeys = readLockedSections(profilePath, sectionKey);
@@ -2912,7 +2898,7 @@ function reportIndexing(indexing, outputPath, reportNum) {
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const startedAt = opts.startedAt ?? Date.now();
   const outputRoot = opts.workspaceRoot || workspaceRoot;
-  const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
+  const format = resolvePageFormat(opts.format, { profilePath: candidateProfilePath(), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or
   // caller-supplied baseDir choose an arbitrary directory. If the requested
@@ -2959,7 +2945,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   // properties so the templates' var(--x, <default>) reads pick them up (#1837).
   // No `style:` block → no tokens → byte-identical output. Both the CV path and
   // the cover-letter path flow through here, so both are themed from one place.
-  const styleTokens = opts.styleTokens ?? readStyleTokens(workspaceProfilePath(opts.workspaceRoot));
+  const styleTokens = opts.styleTokens ?? readStyleTokens(candidateProfilePath());
   html = injectThemeStyle(html, styleTokens);
 
   html = injectPrintPageCss(html, format, opts.country);
@@ -2996,7 +2982,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       const scope = {
         mainDocUrl,
         baseDir: realpathSync(baseDir),
-        photoPath: configuredPhotoPath(workspaceProfilePath(opts.workspaceRoot)),
+        photoPath: configuredPhotoPath(candidateProfilePath()),
       };
       await page.route('**/*', (route) => {
         const request = route.request();
@@ -3100,7 +3086,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
     let indexing;
     try {
-      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt);
+      indexing = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt, opts.workspaceRoot);
       if (indexing === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
       else reportIndexing(indexing, outputPath, reportNum);
     } catch (err) {

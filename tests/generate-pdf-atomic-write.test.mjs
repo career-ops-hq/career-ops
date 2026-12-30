@@ -13,9 +13,10 @@
 
 // helpers.mjs first: it pins the data root to a sandbox, so the render's
 // pdf-index.tsv row never lands in the real data/.
-import './helpers.mjs';
+import { SANDBOX_DATA_ROOT } from './helpers.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { validPdf } from './helpers/pdf-fixtures.mjs';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -24,8 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const { renderHtmlToPdf } = await import(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href);
 
-const NEW_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
-  + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
+const NEW_PDF = validPdf();
 
 const launchBrowser = async () => ({
   async newPage() {
@@ -45,11 +45,22 @@ test('re-rendering replaces the previous PDF instead of rewriting it in place', 
     writeFileSync(outPath, 'previous good pdf');
     const previous = join(outDir, 'cv-previous.pdf');
     linkSync(outPath, previous);
-    await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', outPath, {
+    const candidateIndex = join(SANDBOX_DATA_ROOT, 'data', 'pdf-index.tsv');
+    mkdirSync(dirname(candidateIndex), { recursive: true });
+    const candidateRow = '7\toutput/candidate.pdf\t\tletter\t2026-01-01\tcv\n';
+    writeFileSync(candidateIndex, candidateRow);
+    const result = await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', outPath, {
       workspaceRoot: workspace,
       format: 'letter',
+      reportNum: '7',
+      verifyPdf: 'auto',
       launchBrowser,
     });
+    assert.equal(result.indexing, 'indexed');
+    assert.equal(readFileSync(candidateIndex, 'utf8'), candidateRow);
+    const artifactIndex = readFileSync(join(workspace, 'data', 'pdf-index.tsv'), 'utf8');
+    assert.match(artifactIndex, /7\toutput\/cv\.pdf\t\tletter\t/);
+    assert.ok(!artifactIndex.includes('../'));
     assert.equal(readFileSync(previous, 'utf8'), 'previous good pdf');
     assert.deepEqual(readFileSync(outPath), NEW_PDF);
     assert.deepEqual(readdirSync(outDir).filter((name) => name.endsWith('.tmp')), []);
