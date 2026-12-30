@@ -36,11 +36,11 @@ const reply = async () => {
   try { await fetchText('https://boards.greenhouse.io/fictional'); } finally { globalThis.fetch = blocked; }
 };
 provider.fetch = async () => {
-  if (${truncated}) await reply();
+  if (${!!truncated}) await reply();
   if (${retryFails} && calls++) throw new Error('HTTP 500');
   if (!${fail} || process.env.CO_TEST_ONLINE) return Object.assign(Array.from({ length: ${offers} }, (_, i) => ({
     title: 'Engineer ' + i, url: 'https://boards.greenhouse.io/fictional/jobs/' + i, company: 'Fictional', location: 'Remote', postedAt: Date.now(),
-  })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated} ? 'transient' : undefined });
+  })), { icimsTruncated: ${capped}, workdayTruncated: ${truncated === 'structural' ? "'structural'" : truncated ? "'transient'" : undefined} });
   const err = new TypeError('fetch failed');
   err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
   throw err;
@@ -261,4 +261,12 @@ test('a board read in part counts as read although it also counts as an error', 
       assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
     }, { offers: 1, truncated: true, retryFails });
   }
+});
+
+test('a board cut off by a fixed bound is named in the partial coverage warning', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    const digest = readFileSync(join(out, `${summary.date}.md`), 'utf8');
+    assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
+  }, { truncated: 'structural' });
 });

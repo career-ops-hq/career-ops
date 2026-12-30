@@ -2478,6 +2478,8 @@ async function main() {
   // each board so a suspicious skip can be checked by hand.
   let domainGatedBoards = cc.domainGatedBoards || 0;
   let domainGatedPostings = cc.domainGatedPostings || 0;
+  // Boards a fixed bound cut short. Never retried, so not in partlyReadBoards.
+  let structuralBoards = cc.structuralBoards || 0;
   const datasetStatus = {};
   // Companies each source's list held, kept in the checkpoint beside its
   // status so a resumed run can report a finished source without reading its
@@ -2593,6 +2595,7 @@ async function main() {
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards: domainGatedBoards - back('domainGatedBoards'),
             domainGatedPostings: domainGatedPostings - back('domainGatedPostings'),
+            structuralBoards: structuralBoards - back('structuralBoards'),
             ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
             saved,
             offers: partial,
@@ -2650,7 +2653,7 @@ async function main() {
     droppedEmploymentType: employmentTypeGate.dropped,
     droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
-    domainGatedBoards, domainGatedPostings,
+    domainGatedBoards, domainGatedPostings, structuralBoards,
   });
   // Sources stopped by a sustained throttle, each with its resume record (see
   // SUSTAINED_429_LIMIT). A resumed checkpoint's entries stay here until their
@@ -3014,6 +3017,10 @@ async function main() {
             truncated.push(entry);
             pendingRetries.set(entry, startAt + idx);
           }
+          if (jobs.workdayTruncated === WORKDAY_TRUNCATED_REASON.STRUCTURAL) {
+            structuralBoards++;
+            count('structuralBoards');
+          }
           // Ahead of processJobs, deliberately: a gated board is not merely
           // quieter but CHEAPER, since provider.enrichDate() issues a per-job
           // detail request for undated providers (icims) and a board dropped
@@ -3124,6 +3131,7 @@ async function main() {
       employmentTypeGate.droppedUnknown -= back('droppedEmploymentTypeUnknown');
       domainGatedBoards -= back('domainGatedBoards');
       domainGatedPostings -= back('domainGatedPostings');
+      structuralBoards -= back('structuralBoards');
       cappedBoards -= back('cappedBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
@@ -3427,6 +3435,7 @@ async function main() {
   const searched = !stoppedByOutage && !seedUnavailable && !Object.values(datasetStatus).includes('empty');
   // A sweep that read no board found nothing out: a digest must not report zero matches.
   const boardsRead = Math.max(0, totalCompaniesScanned - totalErrors) + partlyReadBoards;
+  const shortBoards = partlyReadBoards + structuralBoards;
   const nothingRead = !stoppedByOutage && everyTargetFailed({ attempted: totalCompaniesScanned, read: boardsRead });
   if (opts.mdOut && !opts.dryRun && !nothingRead && (offers.length || searched)) {
     try {
@@ -3443,7 +3452,7 @@ async function main() {
         `# Reverse ATS Scan — ${date}`,
         `> ${offers.length} jobs | since ${windowDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
         ...(cappedBoards ? [`> Partial coverage: ${cappedBoards} board${cappedBoards === 1 ? '' : 's'} hit the page cap; later postings were not scanned.`] : []),
-        ...(partlyReadBoards ? [`> Partial coverage: ${partlyReadBoards} board${partlyReadBoards === 1 ? ' was' : 's were'} only partly read.`] : []),
+        ...(shortBoards ? [`> Partial coverage: ${shortBoards} board${shortBoards === 1 ? ' was' : 's were'} only partly read.`] : []),
         ...(searched ? [] : ['> Incomplete search: the sweep stopped early, or a company list or seed portfolio could not be loaded.']),
         '',
         ...offers.map(o => {
