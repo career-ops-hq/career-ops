@@ -13,10 +13,9 @@
 // sleep keeps us under ~3 req/s. DB resolution is by NAME so no workspace id is
 // ever embedded. Files prefixed with _ are never discovered as plugins.
 
-import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { loadYaml } from '../../lib/yaml-document.mjs';
+import { loadCanonicalStates, resolveCanonicalState, stripStatusDecoration } from '../../tracker-utils.mjs';
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 const STATES_PATH = join(DIR, '..', '..', 'templates', 'states.yml');
@@ -56,25 +55,17 @@ function assertSafeApiPath(path) {
 // ── canonical states (templates/states.yml is the source of truth) ──────────
 let _states;
 function loadStates() {
-  if (_states) return _states;
-  const doc = /** @type {{ states?: Array<{ label?: unknown, aliases?: unknown[] }> }} */ (loadYaml(readFileSync(STATES_PATH, 'utf-8')));
-  /** @type {Record<string, string>} */
-  const aliasMap = Object.create(null);
-  for (const s of (Array.isArray(doc?.states) ? doc.states : [])) {
-    if (typeof s?.label !== 'string' || !s.label) continue;
-    aliasMap[s.label.toLowerCase()] = s.label;
-    for (const a of (Array.isArray(s.aliases) ? s.aliases : [])) {
-      aliasMap[String(a).toLowerCase()] = s.label;
-    }
-  }
-  _states = { aliasMap };
+  if (!_states) _states = loadCanonicalStates(STATES_PATH);
   return _states;
 }
-/** Canonical label for a status (case-insensitive, alias-aware), or null. */
+/**
+ * Canonical label for a status cell, or null. Read through the shared resolver,
+ * so a legacy dated or bold cell (`Interview 2026-09-05`, `**Rejected**`) is
+ * the state it names here too, not a cell the export sends no Status for (#9264).
+ */
 export function canonicalStatus(raw) {
   if (!raw) return null;
-  const key = String(raw).replace(/\*\*/g, '').trim().toLowerCase();
-  return loadStates().aliasMap[key] || null;
+  return resolveCanonicalState(stripStatusDecoration(raw), loadStates());
 }
 
 // ── text → rich_text for property values (chunk-safe under the 2000-char limit) ──

@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { assembleDedupContext } from "@/lib/core/discover";
 import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
@@ -120,6 +121,13 @@ export async function POST(req: Request) {
     ? path.join(childCwd, "final-response.txt")
     : undefined;
 
+  // Claude runs in the data root (childCwd above); a split-root install also
+  // grants it the code root (#8433), with its .env files denied. Codex keeps its
+  // empty temporary cwd.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), childCwd) : undefined,
+  );
   const buildArgs = (p: string) => isClaude
     ? [
         "-p",
@@ -136,9 +144,10 @@ export async function POST(req: Request) {
         // the capability record forbids, and cli-fencing refuses to certify that (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : isCodex
       ? [
@@ -243,16 +252,11 @@ export async function POST(req: Request) {
     }
   };
 
+  // On POSIX the launcher's own kill reaches the whole process group. A direct
+  // signal to the group would hide the stop from the launcher, which would then
+  // close the output of this run while a descendant is still writing the answer
+  // (spawn-cli.mjs).
   const signalChild = (signal: NodeJS.Signals): boolean => {
-    if (useCodexProcessGroup && child.pid) {
-      try {
-        process.kill(-child.pid, signal);
-        return true;
-      } catch {
-        /* group may already be gone; fall back to the direct child */
-      }
-    }
-
     try {
       return child.kill(signal);
     } catch {

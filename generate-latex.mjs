@@ -18,6 +18,14 @@
  *
  * Requires: a repo-local tectonic (`node install-latex-engine.mjs`, see
  * install-latex-engine.mjs), or tectonic / pdflatex on PATH.
+ *
+ * LATEX_COMPILE_TIMEOUT_MS sets the engine's budget for one compile. The default
+ * (120 s) is sized for rendering a CV, which is a few seconds on a warm cache.
+ * It is not sized for tectonic's first run on a cold cache, where the same
+ * budget goes to downloading the TeX bundle (#8904): that fetch belongs to a
+ * setup step of its own (`node warm-latex-cache.mjs`), which raises this
+ * variable for its own run instead of leaving the download inside a template
+ * check's budget.
  */
 
 import { randomUUID } from 'crypto';
@@ -30,8 +38,23 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
+
+// One compile's budget. A caller that expects a cold cache (the setup step)
+// raises it through the environment rather than this file guessing. The value
+// has to be a whole number of milliseconds: execFileSync rejects a fractional
+// timeout with ERR_OUT_OF_RANGE before the engine starts, which would report a
+// failed compile for a valid document.
+const DEFAULT_COMPILE_TIMEOUT_MS = 120_000;
+
+export function compileTimeoutMs(env = process.env) {
+  const raw = Number(env.LATEX_COMPILE_TIMEOUT_MS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_COMPILE_TIMEOUT_MS;
+}
+
+const COMPILE_TIMEOUT_MS = compileTimeoutMs();
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
@@ -44,6 +67,20 @@ const REQUIRED_COMMANDS = [
   '\\\\resumeItem',
   '\\\\resumeProjectHeading',
 ];
+
+// Awards render through their own heading — reusing \resumeProjectHeading
+// drags the next section title into the last award line, and a plain
+// \resumeSubHeadingListStart opens a paragraph gap between two one-line
+// awards. But the command arrived with this release's templates: a .tex
+// exported from the previous one has no awards section that calls it and no
+// definition either, and requiring the name outright rejected those files
+// before they could compile (--compile-only, the documented way round a
+// rejected export, also skips the other template checks).
+//
+// So the award heading is required only when the document calls it. A
+// document that never calls it cannot be missing it, and one that does call
+// it has to define it — a bare call is an undefined control sequence.
+const AWARD_HEADING_COMMAND = 'resumeAwardHeading';
 
 // Proper Unicode script test (not a hand-picked codepoint range) so
 // supplementary-plane ideographs (CJK Unified Ideographs Extension B and
@@ -149,6 +186,15 @@ export function validateLatexContent(content, compileOnly, engine = null) {
     }
   }
 
+  // Comments and \verb are not code: `% \resumeAwardHeading is unavailable`
+  // neither calls the command nor defines it. A name that only sits inside a
+  // \iffalse branch or an unused macro body is not a call either — and a call
+  // an invoked macro makes still counts.
+  if (callsTexCommand(content, AWARD_HEADING_COMMAND)
+      && !definesTexCommand(content, AWARD_HEADING_COMMAND)) {
+    issues.push(`Missing command definition: \\${AWARD_HEADING_COMMAND}`);
+  }
+
   const unresolvedMatch = content.match(/\{\{[A-Z_]+\}\}/g);
   if (unresolvedMatch) {
     issues.push(`Unresolved placeholders: ${[...new Set(unresolvedMatch)].join(', ')}`);
@@ -228,14 +274,18 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
   report.engine = engine;
 
-  let compilePath = absPath;
-  if (engine === 'tectonic') {
-    const patched = content
-      .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.${process.pid}.${randomUUID()}.tex`);
-    await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
-  }
+  // Compile a private snapshot of the checked content on every engine. The
+  // fact check read `content`; reopening absPath lets a concurrent rebuild
+  // replace it between the check and the engine's passes (pdfLaTeX reads its
+  // input twice), so a passed verdict would not pin what gets compiled.
+  const patched = engine === 'tectonic'
+    ? content
+      .replace(/\\pdfgentounicode\s*=\s*\d+/g, '')
+      .replace(/\\input\{glyphtounicode\}/g, '')
+    : content;
+  const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
+  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
 
   const compileBase = basename(compilePath, '.tex');
   try {
@@ -243,7 +293,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
         cwd: texDir,
         stdio: 'pipe',
-        timeout: 120_000,
+        timeout: COMPILE_TIMEOUT_MS,
       });
     } else {
       const pdflatexArgs = [
@@ -251,10 +301,10 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         '-interaction=nonstopmode',
         '-halt-on-error',
         `-output-directory=${texDir}`,
-        absPath,
+        compilePath,
       ];
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
     }
 
     report.compiled = true;
@@ -277,12 +327,10 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   } finally {
     // The patched copy and its intermediate logs belong only to this compile;
     // leave neither behind on failure.
-    if (engine === 'tectonic') {
-      await rm(compilePath, { force: true }).catch(() => {});
-      if (!report.compiled) {
-        for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
-          await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
-        }
+    await rm(compilePath, { force: true }).catch(() => {});
+    if (!report.compiled) {
+      for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
+        await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
       }
     }
   }
@@ -326,7 +374,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       if (stagedPdf) {
         await rm(stagedPdf, { force: true }).catch(() => {});
       }
-      if (!finalized && engine === 'tectonic' && resolve(compiledPdf) !== resolve(targetPdf)) {
+      // Both engines compile a uniquely named snapshot: a pdfLaTeX finalize
+      // failure leaves a temporary PDF that no retry would reclaim either.
+      if (!finalized && resolve(compiledPdf) !== resolve(targetPdf)) {
         await rm(compiledPdf, { force: true }).catch(() => {});
       }
     }
@@ -355,9 +405,11 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
  *   latex-tex mode, which is user-authored and may hold facts cv.md lacks.
  * @returns {Promise<{verdict: 'pass'|'warn'|'block'|'skipped', reason?: string, result?: object}>}
  */
-export async function runLatexFactGate(content, { root = getCareerOpsRoot(), extraSources = [], label } = {}) {
+export async function runLatexFactGate(content, { root = getCareerOpsRoot(), extraSources = [], label, allowAsk = [] } = {}) {
   const cvPath = join(root, 'cv.md');
-  if (!existsSync(cvPath)) return { verdict: 'skipped', reason: `no cv.md in ${root}` };
+  if (!existsSync(cvPath)) return allowAsk.length
+    ? { verdict: 'block', reason: `--allow-ask requires cv.md in ${root} so approval can be checked` }
+    : { verdict: 'skipped', reason: `no cv.md in ${root}` };
   // Imported lazily, as generate-pdf.mjs does: a test that copies this script
   // alone into a temp workspace has no cv.md and never reaches the import.
   const { assertFacts, stripMarkup } = await import('./verify-cv-facts.mjs');
@@ -385,7 +437,7 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   if (voiceError) return { verdict: 'block', reason: voiceError };
   const voiceWarning = voiceDashWarning(voiceIssuesFound, label);
   try {
-    const result = assertFacts(content, { sourcePaths, configPath: join(root, 'config', 'cv-facts.json'), label });
+    const result = assertFacts(content, { sourcePaths, configPath: join(root, 'config', 'cv-facts.json'), label, allowAsk });
     if (result.verdict === 'block' || !voiceWarning) return { verdict: result.verdict, result };
     return { verdict: 'warn', result, reason: voiceWarning, voiceWarning };
   } catch (err) {
@@ -395,17 +447,19 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
 
 // ── CLI flags + help ──────────────────────────────────────
 
-const KNOWN_FLAGS = ['--compile-only', '--skip-fact-check', '--source', '--help', '-h'];
-const VALUE_FLAGS = ['--source'];
+const KNOWN_FLAGS = ['--compile-only', '--skip-fact-check', '--source', '--allow-ask', '--help', '-h'];
+const VALUE_FLAGS = ['--source', '--allow-ask'];
 
 const USAGE = `Usage:
   node generate-latex.mjs <input.tex> [output.pdf]                 # fact-check, validate career-ops template structure, then compile
   node generate-latex.mjs <input.tex> [output.pdf] --compile-only  # skip template validation; compile any user-owned .tex (latex-tex mode)
   node generate-latex.mjs <input.tex> [output.pdf] --source <path> # add a fact-gate source (repeatable), e.g. the user's own .tex
   node generate-latex.mjs <input.tex> [output.pdf] --skip-fact-check
+  node generate-latex.mjs <input.tex> [output.pdf] --allow-ask <id> # approve one ask-first entry for this document (repeatable)
   node generate-latex.mjs --help|-h                                # print this usage block and exit
 
 The fact gate runs when the data root has a cv.md; a blocked document is not compiled.
+--allow-ask requires cv.md and cannot be combined with --skip-fact-check.
 Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 
 /**
@@ -417,9 +471,14 @@ Requires a repo-local tectonic (${INSTALL_HINT}) or tectonic/pdflatex on PATH.`;
 export function parseLatexArgs(rawArgs) {
   const positionals = [];
   const sources = [];
+  const allowAsk = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
-    if (arg === '--source') {
+    if (arg === '--allow-ask') {
+      if (rawArgs[i + 1] !== undefined) allowAsk.push(rawArgs[++i]);
+    } else if (arg.startsWith('--allow-ask=')) {
+      allowAsk.push(arg.slice('--allow-ask='.length));
+    } else if (arg === '--source') {
       if (rawArgs[i + 1] !== undefined) sources.push(rawArgs[++i]);
     } else if (arg.startsWith('--source=')) {
       sources.push(arg.slice('--source='.length));
@@ -430,6 +489,7 @@ export function parseLatexArgs(rawArgs) {
   return {
     positionals,
     sources,
+    allowAsk,
     compileOnly: rawArgs.includes('--compile-only'),
     skipFactCheck: rawArgs.includes('--skip-fact-check'),
   };
@@ -447,7 +507,15 @@ async function main() {
   // This is the defect lib/cli-flags.mjs was written for; see its header.
   validateFlags(rawArgs, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
-  const { positionals, sources, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  const { positionals, sources, allowAsk, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  if (allowAsk.some(id => !id.trim())) {
+    console.error('Error: --allow-ask requires a non-empty entry id.');
+    process.exit(1);
+  }
+  if (allowAsk.length && skipFactCheck) {
+    console.error('Error: --allow-ask cannot be combined with --skip-fact-check.');
+    process.exit(1);
+  }
   if (sources.some(s => !s || !s.trim())) {
     console.error('Error: --source requires a non-empty file path.');
     console.error(USAGE);
@@ -482,7 +550,7 @@ async function main() {
 
   const factCheck = skipFactCheck
     ? { verdict: 'skipped', reason: '--skip-fact-check' }
-    : await runLatexFactGate(content, { extraSources: sources, label: basename(absPath) });
+    : await runLatexFactGate(content, { extraSources: sources, label: basename(absPath), allowAsk });
   if (factCheck.verdict === 'block') {
     // Nothing is compiled. A fact gate that let the PDF through and reported
     // afterwards would leave the sendable artifact on disk.

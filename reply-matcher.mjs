@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -141,9 +141,20 @@ function matchesSpacedUppercaseCompany(text, company) {
   return false;
 }
 
+// Lowercase, then recompose. Case mapping can change how an accented letter
+// composes: Greek capital Ϊ has no precomposed form with an acute accent, so
+// NFC keeps "Ϊ́" decomposed while its lowercase "ΐ" is one code point. Comparing
+// after lowercasing and recomposing puts both sides in the same form again.
+function caselessForm(s) {
+  return s.toLowerCase().normalize('NFC');
+}
+
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
-  company = company.trim();
+  // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
+  // mail clients send NFD while the tracker usually holds NFC. Compare one form.
+  text = text.normalize('NFC');
+  company = company.trim().normalize('NFC');
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
@@ -151,9 +162,9 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
   const isShortName = Array.from(wordMaterial).length <= SHORT_NAME_MAX;
   const isCjkName = CJK_NAME_RE.test(company);
   if (isCjkName || (!isShortName && JOINED_NAME_RE.test(company))) {
-    if (text.toLowerCase().includes(company.toLowerCase())) return true;
-    const compactCompany = normalizeStr(company);
-    if (compactCompany.length > 2 && normalizeStr(text).includes(compactCompany)) return true;
+    if (caselessForm(text).includes(caselessForm(company))) return true;
+    const compactCompany = normalizeStr(company).normalize('NFC');
+    if (compactCompany.length > 2 && normalizeStr(text).normalize('NFC').includes(compactCompany)) return true;
 
     const cjkStem = isCjkName ? normalizeChinese(company) : '';
     if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
@@ -167,9 +178,10 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
       : '';
     const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
     if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
+    // Full lowercasing also covers mappings such as İ to i + combining dot, and
+    // recomposing afterwards keeps the case-insensitive match NFC-safe.
+    if (matchesOnWordBoundary(caselessForm(text), caselessForm(needle), !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
-    // Full lowercasing also covers mappings such as İ to i + combining dot.
-    if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
     if (allowUppercaseSpacing && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
@@ -308,11 +320,19 @@ export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
 }
 
 export function checkRoleMatch(text, role) {
-  if (!role || !text) return false;
+  return checkRoleMatchExact(text, role) || partialRoleMatch(text, role) !== null;
+}
 
-  if (checkRoleMatchExact(text, role)) return true;
+const ROLE_SEPARATORS = /[\s_\\/()-]+/;
+
+// What part of a role title the text holds, when not the whole of it:
+// 'word' for one plain Latin word, 'title' for any other part, which can be the
+// whole title behind a code ("PY01_python开发工程师"), null for neither.
+function partialRoleMatch(text, role) {
+  if (!role || !text) return null;
 
   const tNorm = normalizeStr(text);
+  let found = null;
 
   // Sometimes role has extra descriptors, we check if a significant part matches
   // Like "PY01_python开发工程师" vs "python开发工程师". Generic recruiting words
@@ -323,8 +343,7 @@ export function checkRoleMatch(text, role) {
   // tests the RAW text, because normalizeStr strips all whitespace and a
   // boundary rule needs the delimiters intact — there is nothing left to anchor
   // to once every character is adjacent to another.
-  const roleParts = role.split(/[\s_\\/()-]+/);
-  for (const part of roleParts) {
+  for (const part of role.split(ROLE_SEPARATORS)) {
     if (part.length <= 3) continue;
 
     // Splitting on [\s_\\/()-]+ leaves attached punctuation behind ("Director,"
@@ -381,7 +400,7 @@ export function checkRoleMatch(text, role) {
       // routed to the branch below, so this can never fire here — it is kept so
       // the two paths can be read as "unchanged" and "new" rather than
       // diffed for silent omissions.
-      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return true;
+      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return 'title';
       continue;
     }
 
@@ -398,11 +417,50 @@ export function checkRoleMatch(text, role) {
     // and misses "data_engineer", though "_" is one of the separators the role
     // title itself is split on.
     if (matchesOnWordBoundary(text, stripped)) {
-      return true; // partial match on a significant word
+      found = 'word'; // partial match on a significant word
     }
   }
 
-  return false;
+  return found;
+}
+
+// Small words that join a title. They are no partner for the word beside them:
+// "Head of" in anyone's signature is not "Head of Growth, EMEA".
+const TITLE_CONNECTORS = new Set(['of', 'and', 'for', 'the', 'in', 'at', 'to', 'de', 'du', 'des', 'la', 'et', 'und', 'für', 'y', 'e']);
+
+// True when a mail that holds a word of a title holds no more of it than that.
+// "data" and "support" are in job titles and in the footer of any mail, so one
+// word alone does not say which application a reply is about. A title that is
+// one word is not lone, and neither is a word beside its neighbor from the title
+// ("Backend Engineer" for "PY01_Senior Backend Engineer"), unless both are
+// generic recruiting words.
+// `messageKey` is the subject and body as space-separated words, with a space
+// at both ends. The sender is left out: "Acme Customer Support" is a department
+// at any company, not a reply about "Customer Support Engineer".
+function isLoneTitleWord(messageKey, role) {
+  if (isSingleWordRole(role)) return false;
+  // Punctuation parts two words ("Senior–Data Analyst", "Sr.Data Analyst"), but
+  // not inside "Women's", "FP&A" or "U.S.": their single letters would pair with
+  // "Acme's support" and "a manager".
+  const words = role.split(/[^\p{L}\p{M}\p{N}'’&.]+|[&.](?=\p{L}{3})/u).map(part => normalizeTextKey(part, ' ')).filter(Boolean);
+  const isSignificant = word => word.length > 3 && !GENERIC_ROLE_WORDS.has(word);
+  for (let i = 0; i < words.length; i++) {
+    if (TITLE_CONNECTORS.has(words[i])) continue;
+    let next = i + 1;
+    while (TITLE_CONNECTORS.has(words[next])) next++;
+    if (next < words.length && (isSignificant(words[i]) || isSignificant(words[next]))
+      && messageKey.includes(` ${words.slice(i, next + 1).join(' ')} `)) return false;
+  }
+  return true;
+}
+
+// A subject says what the mail is about, so one title word there does count
+// ("Acme Backend application"), unless it is part of the company's own name
+// ("Your application to Acme Data").
+function subjectHoldsTitleWord(subject, app) {
+  const companyWords = new Set(normalizeTextKey(app.company, ' ').split(' '));
+  const ownWords = app.role.split(ROLE_SEPARATORS).filter(part => !companyWords.has(normalizeTextKey(part)));
+  return partialRoleMatch(subject, ownWords.join(' ')) !== null;
 }
 
 // Shared ATS, job board, and webmail hosts. Mail from one of these identifies a
@@ -561,7 +619,9 @@ function canonicalStatus(raw) {
 }
 
 function companyKey(raw) {
-  return normalizeStr(normalizeChinese(String(raw ?? ''))).replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  // Same Unicode form as checkCompanyMatch(): NFC precomposes what NFD splits,
+  // so two tracker rows for one employer in different forms share one key.
+  return normalizeStr(normalizeChinese(String(raw ?? ''))).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function sameCompany(a, b) {
@@ -601,6 +661,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     const messageText = messageFields.join(' ');
     const textFields = [cand.from || '', ...messageFields];
     const textContext = textFields.join(' ');
+    const messageKey = ` ${normalizeTextKey(messageText, ' ')} `;
     const { email } = parseFromHeader(cand.from);
     const fromDomain = email?.split('@')[1];
     const hasValidSenderDomain = fromDomain && DOMAIN_SHAPE.test(fromDomain);
@@ -614,6 +675,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     let anyRoleMatch = false;
     const excludedRoles = [];
     const possibleMatches = [];
+    const loneWordMatches = [];
     
     for (const app of apps) {
       const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
@@ -626,11 +688,15 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Partial role matches need company or domain evidence (#2671).
       // An inferred company alone needs a bounded title in the message itself.
       const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const partialRole = isRoleExactMatch ? null : partialRoleMatch(textContext, app.role);
+      const isRolePartialMatch = partialRole !== null;
       const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
-      const hasBoundedRole = usesInferredName && !hasDomainMatch
+      const needsBoundedRole = usesInferredName && !hasDomainMatch;
+      const hasBoundedRole = needsBoundedRole
         && messageFields.some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
-      const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
+      const isLoneWord = !needsBoundedRole && namesRole && partialRole === 'word' && isLoneTitleWord(messageKey, app.role);
+      const isLoneSubjectWord = isLoneWord && subjectHoldsTitleWord(cand.subject, app);
+      const isRoleMatch = needsBoundedRole ? hasBoundedRole : namesRole && (!isLoneWord || isLoneSubjectWord);
       if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
 
       // The tracker Date is an evaluation date. Only an explicit own submission
@@ -665,8 +731,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
         companyHint = companyHint || app.company;
       }
 
+      // A lone word may still be the short name of this role ("the Analyst
+      // position"), so against other rows it weighs as much as a title.
+      const rivalScore = score + (isRoleMatch || isLoneWord ? 1.5 : 0);
+      if (isLoneWord) loneWordMatches.push({ applicationNum: app.num, score: rivalScore });
+
       if (isRoleMatch) {
-        score += 1.5;
+        score += isLoneWord ? 1 : 1.5;
         signals.push('role-title');
         roleHint = app.role;
       }
@@ -674,10 +745,10 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Cross-field mentions can make a competing attribution plausible.
       // Keep that evidence out of selection and unattended corroboration.
       if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 2 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 2 });
       } else if (usesInferredName && !isRoleMatch
         && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
-        possibleMatches.push({ applicationNum: app.num, score: score + 1.5 });
+        possibleMatches.push({ applicationNum: app.num, score: rivalScore + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -691,7 +762,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
 
       if (score > 0) {
         let confidence = 'low';
-        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch) {
+        if ((isCompanyMatch || hasDomainMatch) && isRoleMatch && !isLoneWord) {
           confidence = 'high';
         } else if ((isCompanyMatch || hasDomainMatch) && hasPostAppKeyword) {
           confidence = 'high';
@@ -723,7 +794,13 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
-    const competingApplication = possibleMatches.some(possible => possible.score >= highestScore
+    // A lone word gives way to a whole title in the subject only. In the body
+    // the whole title can be the other job: "... for the Backend position. Other
+    // openings: Product Designer."
+    const titleInSubject = bestMatches.some(match => match.signals.includes('role-title')
+      && checkRoleMatchExact(cand.subject || '', match.role_hint, { bounded: true }));
+    const rivals = titleInSubject ? possibleMatches : [...possibleMatches, ...loneWordMatches];
+    const competingApplication = rivals.some(possible => possible.score >= highestScore
       && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
@@ -863,28 +940,67 @@ const FRENCH_SENTENCE_END_RE = /[!?;]|(?<!(?:^|[\s(])(?:mme|mlle|mm|mr|dr|pr|me|
 // the part after it up to the next comma: a condition there ("un entretien si
 // votre profil correspond") governs the match, one after a comma ("un
 // entretien jeudi, et nous vous recontacterons si...") starts its own clause.
-function frenchSentence(text, start, end) {
-  let from = 0;
-  let to = text.length;
-  for (const m of text.matchAll(FRENCH_SENTENCE_END_RE)) {
-    if (m.index < start) from = m.index + 1;
-    else if (m.index >= end) { to = m.index; break; }
+// `ends` is the list of sentence-end offsets in `text`; frenchMatches() finds
+// them once per text, so a long reply with many matches is not rescanned.
+// `window`, when given, caps how far after the match the sentence is read
+// (`clauseAfter`); liveFrenchInvite() reads only the end of `prefix`. So one
+// very long sentence of refusals costs the same as a short one.
+// The first value in a sorted list that is at least `at`, or Infinity.
+function firstFrom(sorted, at) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < at) lo = mid + 1;
+    else hi = mid;
   }
+  return lo < sorted.length ? sorted[lo] : Infinity;
+}
+
+function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTENCE_END_RE)].map((m) => m.index), window = Infinity, marks = null) {
+  let lo = 0;
+  let hi = ends.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ends[mid] < start) lo = mid + 1;
+    else hi = mid;
+  }
+  const from = lo > 0 ? ends[lo - 1] + 1 : 0;
+  while (lo < ends.length && ends[lo] < end) lo++;
+  const sentenceEnd = lo < ends.length ? ends[lo] : text.length;
+  const to = Math.min(sentenceEnd, end + window);
   const rest = text.slice(end, to);
   const comma = rest.indexOf(',');
-  return {
+  const ctx = {
     sentence: text.slice(from, to),
     prefix: text.slice(from, start),
     clauseAfter: comma === -1 ? rest : rest.slice(0, comma),
   };
+  // `window` shortens clauseAfter, not the clause: a condition further on in
+  // it ("un entretien avec ... si votre profil correspond") still governs the
+  // match. `marks` holds the commas and conditions of `text`, found once.
+  if (marks) {
+    const clauseEnd = Math.min(firstFrom(marks.commas, end), sentenceEnd);
+    ctx.conditionAfter = firstFrom(marks.conditions, end) < clauseEnd;
+  }
+  return ctx;
 }
 
 // The first match of each pattern that passes `keep`, as matched text.
-function frenchMatches(patterns, folded, keep = () => true) {
+function frenchMatches(patterns, folded, keep = () => true, window = Infinity) {
   const hits = [];
+  let ends = null;
+  let marks = null;
   for (const re of patterns) {
     for (const m of folded.matchAll(new RegExp(re.source, `${re.flags}g`))) {
-      if (keep(frenchSentence(folded, m.index, m.index + m[0].length))) {
+      ends ??= [...folded.matchAll(FRENCH_SENTENCE_END_RE)].map((e) => e.index);
+      if (window !== Infinity) {
+        marks ??= {
+          commas: [...folded.matchAll(/,/g)].map((e) => e.index),
+          conditions: [...folded.matchAll(new RegExp(FRENCH_CONDITIONAL.source, 'g'))].map((e) => e.index),
+        };
+      }
+      if (keep(frenchSentence(folded, m.index, m.index + m[0].length, ends, window, marks))) {
         hits.push(m[0]);
         break;
       }
@@ -893,24 +1009,138 @@ function frenchMatches(patterns, folded, keep = () => true) {
   return hits;
 }
 
-const outsideCondition = ({ prefix, clauseAfter }) => !FRENCH_CONDITIONAL.test(prefix) && !FRENCH_CONDITIONAL.test(clauseAfter);
+const outsideCondition = ({ prefix, clauseAfter, conditionAfter }) => !FRENCH_CONDITIONAL.test(prefix)
+  && !(conditionAfter ?? FRENCH_CONDITIONAL.test(clauseAfter));
 const affirmed = ({ prefix }) => !FRENCH_NEGATION.test(prefix);
 const negated = ({ prefix }) => FRENCH_NEGATION.test(prefix);
+
+// A French invitation the reply refuses ("nous ne pouvons pas vous proposer un
+// entretien") or puts off to a later role ("vous proposer un entretien pour un
+// futur poste"), the French side of withoutRefusedInvites() below.
+//
+// The refusal has to govern the invitation: it ends where the invitation
+// starts, with at most an adverb ("ne pouvons malheureusement pas", "ne
+// pouvons pas toutefois"), a short aside ("ne pouvons pas, nous le regrettons,
+// vous proposer"), "en mesure de", "possible de" or "vous" between them. A
+// refusal elsewhere in the sentence ("nous ne pourrons pas vous recevoir lundi
+// et vous proposons un entretien mardi") leaves the invitation alone. Each
+// match reads at most FRENCH_INVITE_WINDOW characters around it.
+const FRENCH_INVITE_WINDOW = 300;
+const FRENCH_ADVERB = String.raw`(?:malheureusement|toutefois|cependant|neanmoins|helas|encore|actuellement|aujourd'hui|donc|pour le moment|pour l'instant|a ce stade|a ce jour)`;
+const FRENCH_ASIDE = String.raw`(?:, [^,]{1,60},)?`;
+// Its own verbs rather than FRENCH_NEGATION's, which serve offers: recruiters
+// also write as "je", "on" or in the conditional. A "pouvoir" verb may drop
+// "pas" in formal letters ("nous ne pouvons vous proposer").
+const FRENCH_REFUSING_VERB = String.raw`(?:decide|decidee?s?|decidons|choisi|choisie?s?|regret|regrette|regrettons|regrettent|desolee?s?|navree?s?|preferons|prefere|preferent|preferions|prefererions)`;
+const FRENCH_REFUSED_TAIL = new RegExp(String.raw`(?:` + [
+  String.raw`\b(?:ne |n')(?:nous )?(?:pouvons|pourrons|pourrions|peux|peut|pourrai|pourrais|pourra|pourrait|saurions|sommes|serons|serions|suis|serai|serais|est|sera|serait|allons|vais|va|souhaitons|souhaite|envisageons|ferons|adresserons|proposerons|transmettrons|donnerons|donnons)${FRENCH_ASIDE} (?:${FRENCH_ADVERB}${FRENCH_ASIDE} )?(?:pas|plus)`,
+  String.raw`\b(?:ne |n')(?:pouvons|pourrons|pourrions|peux|peut|pourrai|pourrais|pourra|pourrait|saurions)(?: ${FRENCH_ADVERB})?`,
+  String.raw`\bn'avons (?:pas|plus) pu`,
+  // An infinitive refusal: "décidé de ne pas vous convier", "au regret de ne
+  // pouvoir vous proposer", "préférons ne pas vous proposer". Only after a
+  // decision or regret: "il serait dommage de ne pas vous rencontrer" invites.
+  String.raw`\b${FRENCH_REFUSING_VERB}\b${FRENCH_ASIDE} (?:de )?ne (?:(?:pas|plus) )?(?:pouvoir|etre en mesure)`,
+  String.raw`\b${FRENCH_REFUSING_VERB}\b${FRENCH_ASIDE} (?:de )?ne (?:pas|plus)`,
+  // "..., ni un échange téléphonique" carries the refusal before it.
+  String.raw`\bni(?: un| une| d'| de)?`,
+].join('|') + String.raw`)(?:,? ${FRENCH_ADVERB})?${FRENCH_ASIDE}(?: pouvoir| etre en mesure)?(?: en mesure| possible)?${FRENCH_ASIDE}(?: de| d')?(?: vous)?`
+  // "ne pouvons pas vous proposer un entretien téléphonique": the format
+  // phrase sits after the refused verb.
+  // "ne pouvons pas vous rencontrer en entretien téléphonique" too.
+  + String.raw`(?: (?:proposer|organiser|planifier|fixer|programmer|accorder) (?:un |d'|de )(?:premier )?| (?:rencontrer|recevoir) (?:en|par|pour un|lors d'un))? ?$`);
+// A later role, as invite-evidence.mjs reads English: right after the
+// invitation ("un entretien pour un futur poste", "... à l'avenir"), or right
+// before it under a conditional ("nous pourrions vous recontacter
+// ultérieurement pour vous proposer un entretien"). "Fixer une date
+// ultérieurement pour vous rencontrer", "votre futur manager" and "un autre
+// poste" leave an invitation alone.
+const FRENCH_LATER_ROLE = String.raw`(?:pour|lors d'|lors de|dans le cadre d'|dans le cadre de) ?(?:un|une|de|des|nos|notre|d'autres) (?:futur|future|futurs|futures|prochain|prochaine|prochains|prochaines) (?:poste|offre|opportunite|recrutement|besoin)s?\b(?! d(?:e |'))|a l'avenir\b(?! proche)|dans le futur(?= ?(?:[,.;:!?)]|$|pour\b|si\b|lorsqu|quand\b))`;
+// A subject the reply kept from the email it answers ("Re:", "TR:", "Fwd:").
+const FRENCH_REPLY_SUBJECT = /^\s*(?:re|tr|fw|fwd|ref)\s*:/;
+const FRENCH_FUTURE_AFTER = new RegExp(String.raw`^[ ,]*(?:${FRENCH_LATER_ROLE})`);
+const FRENCH_FUTURE_BEFORE = new RegExp(String.raw`\b(?:pourrions|pourrons|pourrait|pourraient|pourra|serions|serons susceptibles|sommes susceptibles)\b[^,:;]*\b(?:${FRENCH_LATER_ROLE}|(?:recontacter|revenir vers vous|reprendre contact)\b[^,:;]{0,40}\bulterieurement),? (?:pour|afin de) (?:vous )?$`);
+// The refusal and later-role checks read the last FRENCH_INVITE_WINDOW
+// characters of the prefix and run first; the sentence-wide condition check
+// (#9645) runs only for a match they leave standing.
+// "Nous ne pourrons pas vous rencontrer lundi, mais nous vous proposons un
+// entretien mardi": a present-tense invitation offering another slot, or a
+// question about availability ("pouvez-vous être disponible jeudi ?"). It
+// counts only in a body that refuses an invitation; on its own a receipt uses
+// the same words to describe the process ("une fois votre dossier étudié,
+// nous vous proposons un entretien").
+const FRENCH_INVITATION_NEW_SLOT = [
+  /\bvous propos(?:ons|e|ent) un (?:premier |autre |nouvel )?(?:entretien|echange|creneau|rendez-vous)\b/,
+  /\b(?:pouvez|pourriez|serez|seriez|etes)-vous (?:etre )?disponibles?\b/,
+];
+const liveFrenchInvite = (ctx) => {
+  const near = ctx.prefix.slice(-FRENCH_INVITE_WINDOW);
+  return !FRENCH_REFUSED_TAIL.test(near)
+    && !FRENCH_FUTURE_BEFORE.test(near)
+    && !FRENCH_FUTURE_AFTER.test(ctx.clauseAfter)
+    && outsideCondition(ctx);
+};
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * `text` with every refused invitation blanked to spaces, offsets kept.
+ *
+ * A reply that refuses the interview ("we have decided not to invite you to
+ * interview", "we may invite you to interview in the future") contains the
+ * invite wording too. lib/invite-evidence.mjs finds the refusals from the
+ * generic anchors ("invite you", "invitation") and from the places `keywords`
+ * occur in `text` (matched case-insensitively), and each refusal covers the rest of its
+ * clause, so "not able to invite you to a phone screen" refuses "phone screen"
+ * as well. When a refused invitation sits outside `subject` ({start, end} in
+ * `text`), the subject is blanked too: a reply keeps the "Interview invitation"
+ * subject of the email it refuses, as invite-match.mjs reads it. Only an
+ * invitation counts for that, an anchor or a `subjectKeywords` hit: "there is
+ * no deadline" refuses an action word, and the subject "Please complete the
+ * assessment" still asks for something. The callers below
+ * match with substring checks (a bare "schedule" among them), so the refusals
+ * are blanked out of the text rather than filtered from a list of hits.
+ *
+ * @param {string} text
+ * @param {string[]} keywords
+ * @param {{start: number, end: number}} subject
+ * @param {string[]} [subjectKeywords] the keywords whose refusal drops the subject
+ * @returns {string}
+ */
+function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords, options = {}) {
+  const find = (kws) => kws.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
+    .map((m) => ({ start: m.index, end: m.index + m[0].length })));
+  const refused = refusedInviteSpans(text, find(keywords), options);
+  if (!refused.length) return text;
+  const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
+  const refusedInvitation = refused.some((r) => !inSubject(r))
+    && refusedInviteSpans(text, find(subjectKeywords), options).some((r) => !inSubject(r));
+  const blank = refusedInvitation ? [...refused, subject] : refused;
+  let out = '';
+  let at = 0;
+  for (const { start, end } of blank.sort((a, b) => a.start - b.start)) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    out += text.slice(at, from) + ' '.repeat(end - from);
+    at = end;
+  }
+  return out + text.slice(at);
+}
 
 export function classifyReply(cand) {
   const subject = cand.subject || '';
   const body = cand.body_snippet || '';
   const text = `${cand.from || ''} ${subject} ${body}`;
+  const subjectAt = String(cand.from || '').length + 1;
   const textLower = text.toLowerCase();
   const signal = cand.signal || '';
 
   const evidence = [];
 
   // Define keyword match helper (case-insensitive)
-  const check = (keywords) => {
+  const check = (keywords, haystack = textLower) => {
     let found = false;
     for (const kw of keywords) {
-      if (textLower.includes(kw.toLowerCase())) {
+      if (haystack.includes(kw.toLowerCase())) {
         evidence.push(kw);
         found = true;
       }
@@ -919,12 +1149,33 @@ export function classifyReply(cand) {
   };
   const folded = foldFrench(text);
   // Records what matched, so the evidence lists the French phrase too.
-  const checkFrench = (patterns, keep) => {
-    const hits = frenchMatches(patterns, folded, keep);
+  const checkFrench = (patterns, keep, haystack = folded, window = Infinity) => {
+    const hits = frenchMatches(patterns, haystack, keep, window);
     evidence.push(...hits);
     return hits.length > 0;
   };
-  const frenchInvitation = frenchMatches(FRENCH_INVITATION, folded, outsideCondition).length > 0;
+  // As withoutRefusedInvites() does for English: when the body refuses an
+  // invitation, an interview phrase that appears only in the subject ("Re:
+  // Entretien téléphonique") does not count.
+  const frenchInvitePatterns = [...FRENCH_INVITATION, ...FRENCH_INTERVIEW_FORMAT];
+  // The tail tests come first: they read at most FRENCH_INVITE_WINDOW
+  // characters, and a body of live invitations never passes them, so
+  // outsideCondition() (which reads the whole sentence) runs only on a refusal.
+  const frenchBodyRefuses = frenchMatches(frenchInvitePatterns, foldFrench(body), (ctx) => {
+    const near = ctx.prefix.slice(-FRENCH_INVITE_WINDOW);
+    return (FRENCH_REFUSED_TAIL.test(near) || FRENCH_FUTURE_BEFORE.test(near)
+      || FRENCH_FUTURE_AFTER.test(ctx.clauseAfter)) && outsideCondition(ctx);
+  }, FRENCH_INVITE_WINDOW).length > 0;
+  // Only a subject the reply kept ("Re: Entretien téléphonique") is dropped; a
+  // new one ("Entretien reporté - seriez-vous disponible jeudi ?") still counts.
+  const keptSubject = FRENCH_REPLY_SUBJECT.test(foldFrench(subject));
+  const foldedInvite = frenchBodyRefuses && keptSubject ? foldFrench(`${cand.from || ''} ${body}`) : folded;
+  // The new-slot invitation counts before the receipt and action checks, as
+  // FRENCH_INVITATION does.
+  const frenchNewSlot = frenchBodyRefuses
+    && frenchMatches(FRENCH_INVITATION_NEW_SLOT, foldedInvite, liveFrenchInvite, FRENCH_INVITE_WINDOW).length > 0;
+  const frenchInvitation = frenchNewSlot
+    || frenchMatches(FRENCH_INVITATION, foldedInvite, liveFrenchInvite, FRENCH_INVITE_WINDOW).length > 0;
 
   // 1. Noise keywords (checked first to separate alerts/leads from actual interviews)
   const noiseKeywords = [
@@ -1009,6 +1260,30 @@ export function classifyReply(cand) {
     };
   }
 
+  // The interview, action and scheduling wording below is read only outside a
+  // refused invitation, so a rejection that says "we have decided not to invite
+  // you to interview" is not an Interview. Everything else still reads the
+  // whole text. The parts are joined with newlines here, so a refusal in the
+  // subject ends with it instead of running on into the body; offsets match
+  // `text`, whose separators are one character too.
+  // A French refusal drops a kept "Re:" subject from the English reading too;
+  // spaces keep the body's offsets. A caller's interview signal keeps it: the
+  // signal outranks the refusal, and the receipt check below reads the subject.
+  const frenchDropsSubject = frenchBodyRefuses && keptSubject && signal !== 'interview_invite';
+  const liveSubject = frenchDropsSubject ? ' '.repeat(subject.length) : subject;
+  const replyText = `${cand.from || ''}\n${liveSubject}\n${body}`;
+  const subjectSpan = { start: subjectAt, end: subjectAt + subject.length };
+  const live = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan, interviewKeywords);
+  const liveLower = live.toLowerCase();
+  // Requests are read with each refusal cut at "until": a prerequisite about an
+  // interview is not an invitation, but "until you complete the assessment for
+  // the phone screen" still asks for the assessment. Without an "until" the two
+  // readings are the same.
+  const requestLower = /\buntil\b/i.test(replyText)
+    ? withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
+      interviewKeywords, { prerequisite: false }).toLowerCase()
+    : liveLower;
+
   // Evidence pass (#6167): a real invite often opens with "thank you for your
   // application". A calendar invite, booking link or proposed time outranks
   // everything below; a direct invitation without one (a named sender, "we
@@ -1016,12 +1291,21 @@ export function classifyReply(cand) {
   // an Interview unless it asks for an action first. Receipt wording alone
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const invite = inviteEvidence({ subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  // A cancelled interview, with nothing offered instead, is for the user to read:
+  // the interview words below would suggest Interview.
+  if (invite.calledOff) {
+    return {
+      type: 'Unknown',
+      evidence: ['interview called off, nothing else invites'],
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil
   // correspond, nous vous inviterons à un test technique") asks for nothing yet.
-  const isAction = check(actionKeywords) || checkFrench(FRENCH_ACTION, outsideCondition);
+  const isAction = check(actionKeywords, requestLower) || checkFrench(FRENCH_ACTION, outsideCondition);
   if (invite.invite && invite.strong > 0 && !isAction) {
     return {
       type: 'Interview',
@@ -1033,7 +1317,10 @@ export function classifyReply(cand) {
   // A French receipt that goes on to invite ("bien reçu votre candidature et
   // aimerions vous proposer un entretien") is the invite, and one that asks for
   // something ("merci de compléter le questionnaire") is a Need Action.
-  const isAuto = check(autoKeywords) || (!frenchInvitation && !isAction && checkFrench(FRENCH_AUTO));
+  // A caller's interview signal outranks receipt wording in either language,
+  // as a French invitation does.
+  const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
+    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && checkFrench(FRENCH_AUTO));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
@@ -1043,9 +1330,9 @@ export function classifyReply(cand) {
   }
 
   if (isAction) {
-    const hasSchedulingWording = textLower.includes('schedule') || textLower.includes('pick a time') || textLower.includes('book a time') || textLower.includes('book a slot') ||
-                                 textLower.includes('choose a time') || textLower.includes('select a time') || textLower.includes('appointment') ||
-                                 text.includes('预约') || text.includes('选择时间') || text.includes('选择面试') || text.includes('安排时间');
+    const hasSchedulingWording = liveLower.includes('schedule') || liveLower.includes('pick a time') || liveLower.includes('book a time') || liveLower.includes('book a slot') ||
+                                 liveLower.includes('choose a time') || liveLower.includes('select a time') || liveLower.includes('appointment') ||
+                                 live.includes('预约') || live.includes('选择时间') || live.includes('选择面试') || live.includes('安排时间');
     return {
       type: 'Need Action',
       evidence: Array.from(new Set(evidence)),
@@ -1054,8 +1341,9 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasInterviewKeywords = check(interviewKeywords)
-    || checkFrench([...FRENCH_INVITATION, ...FRENCH_INTERVIEW_FORMAT], outsideCondition);
+  const hasInterviewKeywords = check(interviewKeywords, liveLower)
+    || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
+    || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
   if (isInterview) {
     if (signal === 'interview_invite' && !evidence.includes('interview_invite')) evidence.push('interview_invite');

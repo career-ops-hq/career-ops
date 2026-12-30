@@ -166,7 +166,8 @@ const CLOSURE = {
     // triggers a JD-archive check via these two (#4523), which in turn need
     // their own lib/ helpers.
     'check-jd-archive.mjs', 'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs',
-    'lib/jd-archive-section.mjs',
+    'lib/jd-archive-section.mjs', 'lib/ascii-fold.mjs', 'lib/machine-summary-section.mjs',
+    'lib/output-names.mjs',
     // Runtime assets, not imports: an import scan does not see these and each
     // one only announces itself by crashing the child.
     'tracker-aliases.json',
@@ -175,6 +176,7 @@ const CLOSURE = {
     'generate-pdf.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'pipeline-lock.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs',
     'tracker-parse.mjs', 'theme-style.mjs', 'lib/page-format.mjs', 'lib/cv-section-aliases.mjs', 'lib/is-main-module.mjs', 'lib/yaml-document.mjs', 'lib/cv-markdown.mjs',
     'lib/browser-launch.mjs',
+    'lib/pdf-verify.mjs',
     'cv-sections-core.mjs', 'cv-experience-order.mjs', 'lib/local-today.mjs',
     'tracker-aliases.json',
   ],

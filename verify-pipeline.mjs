@@ -35,7 +35,7 @@ import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
-  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
+  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns, detectColumns, parseTrackerRow, LEGACY_COLMAP,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
   extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
@@ -145,7 +145,41 @@ const lines = content.split('\n');
 // a fix to the shared module left verify-pipeline reading a different layout
 // than merge-tracker wrote — the drift tracker-parse.mjs exists to prevent, and
 // the same half-application #1291 was filed for.
-const COLMAP = resolveColumns(lines);
+//
+// allowIndentation: the row loop below reads indented rows, because set-status
+// and merge-tracker write them (#9269). Detecting the header without the same
+// allowance skipped an indented header and fell back to the fixed nine-column
+// order, so a tracker with a Location column reported "Invalid score format:
+// \"Berlin\"" against a perfectly good row - the row was read, its columns were
+// not.
+//
+// Flush left first, indented only as a fallback: an indented EXAMPLE table above
+// the live tracker (a shape users write) would otherwise be detected first and
+// lend the live rows its own column order.
+//
+// The indented fallback is the tracker's OWN header, not any indented header in
+// the file: it has to be the first table row, with the separator directly under
+// it, and the row under that has to be an APPLICATION rather than a sample. A
+// worked example is written exactly like a header (header, separator, one sample
+// row), so without the application check an example above headerless rows lends
+// its column order to the real rows. The application check is the one
+// resolveColumns() already applies with allowLegacyHeader: a row whose num cell
+// parses to a positive number.
+const indentedTrackerHeader = () => {
+  const at = lines.findIndex(line => typeof line === 'string' && line.trimStart().startsWith('|'));
+  if (at < 0) return null;
+  const header = lines[at];
+  if (!/^\s+\|/.test(header)) return null;
+  const separator = lines[at + 1];
+  const firstRow = lines[at + 2];
+  if (typeof separator !== 'string' || !isSeparatorRow(separator.trim())) return null;
+  if (typeof firstRow !== 'string' || !firstRow.trimStart().startsWith('|')) return null;
+  const map = detectColumns([header], { allowIndentation: true });
+  if (!map) return null;
+  const first = parseTrackerRow(firstRow.trim(), map, { allowIndentation: true });
+  return first && first.num > 0 ? map : null;
+};
+const COLMAP = detectColumns(lines) ?? indentedTrackerHeader() ?? LEGACY_COLMAP;
 const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
@@ -184,7 +218,7 @@ for (const e of entries) {
 
   if (!CANONICAL_STATUSES.has(statusOnly) && !ALIASES[statusOnly]) {
     error(`#${e.num}: Non-canonical status "${e.status}"`,
-      "run node normalize-statuses.mjs (maps known aliases); for an unknown word set a state from templates/states.yml with node set-status.mjs <report#|company> <State>");
+      "run node normalize-statuses.mjs (maps known aliases); for an unknown word set a state from templates/states.yml with node set-status.mjs --row <tracker#> <State>");
     badStatuses++;
   }
 
@@ -365,7 +399,8 @@ if (badRows === 0) ok('All rows properly formatted');
 // --- Check 6: Pending TSVs ---
 let pendingTsvs = 0;
 if (existsSync(ADDITIONS_DIR)) {
-  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv'));
+  // Same names merge-tracker.mjs reads: a macOS `._<name>` companion is not an addition.
+  const files = readdirSync(ADDITIONS_DIR).filter(f => f.endsWith('.tsv') && !f.startsWith('._'));
   pendingTsvs = files.length;
   if (pendingTsvs > 0) {
     warn(`${pendingTsvs} pending TSVs in tracker-additions/ (not merged)`,
@@ -639,7 +674,7 @@ for (const [key, vias] of channelsByRole) {
   if (vias.size > 1) {
     const list = [...vias.values()];
     warn(`Cross-channel duplicate — ${key.replace('::', ' / ')} reached via ${list.map(v => v.raw).join(' AND ')} (rows ${list.map(v => `#${v.num}`).join(', ')}) — double-submission risk, resolve by hand`,
-         "apply through one channel and mark the other row SKIP with node set-status.mjs <report#|company> SKIP (a SKIP row is not counted as a channel)");
+         "apply through one channel and mark the other row SKIP with node set-status.mjs --row <tracker#> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
   }
 }
@@ -696,12 +731,12 @@ if (syncResult) {
   for (const m of tier1Mismatches) {
     warn(`Sync drift (auto-resolvable): ${m.company} — ${m.role}: applications.md="${m.applicationsStatus}" vs active-interviews.md="${m.activeInterviewsStatus}" -> suggest "${m.suggestedStatus}" in ${m.staleIn} (run node tracker-sync-check.mjs for details)`,
          m.staleIn === 'applications.md'
-           ? "applications.md is the stale file: apply the suggested status with node set-status.mjs <report#|company> <State>; node tracker-sync-check.mjs shows details"
+           ? "applications.md is the stale file: apply the suggested status with node set-status.mjs --row <tracker#> <State>; node tracker-sync-check.mjs shows details"
            : "active-interviews.md is the stale file: edit its status cell by hand (set-status.mjs does not write that file); node tracker-sync-check.mjs shows details");
   }
   for (const m of tier2Mismatches) {
     warn(`Sync drift (needs human review): ${m.company} — ${m.role}: applications.md="${m.applicationsStatus}" (${m.applicationsLastModified || 'no blame info'}) vs active-interviews.md="${m.activeInterviewsStatus}" (${m.activeInterviewsLastModified || 'no blame info'})`,
-         "decide which file is current (run node tracker-sync-check.mjs for git-blame dates), then bring the other in line; use node set-status.mjs <report#|company> <State> for applications.md");
+         "decide which file is current (run node tracker-sync-check.mjs for git-blame dates), then bring the other in line; use node set-status.mjs --row <tracker#> <State> for applications.md");
   }
   for (const m of unmatchedRows) {
     warn(`Sync check: active-interviews.md row for "${m.company}" — "${m.role}" could not be matched to a tracker row (${m.note})`,

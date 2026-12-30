@@ -985,6 +985,220 @@ func TestParseApplicationsKeepsPipeRowWithTabInNotes(t *testing.T) {
 	}
 }
 
+// A legacy tab-delimited row with nothing in Notes ends in a tab. That tab is
+// the delimiter before the empty cell, so the row is complete and must not be
+// dropped, with LF and with CRLF line endings.
+func TestParseApplicationsKeepsTabRowWithEmptyNotes(t *testing.T) {
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"# Applications Tracker",
+				"",
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				"| 1\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"| 2\t2026-09-02\tSample Inc\tEngineer\t4.0/5\tInterview\t❌\t—\t",
+				"",
+			}, eol))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 2 {
+				t.Fatalf("expected 2 applications, got %d", len(apps))
+			}
+			got := apps[1]
+			if got.Number != 2 || got.Company != "Sample Inc" || got.Status != "Interview" || got.Notes != "" {
+				t.Errorf("row 2 parsed as #%d %q %q notes %q, want #2 Sample Inc / Interview with empty notes",
+					got.Number, got.Company, got.Status, got.Notes)
+			}
+		})
+	}
+}
+
+func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
+	for name, open := range map[string]string{
+		"tab after the opening pipe":        "|\t",
+		"no-break space before the opening": "\u00a0| ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				open + "7\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"",
+			}, "\n"))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 1 {
+				t.Fatalf("expected 1 application, got %d", len(apps))
+			}
+			got := apps[0]
+			if got.Number != 7 || got.TrackerNumberMissing || got.Company != "Example Co" || got.Status != "Applied" {
+				t.Errorf("row parsed as #%d (missing %v) %q %q, want #7 Example Co / Applied",
+					got.Number, got.TrackerNumberMissing, got.Company, got.Status)
+			}
+		})
+	}
+}
+
+// The number of a row that opens with a pipe and a tab is one tracker-parse.mjs
+// does not read, so such a row is read as it always was: at its place under any
+// column order, and not at all when it is a cell short. A tab at the end
+// does not make up for a missing cell in a row with a second pipe either.
+func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| Company | # | Role | Score | Status |",
+		"|---------|---|------|-------|--------|",
+		"|\tExample Co\t7\tEngineer\t4/5\tApplied",
+		"|\u00a0\tOther Ltd\t9\tEngineer\t4/5\tApplied",
+		"|\tSample Inc\t8\tEngineer\t4/5\t",
+		"| Closed Corp\t10\tEngineer\t4/5|\t",
+		"| Stray Corp\t|11\tEngineer\t4/5\t",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 2 {
+		t.Fatalf("expected 2 applications, got %d: %+v", len(apps), apps)
+	}
+	if got := apps[1]; got.Number != 9 || got.Company != "Other Ltd" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q, want #9 Other Ltd / Applied", got.Number, got.Company, got.Status)
+	}
+	if got := apps[0]; got.Number != 7 || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q %q, want #7 Example Co / Engineer / Applied", got.Number, got.Company, got.Role, got.Status)
+	}
+}
+
+// A stray tab in Notes moves every column to its right, so a row that is complete
+// only with its empty last cells is left out rather than shown under a number, or
+// a status, that tracker-parse.mjs reads elsewhere.
+func TestParseApplicationsSkipsTabRowWithAMovedColumn(t *testing.T) {
+	for _, header := range []string{
+		"| Notes | # | Company | Role | Score | Status | Report | URL |",
+		"| # | Company | Role | Score | Notes | Status | Report | URL |",
+	} {
+		cells := map[string]string{"Notes": "called\t12", "#": "7", "Company": "Example Co", "Role": "Engineer", "Score": "4/5", "Status": "Applied"}
+		row := func(notes string) string {
+			var out []string
+			for _, name := range strings.Split(strings.Trim(header, "| "), " | ") {
+				if name == "Notes" {
+					out = append(out, notes)
+				} else {
+					out = append(out, cells[name])
+				}
+			}
+			return "| " + strings.Join(out, "\t")
+		}
+		tempDir, _ := writeTracker(t, strings.Join([]string{
+			header, "|---|---|---|---|---|---|---|---|", row("called"), row(cells["Notes"]), "",
+		}, "\n"))
+		apps := mustParseApplications(t, tempDir)
+		if len(apps) != 1 || apps[0].Number != 7 || apps[0].Status != "Applied" || apps[0].Notes != "called" {
+			t.Errorf("%s: got %+v, want only #7 Applied with its own note", header, apps)
+		}
+	}
+}
+
+// A pipe row with an empty # cell keeps its columns, also when the header has a
+// column of the user's own and the cell after # holds a number.
+func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| # | Score | Company | Role | Status | Contact |",
+		"|---|-------|---------|------|--------|---------|",
+		"|  | 4 | Example Co | Engineer | Applied | Sam |",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	if got := apps[0]; !got.TrackerNumberMissing || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d (missing %v) %q %q %q, want no number, Example Co / Engineer / Applied",
+			got.Number, got.TrackerNumberMissing, got.Company, got.Role, got.Status)
+	}
+}
+
+// A pipe typed into Notes splits the cell, and the columns to its right moved: the
+// note was cut and the row lost its posting URL. The cases are those of
+// tests/tracker-parse-stray-pipe.test.mjs, apart from Notes left of #, which
+// foldNotesPipes leaves alone, and rows with a cell typed after the link.
+func TestParseApplicationsKeepsAStrayPipeInNotes(t *testing.T) {
+	const (
+		shipped = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |"
+		row     = "| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | "
+		jobURL  = "https://acme.test/jobs/1"
+	)
+	for name, tc := range map[string]struct{ header, row, notes, url string }{
+		"shipped layout":          {shipped, row + "asked about C|C++ | " + jobURL + " |", "asked about C | C++", jobURL},
+		"no closing pipe":         {shipped, row + "asked about C|C++ | " + jobURL, "asked about C | C++", jobURL},
+		"no header":               {"", row + "asked about C|C++ |", "asked about C | C++", ""},
+		"two pipes":               {shipped, row + "remote|hybrid|onsite | " + jobURL + " |", "remote | hybrid | onsite", jobURL},
+		"no stray pipe":           {shipped, row + "asked about C++ | " + jobURL + " |", "asked about C++", jobURL},
+		"a link in the note":      {shipped, row + "see|https://acme.test/faq | " + jobURL + " |", "see | https://acme.test/faq", jobURL},
+		"an empty cell too many":  {shipped, row + "called | " + jobURL + " | |", "called", jobURL},
+		"a cell after the link":   {shipped, row + "called | " + jobURL + " | ask Sam |", "called", jobURL},
+		"a column no field reads": {strings.Replace(shipped, "URL", "Contact", 1), row + "called | Sam |", "called", ""},
+		"a pipe beside a column no field reads": {
+			strings.Replace(shipped, "URL", "Contact", 1), row + "asked about C|C++ | Sam |", "asked about C | C++", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, tc.header+"\n"+tc.row+"\n")
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 1 {
+				t.Fatalf("expected 1 application, got %d", len(apps))
+			}
+			got := apps[0]
+			if got.Notes != tc.notes || got.JobURL != tc.url {
+				t.Errorf("notes %q url %q, want %q and %q", got.Notes, got.JobURL, tc.notes, tc.url)
+			}
+			if got.Number != 1 || got.ReportNumber != "1" || got.Status != "Applied" {
+				t.Errorf("row parsed as #%d report %q %q, want #1 report 1 Applied", got.Number, got.ReportNumber, got.Status)
+			}
+		})
+	}
+}
+
+// With Status right of Notes, set-status.mjs finds the row by its folded cells but
+// writes by position in the unfolded line, over the score. The status shown is sent
+// as --expect-status, and the moved one gets this write refused.
+func TestStatusWriteLeavesARowWithAStrayPipeLeftOfStatus(t *testing.T) {
+	tempDir, path := writeTracker(t, strings.Join([]string{
+		"| # | Date | Company | Role | Notes | Score | Status | PDF | Report |",
+		"|---|---|---|---|---|---|---|---|---|",
+		"| 7 | 2026-12-01 | Acme | Engineer | C|C++ | 4/5 | Evaluated | ❌ | — |",
+		"",
+	}, "\n"))
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	refused := UpdateApplicationStatus(tempDir, apps[0], "Interview")
+	if refused == nil || !strings.Contains(refused.Error(), "reloaded, pick the status again") {
+		t.Errorf("the status write must be refused, got %v", refused)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("tracker changed:\n%s", after)
+	}
+}
+
+// Each cell a status write is addressed or checked with keeps its row unfolded when
+// it is right of Notes.
+func TestFoldNotesPipesNeedsTheWriteCellsLeftOfNotes(t *testing.T) {
+	row := []string{"C", "C++", "7"}
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
+		if got := foldNotesPipes(row, map[string]int{"notes": 0, name: 1}, 2); !reflect.DeepEqual(got, row) {
+			t.Errorf("%s right of Notes: got %q, want the row as it is", name, got)
+		}
+	}
+	if got := foldNotesPipes(row, map[string]int{"notes": 0, "url": 1}, 2); !reflect.DeepEqual(got, []string{"C | C++", "7"}) {
+		t.Errorf("only URL right of Notes: got %q, want the note folded", got)
+	}
+}
+
 // describeTrackerLock reports whether a lock directory is still present, and
 // who owns it if so.
 //

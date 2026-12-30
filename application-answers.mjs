@@ -6,32 +6,45 @@ import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
+
+// The exit code set-status.mjs uses when a row changed since it was read.
+const EXIT_SECTION_CHANGED = 3;
 
 const VALID_STATES = new Set(['filled', 'submitted']);
 // A level-1/2 Markdown heading closes this section, including tabs, up to
 // three leading spaces, and empty headings. Level-3 groups stay inside it.
 const ANSWERS_SECTION_END_RE = /^ {0,3}#{1,2}(?:[ \t]+|$)/;
 
+/** The marker of the code block that is open after `line`, or null outside one. */
+function fenceAfter(line, fence) {
+  if (fence) {
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return close && close[1][0] === fence[0] && close[1].length >= fence.length ? null : fence;
+  }
+  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  return open && !(open[1][0] === '`' && open[2].includes('`')) ? open[1] : null;
+}
+
 function findUnfencedHeading(text, pattern) {
   let fence = null;
   for (const line of text.matchAll(/^.*$/gm)) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line[0]);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = open[1];
-      continue;
-    }
-    if (pattern.test(line[0])) return line;
+    const before = fence;
+    fence = fenceAfter(line[0], before);
+    if (!before && !fence && pattern.test(line[0])) return line;
   }
   return null;
+}
+
+/** The marker of a code block that `text` opens and never closes, or null. */
+function unclosedFence(text) {
+  let fence = null;
+  for (const [line] of text.matchAll(/^.*$/gm)) fence = fenceAfter(line, fence);
+  return fence;
 }
 
 function inline(value) {
@@ -97,9 +110,23 @@ function qaLines(entries, { labelKeys, valueKeys, fallback }) {
   }).slice(0, -1);
 }
 
-const COMPACT_CONTINUATION = '   ';
+// The tab puts the text in column 4. A heading or a code fence may start at most
+// three columns in, for this file and for the scripts that follow the code
+// blocks of a whole report, so with the three spaces used before, a value with a
+// `# ` line ended the section and one with an open code block hid the groups
+// after it. An old line always starts with those spaces, so the two forms cannot
+// be mistaken for each other, whatever the value starts with.
+const COMPACT_CONTINUATION = '\t';
+const OLD_COMPACT_CONTINUATION = '   ';
+const COMPACT_ENTRY_RE = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/;
 
-function compactLines(entries, { labelKeys, valueKeys, fallback }) {
+/** The value text on a continuation line in either form, or null on any other line. */
+function continuationText(line) {
+  const indent = [COMPACT_CONTINUATION, OLD_COMPACT_CONTINUATION].find((form) => line.startsWith(form));
+  return indent === undefined ? null : line.slice(indent.length);
+}
+
+function compactLines(entries, { labelKeys, valueKeys, fallback }, continuation) {
   if (entries.length === 0) return ['- None captured.'];
 
   return entries.map((entry, index) => {
@@ -108,7 +135,7 @@ function compactLines(entries, { labelKeys, valueKeys, fallback }) {
     // A multi-line value keeps every line: continuation lines are indented so
     // the reader attaches them to this entry instead of dropping them.
     const [first, ...rest] = value.replace(/\r\n/g, '\n').split('\n');
-    return [`${index + 1}. **${label}:** ${first}`, ...rest.map((line) => `${COMPACT_CONTINUATION}${line}`)].join('\n');
+    return [`${index + 1}. **${label}:** ${first}`, ...rest.map((line) => `${continuation}${line}`)].join('\n');
   });
 }
 
@@ -134,7 +161,7 @@ export function normalizeApplicationAnswersSnapshot(snapshot = {}) {
   };
 }
 
-function formatSnapshotGroups(normalized, headingPrefix = '###') {
+function formatSnapshotGroups(normalized, headingPrefix = '###', continuation = COMPACT_CONTINUATION) {
   const lines = [
     `${headingPrefix} Free-text answers`,
     '',
@@ -150,7 +177,7 @@ function formatSnapshotGroups(normalized, headingPrefix = '###') {
       labelKeys: ['question', 'field', 'label', 'prompt'],
       valueKeys: ['selection', 'selected', 'answer', 'value', 'options'],
       fallback: 'Selection',
-    }),
+    }, continuation),
     '',
     `${headingPrefix} Other field values`,
     '',
@@ -158,7 +185,7 @@ function formatSnapshotGroups(normalized, headingPrefix = '###') {
       labelKeys: ['question', 'field', 'label', 'prompt'],
       valueKeys: ['answer', 'response', 'value', 'text'],
       fallback: 'Field',
-    }),
+    }, continuation),
     '',
     `${headingPrefix} Files used`,
     '',
@@ -187,6 +214,11 @@ export function formatApplicationAnswersSection(snapshot = {}) {
  * `date`, or `state`. Used to detect content changes across writes and bind
  * version history entries to what was actually written.
  *
+ * Hashed with the old indent on purpose: a section sealed before the indent
+ * changed keeps matching its stored Content-Hash. One whose value was cut short
+ * at a heading or a code fence was sealed with the hash of the short text, and
+ * does not match.
+ *
  * @param {object} [snapshot]
  * @returns {string} `'sha256:<hex>'`
  */
@@ -197,7 +229,7 @@ export function applicationAnswersContentHash(snapshot = {}) {
     state: 'filled',
   });
   const parsed = parseApplicationAnswersSection(canonicalInput);
-  const canonicalGroups = formatSnapshotGroups(parsed, '###');
+  const canonicalGroups = formatSnapshotGroups(parsed, '###', OLD_COMPACT_CONTINUATION);
   const hex = createHash('sha256').update(canonicalGroups, 'utf8').digest('hex');
   return `sha256:${hex}`;
 }
@@ -228,13 +260,43 @@ const NONE_CAPTURED = '- None captured.';
 const NOT_RECORDED_BLOCK = 'Not recorded.';
 const NOT_RECORDED_INLINE = 'Not recorded';
 
+/**
+ * `body` with every old-form line that parseCompactEntries attaches to a value
+ * blanked out, at the same offsets, so that a heading or a code fence in the
+ * user's own text is not taken for part of the section's structure.
+ */
+function maskOldValueLines(body) {
+  let inValueGroup = false;
+  let inValue = false;
+  return body.split('\n').map((line) => {
+    if (inValue && line.startsWith(OLD_COMPACT_CONTINUATION)) return ' '.repeat(line.length);
+    if (line.startsWith('#')) {
+      inValueGroup = /^### (?:Selections made|Other field values)[ \t]*$/.test(line);
+      inValue = false;
+    } else if (COMPACT_ENTRY_RE.test(line)) {
+      inValue = inValueGroup;
+    }
+    return line;
+  }).join('\n');
+}
+
 function extractSectionSpan(report) {
   const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);
   if (!heading) return null;
   const start = heading.index;
   const afterHeading = start + heading[0].length;
-  const nextHeading = findUnfencedHeading(report.slice(afterHeading), ANSWERS_SECTION_END_RE);
-  const end = nextHeading ? afterHeading + nextHeading.index : report.length;
+  const rest = report.slice(afterHeading);
+  const endIn = (structure) => {
+    const nextHeading = findUnfencedHeading(structure, ANSWERS_SECTION_END_RE);
+    return nextHeading ? afterHeading + nextHeading.index : report.length;
+  };
+  const plainEnd = endIn(rest);
+  let end = endIn(maskOldValueLines(rest));
+  const past = report.slice(afterHeading, end);
+  // The formatter puts the indent on an empty line of a value too. So a heading
+  // after a line without it may start a section typed below the answers.
+  const typed = plainEnd < end && /\n {0,2}\n {0,3}#{1,2}(?:[ \t]|$)/m.test(report.slice(plainEnd - 4, end));
+  if (typed || !groupsPastOldValues(past) || unconsumedSectionLines(past).length > 0) end = plainEnd;
   return {
     start,
     afterHeading,
@@ -243,8 +305,25 @@ function extractSectionSpan(report) {
   };
 }
 
-/** Split a rendered section body into its four `###` groups (stopping before `### Version history`). */
-function sliceGroups(body, headingPrefix = '###') {
+/**
+ * SHA-256 of the whole `## Application Answers` section as it stands in the
+ * report, or of nothing when there is none. A caller that builds a snapshot from
+ * a read passes it as `--expect-section`, and the write is refused when another
+ * save changed the section after that read. The other sections of the report and
+ * its line endings do not count.
+ *
+ * @param {string} reportText
+ * @returns {string} 64 lowercase hex characters
+ */
+export function applicationAnswersSectionIdentity(reportText) {
+  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
+  const span = extractSectionSpan(report);
+  const section = span ? report.slice(span.start, span.end).trimEnd() : '';
+  return createHash('sha256').update(section, 'utf8').digest('hex');
+}
+
+/** Split a rendered section body into its four `###` groups (stopping before `### Version history`), at the headings found in `structure`. */
+function cutGroups(body, structure, headingPrefix) {
   const order = [
     ['freeText', `${headingPrefix} Free-text answers`],
     ['selections', `${headingPrefix} Selections made`],
@@ -261,7 +340,7 @@ function sliceGroups(body, headingPrefix = '###') {
   const marks = stopHeadings
     .map(([key, heading]) => {
       const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const hit = findUnfencedHeading(body, new RegExp(`^${escaped}[ \\t]*$`));
+      const hit = findUnfencedHeading(structure, new RegExp(`^${escaped}[ \\t]*$`));
       return hit ? { key, start: hit.index, end: hit.index + hit[0].length } : null;
     })
     .filter(Boolean)
@@ -273,6 +352,33 @@ function sliceGroups(body, headingPrefix = '###') {
   });
 
   return groups;
+}
+
+/**
+ * The groups of a section whose old values hold lines that look like a heading
+ * or a code fence, or null when it has no old value lines or does not read whole
+ * that way: a line is left over, or the files group, which the formatter always
+ * writes after the values, is missing or has a value after it. A section edited
+ * by hand like that is read as its headings stand, because what looks like a
+ * value's line there may be the start of the section after the answers.
+ */
+function groupsPastOldValues(body) {
+  const masked = maskOldValueLines(body);
+  if (masked === body) return null;
+  const files = findUnfencedHeading(masked, /^### Files used[ \t]*$/);
+  if (!files || masked.slice(files.index) !== body.slice(files.index)) return null;
+  const groups = cutGroups(body, masked, '###');
+  let whole = true;
+  const onSkip = () => { whole = false; };
+  parseQaEntries(groups.freeText, 'question', 'answer', onSkip);
+  parseCompactEntries(groups.selections, 'question', 'selection', onSkip);
+  parseCompactEntries(groups.fieldValues, 'question', 'answer', onSkip);
+  parseFileEntries(groups.files, onSkip);
+  return whole ? groups : null;
+}
+
+function sliceGroups(body, headingPrefix = '###') {
+  return (headingPrefix === '###' && groupsPastOldValues(body)) || cutGroups(body, body, headingPrefix);
 }
 
 const SECTION_META_LINE_RE = /^\*\*(?:Date|State|Version|Content-Hash|Observed-Hash|Provenance|Supersedes):\*\*/;
@@ -307,21 +413,25 @@ function unconsumedSectionLines(body) {
   return lost;
 }
 
-/** `1. **Label**` followed by a `>` quote block. */
-function parseQaEntries(block, labelKey, valueKey, onSkip) {
+/**
+ * `1. **Label**` followed by a `>` quote block. A label left blank by hand still
+ * owns the answer below it: the entry is kept with an empty label, and its line
+ * goes to `onBlank`. With no answer either, there is nothing to keep.
+ */
+function parseQaEntries(block, labelKey, valueKey, onSkip, onBlank) {
   if (!block || block === NONE_CAPTURED) return [];
   const lines = block.split('\n');
   const entries = [];
   let current = null;
+  let currentLine = '';
   let quoted = [];
 
   const flush = () => {
-    if (!current) return;
+    if (current === null) return;
     const text = quoted.join('\n').trim();
-    entries.push({
-      [labelKey]: current,
-      [valueKey]: text === NOT_RECORDED_BLOCK ? '' : text,
-    });
+    const value = text === NOT_RECORDED_BLOCK ? '' : text;
+    if (current || value) entries.push({ [labelKey]: current, [valueKey]: value });
+    if (!current && value) onBlank?.(currentLine);
     current = null;
     quoted = [];
   };
@@ -331,6 +441,7 @@ function parseQaEntries(block, labelKey, valueKey, onSkip) {
     if (head) {
       flush();
       current = head[1].trim();
+      currentLine = line;
       continue;
     }
     if (current !== null && /^>/.test(line)) {
@@ -362,15 +473,16 @@ function parseCompactEntries(block, labelKey, valueKey, onSkip) {
     continuation = null;
   };
   for (const line of block.split('\n')) {
-    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
+    const hit = COMPACT_ENTRY_RE.exec(line);
     if (hit) {
       flush();
       continuation = { label: hit[1].trim(), lines: [hit[2]] };
       continue;
     }
     // An indented line continues the previous value (see compactLines).
-    if (continuation && line.startsWith(COMPACT_CONTINUATION)) {
-      continuation.lines.push(line.slice(COMPACT_CONTINUATION.length));
+    const more = continuation ? continuationText(line) : null;
+    if (more !== null) {
+      continuation.lines.push(more);
       continue;
     }
     if (line.trim()) onSkip?.(line);
@@ -384,7 +496,7 @@ function parseFileEntries(block, onSkip) {
   if (!block || block === NONE_CAPTURED) return [];
   const entries = [];
   for (const line of block.split('\n')) {
-    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
+    const hit = COMPACT_ENTRY_RE.exec(line);
     if (!hit) { if (line.trim()) onSkip?.(line); continue; }
     const raw = hit[2].trim();
     const versioned = /^(.*\S)\s+\(([^()]*)\)$/.exec(raw);
@@ -413,7 +525,7 @@ function parseFileEntries(block, onSkip) {
  *            fieldValues: object[], files: object[]} | null}
  *          `null` when the report has no Application Answers section.
  */
-function parseBodySnapshot(body, { strict = false, headingPrefix = '###' } = {}) {
+function parseBodySnapshot(body, { strict = false, allowBlankQuestion = false, headingPrefix = '###' } = {}) {
   const skipped = [];
   const onSkip = strict ? (line) => skipped.push(line.trim()) : undefined;
   const dateHit = /^\*\*Date:\*\*\s*(.*)$/m.exec(body);
@@ -423,7 +535,7 @@ function parseBodySnapshot(body, { strict = false, headingPrefix = '###' } = {})
   const snapshot = {
     date: dateHit ? dateHit[1].trim() : '',
     state: stateHit ? stateHit[1].trim().toLowerCase() : '',
-    freeText: parseQaEntries(groups.freeText, 'question', 'answer', onSkip),
+    freeText: parseQaEntries(groups.freeText, 'question', 'answer', onSkip, allowBlankQuestion ? undefined : onSkip),
     selections: parseCompactEntries(groups.selections, 'question', 'selection', onSkip),
     fieldValues: parseCompactEntries(groups.fieldValues, 'question', 'answer', onSkip),
     files: parseFileEntries(groups.files, onSkip),
@@ -730,7 +842,11 @@ function upsertAsLf(reportText, snapshot) {
       supersedes: null,
       historyBlocks: [],
     });
-    return `${report.trimEnd()}\n\n${section}\n`;
+    // A code block left open runs to the end of the file. Close it first, or the
+    // section would be part of it and no reader would find the saved answers.
+    const body = report.trimEnd();
+    const fence = unclosedFence(body);
+    return `${body}\n${fence ? `${fence}\n` : ''}\n${section}\n`;
   }
 
   const before = report.slice(0, span.start).trimEnd();
@@ -740,28 +856,38 @@ function upsertAsLf(reportText, snapshot) {
   const existingMeta = parseVersionMetadata(span.body);
   const prevParsed = parseBodySnapshot(span.body, { strict: false, headingPrefix: '###' });
 
+  // An answer whose question was left blank is archived whole, as `Answer N`, so
+  // it does not make the section unreadable here. A reader that would show or
+  // reuse it without its question is refused (parseApplicationAnswersSection).
+  const strictRead = { strict: true, allowBlankQuestion: true, headingPrefix: '###' };
   let strictReadable = true;
   try {
-    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+    parseBodySnapshot(span.body, strictRead);
   } catch {
     strictReadable = false;
   }
 
   const prevState = prevParsed.state || 'filled';
   // The stored Content-Hash only identifies the body while the body still
-  // hashes to it. A body edited by hand after sealing is archived under its own
+  // hashes to it. A body edited by hand after sealing, or sealed by a version
+  // that cut a value short (applicationAnswersContentHash), is archived under its own
   // observed hash, so replaying the sealed content is not mistaken for a no-op
   // and the edited text is never overwritten without a history entry.
   const observedBodyHash = strictReadable || prevState === 'submitted' ? applicationAnswersContentHash(prevParsed) : '';
   const bodyDiverged = Boolean(existingMeta.contentHash && strictReadable && observedBodyHash !== existingMeta.contentHash);
   const prevHash = bodyDiverged ? observedBodyHash : (existingMeta.contentHash || observedBodyHash);
   const sealedContentHash = bodyDiverged ? null : existingMeta.contentHash;
-  const divergedProvenance = bodyDiverged ? 'edited after sealing (body does not match the stored Content-Hash)' : null;
+  const divergedProvenance = bodyDiverged ? 'edited after sealing, or sealed with a value cut short (body does not match the stored Content-Hash)' : null;
+
+  // A blank question hashes like the `Answer N` it is written as, but is not the
+  // same content: a replay would report success and leave it blank.
+  const hasBlankQuestion = prevParsed.freeText.some((entry) => !entry.question);
+  const sameContent = prevHash === nextHash && !hasBlankQuestion;
 
   // A prior section whose entries cannot be read back would be archived as a
   // lossy parse and the original lines lost. Refuse instead of dropping them.
-  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted') && prevHash !== nextHash) {
-    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted' || hasBlankQuestion) && !sameContent) {
+    parseBodySnapshot(span.body, strictRead);
   }
 
   // A submitted section is never demoted by a write that omits the state.
@@ -778,7 +904,7 @@ function upsertAsLf(reportText, snapshot) {
 
   // Text outside the parsed groups would vanish from the rewritten section and
   // from the archive. A pure replay (same content, same state) rewrites nothing.
-  const isReplay = prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)
+  const isReplay = sameContent && (strictReadable || existingMeta.hasVersionMeta)
     && prevState === effectiveState && (existingMeta.hasVersionMeta || prevState === 'submitted');
   // A stub with no group headings, no version metadata and no submission (the
   // pre-answers placeholder) has nothing structured to lose; replacing it is the
@@ -796,7 +922,7 @@ function upsertAsLf(reportText, snapshot) {
   let nextVersion = currentVersion;
   let supersedes = existingMeta.supersedes;
 
-  if (prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)) {
+  if (sameContent && (strictReadable || existingMeta.hasVersionMeta)) {
     if (prevState === effectiveState) {
       // Same content and same state is a replay: keep the original date and
       // version, for a sealed section or a legacy submitted one.
@@ -856,7 +982,7 @@ function upsertAsLf(reportText, snapshot) {
   return updated.endsWith('\n') ? updated : `${updated}\n`;
 }
 
-const VALUE_FLAGS = ['--report', '--input', '--state', '--date'];
+const VALUE_FLAGS = ['--report', '--input', '--state', '--date', '--expect-section'];
 const KNOWN_FLAGS = ['--help', '-h', '--read', '--read-draft', '--strict', ...VALUE_FLAGS];
 
 // The shared validator rejects an unknown flag before --help, refuses a value
@@ -878,11 +1004,13 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD]',
+    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD] [--expect-section HASH]',
     '       node application-answers.mjs --report <report.md> --read [--strict]',
     '       node application-answers.mjs --report <report.md> --read-draft',
     '',
     'The input JSON may contain: freeText, selections, fieldValues, files, date, state.',
+    '--expect-section requires the section to match this hash (applicationAnswersSectionIdentity in this file),',
+    'checked under the report lock. If another save changed it, nothing is written and the exit code is 3.',
     '--read prints the parsed ## Application Answers snapshot as JSON (null when the section is absent).',
     '--strict makes --read refuse a partially unreadable section, naming every line it could not parse,',
     'instead of skipping it. Recovery callers (modes/apply.md) want the refusal; the default stays total.',
@@ -902,6 +1030,12 @@ async function main() {
   }
   if (args.read && args.readDraft) {
     console.error(`--read and --read-draft print different sections; pass one.\n\n${usage()}`);
+    process.exitCode = 1;
+    return;
+  }
+  const expected = args['expect-section'];
+  if (expected !== undefined && (args.read || args.readDraft || !/^[a-f0-9]{64}$/.test(expected))) {
+    console.error(`--expect-section only applies to a write and takes a lowercase SHA-256 hash (64 hex characters).\n\n${usage()}`);
     process.exitCode = 1;
     return;
   }
@@ -956,10 +1090,15 @@ async function main() {
     state: args.state || input.state,
   };
   const reportPath = resolve(args.report);
-  const lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000 });
-  if (!lock) throw new Error(`report is busy: ${reportPath}; retry saving the answers`);
+  const lock = await acquireReportLock(reportPath);
   try {
-    const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
+    const report = readFileSync(reportPath, 'utf-8');
+    if (expected !== undefined && applicationAnswersSectionIdentity(report) !== expected) {
+      console.error(`the Application Answers section changed since it was read, so nothing was saved: ${reportPath}; read it again before retrying`);
+      process.exitCode = EXIT_SECTION_CHANGED;
+      return;
+    }
+    const updated = upsertApplicationAnswersSection(report, snapshot);
     writeFileSync(reportPath, updated, 'utf-8');
   } finally {
     releaseOrWarn(lock);

@@ -12,6 +12,7 @@
  *   node verify-cv-facts.mjs --self-test
  */
 
+import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -380,7 +381,8 @@ const COUNT_NOUN_ALT = [
 // the coverage diagnostic because the CLAIM extractor needs it too: in ja/zh/ko
 // a date IS "number + duration noun" ("2024年" = the year 2024), so without
 // this guard every CJK date would extract as a fabricated "2024 years" claim.
-const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const YEAR_LIKE = new RegExp(`^${YEAR}$`);
 
 // Non-English surface forms, keyed to the canonical English noun they count.
 // See cv-lexicons.mjs for why the table is organised by concept rather than by
@@ -406,6 +408,9 @@ const SPACED_NOUN_ALT = [
 ].join('|');
 const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
 const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
+// A comma may sit between a count and its noun ("45, mostly senior engineers"),
+// but not after a year ("In 2026, workflows moved"). A full stop never may.
+const COUNT_NUMBER = String.raw`(?!${YEAR},(?!\d))\d(?:[\d,.]*\d)?,?`;
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -427,9 +432,9 @@ const COUNT_CLAIM_RE = new RegExp(
   // Cloud Run deployments" still yields "5 deployments", because there is only
   // one noun to bind to.
   //
-  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
+  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(${COUNT_NUMBER}(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
   String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
-  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
+  String.raw`|(?<!\p{N})(${COUNT_NUMBER})${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -487,8 +492,34 @@ const PERCENT_CLAIM_PATTERNS = [
   /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
 ];
 
+// A grade point average: "GPA 3.9", "GPA: 3.9/4.0", "3.9 GPA". No pattern read
+// one, so a CV that said 4.0 passed against a source that says 3.9. A figure in
+// front of the word needs its decimals, because "Top 10 GPA" is a rank, and so
+// does one with only a line break in between ("GPA\n3 projects"). The scale is
+// not compared: a CV may state one that the source leaves out.
+const GPA_WORD = String.raw`(?:C?GPA|grade[^\S\n]point[^\S\n]average)`;
+const GPA_KIND = String.raw`(?:(?:cumulative|overall|major|weighted|unweighted|undergraduate|graduate)[^\S\n]+)?`;
+const GPA_CLAIM_PATTERNS = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])${GPA_WORD}(?:[^\S\n]*\([^()\n]{1,30}\))?(?:[^\S\n]*(?:[|–—-][^\S\n]*|(?:[:=]|(?:of|is|was)(?=\s))[^\S\n]*\n?[^\S\n]*)?\d{1,2}(?:[.,]\d{1,3})?|[^\S\n]*\n[^\S\n]*\d{1,2}[.,]\d{1,3})(?![.,]?\p{N}|\p{L}|%)`, 'giu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.,/])\d{1,2}[.,]\d{1,3}(?:[^\S\n]?/[^\S\n]?\d{1,3}(?:[.,]\d{1,2})?)?[^\S\n]+${GPA_KIND}${GPA_WORD}(?![\p{L}\p{N}])`, 'giu'),
+];
+// The same score without the word: "BSc Computer Science, 3.9/4.0". Skills and
+// versions are written that way too ("Python 4.5/5", ".NET 3.5/4.0"), so the
+// entry has to name a degree, a school or a GPA. "MS" and "BA" only in
+// capitals, and not the Microsoft in "MS Excel".
+const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
+const EDUCATION_RES = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${GPA_WORD}|[BM]\.?[^\S\n]?(?:Sc|Tech|Eng)|Ph\.?[^\S\n]?D|bachelor|master(?:['’]?s|[^\S\n]of)|degree|diploma|universi[td]\p{L}*|college|institute|school|academy)(?![\p{L}\p{N}])`, 'iu'),
+  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}]|[^\S\n]+(?:Access|Azure|Excel|Office|Outlook|Power(?:Point|[^\S\n]+BI)|SQL|Teams|Visual[^\S\n]+(?:Basic|Studio)|Windows|Word)(?!\p{L}))/u,
+];
+// Where an entry ends: a line break, or the sentence break stripMarkup() leaves
+// between two HTML blocks. The dot in "B.Sc." or "Univ." ends nothing.
+const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s|$/gu;
+const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
+
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
+  ...GPA_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
@@ -525,6 +556,8 @@ const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b
 function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
+  // The figure leads or closes the match; one in between is a note, "(4.0 scale)".
+  if (new RegExp(GPA_WORD, 'i').test(raw)) return gpaKey(/^\d{1,2}[.,]\d{1,3}|\d{1,2}(?:[.,]\d{1,3})?$/.exec(raw)[0]);
   const claim = normalizeClaim(raw);
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
@@ -651,7 +684,10 @@ export function foldDigits(text) {
 
 const HTML_ENTITY_RE = /&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]{2,31}));/gi;
 const HTML_NAMED_ENTITIES = new Map([
-  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['nbsp', ' '], ['quot', '"'], ['apos', "'"],
+  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"],
+  // Like their numeric entities and literal characters, these must reach
+  // foldDigits before tag stripping can create spaces between separate cells.
+  ['nbsp', '\u00a0'], ['thinsp', '\u2009'],
   ['lsquo', '\u2018'], ['rsquo', '\u2019'], ['sbquo', '\u201a'], ['ldquo', '\u201c'],
   ['rdquo', '\u201d'], ['bdquo', '\u201e'], ['laquo', '\u00ab'], ['raquo', '\u00bb'],
   ['ndash', '\u2013'], ['mdash', '\u2014'], ['hellip', '\u2026'], ['bull', '\u2022'],
@@ -732,7 +768,13 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // chain), so the two sides now normalise the same way.
     .replace(/<\/?(?:li|p|div|tr|h[1-6]|section|article|ul|ol|table|br)\b[^>\n]*>/gi, '. ')
     .replace(/<\/?[a-zA-Z][^>\n]*>/g, ' ')
+    // A comment can split a literal command. Check for an option after
+    // decoding letters and brackets, so even &#91; is recognized. Keep its
+    // backslash encoded through TeX stripping to preserve the option text.
+    // Other commands still separate their name from a number (e.g. \foo77%).
+    .replace(/&bsol;(?![a-zA-Z]+\*?\[)/g, '\\')
     .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{([^}]*)\})?/g, ' $1 ')
+    .replace(/&bsol;/g, '\\')
     // An escaped special character is the character. LaTeX writes a percent
     // sign as `\%` (and markdown allows the same escape), and the backslash
     // broke the digit-percent adjacency the claim pattern needs, so every
@@ -1191,6 +1233,8 @@ const ZH_TOOL_ITEM_RE = new RegExp(String.raw`^\s*(${ZH_TOOL_NAME})\s*(?:等)?\s
 // Chinese list, a Han character beside it is a boundary too.
 function sourceNamesZhTool(sourceNormalized, name) {
   if (sourceContainsFact(sourceNormalized, name)) return true;
+  // The lookup's own limit: past it the pattern can be too large to compile.
+  if (name.length > MAX_SOURCE_LOOKUP_LENGTH) return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]|(?<=\\p{Script=Han}))${escaped}(?=$|[^\\p{L}\\p{N}+#/-]|\\p{Script=Han})`, 'iu').test(sourceNormalized);
 }
@@ -1227,8 +1271,33 @@ function awardClaimValue(raw) {
   return normalizeFact(raw);
 }
 
+// The issuer and the year of a certification or an award sit in spans beside
+// its title. Flattened to spaces, "Data Science Using Python" ran on into
+// "Example Institute" and claimed a tool that neither field names.
+const CREDENTIAL_TITLE = '(?:cert|award)-title';
+const CREDENTIAL_DETAIL = '(?:cert|award)-(?:org|year)';
+
+/**
+ * End the sentence after a title that one of those fields follows directly, as
+ * a block boundary does. Anywhere else the field is left alone: a break in
+ * front of "Built with <span class="cert-org">" would hide what follows it.
+ */
+function separateCredentialTitles(text) {
+  const raw = String(text);
+  const detail = new RegExp(String.raw`\s*${classedElementRe(CREDENTIAL_DETAIL).source}`, 'iy');
+  let result = '';
+  let lastIndex = 0;
+  for (const { elementEnd } of findBalancedElements(raw, classedElementRe(CREDENTIAL_TITLE))) {
+    detail.lastIndex = elementEnd;
+    if (!detail.test(raw)) continue;
+    result += `${raw.slice(lastIndex, elementEnd)}. `;
+    lastIndex = elementEnd;
+  }
+  return result + raw.slice(lastIndex);
+}
+
 export function factClaims(text, sourceNormalized = null) {
-  const clean = stripMarkup(text);
+  const clean = stripMarkup(separateCredentialTitles(text));
   const claims = [];
   const patterns = [
     // The TRIGGER is case-insensitive, the CAPTURE is not. Both patterns used
@@ -1687,7 +1756,11 @@ function spellFrDates(value) {
 }
 
 function dateEndpoints(value) {
-  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value))))
+    .replace(/\s*--\s*/g, ' - ')
+    .replace(/^(\d{4}-\d{2})\s*\/\s*(\d{4}-\d{2})$/, '$1 - $2')
+    // In 01/2021-10/2023, the 10 starts the second date. Keep the range separator.
+    .replace(/\b((?:19|20)\d{2})-(\d{2})\b(?![/.]\d{4}\b)/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
@@ -3980,16 +4053,43 @@ function metricText(text) {
   );
 }
 
+/** Scores with decimals and no word next to them, in an entry about education. */
+function gpaScores(clean) {
+  const scores = [];
+  let start = 0;
+  for (const { 0: end, index } of clean.matchAll(ENTRY_END_RE)) {
+    const entry = clean.slice(start, index);
+    for (const match of entry.matchAll(GPA_SCORE_RE)) {
+      if (!/[.,]/.test(match[0]) || !EDUCATION_RES.some((pattern) => pattern.test(entry))) continue;
+      match.index += start;
+      scores.push(match);
+    }
+    start = index + end.length;
+  }
+  return scores;
+}
+
 /** Unit-bearing claims in `clean`, with where each one starts. */
 function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const found = [];
+  const worded = GPA_CLAIM_PATTERNS.flatMap((pattern) => [...clean.matchAll(pattern)]);
+  const scores = gpaScores(clean).filter(({ index }) => !worded.some((match) => index >= match.index && index < match.index + match[0].length));
+  // "This role requires a 3.5 GPA" cites the posting. Counts go in the list too,
+  // because a citation binds to one number among all those in its clause.
+  const gpas = [...worded, ...scores];
+  const numbers = gpas.length ? [...gpas, ...clean.matchAll(COUNT_CLAIM_RE)].sort((a, b) => a.index - b.index) : [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
       if (isEmployerSubjectFigure(clean, match)) continue;
+      if (GPA_CLAIM_PATTERNS.includes(pattern) && isDisclosedRequirement(clean, match, numbers)) continue;
       found.push({ index: match.index, claim: canonicalMetric(match[0]) });
     }
+  }
+  for (const match of scores) {
+    if (isEmployerSubjectFigure(clean, match) || isDisclosedRequirement(clean, match, numbers)) continue;
+    found.push({ index: match.index, claim: gpaKey(match[1]) });
   }
   for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
@@ -4463,6 +4563,11 @@ export function sourceMetricClaims(text, options) {
   // spells it out; the document side is left as it was.
   for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
   for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
+  // Out of 4 a score with decimals is a GPA on any line, so a source that gives
+  // it a line of its own still backs one. Out of 5 or 10 it may rate a skill.
+  for (const match of metricText(text).matchAll(GPA_SCORE_RE)) {
+    if (match[2].startsWith('4') && /[.,]/.test(match[0])) claims.add(gpaKey(match[1]));
+  }
   return claims;
 }
 
@@ -4478,6 +4583,70 @@ export function auditClaims(targetText, sourceText, config = {}) {
     .filter(Boolean)
     .filter(phrase => targetPlain.includes(String(phrase).toLowerCase()));
   return { invented, forbidden };
+}
+
+/**
+ * Metrics the original bullet states that a one-bullet rewrite leaves out
+ * (#9917). A warning, not a refusal: shortening a bullet is a fair choice. This
+ * is auditClaims read the other way round, so the same value written another
+ * way (40% and 40 percent) is not counted as lost.
+ */
+export function droppedMetricClaims(rewriteText, originalText) {
+  // Both ends of an original "3-5 engineers" count; the plain read keeps only the second.
+  const missing = text => new Set([
+    ...auditClaims(originalText, text).invented,
+    ...auditClaims(spellRanges(originalText), text).invented,
+  ]);
+  // A range the rewrite words another way keeps both ends: "3 to 5 engineers"
+  // and "to 5 minutes from 10" are read as "from 3 to 5 engineers" and "from 10
+  // to 5 minutes". A claim is dropped only if no reading of the rewrite has it.
+  // A starting number with a unit of its own ("from 3 teams") keeps that unit;
+  // any other word after it ("from 10 using Python") does not stop the reading.
+  const readings = [
+    rewriteText,
+    rewriteText.replace(/(?<![\p{L}\p{N}.,-])(?<!from\s)(\d[\d,.]*)\s+to\s+(?=\d)/gu, 'from $1 to '),
+    rewriteText.replace(
+      /\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)(?![\d,.]*\d)(?=(\s+\p{L}+)?)/gu,
+      (match, end, unit, start, next) =>
+        next && ENGLISH_AND_SINGULARS.has(next.trim().toLowerCase()) ? match : `from ${start} to ${end} ${unit}`,
+    ),
+  ].map(missing);
+  return [...readings[0]].filter(claim => readings.every(reading => reading.has(claim)));
+}
+
+/**
+ * Tools a one-bullet rewrite adds that cv.md names, but not under the entry the
+ * bullet came from (#9916). verifyFacts reads cv.md as one source, so a tool
+ * from a project passed when a rewrite moved it into a job's bullet. This is a
+ * warning, not a refusal: the candidate may have used the tool in both places
+ * and written it down once.
+ *
+ * An entry is a heading and the lines up to the next heading. The bullet's entry
+ * is the one that holds a line of `originalText`. When no entry or more than one
+ * holds it (two roles with the same bullet), the entry cannot be told apart and
+ * every added tool cv.md names is reported. A tool cv.md does not name at all is
+ * left to verifyFacts, which refuses it.
+ */
+// shortcut: entries split at headings only, so two roles under one employer heading (bold titles) count as one entry; split at those titles if that lets a tool through.
+export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
+  const norm = text => normalizeFact(collapseMarkdownLinks(stripMarkup(String(text ?? ''), { keepLineBreaks: true })));
+  const original = norm(originalText);
+  const added = [...new Set(factClaims(rewriteText).filter(claim => claim.kind === 'tool').map(claim => claim.value))]
+    .filter(tool => !sourceNamesZhTool(original, tool));
+  if (!added.length) return [];
+  const entries = [];
+  for (const line of String(cvMarkdown ?? '').split(/\r?\n/)) {
+    if (!entries.length || /^\s{0,3}#{1,6}\s/.test(line)) entries.push([]);
+    entries.at(-1).push(line);
+  }
+  const entryTexts = entries.map(lines => norm(lines.join('\n')));
+  const originalLines = String(originalText ?? '').split(/\r?\n/).map(norm).filter(Boolean);
+  // A line past the lookup's length limit is compared as plain text: read as
+  // absent, it left the bullet without an entry and every added tool reported.
+  const holds = (entry, line) => (line.length > MAX_SOURCE_LOOKUP_LENGTH ? entry.includes(line) : sourceContainsFact(entry, line));
+  const homes = entryTexts.filter(entry => originalLines.some(line => holds(entry, line)));
+  const cv = norm(cvMarkdown);
+  return added.filter(tool => sourceNamesZhTool(cv, tool) && !(homes.length === 1 && sourceNamesZhTool(homes[0], tool)));
 }
 
 /**
@@ -5159,6 +5328,41 @@ export function withheldClaimAdvice({ kind, id }) {
     : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
 }
 
+const require = createRequire(import.meta.url);
+
+function withoutRenderedHtmlComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Only HTML targets with comment markers need the parser. Other uses of
+  // this standalone checker can still run before npm install.
+  const { parse } = require('parse5');
+  const nodes = [parse(text, { sourceCodeLocationInfo: true, scriptingEnabled: false })];
+  const comments = [];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (node.nodeName === '#comment' && text.startsWith('<!--', node.sourceCodeLocation.startOffset)) {
+      comments.push(node.sourceCodeLocation);
+    }
+    for (const child of node.childNodes ?? []) nodes.push(child);
+    if (node.content) nodes.push(node.content); // HTML template contents
+  }
+  // Browser error recovery can reorder nodes relative to the input.
+  comments.sort((a, b) => a.startOffset - b.startOffset);
+  let result = '';
+  let copied = 0;
+  for (const { startOffset, endOffset } of comments) {
+    // Comments have zero width. Protect literal syntax at the join so the
+    // fact readers cannot reinterpret text as a tag, entity or TeX document.
+    const before = text.slice(copied, startOffset)
+      .replace(/<$/, '&lt;')
+      .replace(/&(#?[a-zA-Z0-9]*)$/, '&amp;$1')
+      // A command letter before the comment can itself be a numeric entity.
+      .replace(/\\((?:[a-z]|&#(?:\d{1,7}|x[\da-f]{1,6});)*\*?(?:\{[a-z]*)?)$/i, '&bsol;$1');
+    result += before;
+    copied = endOffset;
+  }
+  return result + text.slice(copied);
+}
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
@@ -5226,7 +5430,12 @@ export function verifyFacts(targetText, {
   cwd = getCareerOpsRoot(),
   evidence = false,
   allowAsk = [],
+  targetIsHtml = false,
 } = {}) {
+  // Only callers that know the format can distinguish HTML comments from
+  // identical text rendered literally in Markdown code or TeX. Both the text
+  // checks and raw HTML field readers use the resulting target.
+  if (targetIsHtml) targetText = withoutRenderedHtmlComments(String(targetText ?? ''));
   const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
   // Filled once the sources are read: an id approves an entry only when it names
   // exactly one ask-first entry and nothing hidden; any other id throws.
@@ -6549,6 +6758,7 @@ export function runCli(args = process.argv.slice(2)) {
       cwd: process.cwd(),
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
+      targetIsHtml: /\.html?$/i.test(targetPath),
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
