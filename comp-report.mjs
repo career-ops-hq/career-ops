@@ -6,9 +6,9 @@
  * compares each role against the profile compensation floor (config/profile.yml →
  * compensation.minimum, else the low end of target_range), and flags
  * high-fit roles whose best-case comp still cannot clear the floor (fit-yes /
- * comp-no). Writes documents/comp-market-analysis-<YYYY-MM-DD>.md and prints a
+ * comp-no). Writes output/comp-market-analysis-<YYYY-MM-DD>.md and prints a
  * console summary. Never spends tokens, never calls the network, never writes
- * user-layer content beyond the dated report in documents/.
+ * user-layer content beyond the dated report in output/.
  *
  * Usage:
  *   node comp-report.mjs            Write the report + print the summary
@@ -192,10 +192,10 @@ function main() {
   }
 
   const dateStr = new Date().toISOString().slice(0, 10);
-  const docsDir = path.join(root, 'documents');
-  const outPath = path.join(docsDir, `comp-market-analysis-${dateStr}.md`);
+  const outDir = path.join(root, 'output');
+  const outPath = path.join(outDir, `comp-market-analysis-${dateStr}.md`);
   try {
-    fs.mkdirSync(docsDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(outPath, renderMarkdown(a, dateStr), 'utf8');
   } catch (err) {
     process.stderr.write(`comp-report: could not write ${outPath} — ${err.message}\n`);
@@ -208,7 +208,7 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    console.log('Usage:\n  node comp-report.mjs            Write documents/comp-market-analysis-<date>.md and print the summary\n  node comp-report.mjs --json     Print the aggregates as JSON, write no file');
+    console.log('Usage:\n  node comp-report.mjs            Write output/comp-market-analysis-<date>.md and print the summary\n  node comp-report.mjs --json     Print the aggregates as JSON, write no file');
   } else {
     main();
   }

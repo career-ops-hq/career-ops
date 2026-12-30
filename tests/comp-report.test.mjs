@@ -27,7 +27,7 @@ function run(rows, floor, extra = []) {
   writeFileSync(join(root, 'data', 'features.json'), JSON.stringify(rows));
   writeFileSync(join(root, 'config', 'profile.yml'), `compensation:\n  minimum: "$${floor.toLocaleString('en-US')}"\n`);
   const r = spawnSync(process.execPath, [SCRIPT, ...extra], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
-  const docs = join(root, 'documents');
+  const docs = join(root, 'output');
   return { ...r, written: existsSync(docs) ? readdirSync(docs) : [] };
 }
 
@@ -97,7 +97,7 @@ test('amounts carry the profile currency', () => {
 
 test('an empty watchlist does not claim unknown pay clears the floor', () => {
   const r = runProfile([{ ...ROWS[2], final_decision: 'Apply' }], 'compensation:\n  minimum: 150000\n', []);
-  const docs = join(r.root, 'documents');
+  const docs = join(r.root, 'output');
   const md = readFileSync(join(docs, readdirSync(docs)[0]), 'utf8');
   assert.doesNotMatch(md, /every high-fit role clears/);
   assert.match(md, /no high-fit role is confirmed below/);
@@ -109,7 +109,7 @@ test('importing the module writes nothing and does not exit', () => {
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'imported');
-  assert.equal(existsSync(join(root, 'documents')), false);
+  assert.equal(existsSync(join(root, 'output')), false);
 });
 
 test('the report names both sources of the floor', () => {
@@ -120,8 +120,8 @@ test('the report names both sources of the floor', () => {
   writeFileSync(join(root, 'config', 'profile.yml'), 'compensation:\n  target_range: "$150,000 - $180,000"\n');
   const r = spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const [file] = readdirSync(join(root, 'documents'));
-  assert.match(readFileSync(join(root, 'documents', file), 'utf8'), /`compensation\.minimum`, else the low end of `compensation\.target_range`/);
+  const [file] = readdirSync(join(root, 'output'));
+  assert.match(readFileSync(join(root, 'output', file), 'utf8'), /`compensation\.minimum`, else the low end of `compensation\.target_range`/);
   assert.match(r.stdout, /^Floor \(minimum or target_range\):/m);
 });
 
@@ -131,6 +131,13 @@ test('--help and -h print usage and write no report', () => {
     const r = spawnSync(process.execPath, [SCRIPT, flag], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /^Usage:/m);
-    assert.equal(existsSync(join(root, 'documents')), false);
+    assert.equal(existsSync(join(root, 'output')), false);
   }
+});
+
+test('the report stays out of documents/, which intake reads as the user sources', () => {
+  const r = run(ROWS, 150000);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.written.length, 1);
+  assert.match(r.stdout, /Wrote output[\\/]comp-market-analysis-/);
 });
