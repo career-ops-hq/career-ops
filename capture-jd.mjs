@@ -508,8 +508,9 @@ async function capturePasted(input) {
   });
   if (outcome.appended) files.unshift(pipelinePath);
   // A row that cites an archive Evaluate saved earlier is committed with it, so
-  // the committed row never points at an untracked file. commitCapture leaves
-  // the archive out of the commit when it is already tracked and unchanged.
+  // the committed row points at an untracked file only where Git refuses that
+  // file. commitCapture leaves the archive out of the commit when it is already
+  // tracked and unchanged.
   if (outcome.appended && !archived) files.push(path.join(jdsDir, name));
 
   const result = {
@@ -533,6 +534,7 @@ async function capturePasted(input) {
     const message = `chore(capture): ${company || 'pasted'} — ${role || 'job description'}`;
     const git = commitCapture({ dataRoot, files, message, push: input.push === true });
     Object.assign(result, { committed: git.committed, pushed: git.pushed, sha: git.sha, gitReason: git.reason });
+    if (git.uncommitted) result.uncommitted = git.uncommitted;
   }
   return result;
 }
@@ -718,7 +720,12 @@ function sameDirectory(a, b) {
  * under a home-directory repo, say — would have its capture committed into that
  * other repo's history. Both sides are compared by real path (see sameDirectory).
  *
- * @returns {{committed: boolean, pushed: boolean, sha?: string, reason?: string}}
+ * `uncommitted` lists each saved file that Git did not take, by its real path,
+ * with the reason: it is outside the repository ('outside-repo'), the repository
+ * ignores it ('ignored'), or Git did not add it for another reason ('not-added').
+ *
+ * @returns {{committed: boolean, pushed: boolean, sha?: string, reason?: string,
+ *   uncommitted?: {file: string, why: 'outside-repo' | 'ignored' | 'not-added'}[]}}
  */
 export function commitCapture({ dataRoot, files, message, push = false }) {
   const git = (args) => spawnSync('git', args, { cwd: dataRoot, encoding: 'utf-8' });
@@ -731,26 +738,55 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
     return { committed: false, pushed: false, reason: 'data-root-not-repo-root' };
   }
 
-  // A lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo. git add
-  // refuses such a path, and the capture in jds/ would go uncommitted with it.
-  // Directories are compared by real path, so an aliased data root still owns
-  // its inbox; the file itself is not resolved, so git sees a symlink as one.
+  // Git takes a file by the path it sees, and the name a file was opened by can
+  // differ from it. A save through a link replaces the file the link opens and
+  // leaves the link as it was. A path through a linked folder is refused, except
+  // on Windows, where Git reads a junction as a plain folder. So Git is asked
+  // about each spelling on its own, and what Git then knows is committed.
   const real = (p) => {
     try { return realpathSync.native(p); } catch { return path.resolve(p); }
   };
   const repo = real(dataRoot);
-  const inRepo = files.filter((file) => {
-    const abs = path.resolve(dataRoot, file);
-    const rel = path.relative(repo, path.join(real(path.dirname(abs)), path.basename(abs)));
-    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-  });
-  if (inRepo.length === 0) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
-
-  const add = git(['add', '--', ...inRepo]);
-  if (add.status !== 0) return { committed: false, pushed: false, reason: 'add-failed' };
+  const inRealFolder = (p) => path.join(real(path.dirname(p)), path.basename(p));
+  const savedThrough = (name) => {
+    try {
+      if (lstatSync(name).isSymbolicLink() && statSync(name).isFile()) return canonicalSavePath(name);
+    } catch { /* cannot tell which file it opens: Git gets the name */ }
+    return name;
+  };
+  // A file Git tracks needs no add: `git commit -- <path>` takes it as it is,
+  // also where `git add` balks at it (a folder Git ignores, a sparse checkout).
+  // A new file is added. One in a repository of its own is passed over without
+  // an error, so Git is asked again whether it knows the file.
+  const known = (p) => git(['ls-files', '--error-unmatch', '--', p]).status === 0;
+  const takes = (p) => known(p) || (git(['add', '--', p]).status === 0 && known(p));
+  const whyNot = (p) => {
+    const rel = path.relative(repo, inRealFolder(p));
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'outside-repo';
+    return git(['check-ignore', '-q', '--', p]).status === 0 ? 'ignored' : 'not-added';
+  };
+  const taken = new Set();
+  const uncommitted = [];
+  for (const file of files) {
+    const asGiven = path.resolve(dataRoot, file);
+    const name = inRealFolder(asGiven);
+    const saved = savedThrough(name);
+    // A link stays in the list: a new one still has to be added.
+    const got = [...new Set([asGiven, name, saved])].filter(takes);
+    for (const p of got) taken.add(p);
+    // A file that Git does not take is left out and named. It never stops the
+    // rest: a lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo,
+    // and the capture in jds/ would go uncommitted with it.
+    const kept = saved === name ? got.length > 0 : got.includes(saved);
+    if (!kept) uncommitted.push({ file: saved, why: whyNot(saved) });
+  }
+  const left = uncommitted.length > 0 ? { uncommitted } : {};
+  const nothing = { committed: false, pushed: false, reason: uncommitted.length > 0 ? 'files-left-out' : 'nothing-to-commit', ...left };
+  const inRepo = [...taken];
+  if (inRepo.length === 0) return nothing;
 
   const changes = git(['status', '--porcelain', '--', ...inRepo]);
-  if (!String(changes.stdout).trim()) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
+  if (!String(changes.stdout).trim()) return nothing;
 
   const commit = git(['commit', '-m', message, '--', ...inRepo]);
   if (commit.status !== 0) {
@@ -758,7 +794,7 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
   }
 
   const sha = git(['rev-parse', '--short', 'HEAD']);
-  const result = { committed: true, pushed: false, sha: String(sha.stdout).trim() };
+  const result = { committed: true, pushed: false, sha: String(sha.stdout).trim(), ...left };
 
   if (!push) return { ...result, reason: 'push-skipped' };
   const p = git(['push']);
@@ -860,6 +896,7 @@ export async function captureJd(input = {}) {
     const message = `chore(capture): ${company || 'unknown'} — ${role || 'posting'}`;
     const git = commitCapture({ dataRoot, files, message, push: input.push === true });
     Object.assign(result, { committed: git.committed, pushed: git.pushed, sha: git.sha, gitReason: git.reason });
+    if (git.uncommitted) result.uncommitted = git.uncommitted;
   }
 
   return result;
@@ -1012,6 +1049,15 @@ async function main(argv) {
     console.error(`capture-jd: the capture and local commit ${result.sha} are saved; push them yourself.`);
   };
 
+  const reportCommit = () => {
+    if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
+    else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
+    for (const { file, why } of result.uncommitted || []) {
+      const reason = { 'outside-repo': 'outside the data repository', ignored: 'ignored by the data repository' }[why] || 'Git did not add it';
+      console.log(`  commit  left out ${file} (${reason})`);
+    }
+  };
+
   if (flags.json) {
     console.log(JSON.stringify(result, null, 2));
     if (pushFailed) { reportPushFailure(); return 1; }
@@ -1021,8 +1067,7 @@ async function main(argv) {
   if (result.duplicate) {
     console.log(`already in the pipeline: ${result.url}`);
     if (result.capture) console.log(`  jd      ${result.capture} (the row had none)`);
-    if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
-    else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
+    reportCommit();
     if (pushFailed) { reportPushFailure(); return 1; }
     return 0;
   }
@@ -1030,8 +1075,7 @@ async function main(argv) {
   console.log(`captured  ${result.company || '?'} — ${result.role || '?'}`);
   if (result.capture) console.log(`  jd      ${result.capture}`);
   console.log(`  row     ${result.pipeline}`);
-  if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
-  else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
+  reportCommit();
   if (pushFailed) { reportPushFailure(); return 1; }
   return 0;
 }
