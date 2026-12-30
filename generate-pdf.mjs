@@ -83,7 +83,7 @@
 
 import { resolve, dirname, relative, sep, isAbsolute, basename, join } from 'path';
 import { readFile } from 'fs/promises';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
@@ -1817,6 +1817,16 @@ export function applyManifestRow(existingLines, row) {
   return kept;
 }
 
+function readSourceMtime(filePath) {
+  if (!filePath) return undefined;
+  try {
+    const mtimeMs = statSync(filePath).mtimeMs;
+    return Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Record a generated PDF in data/pdf-index.tsv so tools can map a tracker
  * report number to the exact PDF (and its source HTML for regeneration).
@@ -2312,6 +2322,10 @@ async function generatePDF() {
     else warnFactGateNotRun();
   }
 
+  const effectiveSourceMtime = Number.isFinite(sourceMtime) && sourceMtime > 0
+    ? sourceMtime
+    : readSourceMtime(inputPath);
+
   const result = await renderHtmlToPdf(html, outputPath, {
     format,
     baseDir: dirname(inputPath),
@@ -2321,7 +2335,7 @@ async function generatePDF() {
     maxPages: budget.maxPages,
     strictPages: budget.strictPages,
     styleTokens: readStyleTokens(workspaceProfilePath()),
-    sourceMtime,
+    sourceMtime: effectiveSourceMtime,
   });
 
   // The manual-upload copy: a CV only, and only once the output path holds
@@ -2527,6 +2541,10 @@ async function runBatchFromManifest(manifestPath, globals) {
       if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [] });
       const entryBudget = pageBudgetFor(resolveArtifactKind(entryKind, entryOutput).kind, globals.flagBudget, globals.profileBudget);
 
+      const entrySourceMtime = Number.isFinite(Number(spec.sourceMtime)) && Number(spec.sourceMtime) > 0
+        ? Number(spec.sourceMtime)
+        : readSourceMtime(entryInput);
+
       entries.push({
         _idx: i,
         html,
@@ -2539,6 +2557,7 @@ async function runBatchFromManifest(manifestPath, globals) {
         maxPages: entryBudget.maxPages,
         strictPages: entryBudget.strictPages,
         styleTokens,
+        sourceMtime: entrySourceMtime,
       });
     } catch (err) {
       console.error(`❌ Skipping batch entry ${i} (${spec?.output ?? '?'}): ${err.message}`);
@@ -2929,7 +2948,6 @@ function reportIndexing(indexing, outputPath, reportNum) {
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const startedAt = opts.startedAt ?? Date.now();
-  const sourceMtime = opts.sourceMtime;
   const outputRoot = opts.workspaceRoot || workspaceRoot;
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
@@ -2944,6 +2962,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   ) ? requestedBaseDir : resolve(outputRoot);
   const reportNum = opts.reportNum || '';
   const inputPath = opts.inputPath || '';
+  const sourceMtime = Number.isFinite(opts.sourceMtime) && opts.sourceMtime > 0
+    ? opts.sourceMtime
+    : readSourceMtime(inputPath);
   // Every render path converges here, so the manifest's kind is decided here
   // too rather than in each caller (#3887). A null kind means the caller
   // declared one this manifest cannot key on: the CLI and the batch loop

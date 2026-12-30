@@ -36,7 +36,7 @@ export function missingDataFolderMessage(): string | null {
 export type PdfExportFailure = { ok: false; error: string };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; trackerRow?: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -153,7 +153,7 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const stored = readEdits(id.reportNum, sourceHash);
   const { raw, edits, stale } = stored;
   const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { ok: true, reportNum: id.reportNum, trackerRow: n, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: revisionOf(stored), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
 }
 
 function readEdits(reportNum: string, sourceHash: string) {
@@ -390,20 +390,30 @@ export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings:
  * data/pdf-index.tsv points Apply at the edited PDF. `indexed` is false when
  * the render succeeded but the index still names another PDF.
  */
+async function currentTailoredFile(n: string): Promise<string | null> {
+  if (!/^\d+$/.test(n)) return null;
+  const id = reportIdentity(n);
+  if (!id) return null;
+  const file = await findTailoredHtml(id.reportNum, id.slug);
+  if (!file) return null;
+  return path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/");
+}
+
 export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, edits: StudioEdits): Promise<RenderOutcome> {
   const root = careerOpsRoot();
+  const currentFile = await currentTailoredFile(load.trackerRow ?? load.reportNum);
+  if (currentFile !== load.file) return { ok: false, error: "changed" };
   const { view, added } = resolveStudio(load.doc, edits);
   const html = renderBlocks(load.tree, view, { added });
   const outDir = path.join(root, "output");
+  const sourceMtime = fs.statSync(path.join(outDir, load.file)).mtimeMs;
   const editedStem = path.join(outDir, load.file.replace(/\.html$/i, EDITED_SUFFIX));
   const editedHtml = `${editedStem}.html`;
   const editedPdf = `${editedStem}.pdf`;
   const previousHtml = fs.existsSync(editedHtml) ? fs.readFileSync(editedHtml, "utf8") : null;
   atomicWrite(editedHtml, html);
   const format = /size:\s*a4/i.test(html) ? "a4" : "letter";
-  const current = await loadStudio(load.reportNum);
-  if (!current.ok || current.file !== load.file) return { ok: false, error: "changed" };
-  const render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sourceMtime: fs.statSync(path.join(outDir, load.file)).mtimeMs });
+  const render = await spawnGeneratePdf({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, html: editedHtml, finalPdf: editedPdf, format, reportNum: load.reportNum, sourceMtime });
   // A render over a warn-only page budget exits 0 but leaves nothing at
   // editedPdf (the PDF went to a sibling .overflow.pdf draft, #6377), so the
   // exit code alone would keep an HTML and mark the tracker ready for a PDF
