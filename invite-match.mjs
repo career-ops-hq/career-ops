@@ -976,7 +976,7 @@ const REJECTION_PHRASES_STRONG = [
 
 // "If you won't be proceeding with your application" refuses nothing yet. A later
 // "we" starts the employer's own statement: "if you wonder why we will not be ...".
-const CONDITIONAL_REFUSAL = /(?<=\b(?:if|in case|should you)\b(?: we\b)?(?:(?!\bwe\b|\n\s*\n)[^.!?;])*)(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)/g;
+const CONDITIONAL_REFUSAL = /(?<=\b(?:if|in case|should you)\b(?: we\b)?(?:(?!\bwe\b|\n\s*\n)[^.!?;]){0,300})(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)/g;
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
