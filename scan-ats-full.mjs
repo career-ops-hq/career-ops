@@ -3167,7 +3167,7 @@ async function main() {
       log(`\n  ↻ retrying ${truncated.length} truncated board(s) sequentially...`);
       for (const entry of truncated) {
         let retrySignal;
-        const errorsBefore = errors;
+        let incomplete = false;
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
@@ -3186,7 +3186,7 @@ async function main() {
             }
             // After a timeout the catch below has already counted this board.
             if (jobs.workdayTruncated && !signal.aborted) {
-              errors++; // still not fully covered — move on
+              incomplete = true; // still not fully covered — move on
               noteFailure(entry, Object.assign(new Error(`still truncated after sequential retry (${jobs.workdayTruncated})`), { truncated: true }));
               // A board pushed here as 'transient' can legitimately come back
               // 'structural': the retry's root crawl succeeded, the clamp got
@@ -3200,7 +3200,7 @@ async function main() {
             }
           });
         } catch (err) {
-          errors++;
+          incomplete = true;
           if (isRateLimitedBoardError(err)) rateLimitedBoards++;
           recordBoardFailure(deadBoards, name, boardKey(entry), err);
           const cause = noteFailure(entry, err);
@@ -3216,7 +3216,11 @@ async function main() {
           if (partial && !retrySignal?.aborted) await processJobs(partial, name, source.provider, entry.name);
         }
         // Only a board the first pass read is retried.
-        if (errors > errorsBefore) partlyReadBoards++;
+        // Counted and unqueued with no await between: a stop checkpoints at any await.
+        if (incomplete) {
+          errors++;
+          partlyReadBoards++;
+        }
         pendingRetries.delete(entry);
         deferred.delete(entry);
       }

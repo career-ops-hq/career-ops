@@ -270,3 +270,12 @@ test('a board cut off by a fixed bound is named in the partial coverage warning'
     assert.match(digest, /^> Partial coverage: 1 board was only partly read\.$/m);
   }, { truncated: 'structural' });
 });
+
+// A stop writes the checkpoint at any await. A board counted as an error but
+// still pending, or not yet counted as partly read, resumes with wrong totals.
+test('a retry records its error, partial read, and pending state with no await between', () => {
+  const source = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf8');
+  const loop = source.slice(source.indexOf('for (const entry of truncated) {'), source.indexOf('deferred.delete(entry);'));
+  assert.match(loop, /if \(incomplete\) \{\s*errors\+\+;\s*partlyReadBoards\+\+;\s*\}\s*pendingRetries\.delete\(entry\);/);
+  assert.equal(loop.match(/errors\+\+/g).length, 1);
+});
