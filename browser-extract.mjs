@@ -1660,13 +1660,16 @@ function twoNumberSegments(url) {
  * compared, so a /20000-company-33333 the landing adds hides nothing. Each one after
  * /jobs/ must have its match. Elsewhere an employer's /10000-company-11111/ may stand in
  * front of the job on one side only, so those are paired from the end. Two under one label,
- * /location/10000-engineer-100003 and /location/10000-engineer-100004, are always compared.
+ * /location/10000-engineer-100003 and /location/10000-engineer-100004, are compared
+ * too, once those that both paths have are set aside.
  * @param {URL} from @param {URL} to
  */
 function sharesOnlyFirstNumber(from, to) {
   const [a, b] = [twoNumberSegments(from), twoNumberSegments(to)];
   const sameFirst = (/** @type {string} */ x, /** @type {string} */ y) => segmentIds(x)[0] === segmentIds(y)[0];
-  if (a.labelled.some((x) => b.labelled.some((y) => x.label === y.label && sameFirst(x.segment, y.segment) && numbersDiffer(x.segment, y.segment)))) return true;
+  const alone = (/** @type {typeof a.labelled} */ list, /** @type {typeof a.labelled} */ others) => list.filter((x) => !others.some((y) => x.label === y.label && sameFirst(x.segment, y.segment) && !numbersDiffer(x.segment, y.segment)));
+  const landedAlone = alone(b.labelled, a.labelled);
+  if (alone(a.labelled, b.labelled).some((x) => landedAlone.some((y) => x.label === y.label && sameFirst(x.segment, y.segment)))) return true;
   const shared = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.filter((x) => others.some((y) => sameFirst(x, y)));
   const [asked, landed] = [shared(a.list, b.list), shared(b.list, a.list)];
   const unmatched = (/** @type {string[]} */ list, /** @type {string[]} */ others) => list.some((x) => !others.some((y) => sameFirst(x, y) && !numbersDiffer(x, y)));

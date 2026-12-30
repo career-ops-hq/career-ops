@@ -333,6 +333,11 @@ test('an employer segment that shares the job\'s first number is not compared wi
     // Another number beside it does not make it the employer's.
     [`jobs/location/${job}/20000`, `jobs/location/${other}/20000`, false], [`jobs/location/${job}/20000`, `jobs/${other}/20000`, false],
     [`jobs/${job}/20000`, `jobs/location/${other}/20000`, false], [`jobs/location/${job}/20000`, `jobs/location/${job}/20000?lang=en`, true],
+    // A label may come twice: each segment is compared with its own counterpart.
+    [`location/10000-region-11111/jobs/location/10000-city-44444/${job}`, `location/10000-region-11111/jobs/location/10000-city-44444/${job}?lang=en`, true],
+    [`location/10000-region-11111/jobs/location/10000-city-44444/${job}`, `jobs/location/10000-city-44444/${job}`, true],
+    [`location/10000-region-11111/jobs/location/${job}`, `location/10000-region-11111/jobs/location/${other}`, false],
+    [`location/10000-region-11111/jobs/location/10000-city-44444/${job}`, `location/10000-region-11111/jobs/location/10000-city-44444/${other}`, false],
     [`jobs/location/${job}/10000-pune-44444`, `jobs/location/${other}/10000-pune-44444`, false],
     // A segment the landing adds behind the job does not hide that the job changed.
     ['jobs/10000-engineer-100003', 'jobs/10000-engineer-100004/company/20000-company-33333', false],
