@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isLossyPostingKey, postingIdentityKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
+const { normalizeUrl, isLossyPostingKey, postingIdentityKey, samePostingPage, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -710,6 +710,19 @@ ok('spellings of one job named after the # stay one posting', () => {
     assert.equal(postingUrlRelation(same, ROUTE_101), 'same', same);
   }
 });
+ok('samePostingPage(): a # part on one side only is the same page, two different parts are not', () => {
+  const page = 'https://careers.acme.example/jobs/data-engineer';
+  assert.equal(samePostingPage(page, `${page}#description`), true);
+  assert.equal(samePostingPage(`${page}#description`, `${page}/?utm_source=x`), true);
+  assert.equal(samePostingPage(ROUTE_101, 'https://careers.acme.example/'), true);
+  assert.equal(samePostingPage(ROUTE_101, ROUTE_101), true);
+  assert.equal(samePostingPage(ROUTE_101, ROUTE_202), false);
+  assert.equal(samePostingPage(page, 'https://careers.acme.example/jobs/other'), false);
+  // Languages are postingUrlRelation()'s question, not this one.
+  const ms = 'https://apply.careers.microsoft.com/careers/job/1234';
+  assert.equal(samePostingPage(`${ms}?lang=en`, `${ms}?lang=de`), true);
+  for (const none of ['', 'N/A', null, undefined]) assert.equal(samePostingPage(none, none), false);
+});
 ok('a query after the # names the job by its own params, in any order', () => {
   const at = (part) => postingIdentityKey(`https://careers.acme.example/#${part}`);
   assert.notEqual(at('/position?id=101'), at('/position?id=202'));
@@ -725,6 +738,10 @@ ok('a # part that names no posting changes nothing', () => {
     ['https://careers.acme.example/jobs/123', 'https://careers.acme.example/jobs/123#/apply'],
     ['https://careers.acme.example/jobs/data-engineer', 'https://careers.acme.example/jobs/data-engineer#utm_source=x'],
     ['https://careers.acme.example/', 'https://careers.acme.example/#/'],
+    // An ATS link names its posting in the path, so nothing after the `#` does.
+    ['https://jobs.lever.co/acme/6f1e2d3c-1111-2222-3333-444455556666', 'https://jobs.lever.co/acme/6f1e2d3c-1111-2222-3333-444455556666#section-2'],
+    ['https://acme.recruitee.com/o/data-engineer', 'https://acme.recruitee.com/o/data-engineer#description'],
+    ['https://jobs.lever.co/acme/6f1e2d3c-1111-2222-3333-444455556666', 'https://JOBS.lever.co./acme/6f1e2d3c-1111-2222-3333-444455556666#step-2'],
     ['https://careers.acme.example/', 'https://careers.acme.example/#'],
   ]) {
     assert.equal(postingIdentityKey(marked), normalizeUrl(plain), marked);

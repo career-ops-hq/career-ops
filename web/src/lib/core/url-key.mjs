@@ -300,6 +300,8 @@ function droppedFragment(raw) {
   const url = new URL(raw.trim());
   url.hash = url.hash.replace(/:~:.*$/s, "").replace(/^#!/, "#");
   if (!dropsFragmentIdentity(url.hash)) return "";
+  // An ATS link that names its posting in the path has none after the `#`.
+  if (namesItsOwnPosting(foldHostname(url.hostname))) return "";
   const route = fragmentRouteKey(url.href);
   if (route) return route.slice(route.indexOf("#"));
   const part = url.hash.slice(1);
@@ -433,7 +435,8 @@ function linkedInCanonicalKey(raw) {
 }
 
 // The other ATS hosts whose links this file reads. Those links name the posting
-// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting,
+// and no part after the `#` names one (droppedFragment()).
 function namesItsOwnPosting(host) {
   return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
     || host === "jobs.smartrecruiters.com" || host === "api.smartrecruiters.com";

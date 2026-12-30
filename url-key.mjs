@@ -935,8 +935,9 @@ const PAGE_ANCHOR = /^\/?(?:app|apply|apply-now|application|application-form|top
  * `#!/position/101/` is read as `#/position/101`. These name no posting: a text
  * highlight (`#:~:text=…`), a query of only tracking params, a PAGE_ANCHOR, and
  * any plain word on a page whose own path or query already carries a number
- * (`/jobs/123#benefits`). Every other part counts, so `/careers#backend` and
- * `/careers#frontend` are two postings.
+ * (`/jobs/123#benefits`), and any part on an ATS host whose link names the
+ * posting itself (namesItsOwnPosting()). Every other part counts, so
+ * `/careers#backend` and `/careers#frontend` are two postings.
  *
  * @param {string} raw - A posting URL.
  * @returns {string} With its leading `#`.
@@ -946,6 +947,8 @@ function droppedFragment(raw) {
   const url = new URL(raw.trim());
   url.hash = url.hash.replace(/:~:.*$/s, '').replace(/^#!/, '#');
   if (!dropsFragmentIdentity(url.hash)) return '';
+  // An ATS link that names its posting in the path has none after the `#`.
+  if (namesItsOwnPosting(foldHostname(url.hostname))) return '';
   const route = fragmentRouteKey(url.href);
   if (route) return route.slice(route.indexOf('#'));
   // `#/position?id=101` is a path and a query, `#id=101` only a query.
@@ -974,6 +977,25 @@ function droppedFragment(raw) {
 export function postingIdentityKey(raw) {
   const key = normalizeUrl(raw);
   return key && key + droppedFragment(raw);
+}
+
+/**
+ * Whether two posting URLs are one page whose parts after the `#` do not tell
+ * two postings apart: one normalizeUrl() key, and that part is the same or on
+ * one side only. For a reader that compares two URLs and must not split one
+ * posting over an anchor that only one of them carries. Languages are not
+ * compared here; postingUrlRelation() does that.
+ *
+ * @param {string} rawA
+ * @param {string} rawB
+ * @returns {boolean} false when either has no key.
+ */
+export function samePostingPage(rawA, rawB) {
+  const key = normalizeUrl(rawA);
+  if (!key || key !== normalizeUrl(rawB)) return false;
+  const a = droppedFragment(rawA);
+  const b = droppedFragment(rawB);
+  return !a || !b || a === b;
 }
 
 /**
@@ -1109,7 +1131,8 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
 ]);
 
 // The other ATS hosts whose links this file reads. Those links name the posting
-// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting,
+// and no part after the `#` names one (droppedFragment()).
 function namesItsOwnPosting(host) {
   return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
     || host === 'jobs.smartrecruiters.com' || host === 'api.smartrecruiters.com';

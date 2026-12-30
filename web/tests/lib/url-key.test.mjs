@@ -354,6 +354,10 @@ test("web keys the part after the # exactly as core does", async () => {
     "https://acme.example/?gh_jid=9001#/position/101",
     "https://acme.ripplehire.com/candidate/?token=t#detail/job/1001",
     "https://www.linkedin.com/jobs/view/4100000001/#top",
+    "https://jobs.lever.co/acme/6f1e2d3c-1111-2222-3333-444455556666/apply#step2",
+    "https://acme.recruitee.com/o/data-engineer#description",
+    "https://careers-acme.icims.com/jobs/1234/analyst/job#section-2",
+    "https://jobs.lever.co./acme/6f1e2d3c-1111-2222-3333-444455556666#step-2",
     "", "N/A", "local:jds/acme.md", null,
   ];
   for (const a of URLS) {

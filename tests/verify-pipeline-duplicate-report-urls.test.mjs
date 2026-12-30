@@ -71,6 +71,14 @@ try {
   if (vpDupFlagged() === false) pass('two postings named only after the # are not flagged as duplicate reports');
   else fail('two postings named only after the # falsely flagged as duplicate reports');
 
+  setPair(ownLine('https://careers.acme.example/'), ownLine('https://careers.acme.example/#/position/101'));
+  if (vpDupFlagged() === true) pass('a part after the # on one report only cannot prove two reports distinct: still flagged');
+  else fail('a part after the # on one report only exempted the group from the duplicate check');
+
+  setPair(ownLine('https://apply.careers.microsoft.com/careers/job/1234?lang=en'), ownLine('https://apply.careers.microsoft.com/careers/job/1234?lang=de'));
+  if (vpDupFlagged() === true) pass('one URL key in two languages is still flagged as duplicate reports');
+  else fail('one URL key in two languages exempted the group from the duplicate check');
+
   setPair(ownLine('https://jobs.example.com/acme/111'), report('Acme', 'Staff AI Engineer'));
   if (vpDupFlagged() === true) pass('a report with no URL cannot prove two reports distinct: still flagged');
   else fail('group with a URL-less report was exempted from the duplicate check');

@@ -43,7 +43,7 @@ import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
-import { postingIdentityKey, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, postingUrlRelation, samePostingPage } from './url-key.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
 import { normalizeStatus } from './followup-cadence.mjs';
 import { checkFollowupsSchema } from './stats.mjs';
@@ -479,18 +479,18 @@ function extractRole(reportContent) {
   return null;
 }
 
-// Canonical posting-URL key of a report, or '' when it carries none.
+// Posting URL of a report as written, or '' when it carries none.
 // Same extraction as merge-tracker.mjs resolveReportUrl(): `**URL:**` is
 // matched anywhere on the line, not from column 0, because the documented
 // header is inline (`**Score:** 4.1/5 | **URL:** https://… | **PDF:** …`);
 // `[ \t]*` and `\S+` cannot cross a newline, so an empty header cannot
-// capture the next header's text. What comes back is the postingIdentityKey(),
-// never the raw text: `**URL:** N/A` (a recruiter-sourced role) has no key and
-// must stay "unknown", not become a value that two reports can differ on.
-function extractReportUrlKey(reportContent) {
+// capture the next header's text. Reports are compared by the normalizeUrl()
+// key, never by this raw text: `**URL:** N/A` (a recruiter-sourced role) has
+// no key and must stay "unknown", not become a value that two reports can
+// differ on.
+function extractReportUrl(reportContent) {
   const m = reportContent.match(/\*\*URL:\*\*[ \t]*(\S+)/);
-  if (!m) return '';
-  return postingIdentityKey(unwrapReportUrlToken(m[1]));
+  return m ? unwrapReportUrlToken(m[1]) : '';
 }
 
 // Report numbers a tracker row's Report cell links: the [NNN] link text(s) and
@@ -527,18 +527,18 @@ const reportsByRole = new Map();
 for (const name of reportFiles) {
   const [, num, companySlug] = name.match(REPORT_FILE_RE);
   let role = null;
-  let urlKey = '';
+  let url = '';
   try {
     const content = readFileSync(join(REPORTS_DIR, name), 'utf-8');
     role = extractRole(content);
-    urlKey = extractReportUrlKey(content);
+    url = extractReportUrl(content);
   } catch {
     // Unreadable report — the orphan check below still sees it.
   }
   if (!role) continue;
   const key = normalizeKey(companySlug) + '::' + normalizeKey(role);
   if (!reportsByRole.has(key)) reportsByRole.set(key, []);
-  reportsByRole.get(key).push({ name, urlKey, num: parseInt(num, 10) });
+  reportsByRole.get(key).push({ name, url, urlKey: normalizeUrl(url), num: parseInt(num, 10) });
 }
 for (const group of reportsByRole.values()) {
   if (group.length < 2) continue;
@@ -546,9 +546,10 @@ for (const group of reportsByRole.values()) {
   // title posted per city, two reqs a recruiter opened with the same title),
   // the same rule merge-tracker.mjs applies before it merges a row. A missing
   // URL proves nothing, so the group is exempt only when EVERY report carries
-  // a key and no two share one.
-  const keys = group.map(r => r.urlKey);
-  if (keys.every(Boolean) && new Set(keys).size === keys.length) continue;
+  // a key and no two share one. One key is still two openings when each URL
+  // has its own part after the `#`; that part on one side only proves
+  // nothing (samePostingPage).
+  if (group.every(r => r.urlKey) && !group.some((a, i) => group.slice(i + 1).some(b => samePostingPage(a.url, b.url)))) continue;
   // One tracker row keeping every report on record is a re-evaluation, not a
   // concurrent-worker race. An unreferenced report, reports split across rows,
   // or two files sharing one number still warn.
