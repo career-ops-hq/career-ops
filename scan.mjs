@@ -82,6 +82,7 @@ import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, RE
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { assertUserFileReadable } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -270,6 +271,7 @@ export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   let fd = null;
   let directoryFd = null;
   try {
+    assertUserFileReadable(targetPath);
     const existingMode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : null;
     fd = openSync(tempPath, 'wx', 0o600);
     if (existingMode !== null) fchmodSync(fd, existingMode);
@@ -3003,6 +3005,7 @@ export function loadSeenUrls(policy = {}, {
   extraTokensFor,
   resolveLocalRef = localJdPostingUrl,
 } = {}) {
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   // Streamed: collectSeenUrls reads no observational row, so only the others
   // are parsed and held.
   const { historyRows } = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true });
@@ -4558,6 +4561,8 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   includeLocation = false,
   ageCutoff = null,
 } = {}) {
+  // Before anything is scanned: every job in a file saved as UTF-16 looks new.
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
@@ -4800,6 +4805,8 @@ export async function appendToPipeline(offers, {
   // The row count comes back through the lock so the caller can tell a saved
   // offer from one this write boundary refused (#7740).
   return await withPipelineLock(pipelinePath, async () => {
+    // Before the read: an offer found in it is reported as queued already.
+    [pipelinePath, scanHistoryPath].forEach(assertUserFileReadable);
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
