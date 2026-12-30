@@ -489,6 +489,14 @@ test('a tab-separated file is refused with the tabs named', () => {
   });
 });
 
+test('a comma CSV with a tab inside one header is refused with each header named', () => {
+  withRoot({ csv: 'Company\tName,Job Function\nAcme Example,Analyst\n' }, (fx) => {
+    const r = run(fx);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stderr, /No role column found\. .*"Company\tName", "Job Function"/);
+  });
+});
+
 test('a semicolon CSV with commas inside a header is imported', () => {
   withRoot({ csv: 'Company;Title;Notes, contacts, links\nAcme Example;Analyst;call Sam\n' }, (fx) => {
     const r = run(fx, ['--confirm']);

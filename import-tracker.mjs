@@ -259,7 +259,7 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
   const body = rows.slice(1);
   const { columns, ignored } = mapColumns(header);
   const missing = ['company', 'role'].filter((f) => columns[f] == null);
-  if (missing.length && header.some((h) => h.trim().includes('\t'))) {
+  if (missing.length && header.length === 1 && header[0].trim().includes('\t')) {
     throw new Error(`No ${missing.join(' or ')} column found, and the header has tabs between its cells. Save the file with commas or semicolons between the cells and run again.`);
   }
   if (missing.length) {
