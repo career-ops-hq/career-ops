@@ -25,6 +25,7 @@ import {
   pipelineScanArgs,
   laneInbox,
   postScanSteps,
+  scanHistoryOverride,
   releaseScanLock,
   STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
@@ -397,6 +398,7 @@ function runScan(root, job, options) {
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
             CAREER_OPS_PIPELINE: options.lane,
+            ...options.historyEnv,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -546,12 +548,15 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    // Read before the scan, which loads the same .env: one inbox for the whole run.
+    // Read before the scan, which loads the same .env: one inbox and history for the whole run.
     const lane = laneInbox(root, CODE_ROOT, env);
-    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane });
+    const history = scanHistoryOverride(root, CODE_ROOT, env);
+    // detect-reposts.mjs reads the history but loads no .env.
+    const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane, historyEnv });
     if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive) read the variable.
-    const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
+    const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane, ...historyEnv } }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);
