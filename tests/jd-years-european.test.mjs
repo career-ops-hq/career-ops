@@ -44,6 +44,8 @@ const STATED = [
   ["5 ans d'expérience requis mais diplôme non exigé", '5+'],
   ['5 Jahre Berufserfahrung erforderlich und Abschluss nicht erforderlich', '5+'],
   ["5 ans d'expérience requis et diplômes non exigés", '5+'],
+  ["5 ans d'expérience requis et diplômes ne sont pas exigés.", '5+'],
+  ["5 ans d'expérience avec un master", '5+'],
   ["5 ans d'expérience et 2 ans d'études requis", '5+'],
   ["5 ans d'expérience exigés, débutants non acceptés", '5+'],
   ['5 Jahre Berufserfahrung, keine Berufseinsteiger', '5+'],
@@ -102,7 +104,7 @@ for (const [text, display] of PREFERRED) {
 }
 
 test('a bar with another way in is shown but never drops', () => {
-  for (const text of ["Débutant accepté ou 5 ans d'expérience", "5 ans d'expérience ou diplôme équivalent", '5 Jahre Berufserfahrung oder eine vergleichbare Qualifikation', 'Berufseinsteiger oder 5 Jahre Berufserfahrung', '5 años de experiencia o formación equivalente',
+  for (const text of ["5 ans d'expérience ou débutants acceptés, permis non obligatoire.", "Débutant accepté ou 5 ans d'expérience", "5 ans d'expérience ou diplôme équivalent", '5 Jahre Berufserfahrung oder eine vergleichbare Qualifikation', 'Berufseinsteiger oder 5 Jahre Berufserfahrung', '5 años de experiencia o formación equivalente',
     '5 Jahre Berufserfahrung anstelle eines Abschlusses', "5 ans d'expérience à défaut de diplôme", '5 años de experiencia en lugar de un título']) {
     assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 1, stretchYears: 0 }), 'out', text);
   }
@@ -120,7 +122,7 @@ test('a degree stands in for the bar of its own clause, whatever an earlier one 
 });
 
 test('a figure tied to one skill is not the overall bar', () => {
-  for (const text of ["3 ans d'expérience avec Kubernetes", '3 Jahre Erfahrung mit Kubernetes', '3 años de experiencia con Kubernetes']) {
+  for (const text of ["5 ans d'expérience avec Master Data Management", '5 Jahre Erfahrung mit Master Data Management', "3 ans d'expérience avec Kubernetes", '3 Jahre Erfahrung mit Kubernetes', '3 años de experiencia con Kubernetes']) {
     assert.equal(parseYearsRequirement(text).status, 'skill-only', text);
   }
 });
