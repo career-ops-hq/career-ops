@@ -113,3 +113,20 @@ test('a retry of an offer recorded twice moves the earlier attempt aside', (t) =
   assert.equal(existsSync(join(root, 'reports', '005-acme-2026-09-01.md')), false);
   assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '005-acme.tsv')), false);
 });
+
+const numbered = (status, num) => row(1, status, 0).replace(/\t-\t-\t-\t0\n$/, `\t${num}\t-\t-\t0\n`);
+const record = (status, num) => numbered(status, num).replace('\t-\t-\t0\n', '\t4.0\t-\t0\n');
+
+test('a recovery record of a newer report number is merged over an older finished row', (t) => {
+  for (const unfinished of ['processing', 'rate_limited']) {
+    const { rows } = run(t, numbered('completed', '005') + numbered(unfinished, '006'), [],
+      { 'batch-state-recovery.d/rec-test01': record('completed', '006') });
+    assert.deepEqual(rows.map((r) => [r.split('\t')[2], r.split('\t')[5]]), [['completed', '006']], unfinished);
+  }
+});
+
+test('a recovery record of an older report number does not replace a finished row', (t) => {
+  const { rows, out } = run(t, numbered('completed', '006'), [], { 'batch-state-recovery.d/rec-test01': record('failed', '005') });
+  assert.match(out, /Superseded: offer id=1/);
+  assert.equal(rows[0].split('\t')[5], '006', JSON.stringify(rows));
+});
