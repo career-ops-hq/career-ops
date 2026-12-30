@@ -167,6 +167,39 @@ Every community plugin in the registry is reviewed and pinned to an exact commit
 
 To add your own plugin to the registry, follow the [Publishing + getting approved](#publishing--getting-approved) flow above.
 
+### Limit an MCP plugin to the tools you choose
+
+`career-ops-plugin-workspace-mcp` is read-only, but a connected client can still list employers, roles and file paths. To let a client see only the counts, start the plugin through a local wrapper that hides the other tools.
+
+This example uses [Over My Dead Bot](https://github.com/overmydeadbot/overmydeadbot), a separate open source project that Career-Ops hasn't reviewed. It runs on your own computer (macOS or Linux), needs no account and sends nothing over the network. `npx` downloads it from npm the first time.
+
+Save this as `summary.yaml`:
+
+```yaml
+tools:
+  allow: [workspace_summary]
+```
+
+Then use this entry under `mcpServers` in your client's config, in place of the plugin's own:
+
+```json
+"career-ops-workspace": {
+  "command": "npx",
+  "args": ["-y", "overmydeadbot@0.14.0", "--config", "/full/path/summary.yaml", "--",
+    "node", "/full/path/career-ops-plugin-workspace-mcp/bin/server.mjs",
+    "--code-root", "/full/path/career-ops", "--data-root", "/full/path/my-data"]
+}
+```
+
+The client then sees one tool. The others are refused, even when they're called by name.
+
+Two limits:
+
+- `workspace_summary` returns status labels as you wrote them. A row marked "Waiting on Acme" puts Acme in the answer.
+- It only covers this connection. An agent that can read files on the same computer can still open the tracker.
+
+The client may send the counts to its model provider.
+
 ## Not a plugin
 
 - **Centralized infrastructure** the project would run (hosted aggregation,
