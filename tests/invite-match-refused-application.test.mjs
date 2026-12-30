@@ -16,6 +16,10 @@ const REFUSALS = [
   'We will not be proceeding with your candidacy.',
   'We won\u2019t be proceeding with your application.',
   'We have decided to proceed with other candidates.',
+  'We decided to proceed with other candidates.',
+  'We decided not to proceed with your application.',
+  'We made the decision to not move forward with your candidacy.',
+  'The hiring team will not be moving forward with your application.',
 ];
 
 for (const refusal of REFUSALS) {
@@ -39,6 +43,9 @@ test('wording about something else than the application stays out', () => {
     'We are unable to move forward with your application until we receive your transcript.',
     'If you decide not to proceed with your application, please let us know before your interview with Sam.',
     'If you have made the decision to not move forward with your application, please let us know before your interview with Sam.',
+    'If you won\u2019t be proceeding with your application, please let us know before your interview with Sam.',
+    'If you will not be moving forward with your candidacy, please let us know before your interview with Sam.',
+    'Should you not be proceeding with your application, please let us know before your interview with Sam.',
     'We have not decided to proceed with other candidates, so your interview with Sam is still on.',
   ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
 });

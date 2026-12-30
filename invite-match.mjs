@@ -956,8 +956,6 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
-  'we have decided to proceed with other candidates',
-  "we've decided to proceed with other candidates",
   // The verbs alone are weak (see below). Naming the reader's own application
   // is what makes them a rejection.
   ...['your application', 'your candidacy'].flatMap(own => [
@@ -965,13 +963,19 @@ const REJECTION_PHRASES_STRONG = [
     `won't be moving forward with ${own}`,
     `not be proceeding with ${own}`,
     `won't be proceeding with ${own}`,
-    // Said by the employer: "if you decide not to proceed with your application" is no rejection.
-    `we have decided not to proceed with ${own}`,
-    `we've decided not to proceed with ${own}`,
-    `we have made the decision to not move forward with ${own}`,
-    `we've made the decision to not move forward with ${own}`,
+  ]),
+  // Said by the employer: "if you decide not to proceed with your application" is no rejection.
+  ...['we have', "we've", 'we'].flatMap(we => [
+    `${we} decided to proceed with other candidates`,
+    ...['your application', 'your candidacy'].flatMap(own => [
+      `${we} decided not to proceed with ${own}`,
+      `${we} made the decision to not move forward with ${own}`,
+    ]),
   ]),
 ];
+
+// "If you won't be proceeding with your application" is the reader's choice, no rejection.
+const READER_WITHDRAWS = /\byou(?: will|'ll| may| might)? (?:not|won't) be (?:moving forward|proceeding) with your (?:application|candidacy)/g;
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
@@ -1088,7 +1092,8 @@ function invitePhrasesIn(text) {
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
   const lower = text.toLowerCase().replaceAll('\u2019', "'");
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
+  const employerText = lower.replace(READER_WITHDRAWS, '');
+  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => employerText.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;
