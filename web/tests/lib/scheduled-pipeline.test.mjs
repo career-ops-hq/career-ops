@@ -17,7 +17,7 @@ import {
   runNowPlan,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { removeOverlay, buildScanCommand, executeJob, requestedSteps, plannedOnly } from "../../scripts/scheduled-jobs-runner.mjs";
+import { removeOverlay, buildScanCommand, executeJob, requestedSteps } from "../../scripts/scheduled-jobs-runner.mjs";
 
 // A lane exported by the developer's shell must not change what a test expects.
 delete process.env.CAREER_OPS_PIPELINE;
@@ -78,7 +78,8 @@ test("follow-up steps run in pipeline order with their flags", () => {
 
     const refreshScripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"];
     for (const script of refreshScripts) fs.writeFileSync(path.join(codeRoot, script), "", "utf8");
-    const refresh = postScanSteps({ pipeline }, codeRoot).filter((step) => step.name === "refresh");
+    const refresh = postScanSteps({ pipeline }, codeRoot).filter((step) => step.name.startsWith("refresh:"));
+    assert.deepEqual(refresh.map((step) => step.name), refreshScripts.map((script) => `refresh:${script}`));
     assert.deepEqual(refresh.map((step) => step.args[0]), refreshScripts);
     assert.equal(refresh.every((step) => !step.optional), true);
     assert.deepEqual(postScanSteps({}, codeRoot), []);
@@ -98,7 +99,7 @@ test("with every option on, the scan flags and step scripts exist in this reposi
     refresh: true,
   });
   const steps = postScanSteps({ pipeline }, repoRoot);
-  assert.deepEqual([...new Set(steps.map((step) => step.name))], ["reposts", "liveness", "archive", "refresh"]);
+  assert.deepEqual([...new Set(steps.map((step) => step.name.split(":")[0]))], ["reposts", "liveness", "archive", "refresh"]);
   assert.deepEqual(steps.map((step) => step.args[0]).filter((script) => !fs.existsSync(path.join(repoRoot, script))), []);
   const scanSource = fs.readFileSync(path.join(repoRoot, "scan.mjs"), "utf8");
   const scanFlags = buildScanCommand({ engine: "portals", filters: {}, pipeline }).args.filter((arg) => arg.startsWith("--"));
@@ -758,11 +759,27 @@ test("the scanner inherits the shared lock, so it stays held if the runner is ki
   }
 });
 
-test("a planned step name admits only as many steps as were budgeted", () => {
-  const steps = [{ name: "refresh", id: 1 }, { name: "archive", id: 2 }, { name: "refresh", id: 3 }];
-  assert.deepEqual(plannedOnly(steps, ["refresh", "archive"]).map((step) => step.id), [1, 2]);
-  assert.deepEqual(plannedOnly(steps, ["refresh", "refresh"]).map((step) => step.id), [1, 3]);
-  assert.deepEqual(plannedOnly(steps, null), steps);
+test("job-board follow-ups inherit the shared lock, so it stays held if the runner is killed", () => {
+  const temp = tempRoot("career-ops-pipeline-steplockfd-");
+  const lockFile = path.join(temp, "scan.lock");
+  try {
+    let lockFd;
+    const inherited = {};
+    executeJob(temp, { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ liveness: true, archivePostings: true }) }, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: lockFile },
+      spawnFn: (command, args, options) => {
+        if (command === "flock") lockFd = options.stdio[3];
+        else inherited[args[0]] = options.stdio[3] !== undefined && options.stdio[3] === lockFd;
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(inherited["check-liveness.mjs"], true);
+    assert.equal(inherited["archive-posting.mjs"], true);
+    // A step that reaches no job board must not keep the lock.
+    assert.equal(inherited["detect-reposts.mjs"], false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test("a .env edit during the scan does not move the later steps to another inbox", () => {
@@ -786,6 +803,36 @@ test("a .env edit during the scan does not move the later steps to another inbox
     assert.deepEqual([...new Set(lanes)], ["data/a.md"]);
   } finally {
     if (before !== undefined) process.env.CAREER_OPS_PIPELINE = before;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a scan history set only in the data root's .env reaches the scan and repost detection", () => {
+  const temp = tempRoot("career-ops-history-dotenv-");
+  const before = process.env.CAREER_OPS_SCAN_HISTORY;
+  delete process.env.CAREER_OPS_SCAN_HISTORY;
+  const envFile = path.join(temp, ".env");
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({}) };
+    const run = (env) => {
+      fs.writeFileSync(envFile, "CAREER_OPS_SCAN_HISTORY=data/lane-history.tsv\n", "utf8");
+      const seen = [];
+      executeJob(temp, job, {
+        env,
+        spawnFn: (_command, args, options) => {
+          seen.push([args[0], options.env.CAREER_OPS_SCAN_HISTORY]);
+          // A later edit must not split the run across two histories.
+          if (args[0] === "scan.mjs") fs.writeFileSync(envFile, "CAREER_OPS_SCAN_HISTORY=data/other.tsv\n", "utf8");
+          return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        },
+      });
+      return seen;
+    };
+    assert.deepEqual(run({}), [["scan.mjs", "data/lane-history.tsv"], ["detect-reposts.mjs", "data/lane-history.tsv"]]);
+    // A variable that is set wins over the file, even when empty.
+    assert.deepEqual(run({ CAREER_OPS_SCAN_HISTORY: "" }), [["scan.mjs", undefined], ["detect-reposts.mjs", undefined]]);
+  } finally {
+    if (before !== undefined) process.env.CAREER_OPS_SCAN_HISTORY = before;
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
