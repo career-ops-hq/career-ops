@@ -357,6 +357,8 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Evaluate": "Evaluer",
   "Evaluate · {company}": "Evaluer · {company}",
   "Evaluate · pasted URL": "Evaluer · innlimt URL",
+  "Backfill scores for {n} pending roles": "Gi score til {n} ventende roller",
+  "Backfill scores for {n} pending role": "Gi score til {n} ventende rolle",
   "Evaluate {n} {company} postings": "Evaluer {n} utlysninger fra {company}",
   "Evaluate all {company} ({count})": "Evaluer alle {company} ({count})",
   "Evaluate with Google's free Gemini tier — no token cost.": "Evaluer med Googles gratis Gemini-nivå — ingen tokenkostnad.",

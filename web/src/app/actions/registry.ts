@@ -464,7 +464,11 @@ const ACTIONS: Record<string, ActionDef> = {
       };
       return {
         status: "confirm",
-        summary: `Backfill scores for ${pending.length} pending role${pending.length > 1 ? "s" : ""}? (~${pending.length} evaluation${pending.length > 1 ? "s" : ""} on your own AI — spends tokens)`,
+        summary: formatBatchSpendConfirmation(
+          tx(ctx, pending.length > 1 ? "Backfill scores for {n} pending roles" : "Backfill scores for {n} pending role", { n: pending.length }),
+          pending.length,
+          ctx.estimateCost?.("evaluate", pending.length) ?? {},
+        ),
         run: fire,
       };
     },

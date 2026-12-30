@@ -109,3 +109,15 @@ test("archivePostings starts nothing while an archive run is still going", () =>
   assert.match(result.note, /already running/);
   assert.equal(started.length, 0, "a second run would save every PDF twice");
 });
+
+test("the backfill confirm card uses the shared batch spend wording", async () => {
+  const { formatBatchSpendConfirmation } = await import("../../src/lib/run-cost-estimate.mjs");
+  const estimate = { tokens: 120000, usd: 0.5 };
+  const { ctx } = context([
+    { url: "https://example.com/a", company: "Acme", role: "Engineer", state: "pending" },
+    { url: "https://example.com/b", company: "Globex", role: "Analyst", state: "pending" },
+  ]);
+  ctx.estimateCost = () => estimate;
+  const result = dispatch("backfillScores", {}, ctx);
+  assert.equal(result.summary, formatBatchSpendConfirmation("Backfill scores for 2 pending roles", 2, estimate));
+});

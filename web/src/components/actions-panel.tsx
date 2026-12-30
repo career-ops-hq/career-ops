@@ -7,6 +7,7 @@ import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
+import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { pipelineWait } from "@/lib/pipeline-ready.mjs";
 
 // The self-serve "Actions" panel. Every button dispatches through the SAME
@@ -55,6 +56,7 @@ export function ActionsPanel() {
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
       startJob,
+      estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
       isRunning: (kind) => jobsRef.current.some((j) => j.kind === kind && j.status === "running"),
       inbox,
       applications,
