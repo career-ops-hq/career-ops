@@ -276,6 +276,22 @@ test('a linked inbox whose file is tracked inside a folder Git ignores is commit
   assert.equal(git('status', '--porcelain').stdout.trim(), '');
 });
 
+test('a new inbox whose name reads like a pattern is committed, and only that file', () => {
+  const { root, git } = repo();
+  mkdirSync(path.join(root, 'data'));
+  writeFileSync(path.join(root, 'data', 'pipeline1.md'), SKELETON);
+  commitAll(git);
+  writeFileSync(path.join(root, 'data', 'pipeline1.md'), `${SKELETON}\nan edit that is not part of this commit\n`);
+  writeFileSync(path.join(root, 'data', 'pipeline[1].md'), `${SKELETON}\n- [ ] https://acme.test/jobs/pattern | Acme | Engineer\n`);
+
+  const result = commitCapture({ dataRoot: root, files: [path.join(root, 'data', 'pipeline[1].md')], message: 'capture' });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.equal('uncommitted' in result, false);
+  assert.deepEqual(inHead(git), ['data/pipeline[1].md']);
+  assert.equal(git('status', '--porcelain').stdout.trim(), 'M data/pipeline1.md');
+});
+
 test('a link to a folder commits the link, not what the folder holds', (t) => {
   const { root, git } = repo();
   commitAll(git);

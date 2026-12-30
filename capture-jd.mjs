@@ -728,7 +728,9 @@ function sameDirectory(a, b) {
  *   uncommitted?: {file: string, why: 'outside-repo' | 'ignored' | 'not-added'}[]}}
  */
 export function commitCapture({ dataRoot, files, message, push = false }) {
-  const git = (args) => spawnSync('git', args, { cwd: dataRoot, encoding: 'utf-8' });
+  // A file name is a name, never a pattern: `pipeline[1].md` must not stand for
+  // `pipeline1.md` as well.
+  const git = (args) => spawnSync('git', ['--literal-pathspecs', ...args], { cwd: dataRoot, encoding: 'utf-8' });
 
   const top = git(['rev-parse', '--show-toplevel']);
   if (top.status !== 0) {
@@ -763,7 +765,9 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
   const whyNot = (p) => {
     const rel = path.relative(repo, inRealFolder(p));
     if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'outside-repo';
-    return git(['check-ignore', '-q', '--', p]).status === 0 ? 'ignored' : 'not-added';
+    // `check-ignore` takes file names as they are, and refuses the option above.
+    const ignored = spawnSync('git', ['check-ignore', '-q', '--', p], { cwd: dataRoot, encoding: 'utf-8' });
+    return ignored.status === 0 ? 'ignored' : 'not-added';
   };
   const taken = new Set();
   const uncommitted = [];
