@@ -103,10 +103,13 @@ export function jobUrlFromRest(rest) {
 // Any level-two heading ends a section, `##` then a space or a tab, as
 // sync-batch-input.mjs reads it.
 const SECTION_HEADING = /^##\s/;
+// The Pending section also ends at a level-one heading, as pipelineSection() in
+// pipeline-md.mjs reads it.
+const PENDING_END = /^##?\s/;
 
 /**
  * Which lines a skip or undo may change: the first Pending section, up to
- * the next `##` heading. A file with no Pending heading is a plain checklist,
+ * the next `##` or `#` heading. A file with no Pending heading is a plain checklist,
  * so every line is a candidate except those under a Processed heading.
  * `pendingOnly` turns that fallback off, for a caller whose approval covers
  * Pending entries and nothing else.
@@ -120,7 +123,7 @@ function candidateLines(lines, pendingOnly = false) {
   const pending = heads.findIndex((t) => sectionKind(t) === "pending");
   const ok = new Array(lines.length).fill(false);
   if (pending !== -1) {
-    for (let i = pending + 1; i < lines.length && !SECTION_HEADING.test(heads[i]); i++) ok[i] = true;
+    for (let i = pending + 1; i < lines.length && !PENDING_END.test(heads[i]); i++) ok[i] = true;
     return ok;
   }
   if (pendingOnly) return ok;
@@ -140,10 +143,12 @@ function candidateLines(lines, pendingOnly = false) {
  * @param {string} text pipeline.md contents
  * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
  * @param {boolean} done true = Skip (`[x]`), false = undo (`[ ]`)
- * @param {{ pendingOnly?: boolean }} [options]
+ * @param {{ pendingOnly?: boolean, expectOpen?: number }} [options] `expectOpen`: how
+ *   many rows the caller expects to flip. Another count means a row was added or
+ *   changed since the caller read the file, so nothing is flipped.
  * @returns {{ ok: true, text: string, matched: number, changed: number } | { ok: false, error: string }}
  */
-export function applyInboxSkip(text, url, done, { pendingOnly = false } = {}) {
+export function applyInboxSkip(text, url, done, { pendingOnly = false, expectOpen } = {}) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
@@ -185,6 +190,7 @@ export function applyInboxSkip(text, url, done, { pendingOnly = false } = {}) {
   }
 
   if (matched === 0) return { ok: false, error: "unmatched" };
+  if (expectOpen !== undefined && changed > 0 && changed !== expectOpen) return { ok: false, error: "count-changed" };
   return {
     ok: true,
     text: parts.join(""),
@@ -244,9 +250,9 @@ function atomicWrite(file, content) {
  * @param {(path: string, fn: () => unknown, options: object) => Promise<unknown>} withLock
  *   the core's withPipelineLock (pipeline-lock.mjs)
  * @param {{ timeoutMs?: number, retryMs?: number, maxWaitMs?: number }} [lockOptions]
- * @param {{ pendingOnly?: boolean }} [options] see applyInboxSkip
+ * @param {{ pendingOnly?: boolean, expectOpen?: number }} [options] see applyInboxSkip
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
- *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
+ *   | { ok: false, error: "invalid-url" | "unmatched" | "count-changed" | "not-found" | "busy" }>}
  */
 export async function setInboxSkip(pipelinePath, url, done, withLock, lockOptions = {}, options = {}) {
   const parsed = inboxRowTarget(url);

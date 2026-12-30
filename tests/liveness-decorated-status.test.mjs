@@ -120,3 +120,11 @@ test('a row whose later state is one the sweep checks is reported, never planned
   assert.deepEqual(superseded, [2]);
   assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }), []);
 });
+
+test('a later state joined to its date by a dash or colon is not discarded as Evaluated', () => {
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01, Applied - 2026-12-02', 'https://jobs.example.com/1'),
+    row(2, 'Evaluated 2026-12-01, Applied: 2026-12-02', 'https://jobs.example.com/2'),
+  );
+  assert.deepEqual(planExpiredDiscards(text, ['https://jobs.example.com/1', 'https://jobs.example.com/2'], { states: STATES }), []);
+});

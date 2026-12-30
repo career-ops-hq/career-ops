@@ -294,3 +294,12 @@ test('an alias with its accent typed apart keeps the date written after it', t =
   const ledger = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8').trim().split('\n').at(-1).split('\t');
   assert.equal(ledger[1], '2026-12-05');
 });
+
+for (const cell of ['Evaluated 2026-12-01, Applied - 2026-12-02', 'Evaluated 2026-12-01, Applied: 2026-12-02']) {
+  test(`--expect-status Evaluated refuses ${cell}`, t => {
+    const f = fixture(t, cell);
+    const r = setStatus(f, ['--row', '42', 'Discarded', '--expect-status', 'Evaluated']);
+    assert.ok(exitedNonZero(r), describeSpawn(r));
+    assert.equal(statusCell(f), cell);
+  });
+}

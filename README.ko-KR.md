@@ -356,7 +356,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | 포털 스캔 및 새 공고 발견 |
 | [`discover`](modes/discover.md) | 기업 이름 목록을 스캔 가능한 ATS 보드로 변환합니다. 기본은 미리보기이며 `--write`를 줄 때만 `portals.yml`에 추가합니다 (토큰 사용 없음) |
 | [`pipeline`](modes/pipeline.md) | 인박스(`data/pipeline.md`)의 대기 중인 URL 처리 |
-| [`liveness`](modes/liveness.md) | 인박스의 대기 중인 URL과 트래커의 진행 중인 행에서 마감된 공고 확인. 확인하기 전에는 아무것도 변경하지 않음 |
+| [`liveness`](modes/liveness.md) | 인박스의 대기 중인 URL과 트래커의 진행 중인 행에서 마감된 공고 확인. 사용자가 계획을 승인하기 전에는 아무것도 변경하지 않음 |
 | [`capture`](modes/capture.md) | 공고를 평가하지 않고 인박스에 기록 (공고 본문이 있으면 함께 저장). "나중에 볼 테니 저장해 줘"라고 할 때 사용 |
 | [`triage`](modes/triage.md) | 전체 평가 전에 `modes/_brief.md` 기준으로 지원 여부를 빠르게 1차 판정 (파일을 쓰지 않음) |
 | [`batch`](modes/batch.md) | 헤드리스 워커로 많은 공고 평가 (Claude에서는 병렬, 다른 CLI에서는 한 번에 하나씩) |

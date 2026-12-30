@@ -1186,7 +1186,7 @@ export function stateTextAfterDate(input) {
     // `→ Discarded`, `- Rejected`.
     .replace(/^[^\p{L}\p{N}]+/u, '')
     // The state can also carry a date of its own: `Rejected (2026-12-02)`,
-    // `Rejected on 2026-12-02`, `Rejected (on 2026-12-02)`.
+    // `Rejected on 2026-12-02`, `Rejected (on 2026-12-02)`, `Rejected - 2026-12-02`.
     .replace(TRAILING_STATE_DATE_RE, '')
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .trim();
@@ -1212,7 +1212,8 @@ export function laterStateInCell(input, resolve) {
 }
 
 const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
-const TRAILING_STATE_DATE_RE = /\s*\(?\s*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
+// Joined the ways STATUS_DATE_RE joins one, so `Applied - 2026-12-02` leaves `Applied`.
+const TRAILING_STATE_DATE_RE = /\s*(?:[-–—,:/(]\s*)*(?:\bon\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
 
 /** Not checked as a real calendar day. That is the caller's job. */
 export function statusDateInCell(input) {

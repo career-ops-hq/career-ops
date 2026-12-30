@@ -57,6 +57,17 @@ try {
     applyInboxSkip(plain, BETA, true, { pendingOnly: true }).error === 'unmatched'
     && applyInboxSkip(plain, BETA, true).changed === 1
     && applyInboxSkip(FIXTURE, BETA, true, { pendingOnly: true }).text === SKIPPED);
+  for (const heading of ['# Archive', '## Archive']) {
+    const archived = `## Pending\n\n${BETA_PENDING}\n\n${heading}\n\n${BETA_PENDING}\n`;
+    const r = applyInboxSkip(archived, BETA, true, { pendingOnly: true });
+    check(`a Pending section ends at "${heading}"`, r.changed === 1 && r.text === archived.replace(BETA_PENDING, BETA_SKIPPED));
+  }
+  const twice = FIXTURE.replace(BETA_PENDING, `${BETA_PENDING}\n${BETA_PENDING}`);
+  check('expectOpen changes nothing when another row with the URL was added',
+    applyInboxSkip(twice, BETA, true, { expectOpen: 1 }).error === 'count-changed'
+    && applyInboxSkip(twice, BETA, true, { expectOpen: 2 }).changed === 2
+    && applyInboxSkip(FIXTURE, BETA, true, { expectOpen: 1 }).text === SKIPPED
+    && applyInboxSkip(SKIPPED, BETA, true, { expectOpen: 1 }).changed === 0);
   const undone = applyInboxSkip(SKIPPED, BETA, false);
   check('undo restores the file exactly', undone.ok && undone.changed === 1 && undone.text === FIXTURE);
   const again = applyInboxSkip(SKIPPED, BETA, true);
