@@ -52,6 +52,7 @@ for (const [label, text] of [
   ['a whole number of days', 'max_posting_age_days: 45'],
   ['an age limit of 0', 'max_posting_age_days: 0'],
   ['an age limit below 0, which turns it off', 'max_posting_age_days: -1'],
+  ['an age limit below 0 with a fraction, which is off too', 'max_posting_age_days: -0.5'],
   ['an age limit in quotes', 'max_posting_age_days: "30"'],
   ['tiers in any case', 'skip_tiers: [intern, Entry, MID, senior]'],
   ['an empty tier list', 'skip_tiers: []'],
@@ -72,12 +73,12 @@ for (const [label, text] of [
 
 // The same values through the scan's own functions: what validate-portals
 // reports is what the scan reads as not set, and nothing else.
-const ODD = [45, 0, -1, 1.5, '30', '30 days', ' 7 ', 'soon', 'us only', ['us only'], '', null, true, false, [30], [1, 2], {}, { days: 30 }, 1e21, -0.5, '1e2', '0x10', Infinity, NaN];
+const ODD = [45, 0, -1, 1.5, 0.5, '30', '30 days', ' 7 ', 'soon', 'us only', ['us only'], '', null, true, false, [30], [1, 2], {}, { days: 30 }, 1e21, -0.5, '-0.5', '-2', -Infinity, '1e2', '0x10', Infinity, NaN];
 const flagged = async (config, path) => (await validatePortalsConfig(config)).errors.some((error) => error.path === path);
 const apart = [];
 for (const value of ODD) {
   // 0 or less, false and blank are the ways to write "no age limit".
-  const off = !value || (Number.isInteger(Number(value)) && Number(value) <= 0);
+  const off = !value || Number(value) <= 0;
   const noLimit = scanCode.buildPostingAgeFilter(value).cutoff === null;
   if (await flagged({ max_posting_age_days: value }, 'max_posting_age_days') !== (noLimit && !off)) apart.push({ max_posting_age_days: value });
   const blank = value === null || value === '';

@@ -631,8 +631,9 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
   // reported, here or by ignoredFilterValues.
 
   // buildPostingAgeFilter: Number(value), used when that is a whole number.
-  // 0 or less is the documented way to turn the limit off.
-  if (config.max_posting_age_days && !Number.isInteger(Number(config.max_posting_age_days))) {
+  // 0 or less, whole or not, is the documented way to turn the limit off.
+  const maxAge = Number(config.max_posting_age_days);
+  if (config.max_posting_age_days && !(maxAge <= 0 || Number.isInteger(maxAge))) {
     add(errors, 'max_posting_age_days', 'max_posting_age_days must be a whole number of days, for example 45');
   }
 
