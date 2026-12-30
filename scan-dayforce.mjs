@@ -89,6 +89,8 @@ import {
   matchedTitleKeywords,
   loadBlacklist,
   PORTALS_PATH,
+  saveOrWarn,
+  SCAN_HISTORY_PATH,
 } from './scan.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -783,17 +785,21 @@ async function main() {
     foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers });
   }
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let addedOffers = dryRun ? newOffers : [];
   if (!dryRun) {
-    if (newOffers.length > 0) await appendToPipeline(newOffers);
-    if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
-    // Every run hands the same skipped postings back, so each is recorded
-    // once per status, not once per run (#2695, as scan.mjs records its own).
-    await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
-    await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
-    await appendUnrecordedToScanHistory(contentSkipped, date, 'skipped_content');
-    await appendUnrecordedToScanHistory(countryEligibilitySkipped, date, 'skipped_country_eligibility');
-    await appendUnrecordedToScanHistory(visaSkipped, date, 'skipped_visa');
-    await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    if (newOffers.length > 0) await appendToPipeline(newOffers, { onWritten: (written) => { addedOffers = written; } });
+    await saveOrWarn(SCAN_HISTORY_PATH, async () => {
+      if (newOffers.length > 0) await appendToScanHistory(newOffers, date, 'added');
+      // Every run hands the same skipped postings back, so each is recorded
+      // once per status, not once per run (#2695, as scan.mjs records its own).
+      await appendUnrecordedToScanHistory(titleSkipped, date, 'skipped_title');
+      await appendUnrecordedToScanHistory(locationSkipped, date, 'skipped_location');
+      await appendUnrecordedToScanHistory(contentSkipped, date, 'skipped_content');
+      await appendUnrecordedToScanHistory(countryEligibilitySkipped, date, 'skipped_country_eligibility');
+      await appendUnrecordedToScanHistory(visaSkipped, date, 'skipped_visa');
+      await appendUnrecordedToScanHistory(dupeSkipped, date, 'skipped_dup');
+    });
   }
 
   printScanSummaryHeader('Dayforce Scan', date);
@@ -804,17 +810,17 @@ async function main() {
   console.log(`Filtered content:   ${contentSkipped.length}`);
   console.log(`Country ineligible: ${countryEligibilitySkipped.length}`);
   console.log(`Filtered by visa:   ${visaSkipped.length}`);
-  console.log(`Duplicates:         ${dupeSkipped.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`Duplicates:         ${dupeSkipped.length + newOffers.length - addedOffers.length}`);
+  console.log(`New offers:         ${addedOffers.length}`);
 
   if (errors.length > 0) {
     console.log(`\nErrors (${errors.length}):`);
     for (const e of errors) console.log(`  ✗ ${e.tenant}: ${e.error}`);
   }
 
-  if (newOffers.length > 0) {
+  if (addedOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of addedOffers) {
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}`);
     }
     if (dryRun) {

@@ -137,3 +137,98 @@ test('add preserves internal tabs with --supersede and --expect-stamp guards ide
     assert.equal(readLines().length, 1);
   });
 });
+
+// A request may itself contain "→ result:", for example one copied from an old
+// inbox line. Only the last one on a resolved line is the result.
+const MARKED = 'investigate → result: missing data in the Acme report';
+const request = (line) => line.replace(/^- \[[ x]\] \d{4}-\d{2}-\d{2} \d{2}:\d{2} — /, '');
+
+test('a request containing "→ result:" keeps its text and its result through resolve and reopen', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', MARKED).status, 0);
+    const pending = readLines()[0];
+
+    assert.equal(run('resolve', '1', '--result', 'fixed the report').status, 0);
+    assert.equal(request(readLines()[0]), `${MARKED} → result: fixed the report`);
+
+    const r = run('reopen', '1');
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(readLines()[0], pending);
+  });
+});
+
+test('a request containing "→ result:" survives a resolve that gives no result', () => {
+  for (const text of [MARKED, 'compare →Result: with last week']) {
+    withQueue(({ run, readLines }) => {
+      assert.equal(run('add', text).status, 0);
+      const pending = readLines()[0];
+      assert.equal(run('resolve', '1').status, 0);
+      assert.equal(request(readLines()[0]), `${text} → result: done`);
+      assert.equal(run('reopen', '1').status, 0);
+      assert.equal(readLines()[0], pending);
+    });
+  }
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'run a scan').status, 0);
+    assert.equal(run('resolve', '1').status, 0);
+    assert.equal(request(readLines()[0]), 'run a scan', 'an ordinary request gets nothing added');
+  });
+});
+
+test('add --supersede says so on a request containing "→ result:"', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'digest: → result: 3 open').status, 0);
+    assert.equal(run('add', 'digest: 4 open', '--supersede', 'digest:').status, 0);
+    assert.equal(request(readLines()[0]), 'digest: → result: 3 open → result: superseded by a newer item');
+  });
+});
+
+test('a result containing "→ result:" is not read as part of the request', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'run a scan').status, 0);
+    const pending = readLines()[0];
+    assert.equal(run('resolve', '1', '--result', '→ result: 3 new → Result: 1 kept').status, 0);
+    assert.equal(request(readLines()[0]), 'run a scan → result: -> result: 3 new -> Result: 1 kept');
+    assert.equal(run('reopen', '1').status, 0);
+    assert.equal(readLines()[0], pending);
+  });
+});
+
+test('--expect-exact on a resolved item takes the request up to its first or its last "→ result:"', () => {
+  // An older web inbox page reads a resolved line up to the first one and sends that.
+  for (const expected of ['investigate', MARKED]) {
+    withQueue(({ run, readLines }) => {
+      assert.equal(run('add', MARKED).status, 0);
+      const pending = readLines()[0];
+      assert.equal(run('resolve', '1', '--expect-exact', MARKED, '--result', 'fixed').status, 0);
+
+      const wrong = run('reopen', '1', '--expect-exact', `${MARKED} → result: fixed`);
+      assert.equal(wrong.status, 1);
+      assert.match(wrong.stderr, /does not match --expect-exact/);
+
+      const r = run('reopen', '1', '--expect-exact', expected);
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.equal(readLines()[0], pending);
+      // Pending again, the whole text is the request.
+      assert.equal(run('delete', '1', '--expect-exact', 'investigate').status, 1);
+    });
+  }
+});
+
+test('a line resolved by hand or by an earlier version still reopens to its request', () => {
+  withQueue(({ run, inbox, readLines }) => {
+    writeFileSync(inbox, [
+      '- [x] 2026-12-05 06:00 — draft follow-up → result: sent',
+      '- [X] no stamp →result:done',
+      '- [x] 2026-12-05 06:10 — no result',
+      '- [x] 2026-12-05 06:15 — a CRLF line → result: sent\r',
+    ].join('\n') + '\n');
+    for (const n of ['1', '2', '3', '4']) assert.equal(run('reopen', n).status, 0);
+    assert.deepEqual(readLines(), [
+      '- [ ] 2026-12-05 06:00 — draft follow-up',
+      '- [ ] no stamp',
+      '- [ ] 2026-12-05 06:10 — no result',
+      '- [ ] 2026-12-05 06:15 — a CRLF line\r',
+    ]);
+  });
+});
