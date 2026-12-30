@@ -140,6 +140,7 @@ const headerRow = (rows) => rows.find((cells) => cells.some((c) => c.trim())) ??
 export function readCsvRows(bytes) {
   let text;
   try {
+    // The strict decode below is the encoding check. This probe only covers what passes it:
     // UTF-16 with no byte order mark can be valid UTF-8, with a NUL beside every letter.
     if (bytes.subarray(0, 1024).includes(0)) throw new TypeError('UTF-16');
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -180,7 +181,7 @@ const TIME_AFTER_YEAR = /(\d{4}),?\s+(?:at\s+)?\d{1,2}(?::\d{2}|\s*[ap]\.?m\b).*
 
 /**
  * Read a date the way trackers and spreadsheets export it.
- * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
+ * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026", "3-Jul-26",
  *   "Jul 3rd, 2026", "Friday, July 3, 2026", "July 3, 2026 9:15 AM".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
@@ -197,8 +198,8 @@ export function readSourceDate(raw, dayFirst) {
   const weekday = WEEKDAY_PREFIX.exec(s);
   const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1').replace(TIME_AFTER_YEAR, '$1');
   let iso = null;
-  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
-  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
+  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4}|\d{2})$/.exec(named);
+  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3].length === 2 ? `20${m[3]}` : m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
   m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(named);
   if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
   // A weekday that does not fall on the date means one of the two is a typo: no readable date.
@@ -258,6 +259,9 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
   const body = rows.slice(1);
   const { columns, ignored } = mapColumns(header);
   const missing = ['company', 'role'].filter((f) => columns[f] == null);
+  if (missing.length && header.some((h) => h.trim().includes('\t'))) {
+    throw new Error(`No ${missing.join(' or ')} column found, and the header has tabs between its cells. Save the file with commas or semicolons between the cells and run again.`);
+  }
   if (missing.length) {
     throw new Error(`No ${missing.join(' or ')} column found. The file's headers are: ${header.map((h) => `"${h.trim()}"`).join(', ')}. Rename one to a recognized header (see --help).`);
   }

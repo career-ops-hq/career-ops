@@ -425,6 +425,17 @@ test('a written-out date with a time of day keeps its date', () => {
   });
 });
 
+test('a date with a month name and a two-digit year keeps its date', () => {
+  // Excel's d-mmm-yy format. It was not read, so the row got the import day as its date.
+  withRoot({ csv: 'Company,Title,Date Applied\nAcme Example,Analyst,23-Jul-26\n' }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const cells = rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example');
+    assert.equal(cells[2], '2026-07-23');
+    assert.doesNotMatch(cells[9], /no date in source/);
+  });
+});
+
 test('a Huntr-style export reads its list and created date', () => {
   const csv = 'Job Title,Company,Created At,List,Source\nAnalyst,Initech Example,2026-09-14T15:04:05.000Z,Interview,LinkedIn\nEngineer,Hooli Example,2026-09-15T09:00:00.000Z,Wishlist,Indeed\n';
   withRoot({ csv }, (fx) => {
@@ -467,6 +478,14 @@ test('a semicolon CSV with no role column is refused with each header named', ()
     assert.equal(r.status, 1, describeSpawn(r));
     assert.match(r.stderr, /No role column found/);
     assert.match(r.stderr, /"Company", "Salary", "Notes"/);
+  });
+});
+
+test('a tab-separated file is refused with the tabs named', () => {
+  withRoot({ csv: 'Company\tTitle\tDate Applied\nAcme Example\tAnalyst\t2026-07-23\n' }, (fx) => {
+    const r = run(fx);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stderr, /tabs between its cells.*commas or semicolons/);
   });
 });
 
