@@ -94,7 +94,7 @@ export function normalizeText(s) {
 function termPattern(t) {
   const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
-  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|\\b[a-z]&', '|&[a-z](?![a-z0-9#+])'] : ['', ''];
+  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|\\b[a-z]&', '|&[a-z](?![a-z0-9#]|\\+\\+)'] : ['', ''];
   return new RegExp(`(?<![a-z0-9]${joinedBefore})${escaped}(?![a-z0-9#]|\\+\\+${joinedAfter})`, 'g');
 }
 

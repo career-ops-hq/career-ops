@@ -10,6 +10,7 @@ test('a one-letter language is not found inside another name', () => {
     ['F', 'Wrote the pricing engine in F#.'],
     ['R', 'Led the R&D team.'],
     ['D', 'Led the R&D team.'],
+    ['R', 'Led R&D+ teams.'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).missing, [keyword], cv);
 });
 
