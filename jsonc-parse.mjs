@@ -27,7 +27,8 @@ export function stripJsoncSyntax(source) {
   // A UTF-8 byte order mark (Windows editors add one) is not valid JSON, so
   // JSON.parse would reject an otherwise fine file.
   if (source.charCodeAt(0) === 0xfeff) source = source.slice(1);
-  let out = '';
+  /** @type {string[]} */
+  const out = [];
   let inString = false;
   let escaped = false;
   /** @type {'line' | 'block' | null} */
@@ -42,14 +43,14 @@ export function stripJsoncSyntax(source) {
       // in whatever error JSON.parse throws afterwards.
       if (char === '\n') {
         comment = null;
-        out += char;
+        out.push(char);
       }
       continue;
     }
     if (comment === 'block') {
       // Keep line breaks (\n and a lone \r alike) so JSON.parse errors
       // still name the right line.
-      if (char === '\n' || char === '\r') out += char;
+      if (char === '\n' || char === '\r') out.push(char);
       if (char === '*' && next === '/') {
         comment = null;
         index++;
@@ -58,7 +59,7 @@ export function stripJsoncSyntax(source) {
     }
 
     if (inString) {
-      out += char;
+      out.push(char);
       if (escaped) escaped = false;
       else if (char === '\\') escaped = true;
       else if (char === '"') inString = false;
@@ -67,7 +68,7 @@ export function stripJsoncSyntax(source) {
 
     if (char === '"') {
       inString = true;
-      out += char;
+      out.push(char);
       continue;
     }
     if (char === '/' && next === '/') {
@@ -78,7 +79,7 @@ export function stripJsoncSyntax(source) {
     if (char === '/' && next === '*') {
       // A comment separates tokens like whitespace does: without this space,
       // `[1/*x*/2]` would come out as `[12]` instead of being rejected.
-      out += ' ';
+      out.push(' ');
       comment = 'block';
       index++;
       continue;
@@ -91,13 +92,13 @@ export function stripJsoncSyntax(source) {
     if (char === '}' || char === ']') {
       let back = out.length - 1;
       while (back >= 0 && /\s/.test(out[back])) back--;
-      if (back >= 0 && out[back] === ',') out = out.slice(0, back) + out.slice(back + 1);
+      if (back >= 0 && out[back] === ',') out[back] = '';
     }
 
-    out += char;
+    out.push(char);
   }
 
-  return out;
+  return out.join('');
 }
 
 /**
