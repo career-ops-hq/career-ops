@@ -430,6 +430,25 @@ test("a Dayforce board that could not be read is named in the run message", () =
   }
 });
 
+test("a malformed Dayforce entry the scan skips is named in the run message", () => {
+  const temp = tempRoot("career-ops-dayforce-malformed-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const run = (dayforce) => executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args) => ({ status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : dayforce, stderr: "" }),
+    });
+    const one = run("  Skipping 1 malformed dayforce_boards entry (bad tenant/board/culture/jobBoardId)\n");
+    assert.equal(one.state, "success");
+    assert.match(one.message, /Dayforce skipped 1 malformed board entry\./);
+    assert.match(run("  Skipping 2 malformed dayforce_boards entries (bad tenant/board/culture/jobBoardId)\n").message, /Dayforce skipped 2 malformed board entries\./);
+    assert.doesNotMatch(run("New offers:         0\n").message, /malformed/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("the Dayforce step reads the job's filters and its additions count as roles", () => {
   const temp = tempRoot("career-ops-dayforce-overlay-");
   try {
