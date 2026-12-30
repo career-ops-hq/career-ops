@@ -19,7 +19,7 @@
 //
 // Every script runs in its own process with only the settings a check names, so the
 // runner's own settings stay as they are.
-import { pass, fail, warn, ROOT, NODE } from './helpers.mjs';
+import { pass, fail, warn, ROOT, NODE, isolatedBatchStatePath } from './helpers.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -155,6 +155,16 @@ function run(args, settings, cwd) {
   return spawnSync(NODE, args, { cwd, encoding: 'utf8', timeout: 120_000, env: childEnv(settings) });
 }
 
+/**
+ * merge-tracker.mjs on the workspace. Its batch state is pinned to the
+ * workspace: left unset, the merge reads the checkout's batch/batch-state.tsv,
+ * and a failed row for report 13 in a developer's own file refuses the row.
+ */
+function merge(ws) {
+  const settings = { CAREER_OPS_ROOT: ws, CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(join(ws, 'batch', 'tracker-additions')) };
+  return run([join(ROOT, 'merge-tracker.mjs')], settings, ws);
+}
+
 const said = (r) => `exit ${r.status}: ${r.stdout}${r.stderr}`.slice(0, 600);
 
 /** What tracker-utils.mjs answers in a process configured with `settings`. */
@@ -245,7 +255,7 @@ for (const shape of KEEPS_WORKSPACE) {
 
   check(`${label}: merge-tracker.mjs writes a report link that opens from data/`, shape, ({ ws, trackerFile }) => {
     addGlobex(ws);
-    const r = run([join(ROOT, 'merge-tracker.mjs')], { CAREER_OPS_ROOT: ws }, ws);
+    const r = merge(ws);
     assert.equal(r.status, 0, said(r));
     const row = readFileSync(trackerFile, 'utf8').split('\n').find((line) => line.includes('Globex'));
     assert.ok(row, `no Globex row: ${said(r)}`);
@@ -255,7 +265,7 @@ for (const shape of KEEPS_WORKSPACE) {
 
 check('data/ linked to an empty folder called data: the first merge writes the same link', 'folder', ({ box, ws }) => {
   addGlobex(ws);
-  const r = run([join(ROOT, 'merge-tracker.mjs')], { CAREER_OPS_ROOT: ws }, ws);
+  const r = merge(ws);
   assert.equal(r.status, 0, said(r));
   const created = readFileSync(join(box, 'elsewhere', 'data', 'applications.md'), 'utf8');
   assert.ok(created.includes(GLOBEX_LINK), created);
