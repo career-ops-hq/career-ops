@@ -228,10 +228,25 @@ export function applicationAnswersContentHash(snapshot = {}) {
     date: '1970-01-01',
     state: 'filled',
   });
-  const parsed = parseApplicationAnswersSection(canonicalInput);
-  const canonicalGroups = formatSnapshotGroups(parsed, '###', OLD_COMPACT_CONTINUATION);
+  const { body } = extractSectionSpan(canonicalInput.replace(/\r\n/g, '\n'));
+  const canonicalGroups = formatSnapshotGroups(hashedReading(body), '###', OLD_COMPACT_CONTINUATION);
   const hex = createHash('sha256').update(canonicalGroups, 'utf8').digest('hex');
   return `sha256:${hex}`;
+}
+
+/**
+ * A section body read the way every stored Content-Hash was made: selections and
+ * field values are split at the last `:**` on the line. That drops some spaces
+ * and line breaks behind bold text in a value, so a hash of the reading that is
+ * shown would not match, and an untouched report would look edited by hand.
+ */
+function hashedReading(body) {
+  const groups = sliceGroups(body);
+  return {
+    ...parseBodySnapshot(body),
+    selections: parseCompactEntries(groups.selections, 'question', 'selection', undefined, splitAtLastColon),
+    fieldValues: parseCompactEntries(groups.fieldValues, 'question', 'answer', undefined, splitAtLastColon),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -458,8 +473,35 @@ function parseQaEntries(block, labelKey, valueKey, onSkip, onBlank) {
   return entries;
 }
 
-/** `1. **Label:** value` on one line. */
-function parseCompactEntries(block, labelKey, valueKey, onSkip) {
+/**
+ * `1. **Label:** value` split at the `:**` that closes the label, or null on any
+ * other line. The value may hold bold text that ends in a colon, and so may the
+ * label: the label ends at the first `:**` that leaves its own `**` in pairs. If
+ * none does, it ends at the first one. A label with a stray `**` can therefore
+ * still be cut short; the line itself does not say where it ends.
+ */
+function splitCompactEntry(line) {
+  const atLast = splitAtLastColon(line);
+  if (!atLast) return null;
+  const text = line.slice(line.indexOf('**') + 2);
+  // The formatter writes no space before the `:**` that closes a label, and always one after it.
+  const ends = [...text.matchAll(/(?<=\S):\*\*(?=\s|$)/g)].map((mark) => mark.index);
+  let marks = 0;
+  const end = ends.find((index, i) => {
+    marks += text.slice(ends[i - 1] ?? 0, index).split('**').length - 1;
+    return marks % 2 === 0;
+  }) ?? ends[0];
+  return end === undefined ? atLast : [text.slice(0, end), text.slice(end + 3).trimStart()];
+}
+
+/** The same, split at the last `:**` on the line, as every stored Content-Hash needs it (hashedReading). */
+function splitAtLastColon(line) {
+  const hit = COMPACT_ENTRY_RE.exec(line);
+  return hit && [hit[1], hit[2]];
+}
+
+/** `1. **Label:** value`, with the further lines of the value below it. */
+function parseCompactEntries(block, labelKey, valueKey, onSkip, split = splitCompactEntry) {
   if (!block || block === NONE_CAPTURED) return [];
   const entries = [];
   let continuation = null;
@@ -473,10 +515,10 @@ function parseCompactEntries(block, labelKey, valueKey, onSkip) {
     continuation = null;
   };
   for (const line of block.split('\n')) {
-    const hit = COMPACT_ENTRY_RE.exec(line);
-    if (hit) {
+    const entry = split(line);
+    if (entry) {
       flush();
-      continuation = { label: hit[1].trim(), lines: [hit[2]] };
+      continuation = { label: entry[0].trim(), lines: [entry[1]] };
       continue;
     }
     // An indented line continues the previous value (see compactLines).
