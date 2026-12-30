@@ -37,14 +37,15 @@ async function ProgressView({ applications }: { applications: Application[] }) {
     readApplicationStatusLog(),
   );
   const profile = readProfileComp();
-  const comp = compAnalytics(await readCompRows(), profile);
+  const { rows: compRows, failed: compFailed } = await readCompRows();
+  const comp = compAnalytics(compRows, profile);
   return (
     <>
       <ProgressPanel metrics={computeProgressMetrics(applications, achievements)} />
       <PipelineSankey applications={applications} statusLog={readStatusLog()} />
       <FunnelRates />
       <div className="mx-auto max-w-5xl px-6">
-        <CompensationSection comp={comp} profile={profile} />
+        <CompensationSection comp={comp} profile={profile} failed={compFailed} />
       </div>
     </>
   );
@@ -65,9 +66,11 @@ const SOURCE_ROWS: { key: "all" | "posted"; label: string; badge?: string }[] = 
 function CompensationSection({
   comp,
   profile,
+  failed,
 }: {
   comp: ReturnType<typeof compAnalytics>;
   profile: ReturnType<typeof readProfileComp>;
+  failed: boolean;
 }) {
   const money = (n: number | null) => formatMoney(n, comp.currency);
   const maxBucket = Math.max(1, ...comp.buckets.map((b) => b.n));
@@ -94,7 +97,9 @@ function CompensationSection({
         {comp.floor != null && ` Floor ${money(comp.floor)} from the ${floorSrc} in config/profile.yml.`}
       </p>
 
-      {comp.withPay === 0 ? (
+      {failed ? (
+        <p className="mt-4 text-sm text-muted">Pay could not be read from the tracker. Reload to try again.</p>
+      ) : comp.withPay === 0 ? (
         <p className="mt-4 text-sm text-muted">No structured pay yet. Scored reports fill it in as the tracker syncs.</p>
       ) : (
         <>

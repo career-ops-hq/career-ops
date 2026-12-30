@@ -458,6 +458,24 @@ export function profileComp(compensation) {
   };
 }
 
+/**
+ * Outcome of the `tracker.mjs query --json` child. `failed` keeps a timeout or
+ * unreadable output apart from a tracker with no rows.
+ *
+ * @returns {{rows:object[], failed:boolean}}
+ */
+export function compQueryResult(err, stdout) {
+  if (!err) {
+    try {
+      const rows = JSON.parse(stdout || "[]");
+      if (Array.isArray(rows)) return { rows: rows.filter((r) => r && "comp_source" in r), failed: false };
+    } catch {
+      // Unreadable output is a failed query.
+    }
+  }
+  return { rows: [], failed: true };
+}
+
 // ── Aggregation for /analytics ─────────────────────────────────────
 
 const MAX_BUCKETS = 24;

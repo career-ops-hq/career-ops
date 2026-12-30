@@ -23,6 +23,7 @@ import {
   salaryView,
   withLocations,
   readCompensation,
+  compQueryResult,
   SOURCE_FILTERS,
   SOURCE_BADGES,
   sourceFilterKey,
@@ -326,6 +327,13 @@ test("withLocations ignores a number whose company and role differ from the inde
 test("readCompRows passes the web's resolved profile path to the tracker query", () => {
   const src = readFileSync(new URL("../../src/lib/comp-server.ts", import.meta.url), "utf8");
   assert.match(src, /env: coreProfileEnv\(careerOpsRoot\(\)\)/);
+});
+
+test("compQueryResult: a failed or unreadable query is not an empty tracker", () => {
+  assert.deepEqual(compQueryResult(null, "[]"), { rows: [], failed: false });
+  assert.deepEqual(compQueryResult(new Error("timeout"), ""), { rows: [], failed: true });
+  assert.deepEqual(compQueryResult(null, "not json"), { rows: [], failed: true });
+  assert.equal(compQueryResult(null, JSON.stringify([row()])).rows.length, 1);
 });
 
 test("compAnalytics: a decimal-comma score counts like a decimal point", () => {

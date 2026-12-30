@@ -5,7 +5,7 @@ import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { coreProfileEnv, getProfilePath } from "@/lib/core/profile-path.mjs";
-import { profileComp, readCompensation, withLocations } from "@/lib/comp.mjs";
+import { compQueryResult, profileComp, readCompensation, withLocations } from "@/lib/comp.mjs";
 
 export type CompFields = {
   comp_min: number | null;
@@ -50,22 +50,21 @@ const QUERY_TIMEOUT_MS = 15_000;
 /**
  * Tracker rows with their comp_* columns, from `tracker.mjs query --json`
  * (the applications.db index, resynced from applications.md by the query
- * itself). Never throws: an older core without the comp columns, or a failed
- * query, yields [] and the pages render without pay.
+ * itself). Never throws: an older core without the comp columns yields no rows,
+ * and a failed query also sets `failed` so the pages can say so.
  */
-export function readCompRows(): Promise<CompRow[]> {
+export function readCompRows(): Promise<{ rows: CompRow[]; failed: boolean }> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
       [rootScript("tracker"), "query", "--json"],
       { cwd: resolveCodeRoot(process.cwd(), process.env), env: coreProfileEnv(careerOpsRoot()), windowsHide: true, timeout: QUERY_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
       (err, stdout) => {
-        if (err) return resolve([]);
+        const result = compQueryResult(err, String(stdout));
         try {
-          const rows = JSON.parse(stdout || "[]");
-          resolve(Array.isArray(rows) ? withLocations(rows.filter((r) => r && "comp_source" in r), readApplications()) : []);
+          resolve({ rows: withLocations(result.rows, readApplications()), failed: result.failed });
         } catch {
-          resolve([]);
+          resolve({ rows: [], failed: true });
         }
       },
     );
