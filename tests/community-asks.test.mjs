@@ -204,6 +204,27 @@ test('reserved numbers do not bring the manifesto ask forward', () => {
   assert.equal(run(root, ['next', '--now', at(60)]).out, '');
 });
 
+test('a scan digest named only by its date is not a report', () => {
+  const root = workspace(0);
+  const dir = join(root, 'reports');
+  // What `scan-ats-full.mjs --md-out reports` leaves there.
+  writeFileSync(join(dir, '2026-11-01.md'), '# Scan digest\n');
+  assert.equal(countReports(dir), 0);
+  assert.equal(run(root).out, '', 'no star ask before the first report');
+  assert.equal(existsSync(marker(root, 'star')), false);
+  // A report whose number looks like a year still counts.
+  writeFileSync(join(dir, '2026-acme.md'), '# Evaluation\n');
+  writeFileSync(join(dir, '2027-acme-2026-11-01.md'), '# Evaluation\n');
+  assert.equal(countReports(dir), 2);
+});
+
+test('scan digests do not bring the manifesto ask forward', () => {
+  const root = workspace(MANIFESTO_MIN_REPORTS - 1);
+  writeFileSync(join(root, 'reports', '2026-11-01.md'), '# Scan digest\n');
+  assert.equal(run(root, ['next', '--now', at(0)]).out, `${askOutput('star', { reports: MANIFESTO_MIN_REPORTS - 1 })}\n`);
+  assert.equal(run(root, ['next', '--now', at(60)]).out, '');
+});
+
 test('unattendedReason reads only what it should', () => {
   assert.equal(unattendedReason({}), null);
   assert.equal(unattendedReason({ CI: 'false' }), null);

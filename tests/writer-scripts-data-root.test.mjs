@@ -165,6 +165,7 @@ const CLOSURE = {
     // their own lib/ helpers.
     'check-jd-archive.mjs', 'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs',
     'lib/jd-archive-section.mjs', 'lib/ascii-fold.mjs', 'lib/machine-summary-section.mjs',
+    'lib/output-names.mjs',
     // Runtime assets, not imports: an import scan does not see these and each
     // one only announces itself by crashing the child.
     'tracker-aliases.json',

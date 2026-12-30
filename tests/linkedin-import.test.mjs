@@ -617,6 +617,52 @@ test('only a folded base64 transfer-encoding header is joined', () => {
   ]) assert.equal(decodeBase64Parts(text), text);
 });
 
+test('a base64 part is read when the line under its headers holds spaces, or a mark opens the file', () => {
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const encoded = Buffer.from(html, 'utf8').toString('base64');
+  const header = 'Content-Transfer-Encoding: base64';
+  for (const eol of ['\n', '\r\n']) {
+    for (const [name, top] of [
+      ['a space', [header, ' ']],
+      ['a tab', [header, '\t']],
+      ['two lines of spaces', [header, ' ', '  ']],
+      ['a byte order mark', [`\uFEFF${header}`, '']],
+      ['a byte order mark and a folded header', ['\uFEFFContent-Transfer-Encoding:', ' base64', '']],
+    ]) {
+      const root = sandbox();
+      try {
+        const file = join(root, 'alert.eml');
+        writeFileSync(file, [...top, encoded, ''].join(eol));
+        const result = runCli(root, ['--file', file, '--json']);
+        assert.equal(result.status, 0, `${name}: ${result.stderr}\n${result.stdout}`);
+        assert.equal(JSON.parse(result.stdout).added, 1, name);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('a line of spaces ends the headers only when base64 follows it', () => {
+  // Words are letters too, so they would decode to noise.
+  const words = `Content-Transfer-Encoding: base64\n \nData Analyst\nNorthwind\nhttps://www.linkedin.com/jobs/view/${A}\n`;
+  assert.equal(decodeBase64Parts(words), words);
+  // One in the middle of the headers does not hide the blank line below it.
+  const encoded = Buffer.from(`https://www.linkedin.com/comm/jobs/view/${B}?trk=eml`, 'utf8').toString('base64');
+  for (const rest of [['Content-Type: text/plain'], [` ${'aB3'.repeat(14)}`]]) {
+    const mail = ['Content-Transfer-Encoding: base64', 'X-Token:', ' ', ...rest, '', encoded, ''].join('\n');
+    assert.deepEqual(linkedInJobsFromText(decodeBase64Parts(mail)).map((job) => job.id), [B], rest[0]);
+  }
+});
+
+test('one huge base64 line is cut at the size limit, not a crash', () => {
+  const huge = 'A'.repeat(7_000_000);
+  for (const top of [' ', '\nQUJD\n']) {
+    const decoded = decodeBase64Parts(`Content-Transfer-Encoding: base64\n${top}\n${huge}`);
+    assert.equal(decoded.length, 2_000_001);
+  }
+});
+
 test('a paste over the size limit is still refused as too large', () => {
   const root = sandbox();
   try {

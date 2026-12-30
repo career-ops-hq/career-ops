@@ -27,6 +27,12 @@
  * Also reports interview rules found in the invite (`constraints`, #5732):
  * read-only tags like [constraint:no-ai]; --apply never writes them.
  *
+ * An invite in which the employer also says no to a call ("we cannot set up a
+ * phone screen with you") stays an invite, because an interview may still stand,
+ * but `refusedCall` holds that sentence as a warning. --apply then needs --id,
+ * and no clarification draft is made, also when the email offers another time or
+ * a link: a person decides.
+ *
  * Run: node invite-match.mjs < invite.txt          (JSON to stdout)
  *      node invite-match.mjs --file invite.txt
  *      echo "..." | node invite-match.mjs --summary
@@ -45,8 +51,8 @@ import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity }
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation, loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
+import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -153,12 +159,12 @@ const STATUS_PRIORITY = {
   skip: 7,
 };
 
+let canonicalStates;
+
 function normalizeStatusKey(status) {
-  return String(status ?? '')
-    .replace(/\*\*/g, '')
-    .replace(/\s+\d{4}-\d{2}-\d{2}.*$/, '')
-    .trim()
-    .toLowerCase();
+  canonicalStates ??= loadCanonicalStates(join(CAREER_OPS_CODE_ROOT, 'templates', 'states.yml'));
+  return resolveCanonicalStateId(status, canonicalStates)
+    ?? foldStatusInput(stripStatusDecoration(status));
 }
 
 // Legal-entity suffixes and generic business descriptors live in
@@ -425,11 +431,27 @@ export function companySimilarity(a, b) {
 // ASCII company name that happens to contain an underscore. The first
 // pattern captures `(.+)` and was never script-bound.
 const APPLICATION_COMPANY = /([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|,(?=[ \t]+(?:we|unfortunately|however|(?:and|but)[ \t]+(?:we|you|they|i|it|this|that|the|our|unfortunately|however))\b)|$)/u;
+// The company after the usual application wording: "applying to Acme", "your
+// interest in joining Acme", "the Data Engineer role at Acme". Case counts here,
+// unlike in the patterns below: a name opens with a capital, so "the role at this
+// time" names no company. It ends where the sentence goes on ("Acme and the ...",
+// "Acme on January 5") or at the possessive of a role ("Acme's Data Engineer role").
+// "For" ends it only ahead of a lowercase word or a job title: "Business for Social
+// Responsibility" is one name.
+const NAMED_COMPANY = String.raw`([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)(?:\.(?=\s|$)|[!?;:()\r\n]|,?[ \t]+(?:(?:and|but)[ \t]+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|for(?=[ \t]+(?:\p{Ll}|[^\r\n.!?]{0,60}?\b(?:[Rr]ole|[Pp]osition|[Oo]pening|[Ee]ngineer|[Dd]eveloper|[Mm]anager|[Aa]nalyst|[Ss]cientist|[Dd]esigner|[Cc]onsultant)\b))|has|have|is|was|will|[Ww]e|[Uu]nfortunately|[Hh]owever|this|next|via|after)\b|['’]s[ \t]+[^\r\n.!?]{0,80}?\b(?:role|position|opening|opportunity|team|job)\b|$)`;
+const APPLICATION_WORDS = String.raw`(?:[Ii]nterest[ \t]+in|[Aa]ppl(?:y|ying|ied|ication)[ \t]+(?:to|for)|[Ii]nterview(?:ing)?[ \t]+for)`;
+const APPLICATION_COMPANY_PATTERNS = [
+  new RegExp(String.raw`\b${APPLICATION_WORDS}[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${NAMED_COMPANY}`, 'u'),
+  new RegExp(String.raw`\b(?:[Ii]nterest[ \t]+in(?:[ \t]+(?:joining|working[ \t]+(?:for|with)))?|[Aa]ppl(?:y|ying|ied)[ \t]+to)[ \t]+${NAMED_COMPANY}`, 'u'),
+];
+// "Applying to Senior Data Engineer" names the role.
+const ROLE_NAME_END = /(?:^|\s)(?:role|position|engineer|developer|manager|analyst|scientist|designer|architect|consultant|specialist|coordinator|director|assistant|associate|intern|internship|administrator|technician|representative|officer|lead)$/i;
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
   /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
+  ...APPLICATION_COMPANY_PATTERNS,
   new RegExp(String.raw`\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   new RegExp(String.raw`\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
@@ -450,6 +472,7 @@ export function extractCompany(text) {
     const m = text.match(pattern);
     if (m && m[1]) {
       const candidate = m[1].trim().replace(/[.,;:]+$/, '');
+      if (APPLICATION_COMPANY_PATTERNS.includes(pattern) && ROLE_NAME_END.test(candidate)) continue;
       if (candidate.length >= 2 && candidate.length <= 60) return candidate;
     }
   }
@@ -732,12 +755,13 @@ export function formatInviteNote(signals = {}) {
 // committed here is the distilled result: the guards in the self-test below pin
 // the colon- and hash-before-`id` shapes specifically, because an earlier draft
 // of this fix diverged on exactly those.
-const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)([A-Z]{0,3}\d{3,10})\b/i;
+const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
 const REQ_ID_PREFIXED = /\b([A-Z]{1,3}\d{5,10})\b/;
 
 /**
  * Best-effort extraction of a req/job-ID-looking token (e.g. "R260013984",
- * "Req 32807", "Job ID: 43683", "JR12352") — present in a minority of
+ * "Req 32807", "Job ID: 43683", "JR12352", "Req ID: R-12345",
+ * "Job ID: 202606-116491") — present in a minority of
  * invites but a strong disambiguator when it is, since it can be cross-
  * checked against the tracker's notes column.
  *
@@ -1352,6 +1376,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   const skip = reason => ({ subject: null, body: null, skipped: true, skipReason: reason });
   const invite = typeof text === 'string' ? text : '';
 
+  if (analysis.refusedCall) return skip('the email says no to a call');
+
   const candidates = analysis.candidates || [];
   const confident = candidates.length === 1 && candidates[0].nameScore === 1 ? candidates[0] : null;
 
@@ -1399,7 +1425,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
  * @param {{clarificationDraft?: boolean, readReport?: (row: object) => string}} [options] - clarificationDraft:false suppresses the draft (`--no-clarification-draft`); readReport is injectable for tests.
- * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null}}
+ * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null, refusedCall: string|null}}
+ *   refusedCall: in an invite, the sentence that says no to a call.
  */
 export function analyzeInvite(text, trackerRows = null, options = {}) {
   const company = extractCompany(text);
@@ -1433,24 +1460,25 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
-    else if (classification === 'invite' && evidence.receipt) classification = 'unknown';
+    else if (classification === 'invite' && (evidence.receipt || evidence.calledOff)) classification = 'unknown';
   }
   // Additive (#5732): top-level so every existing key keeps its shape. Read after
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
+  const refusedCall = (classification === 'invite' && findRefusedCall(body)) || null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;
   if (options.clarificationDraft !== false) {
     const row = candidates.length === 1 ? rows.find(r => r.num === candidates[0].appNumber) : null;
-    clarificationDraft = buildClarificationDraft(result, text, {
+    clarificationDraft = buildClarificationDraft({ ...result, refusedCall }, text, {
       row,
       readReport: options.readReport ?? (r => readReportHeader(r.report, [dirname(APPS_FILE), CAREER_OPS])),
     });
   }
-  // Additive (#6167): appended last, after clarificationDraft.
-  return { ...result, clarificationDraft, inviteEvidence: evidence };
+  // Additive (#6167): appended last, after clarificationDraft. Then refusedCall.
+  return { ...result, clarificationDraft, inviteEvidence: evidence, refusedCall };
 }
 
 /**
@@ -1533,7 +1561,7 @@ export function applyInviteStatus(appNumber, signals = {}, options = {}) {
   return applyStatusUpdate(appNumber, 'Interview', { ...options, note });
 }
 
-const CLOSED_STATUSES = new Set(['rejected', 'discarded', 'skip']);
+const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 'skip']);
 
 /**
  * Decide which (if any) candidate `--apply` should act on, given an
@@ -1551,10 +1579,12 @@ const CLOSED_STATUSES = new Set(['rejected', 'discarded', 'skip']);
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
  *
+ * An invite with a `refusedCall` warning is never applied without `--id`.
+ *
  * A sole candidate that clears "one row matched" but not these confidence bars
  * falls back to requiring an explicit `--id`.
  *
- * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string}} result - analyzeInvite() output.
+ * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string, refusedCall?: string|null}} result - analyzeInvite() output.
  * @param {number|null} idArg - Parsed --id value, or null if not passed.
  * @returns {{target: object}|{error: string, code: number, candidate?: object, candidates?: Array<object>}}
  */
@@ -1578,6 +1608,14 @@ export function selectApplyTarget(result, idArg) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
     if (result.classification === 'invite') {
+      if (result.refusedCall) {
+        return {
+          error: `invite-match: this email says no to a call: "${result.refusedCall}" — #${sole.appNumber} is left as it is. `
+            + `If an interview is still on, re-run with --id ${sole.appNumber}.`,
+          code: 2,
+          candidate: sole,
+        };
+      }
       const isStrongInvite = result.phraseStrength === 'strong';
       const status = normalizeStatusKey(sole.status);
       const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
@@ -1607,7 +1645,8 @@ export function selectApplyTarget(result, idArg) {
 
   return {
     error: `invite-match: ${result.candidates.length} candidates matched — ambiguous, refusing to auto-apply. `
-      + `Re-run with --id <#> to disambiguate.`,
+      + `Re-run with --id <#> to disambiguate.`
+      + (result.classification === 'invite' && result.refusedCall ? ` This email says no to a call: "${result.refusedCall}" — check first that an interview is still on.` : ''),
     code: 3,
     candidates: result.candidates,
   };
@@ -1632,6 +1671,10 @@ function printSummary(result) {
   console.log(`${'='.repeat(70)}\n`);
 
   console.log(`  Classification:     ${result.classification}`);
+  if (result.refusedCall) {
+    console.log(`  WARNING: this email says no to a call: "${result.refusedCall}"`);
+    console.log('           Check it before you treat it as an interview.');
+  }
   console.log(`  Matched phrase(s):  ${result.matchedPhrases && result.matchedPhrases.length ? result.matchedPhrases.join(', ') : '(none)'}`);
   console.log(`  Extracted company:  ${result.signals.company || '(not found)'}`);
   console.log(`  Extracted date:     ${result.signals.date || '(not found)'}`);
