@@ -36,6 +36,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
@@ -324,6 +325,7 @@ const evalContext = loadEvalContext({
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: evalContext.sharedContent,
   ofertaContent: evalContext.evaluationContent,
@@ -334,6 +336,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdText,
   jdInContext: false, // The user message carries the JD; still budget it once.
   maxTokens: numCtx, // matches options.num_ctx below
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 if (budgetReport.compressed) {
@@ -365,7 +370,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-${evaluationRules(evalContext.languageInstruction)}`;
+${[evaluationRules(evalContext.languageInstruction), buildCavemanOutputRule(cavemanMode)].filter(Boolean).join('\n\n')}`;
 
 // ---------------------------------------------------------------------------
 // Call Ollama

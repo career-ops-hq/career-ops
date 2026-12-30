@@ -121,8 +121,8 @@ ok('a bold alias with a trailing date ("**Entrevista** 2026-06-01") is still rea
 // Rejected is not in motion, and a title match still keeps it. Evaluated must
 // not delete that row or replace the rejection.
 const IN_MOTION = ['applied', 'responded', 'assessment', 'interview', 'offer', 'hired'];
-const KEPT_ON_TITLE = ['rejected'];
-const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'discarded', 'skip'];
+const KEPT_ON_TITLE = ['rejected', 'timeout', 'offline'];
+const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'timeout', 'offline', 'discarded', 'skip'];
 
 const { loadCanonicalStates } = await import(pathToFileURL(join(ROOT, 'tracker-utils.mjs')).href);
 const states = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
