@@ -249,7 +249,7 @@ export function parseAmount(raw) {
   // "pcm" is only read after a money figure
   const periodOf = (text) => compensationPeriod(`£1 ${text}`);
   // "per hour" or "gross, per hour" is a period, "monthly bonus" is not
-  const barePeriod = /^(?:(?:paid|gross|net|base|brutto|netto|brut)[\s,]+)*(?:\/\s*|(?:per|an?|pro|par|por)\s+)?(?:calendar\s+)?\S+$/i;
+  const barePeriod = /^(?:(?:paid|gross|net|base|brutto|netto|brut)[\s,]+)*(?:\/\s*|(?:per|an?|pro|par|por)\s+)?(?:calendar\s+)?\S+(?:\s+(?:rate|basis))?$/i;
   const [noteText, bullet] = [note, suffix[0] ?? ''].map((text) => text.replace(/[()]/g, '').trim())
     .map((text) => (barePeriod.test(text) ? text : ''));
   const lastPeriod = periodOf(s.replace(/^.*\d/s, '').trim()) ?? periodOf(noteText) ?? periodOf(bullet);
