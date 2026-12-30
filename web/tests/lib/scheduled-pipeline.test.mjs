@@ -989,8 +989,8 @@ test("a scan history set only in the data root's .env reaches the scan and repos
   const envFile = path.join(temp, ".env");
   try {
     const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({}) };
-    const run = (env) => {
-      fs.writeFileSync(envFile, "CAREER_OPS_SCAN_HISTORY=data/lane-history.tsv\n", "utf8");
+    const run = (env, dotenv = "CAREER_OPS_SCAN_HISTORY=data/lane-history.tsv\n") => {
+      fs.writeFileSync(envFile, dotenv, "utf8");
       const seen = [];
       executeJob(temp, job, {
         env,
@@ -1005,7 +1005,10 @@ test("a scan history set only in the data root's .env reaches the scan and repos
     };
     assert.deepEqual(run({}), [["scan.mjs", "data/lane-history.tsv"], ["detect-reposts.mjs", "data/lane-history.tsv"]]);
     // A variable that is set wins over the file, even when empty.
-    assert.deepEqual(run({ CAREER_OPS_SCAN_HISTORY: "" }), [["scan.mjs", undefined], ["detect-reposts.mjs", undefined]]);
+    assert.deepEqual(run({ CAREER_OPS_SCAN_HISTORY: "" }), [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
+    // With no override at the start, the empty value keeps a child that loads
+    // .env itself (scan-dayforce.mjs) on the default history the scan used.
+    assert.deepEqual(run({}, ""), [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
   } finally {
     if (before !== undefined) process.env.CAREER_OPS_SCAN_HISTORY = before;
     fs.rmSync(temp, { recursive: true, force: true });

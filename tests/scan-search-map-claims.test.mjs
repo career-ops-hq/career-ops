@@ -57,7 +57,7 @@ registerHooks({ resolve(specifier, context, next) {
 
 function scan({ portalsExtra, args, files = {}, queries = '', ...preloadOptions }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-search-map-'));
-  mkdirSync(join(dir, 'data'), { recursive: true });
+  for (const sub of ['data', 'config']) mkdirSync(join(dir, sub), { recursive: true });
   writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n## Processed\n');
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   writeFileSync(join(dir, 'portals.yml'), `${portalsExtra}
@@ -124,6 +124,28 @@ if (process.platform === 'win32') {
     else fail('the held Map row was deleted for a search hit dropped as a same-role duplicate');
     if (searched(twin.history)) pass('the search ran beside the Map twin');
     else fail(`no search hit was added beside the Map twin: ${twin.history}`);
+
+    // A re-apply window only defers the hit, so nothing took the held row's
+    // place: not in the scan that meets it, and not in a later one that reads
+    // the cooldown back from the history.
+    const heldHit = (text) => text.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT);
+    const day = (offset) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const windows = { 'config/profile.yml': `re_apply_windows:\n  Acme Co:\n    last_apply_date: "${day(-2)}"\n    same_role_days: 90\n    applied_to:\n      - "Director, Platform Engineering"\n` };
+    const cooled = scan({ portalsExtra: 'index: off', args: [], files: { ...windows, [HELD]: `${row}\n` } });
+    const cooldownRow = cooled.history.split('\n').find((l) => l.startsWith(`${URL_HIT}\t`) && l.split('\t')[5].startsWith('cooldown:'));
+    if (!cooldownRow) fail(`the hit was not deferred for its cooldown: ${cooled.history}`);
+    else if (heldHit(cooled.held)) pass('a search hit on cooldown leaves the held Map row');
+    else fail('the held Map row was deleted for a search hit on cooldown');
+    const later = scan({ portalsExtra: 'index: off', args: [], files: { ...windows, 'data/scan-history.tsv': cooled.history, [HELD]: `${row}\n` } });
+    if (heldHit(later.held)) pass('a cooldown read back from the history leaves the held Map row');
+    else fail('the held Map row was deleted for a cooldown read back from the history');
+
+    // Inverse: a posting that also reached the pipeline is off the held list,
+    // cooldown or not.
+    const queued = scan({ portalsExtra: 'index: off', args: [], files: { ...windows, 'data/scan-history.tsv': cooled.history, [HELD]: `${row}\n`,
+      'data/pipeline.md': `# Pipeline\n\n## Pending\n\n- [ ] ${URL_HIT} | Acme Co | Director, Platform Engineering\n\n## Processed\n` } });
+    if (heldHit(queued.held)) fail('a posting already in the pipeline stayed on the held list');
+    else pass('a posting already in the pipeline leaves the held list, cooldown or not');
 
     // Another wording of a hit the title filter rejects must not pin a URL whose
     // passing wording --verify set aside: the next scan has to check it again.
