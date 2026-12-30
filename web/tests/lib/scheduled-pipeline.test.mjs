@@ -286,3 +286,49 @@ test("Run now covers three attempts of the job's scan limit and never overflows 
   const env = { CAREER_OPS_SCAN_LOCK_FILE: "l", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "36000" };
   assert.equal(runNowTimeoutMs(base, { engine: "portals" }, codeRoot, undefined, env), 2_147_483_647);
 });
+
+test("the scanner inherits the shared lock, so it stays held if the runner is killed", () => {
+  const temp = tempRoot("career-ops-pipeline-lockfd-");
+  const lockFile = path.join(temp, "scan.lock");
+  try {
+    let lockFd;
+    let scanStdio;
+    executeJob(temp, { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC" }, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: lockFile },
+      spawnFn: (command, args, options) => {
+        if (command === "flock") lockFd = options.stdio[3];
+        if (args[0] === "scan.mjs") scanStdio = options.stdio;
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(typeof lockFd, "number");
+    assert.equal(scanStdio?.[3], lockFd);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a .env edit during the scan does not move the later steps to another inbox", () => {
+  const temp = tempRoot("career-ops-pipeline-lane-");
+  const before = process.env.CAREER_OPS_PIPELINE;
+  delete process.env.CAREER_OPS_PIPELINE;
+  const envFile = path.join(temp, ".env");
+  fs.writeFileSync(envFile, "CAREER_OPS_PIPELINE=data/a.md\n", "utf8");
+  try {
+    const lanes = [];
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ archivePostings: true }) };
+    executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        lanes.push(options.env.CAREER_OPS_PIPELINE);
+        if (args[0] === "scan.mjs") fs.writeFileSync(envFile, "CAREER_OPS_PIPELINE=data/b.md\n", "utf8");
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.ok(lanes.length > 1);
+    assert.deepEqual([...new Set(lanes)], ["data/a.md"]);
+  } finally {
+    if (before !== undefined) process.env.CAREER_OPS_PIPELINE = before;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

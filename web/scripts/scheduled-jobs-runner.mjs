@@ -343,6 +343,7 @@ function runScan(root, job, options) {
             ...process.env,
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
+            CAREER_OPS_PIPELINE: options.lane,
             // The scanner stamps this on partialSave. A timeout drops stdout,
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
@@ -492,10 +493,11 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn, lockFd });
+    // Read before the scan, which loads the same .env: one inbox for the whole run.
+    const lane = laneInbox(root, CODE_ROOT, env);
+    const scan = runScan(root, job, { ...options, spawnFn, lockFd, lane });
     if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive) read the variable.
-    const lane = laneInbox(root, CODE_ROOT, env);
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: { CAREER_OPS_PIPELINE: lane } }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
