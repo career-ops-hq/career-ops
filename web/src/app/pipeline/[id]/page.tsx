@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
+import { careerOpsRoot, readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
 import { displayedRowIdentity } from "@/lib/displayed-row-identity";
 import { resolveTailoredCover } from "@/lib/apply/cover";
 import { ReportView } from "@/components/report-view";
@@ -8,6 +8,7 @@ import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { readCvDiskState } from "@/lib/read-cv-disk";
 import { parseReport } from "@/lib/format";
 import { missingTrackedJob } from "@/lib/job-route.mjs";
+import { cvMatchRequirements, readMatchNotes } from "@/lib/match-notes.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,7 @@ export default async function ReportPage({ params, searchParams }: {
       backHref={`/pipeline${query ? `?${query}` : ""}`}
       applyHref={`/pipeline/${encodeURIComponent(id)}/apply${query ? `?${query}` : ""}`}
       reportNum={reportNum}
+      matchNotes={report ? { id, ...readMatchNotes(careerOpsRoot(), report.file, cvMatchRequirements(report.content)) } : undefined}
     />
   );
 }

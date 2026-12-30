@@ -121,9 +121,10 @@ const indentOf = (line) => line.length - line.trimStart().length;
  * Replace (or add) one list, `section.key`, in portals.yml text, line by line,
  * so every other line, comments included, stays byte-for-byte. Returns null
  * for a shape this edit does not handle (a flow-style section, a scalar
- * value), so the caller can fall back.
+ * value), so the caller can fall back. The new text is built as an array: a
+ * long list spread into push() or splice() exceeds the engine's argument limit.
  *
- * @param {string[]} lines - edited in place.
+ * @param {string[]} lines
  * @param {string} section
  * @param {string} key
  * @param {string[]} items
@@ -134,8 +135,7 @@ function setListInText(lines, section, key, items) {
   if (head < 0) {
     if (lines.some((l) => l.startsWith(`${section}:`))) return null; // flow style or a value on the same line
     while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
-    lines.push(`${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), "");
-    return lines;
+    return [...lines, `${section}:`, `  ${key}:`, ...items.map((i) => `    - ${JSON.stringify(i)}`), ""];
   }
   let end = head + 1;
   while (end < lines.length && !isTopLevelKey(lines[end])) end++;
@@ -143,8 +143,12 @@ function setListInText(lines, section, key, items) {
   const childIndent = child ? " ".repeat(indentOf(child)) : "  ";
   const at = lines.findIndex((l, i) => i > head && i < end && l.startsWith(`${childIndent}${key}:`));
   if (at < 0) {
-    lines.splice(head + 1, 0, `${childIndent}${key}:`, ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`));
-    return lines;
+    return [
+      ...lines.slice(0, head + 1),
+      `${childIndent}${key}:`,
+      ...items.map((i) => `${childIndent}  - ${JSON.stringify(i)}`),
+      ...lines.slice(head + 1),
+    ];
   }
   const value = lines[at].slice(childIndent.length + key.length + 1).replace(/\s+#.*$/, "").trim();
   if (value !== "" && !/^\[.*\]$/.test(value)) return null;
@@ -161,8 +165,13 @@ function setListInText(lines, section, key, items) {
   const body = lines.slice(at + 1, last + 1);
   const firstItem = body.find((l) => !isNote(l));
   const itemIndent = firstItem ? " ".repeat(indentOf(firstItem)) : `${childIndent}  `;
-  lines.splice(at, last - at + 1, `${childIndent}${key}:`, ...body.filter(isNote), ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`));
-  return lines;
+  return [
+    ...lines.slice(0, at),
+    `${childIndent}${key}:`,
+    ...body.filter(isNote),
+    ...items.map((i) => `${itemIndent}- ${JSON.stringify(i)}`),
+    ...lines.slice(last + 1),
+  ];
 }
 
 /**

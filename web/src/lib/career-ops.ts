@@ -13,7 +13,7 @@ import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
@@ -35,7 +35,7 @@ import { pdfIndexEntriesByReport, readyReportNumbers } from "@/lib/apply/cv-sele
 // The managed-block markers and the profile read live together in one plain
 // module, so rememberFact() (the block's only WRITER) and readMemory() (its
 // reader) cannot drift apart, and so the read rule is testable from web/tests.
-import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
+import { NOTES_START, NOTES_END, findNotesBlock, profilePath as profileMemoryPath, readProfileMemory } from "@/lib/profile-memory.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 
 /**
@@ -386,15 +386,57 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+export type StaleThreshold = {
+  /** Days after which an open or unchecked posting reads "Stale"; 0 means never. */
+  days: number;
+  /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
+  error: string | null;
+};
+
+/** Days after which a card reads "Stale": `max_posting_age_days` from
+ *  portals.yml, or the default when the file or the key is absent or the
+ *  value is not a positive whole number. A missing file is a valid setup and
+ *  is not reported. A file that cannot be read or parsed is not the same as a
+ *  missing one: the default still applies, so the page renders, and `error`
+ *  says what is wrong so the page can show it. */
+export function readStaleThreshold(): StaleThreshold {
+  let read: StaleThreshold | null;
+  try {
+    read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
+      // loadYaml reads a blank or comments-only file as null: not configured
+      // yet, which onboarding reports, so it is not an error here.
+      let doc: unknown;
+      try {
+        doc = loadYaml(text);
+      } catch {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
+      }
+      if (doc === undefined || doc === null) return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      if (typeof doc !== "object" || Array.isArray(doc)) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml must contain a YAML mapping" };
+      }
+      return { days: staleAfterDays((doc as Record<string, unknown>).max_posting_age_days), error: null };
+    });
+  } catch (error) {
+    // cachedFileValue returns null for ENOENT and rethrows every other failure.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { days: DEFAULT_STALE_AFTER_DAYS, error: `could not read portals.yml${code ? ` (${code})` : ""}` };
+  }
+  return read ?? { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
- *  board's posting date, and the last conclusive still-open check, keyed by row
- *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
- *  Reads scan-history.tsv and liveness-checks.tsv only; never fetches. A
- *  missing file or module leaves every fact unknown ("unchecked"), never guessed. */
+ *  board's posting date, the last still-open check (conclusive, or uncertain
+ *  when no check could tell), and whether the posting is older than
+ *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
+ *  posting URL when the tracker cell has none. Reads scan-history.tsv,
+ *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
+ *  module leaves every fact unknown ("unchecked"), never guessed. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
+  staleAfter: number = readStaleThreshold().days,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
@@ -402,7 +444,7 @@ export async function readAwaitingAges(
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -415,6 +457,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleThreshold().days,
   );
 }
 
@@ -909,10 +952,15 @@ export function readMemory(): string {
 }
 
 /** Append a durable fact to the canonical modes/_profile.md (creating the file +
- *  managed block if needed), PRESERVING existing user content. */
+ *  managed block if needed), PRESERVING existing user content.
+ *
+ *  "deduped" only when a line of the managed block is exactly this fact (or the
+ *  fact is empty). One that is merely part of another note can mean the opposite:
+ *  "I do not prefer remote work" contains "prefer remote work". */
 export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
+  const note = `- ${f}`;
   const p = profilePath();
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -936,15 +984,14 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
       // is not ENOENT refuses the write.
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return "error";
     }
-    const i = md.indexOf(NOTES_START);
-    const j = md.indexOf(NOTES_END);
-    if (i !== -1 && j !== -1 && j > i) {
-      if (md.slice(i, j).includes(f)) return "deduped";
-      atomicWrite(p, md.slice(0, j) + `- ${f}\n` + md.slice(j));
+    const block = findNotesBlock(md);
+    if (block) {
+      // Trimmed on both sides: a CRLF file or an editor may change line ends.
+      if (md.slice(block.start, block.end).split("\n").some((line) => line.trim() === note.trim())) return "deduped";
+      atomicWrite(p, md.slice(0, block.end) + `${note}\n` + md.slice(block.end));
       return "ok";
     }
-    if (md.includes(f)) return "deduped";
-    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n- ${f}\n${NOTES_END}\n`;
+    const section = `\n\n## Notes from the web assistant\n${NOTES_START}\n${note}\n${NOTES_END}\n`;
     const base = md.trim() ? md.replace(/\n*$/, "\n") : "# Profile customization\n";
     atomicWrite(p, base + section);
     return "ok";

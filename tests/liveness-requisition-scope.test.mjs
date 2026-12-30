@@ -218,20 +218,25 @@ test('machine-readable verdicts and the liveness log keep their shape', async (t
     globalThis.fetch = previous;
   }
 
-  // A recording run writes the same three-column log it always wrote:
-  // conclusive verdicts only, keyed by posting URL, with no candidacy column.
+  // A recording run keys the log by posting URL, with no candidacy column. A
+  // conclusive row has three columns; an uncertain one, kept only while the
+  // posting has no conclusive answer, adds its code (#8824).
   const fx = fixtureRoot(t);
   const { out } = runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected']);
   const logPath = join(fx.root, 'data', 'liveness-checks.tsv');
   assert.ok(existsSync(logPath), out);
   const log = readFileSync(logPath, 'utf-8').trim().split('\n');
-  assert.equal(log[0], 'url\tchecked_at\tresult');
+  assert.equal(log[0], 'url\tchecked_at\tresult\tcode');
   const rows = log.slice(1).map((l) => l.split('\t'));
-  for (const row of rows) assert.equal(row.length, 3, row.join(' | '));
+  for (const row of rows) assert.equal(row.length, row[2] === 'uncertain' ? 4 : 3, row.join(' | '));
   assert.deepEqual(
-    rows.map(([url, , result]) => [url, result]).sort(),
-    [[URL.appliedOpen, 'active'], [URL.expired, 'expired'], [URL.rejectedOpen, 'active']].sort(),
-    'uncertain is not recorded',
+    rows.map(([url, , result, code]) => [url, result, code ?? '']).sort(),
+    [
+      [URL.appliedOpen, 'active', ''],
+      [URL.expired, 'expired', ''],
+      [URL.rejectedOpen, 'active', ''],
+      [URL.uncertain, 'uncertain', 'ashby_api_unlisted'],
+    ].sort(),
   );
 });
 
@@ -297,7 +302,7 @@ test('the web reads the same evidence, and only for rows with no recorded applic
   const { rowHiddenReason } = await import('../web/src/lib/pipeline-freshness.mjs');
   // The web's Today and inbox cards read data/liveness-checks.tsv, the log
   // check-liveness writes. Same verdicts in, same classes out: active is open,
-  // expired is closed, and uncertain (never recorded) stays unchecked.
+  // expired is closed, and uncertain reads as uncertain, not unchecked (#8824).
   const fx = fixtureRoot(t);
   runChecker(fx, ['--no-record', URL.noCandidacy]);
   runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected']);
@@ -306,7 +311,7 @@ test('the web reads the same evidence, and only for rows with no recorded applic
   const state = (url) => awaitingAge(postingFactsForUrl(index, url), today).open.state;
   assert.equal(state(URL.rejectedOpen), 'open');
   assert.equal(state(URL.expired), 'closed');
-  assert.equal(state(URL.uncertain), 'unchecked');
+  assert.equal(state(URL.uncertain), 'uncertain');
   assert.equal(state(URL.noCandidacy), 'unchecked', 'a --no-record run leaves no trace');
   assert.match(ageLabels(awaitingAge(postingFactsForUrl(index, URL.rejectedOpen), today)).open, /^Open, checked /);
 

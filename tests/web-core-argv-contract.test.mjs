@@ -190,14 +190,15 @@ const CALL_SITES = [
     probe: 'json-any-exit',
   },
   {
-    source: 'web/src/app/api/answers/route.ts',
+    source: 'web/src/lib/core-cli.ts',
+    argvSource: 'web/src/app/api/answers/route.ts',
     script: 'application-answers.mjs',
-    // The route stages the payload in a temp file, so a 'run' probe would
-    // write a section onto the fixture report for no assertion gain: --help
-    // stands in for the write. parseArgs() rejects an unrecognized flag
+    // The route sends the payload on stdin. A 'run' probe would need one, and
+    // would write a section onto the fixture report for no assertion gain:
+    // --help stands in for the write. parseArgs() rejects an unrecognized flag
     // before --help is honoured, so the probe still fails the day the script
     // drops one of these flags.
-    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled'],
+    args: ['--report', '{{report}}', '--input', '-', '--state', 'filled', '--expect-section', 'a'.repeat(64)],
     probe: 'flags-only',
   },
   {
