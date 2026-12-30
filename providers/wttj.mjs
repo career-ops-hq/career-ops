@@ -105,6 +105,14 @@ export function parseEnvPayload(text) {
   return { appId, apiKey };
 }
 
+/** One office as "city, country", or '' when it names neither. */
+function officePlace(office) {
+  return [office?.city, office?.country]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(', ');
+}
+
 /**
  * Normalize a single Algolia hit. Exported for tests.
  *
@@ -112,8 +120,9 @@ export function parseEnvPayload(text) {
  *   - title:    `name`
  *   - url:      /en/companies/{organization.slug}/jobs/{slug} on the WTTJ site
  *   - company:  `organization.name`
- *   - location: offices[0] city+country, with ", Remote" appended when the
- *               posting allows fulltime remote
+ *   - location: city+country of every office, joined with " · ", with "Remote"
+ *               appended when the posting allows fulltime remote
+ *   - locations: the same places, one entry per distinct place
  *   - postedAt: `published_at_timestamp` (epoch seconds → ms)
  *   - salary:   {min, max, currency} from salary_yearly_minimum/salary_maximum
  *   - employmentType: `contract_type`, normalized (_employment-type.mjs); absent when unknown
@@ -136,15 +145,28 @@ export function normalizeWttjHit(h) {
       ? h.organization.name.trim()
       : 'Welcome to the Jungle';
 
-  const office = Array.isArray(h.offices) && h.offices.length > 0 ? h.offices[0] : null;
-  const parts = [];
-  if (office && typeof office.city === 'string' && office.city.trim()) parts.push(office.city.trim());
-  if (office && typeof office.country === 'string' && office.country.trim()) parts.push(office.country.trim());
-  if (h.remote === 'fulltime') parts.push('Remote');
-  const location = parts.join(', ');
+  const offices = Array.isArray(h.offices) ? h.offices : [];
+  // Keyed without case, so "Paris" and "paris" are one place in its first spelling.
+  const places = new Map();
+  for (const place of offices.map(officePlace).filter(Boolean)) {
+    const key = place.toLowerCase();
+    if (!places.has(key)) places.set(key, place);
+  }
+  const locations = [...places.values()];
+  let location = locations.join(' · ');
+  if (h.remote === 'fulltime') {
+    location = location ? `${location}${locations.length > 1 ? ' · ' : ', '}Remote` : 'Remote';
+  }
 
   /** @type {Job} */
-  const job = { title, url, company, location, ...employmentTypeField(h.contract_type) };
+  const job = {
+    title,
+    url,
+    company,
+    location,
+    ...(locations.length > 0 ? { locations } : {}),
+    ...employmentTypeField(h.contract_type),
+  };
 
   const ts = h.published_at_timestamp;
   if (Number.isFinite(ts) && ts > 0) job.postedAt = ts * 1000;

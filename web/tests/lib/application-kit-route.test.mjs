@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { register } from "node:module";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,8 +42,37 @@ delete process.env.CAREER_OPS_TRACKER;
 // report number as taken. Point them at a scratch file so a failed batch run
 // in the developer's checkout cannot change the numbers these tests expect.
 process.env.CAREER_OPS_BATCH_STATE = join(root, "batch", "batch-state.tsv");
+const clisUrl = pathToFileURL(join(repoRoot, "web/src/lib/clis.ts")).href;
+const cliStub = `import { KNOWN } from ${JSON.stringify(clisUrl)};
+export const resolveCli = (id) => {
+  const spec = KNOWN.find((cli) => cli.id === id);
+  return spec ? { spec, binPath: "/fixture/never-run" } : null;
+};`;
+const spawnStub = `import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+export function spawnHeadlessCli() {
+  const plan = globalThis.__fakeKitRun;
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => true;
+  setImmediate(() => {
+    child.stdout.end(JSON.stringify(plan.kit));
+    child.stderr.end(plan.stderr || "");
+    child.emit("close", plan.code, plan.signal);
+  });
+  return child;
+}`;
+register(`data:text/javascript,${encodeURIComponent(`
+  export function resolve(specifier, context, nextResolve) {
+    const stubs = ${JSON.stringify({ "@/lib/clis": cliStub, "@/lib/spawn-cli.mjs": spawnStub })};
+    if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
+    return nextResolve(specifier, context);
+  }
+`)}`, import.meta.url);
 const {
   GET,
+  POST,
   PATCH,
   syncKitToTracker,
   writeAtomicBatch,
@@ -78,6 +108,51 @@ after(() => {
   if (previousBatchState === undefined) delete process.env.CAREER_OPS_BATCH_STATE;
   else process.env.CAREER_OPS_BATCH_STATE = previousBatchState;
 });
+
+for (const [label, code, signal, expectedStatus, expectedError] of [
+  ["nonzero exit", 1, null, 500, /CLI exited with code 1/],
+  ["signal termination", null, "SIGTERM", 500, /CLI terminated by signal SIGTERM/],
+  ["signal with zero code", 0, "SIGTERM", 500, /CLI terminated by signal SIGTERM/],
+  ["clean success", 0, null, 200, null],
+]) {
+  test(`POST persists valid CLI JSON only on clean success: ${label}`, async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "career-ops-kit-exit-"));
+    process.env.CAREER_OPS_ROOT = scratch;
+    const generated = { company: "Fixture Co", role: "Engineer", tailoredCvMarkdown: "# Synthetic CV", answers: [], gaps: [] };
+    globalThis.__fakeKitRun = { code, signal, kit: generated };
+    try {
+      await mkdir(join(scratch, "config"), { recursive: true });
+      await writeFile(join(scratch, "cv.md"), "# Synthetic source CV");
+      await writeFile(join(scratch, "config/profile.yml"), "name: Synthetic Candidate\n");
+      const response = await POST(new Request("http://fixture.invalid/api/application-kit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cliId: "claude", jobDescription: "Synthetic engineer role" }),
+      }));
+      assert.equal(response.status, expectedStatus);
+      const body = await response.json();
+      const dir = join(scratch, "data/application-kits");
+      if (expectedError) {
+        assert.match(body.error, expectedError);
+        const files = await readdir(dir).catch((error) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        assert.deepEqual(files, [], "failed CLI must create neither kit nor CV");
+      } else {
+        assert.equal(body.kit.company, generated.company);
+        assert.equal(await readFile(join(scratch, body.kit.cvFile), "utf8"), generated.tailoredCvMarkdown);
+        const saved = JSON.parse(await readFile(join(dir, `${body.kit.id}.json`), "utf8"));
+        assert.equal(saved.tailoredCvMarkdown, generated.tailoredCvMarkdown);
+        assert.deepEqual((await readdir(dir)).sort(), [`${body.kit.id}-cv.md`, `${body.kit.id}.json`].sort());
+      }
+    } finally {
+      process.env.CAREER_OPS_ROOT = root;
+      delete globalThis.__fakeKitRun;
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+}
 
 test("PATCH persists valid edits and leaves unsupported report conclusions absent", async () => {
   const response = await patch({
@@ -276,6 +351,23 @@ test("GET returns 500 when a saved kit is unreadable or malformed JSON (not ENOE
   } finally {
     const { unlink } = await import("node:fs/promises");
     await unlink(corruptKitPath);
+  }
+});
+
+test("GET lists the saved kits next to a macOS ._ companion file", async () => {
+  // On a disk that cannot hold extended attributes, such as an exFAT stick,
+  // macOS keeps them in a binary ._<name> file beside each file.
+  const companion = join(root, "data", "application-kits", `._${kitId}.json`);
+  const { kits } = await (await GET()).json();
+  assert.ok(kits.some((kit) => kit.id === kitId));
+  await writeFile(companion, Buffer.from("00051607000200004d6163204f532058", "hex"));
+  try {
+    const res = await GET();
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    assert.deepEqual(data.kits, kits);
+  } finally {
+    await rm(companion);
   }
 });
 
