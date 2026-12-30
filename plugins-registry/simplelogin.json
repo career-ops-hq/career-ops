@@ -9,6 +9,6 @@
   "allowedHosts": ["app.simplelogin.io"],
   "skill": true,
   "license": "MIT",
-  "version": "0.1.2",
-  "sha": "4fa1f823b31cec5fb918a4d1bb00b2d183ec1699"
+  "version": "0.1.3",
+  "sha": "3c65319cfcbb1d8b1247720746940de0b372ffb0"
 }
