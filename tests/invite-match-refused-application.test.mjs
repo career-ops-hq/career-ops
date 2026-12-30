@@ -22,6 +22,7 @@ const REFUSALS = [
   'The hiring team will not be moving forward with your application.',
   'We regret to inform you that you won\u2019t be proceeding with your application.',
   'If you wonder why we will not be moving forward with your application, reply to this email.',
+  'If you wonder why we decided not to proceed with your application, reply to this email.',
   'Please reply if you have questions; the hiring team will not be proceeding with your application.',
   'Please reply if you have questions\n\nThe hiring team will not be proceeding with your application.',
   'If you ask, the hiring team decided not to move forward and will not be proceeding with your application.',
@@ -52,6 +53,8 @@ test('wording about something else than the application stays out', () => {
     'If you will not be moving forward with your candidacy, please let us know before your interview with Sam.',
     'If you cannot attend and will not be proceeding with your application, please let us know before your interview with Sam.',
     'If we will not be proceeding with your application, we will tell you after your interview with Sam.',
+    'If we decided not to proceed with your application, we will tell you after your interview with Sam.',
+    'If we have decided to proceed with other candidates, we will tell you after your interview with Sam.',
     'Should you not be proceeding with your application, please let us know before your interview with Sam.',
     'We have not decided to proceed with other candidates, so your interview with Sam is still on.',
   ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
