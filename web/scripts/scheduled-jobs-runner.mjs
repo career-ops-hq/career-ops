@@ -662,9 +662,9 @@ export function executeJob(root, job, options = {}) {
   const startedAt = Date.now();
   // Read once, so a .env edit during the scan cannot move the follow-up steps.
   const lane = laneInbox(root, CODE_ROOT, env);
-  // detect-reposts.mjs reads the history but loads no .env.
-  const history = scanHistoryOverride(root, CODE_ROOT, env);
-  const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
+  // detect-reposts.mjs reads the history but loads no .env. Passed even when
+  // empty (the default file): a step that loads .env must not pick another one.
+  const historyEnv = { CAREER_OPS_SCAN_HISTORY: scanHistoryOverride(root, CODE_ROOT, env) || "" };
   // Steps without a --pipeline flag (archive) read the variable.
   const stepsEnv = { CAREER_OPS_PIPELINE: lane, ...historyEnv };
   // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.

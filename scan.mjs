@@ -2850,6 +2850,10 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     if (!identityPromotableUrls.has(urlToken)) identityPromotableUrls.set(urlToken, new Set());
     identityPromotableUrls.get(urlToken).add(listingKey || null);
   };
+  // URLs a re-apply window defers, and URLs something else handled: the
+  // difference is `cooldownOnly`, the postings no saved row stands for.
+  const cooldownUrls = new Set();
+  const handledUrls = new Set();
   const pinHistoryRow = (urlToken, url, title, language) => {
     seen.add(urlToken);
     const recorded = languageFormsForDedup(language);
@@ -2880,6 +2884,9 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     if (shouldDedupScanHistoryRow({ firstSeen, status }, policy)) {
       const urlToken = seenJobKey(url);
       pinHistoryRow(urlToken, url, title, language);
+      // A repeat sighting handled nothing by itself.
+      if (status.startsWith('cooldown:')) cooldownUrls.add(urlToken);
+      else if (status !== 'skipped_dup') handledUrls.add(urlToken);
       // Only accepted or intentionally deferred posting rows can teach this
       // scan a strong identity. A verification rejection such as an expired
       // URL may pin that URL, but must not suppress a different live alias
@@ -2970,6 +2977,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     const key = seenJobKey(url);
     if (entry.finished && recheckCandidates.has(key)) continue;
     seen.add(key);
+    handledUrls.add(key);
     recordUrlVariant(variants, key, languageFormsFromUrl(url), posting?.role);
     // A stale history row is still pinned while its actionable pipeline entry
     // exists. Keep its strong identity pinned for the same period, or an ATS
@@ -2987,6 +2995,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   const pinTrackerUrl = (url) => {
     const key = seenJobKey(url);
     seen.add(key);
+    handledUrls.add(key);
     recordUrlVariant(variants, key, languageFormsFromUrl(url));
   };
   for (const { url } of trackerRoleRows(applicationsText)) {
@@ -3001,7 +3010,9 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   // number the scanners print honest.
   const released = new Set([...recheckCandidates, ...agedOrphanDups].filter((key) => !seen.has(key)));
 
-  return { seen, released, recheckEligible: released.size, identityPromotableUrls, variants };
+  const cooldownOnly = new Set([...cooldownUrls].filter((key) => !handledUrls.has(key)));
+
+  return { seen, released, recheckEligible: released.size, identityPromotableUrls, variants, cooldownOnly };
 }
 
 // Path options mirror mergeIntoPipeline's seam below: the defaults are the
@@ -4622,7 +4633,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
     { rows: true, fingerprints: true, websearchSkips: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
-  const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
+  const { seen, released, recheckEligible, identityPromotableUrls, variants: seenUrlVariants, cooldownOnly } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
     policy,
     { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
@@ -4658,7 +4669,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     postingAttributes,
     freesTickedRow,
   });
-  return { websearchTitleSkips, websearchTitleSkipTitles, seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { websearchTitleSkips, websearchTitleSkipTitles, seen, identityPromotableUrls, cooldownOnly, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -6426,6 +6437,8 @@ async function main() {
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
   // URL keys --search-queries hits claimed this run (not from history).
   const searchClaims = new Set();
+  // URL keys only a re-apply window defers, from history and from this run.
+  const cooldownOnly = new Set(dedupSnapshot.cooldownOnly);
   const seenCompanyRoleRequisitions = dedupSnapshot.seenCompanyRoleRequisitions ?? new Map();
   const locatedRequisitionsByBase = dedupSnapshot.locatedRequisitionsByBase ?? new Map();
   const seenCompanyRoleLanguages = dedupSnapshot.seenCompanyRoleLanguages ?? new Map();
@@ -6952,6 +6965,8 @@ async function main() {
         }
         const cooldownResult = cooldownFilter(job);
         if (cooldownResult.skip) {
+          // Another language of a posting already handled is not cooldown-only.
+          if (!seenUrls.has(seenJobKey(job.url))) cooldownOnly.add(seenJobKey(job.url));
           markOfferSeen(job, seenUrls);
           recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
           totalFilteredCooldown++;
@@ -7356,8 +7371,12 @@ async function main() {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
       // A search hit claims its URL for this run only: a later filter,
       // liveness, or same-role check can still drop it, and then nothing took
-      // the held row's place. Only a saved hit counts.
-      const known = (url) => added.has(seenJobKey(url)) || (seenUrls.has(seenJobKey(url)) && !searchClaims.has(seenJobKey(url)));
+      // the held row's place. Only a saved hit counts. A posting on cooldown is
+      // only deferred, so it does not take the row's place either.
+      const known = (url) => {
+        const key = seenJobKey(url);
+        return added.has(key) || (seenUrls.has(key) && !searchClaims.has(key) && !cooldownOnly.has(key));
+      };
       const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
