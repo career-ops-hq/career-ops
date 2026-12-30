@@ -477,6 +477,13 @@ export function summarize(values) {
   return { n: s.length, q1: quantile(s, 0.25), median: quantile(s, 0.5), q3: quantile(s, 0.75) };
 }
 
+// A "from X" posting states no ceiling (core flags it floor_only and copies the
+// floor into max). Below the profile floor, whether it reaches it is unknown.
+function reachesFloorOf(range, floor) {
+  if (!range.flags.includes("floor_only")) return range.max >= floor;
+  return range.min >= floor ? true : null;
+}
+
 function scoreOf(row) {
   const m = String(row.score ?? "").replace(",", ".").match(/(\d+(?:\.\d+)?)/);
   return m ? parseFloat(m[1]) : NaN;
@@ -544,10 +551,11 @@ export function compAnalytics(rows, profile, opts = {}) {
   const fitYesPayNo = [];
   if (floor != null) {
     for (const x of withPay) {
-      if (x.range.max < floor) belowFloor++;
-      else clearsFloor++;
+      const reaches = reachesFloorOf(x.range, floor);
+      if (reaches === false) belowFloor++;
+      else if (reaches) clearsFloor++;
       if (profile.targetMin != null && x.range.mid >= profile.targetMin) meetsTarget++;
-      if (x.score >= fitThreshold && x.range.max < floor) {
+      if (x.score >= fitThreshold && reaches === false) {
         fitYesPayNo.push({
           id: String(x.row.id ?? x.row.n ?? ""),
           company: x.row.company ?? "",
@@ -663,7 +671,7 @@ export function salaryView(rows, profile, f = {}) {
       score: scoreOf(r),
       range,
       posted: postedPay(r),
-      reachesFloor: floor == null ? null : range.max >= floor,
+      reachesFloor: floor == null ? null : reachesFloorOf(range, floor),
       meetsTarget: targetMin == null ? null : range.mid >= targetMin,
       gapToTarget: targetMin == null ? null : range.mid - targetMin,
     });

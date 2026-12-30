@@ -341,3 +341,14 @@ test("compAnalytics: a wide span keeps the bucket count bounded", () => {
   assert.ok(a.buckets.length <= 24, String(a.buckets.length));
   assert.equal(a.buckets.reduce((sum, b) => sum + b.n, 0), 2);
 });
+
+test("a posted floor with no ceiling is not counted as below the profile floor", () => {
+  const profile = profileComp({ minimum: "$150K" });
+  const pay = { comp_min: 120000, comp_max: 120000, salary_min: 120000, salary_max: 120000 };
+  for (const [flags, below, reaches] of [["floor_only", 0, null], ["", 1, false]]) {
+    const rows = [row({ ...pay, salary_flags: flags })];
+    const a = compAnalytics(rows, profile);
+    assert.deepEqual([a.belowFloor, a.clearsFloor, a.fitYesPayNo.length], [below, 0, below], flags);
+    assert.equal(salaryView(rows, profile).rows[0].reachesFloor, reaches, flags);
+  }
+});
