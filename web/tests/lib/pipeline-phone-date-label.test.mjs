@@ -18,7 +18,7 @@ test("inverse: the phone row never prints the tracker date bare", () => {
 // A phone row with a posting date names it, so the evaluation day and the
 // posting day are not confused.
 test("the phone row also shows the posting date when the row has one", () => {
-  assert.match(source, /r\.postedAt \? ` · \$\{t\("Posted \{date\}", \{ date: r\.postedAt \}\)\}` : ""/);
+  assert.match(source, /r\.postedAt \? t\("Posted \{date\}", \{ date: r\.postedAt \}\) : ""/);
 });
 
 test("inverse: the phone row never prints the posting date bare", () => {

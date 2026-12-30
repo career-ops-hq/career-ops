@@ -1478,25 +1478,26 @@ const TrackerRow = memo(function TrackerRow({
             <span className="block truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
           </span>
         </Link>
-        <span className="block text-[11px] font-normal text-faint tabular-nums sm:hidden">
+        {/* Every phone row has these three one-line rows: the windowed table places rows by one row's height. */}
+        <span className="block truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
             #{r.n}
           </Link>
           {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
-          {r.postedAt ? ` · ${t("Posted {date}", { date: r.postedAt })}` : ""}
-          {r.closesAt ? ` · ${t("Closes {date}", { date: r.closesAt })}` : ""}
         </span>
-        {(isReposted(r) || posting) && (
-          <span className="flex min-w-0 items-center gap-2 text-xs font-normal sm:hidden">
-            {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
-            {posting && (
-              <a href={posting} target="_blank" rel="noreferrer" title={posting} className="inline-flex min-w-0 items-center gap-1 text-brand-text hover:underline">
-                <span className="truncate">{postingLabel(posting)}</span>
-                <ExternalLink className="size-3 shrink-0" />
-              </a>
-            )}
-          </span>
-        )}
+        <span className="block h-4 truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
+          {r.postedAt ? t("Posted {date}", { date: r.postedAt }) : ""}
+        </span>
+        <span className="flex h-6 min-w-0 items-center gap-2 overflow-hidden text-xs font-normal sm:hidden">
+          {r.closesAt ? <span className="shrink-0 text-[11px] text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span> : null}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
+          {posting && (
+            <a href={posting} target="_blank" rel="noreferrer" title={posting} className="inline-flex min-w-0 items-center gap-1 text-brand-text hover:underline">
+              <span className="truncate">{postingLabel(posting)}</span>
+              <ExternalLink className="size-3 shrink-0" />
+            </a>
+          )}
+        </span>
       </td>
       <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">

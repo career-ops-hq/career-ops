@@ -6,7 +6,7 @@ const source = readFileSync(new URL("../../src/components/pipeline-view.tsx", im
 
 test("the phone row stacks the role and the row number under the company", () => {
   assert.match(source, /<span className="block truncate text-xs font-normal text-muted sm:hidden">\{r\.role\}<\/span>/);
-  assert.match(source, /<span className="block text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
+  assert.match(source, /<span className="block truncate text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
 });
 
 test("the phone table drops the role, row number, and resume columns and the keyboard hint", () => {
@@ -33,8 +33,9 @@ test("the phone sort menu offers the two columns the phone table drops", () => {
   assert.match(source, /value: "role:1"/);
 });
 
-test("the phone date line wraps instead of clipping", () => {
-  assert.match(source, /<span className="block text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
+test("each phone date has its own place, so none is clipped by another", () => {
+  assert.match(source, /block h-4 truncate[^>]*>\s*\{r\.postedAt \?/);
+  assert.match(source, /<span className="shrink-0[^"]*">\{t\("Closes \{date\}"/);
 });
 
 test("the phone row keeps what the hidden role cell showed", () => {
@@ -42,4 +43,18 @@ test("the phone row keeps what the hidden role cell showed", () => {
   assert.match(phone, /r\.closesAt/);
   assert.match(phone, /isReposted\(r\)/);
   assert.match(phone, /href=\{posting\}/);
+});
+
+// The windowed table measures one row and places the rest from it, so no phone
+// row may gain a line or wrap one.
+test("every phone row has the same lines, each on one line", () => {
+  const view = readFileSync(new URL("../../src/components/pipeline-view.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(view, /\{\(isReposted\(r\) \|\| posting\) && \(\s*<span[^>]*sm:hidden/);
+  assert.match(view, /className="block truncate text-\[11px\][^"]*sm:hidden"/);
+  assert.match(view, /className="flex h-6 min-w-0 items-center gap-2[^"]*sm:hidden"/);
+});
+
+test("the posting date has Norwegian text", () => {
+  const nb = readFileSync(new URL("../../src/lib/i18n/nb.mjs", import.meta.url), "utf8");
+  assert.match(nb, /"Posted \{date\}": "Publisert \{date\}"/);
 });
