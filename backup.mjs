@@ -216,11 +216,12 @@ function templateUserFiles(dataRoot, warnings, failed) {
   };
   // templates/ itself, then one level down for template packs; no deeper.
   const top = listDir('templates');
-  const levels = [top, ...top.filter(({ entry }) => entry.isDirectory()).map(({ rel }) => listDir(rel))];
+  const packDirs = top.filter(({ entry }) => entry.isDirectory()).map(({ rel }) => rel);
+  const levels = [top, ...packDirs.map(listDir)];
   for (const { rel, entry } of levels.flat()) {
     if (entry.isFile() && (isGeneratedTemplateArtifact(rel) || isUserConfiguredTemplateVariant(rel, variants))) found.push(rel);
   }
-  return [...new Set([...found, ...installedPackFiles(dataRoot, warnings, failed)])].sort();
+  return [...new Set([...found, ...installedPackFiles(dataRoot, packDirs, warnings, failed)])].sort();
 }
 
 // The raw bytes of templates.lock, or null when there is none or it cannot be read.
@@ -228,9 +229,12 @@ function readLockText(dataRoot) {
   try { return readFileSync(join(dataRoot, 'templates.lock'), 'utf-8'); } catch { return null; }
 }
 
+// A pack's template file (validate-template-pack.mjs fixes the name) under the name setAside() gives it.
+const SET_ASIDE_TEMPLATE = /^(cv-template|cover-letter-template)\..+\.html\.bak(\.\d+)?$/;
+
 // templates.lock is copied, so the pack files it records have to go with it. A
 // checkout outside the data root is not part of this backup: say so.
-function installedPackFiles(dataRoot, warnings, failed) {
+function installedPackFiles(dataRoot, packDirs, warnings, failed) {
   let recorded;
   try {
     recorded = recordedFiles(dataRoot);
@@ -250,19 +254,22 @@ function installedPackFiles(dataRoot, warnings, failed) {
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) { outside.add(checkout); continue; }
     inside.add(abs);
     // Listing a folder would copy everything in it. A symlink is skipped later, with
-    // a warning, and a file that cannot be looked up is reported when it is listed.
+    // a warning, and a file that cannot be looked up is reported when it is listed,
+    // except a missing one: a warning, since the user may have deleted it.
     let st;
-    try { st = lstatSync(abs); } catch { /* listEntry() reports it */ }
+    try { st = lstatSync(abs); } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') warnings.push(`${rel.split(sep).join('/')} is recorded in templates.lock but is missing, so this backup does not have it. Run the pack's templates.mjs add command again with --force to put it back.`);
+    }
     if (st && !st.isFile() && !st.isSymbolicLink()) failed.push({ path: rel.split(sep).join('/'), error: 'templates.lock records this as a pack file, but it is not a regular file; it was not copied' });
     else found.push(rel.split(sep).join('/'));
   }
-  // templates.mjs moves a file that may be the user's to a .bak name beside the pack's.
-  for (const dir of new Set([...inside].map((abs) => dirname(abs)))) {
+  // templates.mjs moves a file that may be the user's to a .bak name beside the pack's,
+  // and it stays there when the pack, and so its record, is removed.
+  for (const dir of new Set([...packDirs.map((rel) => join(recorded.base, rel)), ...[...inside].map((abs) => dirname(abs))])) {
     let names = [];
     try { names = readdirSync(dir); } catch { /* the files in it are reported when they are listed */ }
     for (const name of names) {
-      const original = name.replace(/\.bak(\.\d+)?$/, '');
-      if (original === name || !inside.has(join(dir, original))) continue;
+      if (!SET_ASIDE_TEMPLATE.test(name)) continue;
       warnings.push(`${relative(recorded.base, join(dir, name)).split(sep).join('/')} is a set-aside copy, not a pack file, and is not copied. Save it somewhere else if you need it.`);
     }
   }

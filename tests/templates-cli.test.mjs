@@ -1626,3 +1626,76 @@ test('a backup says which set-aside pack files it does not copy', () => {
   assert.deepEqual(warnings.map((w) => w.split(' ')[0]).sort(), aside.map((name) => `templates/demo/${name}`));
   assert.match(warnings[0], /is not copied/);
 });
+
+test('a failed first install that leaves half a copy can be finished with add --force', () => {
+  const r = root();
+  const real = fs.copyFileSync;
+  fs.copyFileSync = (from, to) => { writeFileSync(to, CV.slice(0, 20)); throw new Error('disk full'); };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /disk full/);
+  } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  assert.equal(existsSync(join(r, 'templates/demo')), false);
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  assert.deepEqual(installedPacks(r)[0].modified, []);
+});
+
+test('an edit made while a first install fails stays recorded, backed up and out of the way of add --force', () => {
+  const r = root();
+  const rel = 'templates/demo/cv-template.plain.html';
+  const real = fs.copyFileSync;
+  let copies = 0;
+  fs.copyFileSync = (...a) => { if (++copies === 2) { writeFileSync(join(r, rel), 'my edit'); throw new Error('disk full'); } return real(...a); };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /disk full[\s\S]*cv-template\.plain\.html[\s\S]*--force/);
+  } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  assert.equal(readFileSync(join(r, rel), 'utf-8'), 'my edit');
+  const dest = mk('tpl-bk-');
+  runBackup({ dataRoot: r, dest });
+  assert.equal(readFileSync(join(dest, rel), 'utf-8'), 'my edit');
+  const { kept } = installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true });
+  assert.deepEqual(kept, [`${rel}.bak`]);
+  assert.equal(readFileSync(join(r, `${rel}.bak`), 'utf-8'), 'my edit');
+});
+
+test('an edit to a file only the failed new version has does not block the next replacement', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const added = 'templates/demo/cv-template.extra.html';
+  const base = manifest();
+  const extra = { id: 'extra', displayName: 'Extra', kind: 'cv', ats: true, atsRisk: 'none', files: { cv: 'templates/cv-template.extra.html' }, previews: { cv: 'previews/a.png' } };
+  const v2 = () => packDir(manifest({ version: '0.2.0', templates: [extra, ...base.templates] }), { 'templates/cv-template.extra.html': CV });
+  const replace = () => installPack(r, { entry: reg({ version: '0.2.0', themes: 2 }), clone: cloner(v2), force: true });
+  const real = fs.copyFileSync;
+  let copies = 0;
+  fs.copyFileSync = (...a) => { if (++copies === 2) { writeFileSync(join(r, added), 'my edit'); throw new Error('disk full'); } return real(...a); };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(replace, /disk full[\s\S]*kept a file that may be yours as templates\/demo\/cv-template\.extra\.html\.bak/);
+  } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  assert.equal(readLock(r).packs.demo.version, '0.1.0');
+  assert.equal(readFileSync(join(r, `${added}.bak`), 'utf-8'), 'my edit');
+  replace();
+  assert.equal(readFileSync(join(r, `${added}.bak`), 'utf-8'), 'my edit');
+});
+
+test('a backup still names a set-aside pack file after its pack is removed', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  for (const name of ['cv-template.plain.html.bak', 'notes.bak']) writeFileSync(join(r, 'templates/demo', name), 'mine');
+  removePack(r, 'demo');
+  const { warnings, failed } = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(warnings.map((w) => w.split(' ')[0]), ['templates/demo/cv-template.plain.html.bak']);
+});
+
+test('a backup says when a recorded pack file is missing', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  rmSync(join(r, 'templates/demo/cv-template.plain.html'));
+  const { warnings, failed } = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(failed, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^templates\/demo\/cv-template\.plain\.html is recorded in templates\.lock but is missing/);
+});
