@@ -34,7 +34,7 @@ latex:
 
 ## Pipeline
 
-**Locked Sections:** If `cv.locked_sections` is defined in `profile.yml`, NEVER remove, shorten, or paraphrase those sections during CV generation or tailoring. They must appear verbatim. (Note: Programmatic validation of locked sections is enforced in the HTML/PDF pipeline; it is not yet covered in the LaTeX pipeline.)
+**Locked Sections:** If `cv.locked_sections` is defined in `profile.yml`, NEVER remove, shorten, or paraphrase those sections during CV generation or tailoring. They must appear verbatim. `generate-latex.mjs` checks this before compiling, against the `--source` `.tex`. A locked section that file does not have gets a warning. If it stops, remove the patches to that section and rebuild.
 
 1. Resolve source `.tex` path (see above)
 2. Run: `node extract-latex-content.mjs <source.tex> --out /tmp/cv-slots-{company}.json`

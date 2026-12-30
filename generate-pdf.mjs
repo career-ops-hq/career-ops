@@ -610,6 +610,37 @@ export function lockedSectionExcerpts(expected, found, context = 80) {
 }
 
 /**
+ * The sections of cv.md by key, each with its body text. Shared by the HTML and
+ * LaTeX locked-section checks, so both read the same source text.
+ * @param {string} cvMarkdown
+ * @returns {Map<string, string>}
+ */
+export function cvSourceSections(cvMarkdown) {
+  // Each heading's section runs to the next heading of the same or a higher
+  // level, measured from that heading itself: a cv.md that opens with a
+  // `# Name` title must not swallow the `##` sections below it. When two
+  // headings fold to the same key, the shallower (then the first) one wins.
+  const sourceLines = cvMarkdown.split(/\r?\n/);
+  const headings = [];
+  sourceLines.forEach((line, index) => {
+    const heading = sourceHeading(line);
+    if (heading) headings.push({ index, level: heading.level, key: sectionKey(heading.title) });
+  });
+  const sourceMap = new Map();
+  const sourceLevels = new Map();
+  headings.forEach((heading, i) => {
+    if (sourceLevels.has(heading.key) && sourceLevels.get(heading.key) <= heading.level) return;
+    const next = headings.slice(i + 1).find(other => other.level <= heading.level);
+    const end = next ? next.index : sourceLines.length;
+    // A Pandoc span in the body is compared as the text the CV shows.
+    const body = sourceLines.slice(heading.index + 1, end).map(unwrapPandocLine);
+    sourceMap.set(heading.key, body.length ? body.join('\n') + '\n' : '');
+    sourceLevels.set(heading.key, heading.level);
+  });
+  return sourceMap;
+}
+
+/**
  * Validate that sections marked as locked in config/profile.yml are identical
  * (ignoring formatting) between the source cv.md and the rendered HTML.
  * @param {string} html 
@@ -634,28 +665,7 @@ export function validateLockedSections(html, cvMarkdown, lockedKeys) {
     renderedMap.set(lastKey, html.substring(lastIndex));
   }
 
-  // Each heading's section runs to the next heading of the same or a higher
-  // level, measured from that heading itself: a cv.md that opens with a
-  // `# Name` title must not swallow the `##` sections below it. When two
-  // headings fold to the same key, the shallower (then the first) one wins.
-  const sourceLines = cvMarkdown.split(/\r?\n/);
-  const headings = [];
-  sourceLines.forEach((line, index) => {
-    const heading = sourceHeading(line);
-    if (heading) headings.push({ index, level: heading.level, key: sectionKey(heading.title) });
-  });
-  const sourceMap = new Map();
-  const sourceLevels = new Map();
-  headings.forEach((heading, i) => {
-    if (sourceLevels.has(heading.key) && sourceLevels.get(heading.key) <= heading.level) return;
-    const next = headings.slice(i + 1).find(other => other.level <= heading.level);
-    const end = next ? next.index : sourceLines.length;
-    // A Pandoc span in the body is compared as the text the CV shows.
-    const body = sourceLines.slice(heading.index + 1, end).map(unwrapPandocLine);
-    sourceMap.set(heading.key, body.length ? body.join('\n') + '\n' : '');
-    sourceLevels.set(heading.key, heading.level);
-  });
-
+  const sourceMap = cvSourceSections(cvMarkdown);
   for (const key of lockedKeys) {
     if (!sourceMap.has(key)) {
       const availableKeys = Array.from(sourceMap.keys()).map(k => `'${k}'`).join(', ');

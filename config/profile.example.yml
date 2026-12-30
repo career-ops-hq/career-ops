@@ -303,7 +303,7 @@ cv:
   # upload_copy: true
 
   # Sections that the AI must never remove, shorten, or paraphrase during CV generation or tailoring.
-  # (Enforced programmatically in HTML/PDF pipeline via build-cv-html and generate-pdf; LaTeX pipeline is not covered yet.)
+  # (Enforced programmatically: build-cv-html and generate-pdf for HTML/PDF, generate-latex for LaTeX.)
   # locked_sections:
   #   - "Open Source Contributions"
   #   - "GitHub Projects"

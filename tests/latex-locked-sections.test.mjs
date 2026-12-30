@@ -1,0 +1,180 @@
+// tests/latex-locked-sections.test.mjs — cv.locked_sections on the LaTeX path (#10594)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runLatexLockedSections } from '../generate-latex.mjs';
+import { texToText } from '../lib/latex-locked-sections.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ALL = ['Professional Summary', 'Experience', 'Projects', 'Awards', 'Education', 'Skills'];
+
+const CV = `# Jane Smith
+
+## Professional Summary
+
+Builds payment systems & tools; cut costs by 35%.
+
+## Experience
+
+### Example Corp — Berlin
+
+**Backend Developer**
+
+2021 - Present
+
+- Built a **billing service** in Python
+- Moved the ledger to C# and PostgreSQL
+
+## Projects
+
+### [Ledger CLI](https://example.com/ledger)
+
+- Keeps books from the command line
+
+## Awards
+
+- Community Award, Example Foundation, 2023
+
+## Education
+
+### Example University — Berlin
+
+BSc Computer Science, 2020
+
+## Skills
+
+- Languages: Python, SQL
+`;
+
+const PAYLOAD = {
+  name: 'Jane Smith',
+  contact_line: 'Berlin',
+  email: { url: 'jane@example.com', display: 'jane@example.com' },
+  linkedin: { url: 'https://example.com/in/jane', display: 'example.com/in/jane' },
+  github: { url: 'https://example.com/jane', display: 'example.com/jane' },
+  summary: 'Builds payment systems & tools; cut costs by 35%.',
+  experience: [{
+    company: 'Example Corp', role: 'Backend Developer', location: 'Berlin', dates: '2021 - Present',
+    bullets: ['Built a **billing service** in Python', 'Moved the ledger to C# and PostgreSQL'],
+  }],
+  projects: [{ name: 'Ledger CLI', url: 'https://example.com/ledger', dates: '', bullets: ['Keeps books from the command line'] }],
+  awards: [{ title: 'Community Award', org: 'Example Foundation', year: '2023' }],
+  education: [{ institution: 'Example University', location: 'Berlin', degree: 'BSc Computer Science', dates: '2020' }],
+  skills: [{ category: 'Languages', items: 'Python, SQL' }],
+};
+
+function workspace(t, { cv = CV, locked = ALL } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'latex-locked-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'cv.md'), cv);
+  writeFileSync(join(root, 'config', 'profile.yml'), locked ? `cv:\n  locked_sections: ${JSON.stringify(locked)}\n` : 'cv: {}\n');
+  return root;
+}
+
+const run = (script, args, root) => spawnSync(process.execPath, [join(ROOT, script), ...args], {
+  cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' },
+});
+
+/** Build a .tex with the real builder and shipped template. */
+function build(root, change = () => {}) {
+  const payload = structuredClone(PAYLOAD);
+  change(payload);
+  writeFileSync(join(root, 'cv.json'), JSON.stringify(payload));
+  const result = run('build-cv-latex.mjs', [join(root, 'cv.json'), join(root, 'cv.tex')], root);
+  assert.equal(result.status, 0, result.stderr);
+  return readFileSync(join(root, 'cv.tex'), 'utf-8');
+}
+
+test('an untouched CV passes with every section locked', async (t) => {
+  const root = workspace(t);
+  assert.equal(await runLatexLockedSections(build(root), { root }), null);
+});
+
+for (const [name, change, expected] of [
+  ['a dropped section', (p) => { delete p.awards; }, /'awards' was modified[\s\S]*Missing words: community award example foundation 2023/],
+  ['a shortened bullet', (p) => { p.experience[0].bullets[1] = 'Moved the ledger to C#'; }, /'experience'[\s\S]*Missing words: and postgresql/],
+  ['a paraphrased summary', (p) => { p.summary = 'Creates payment systems & tools; cut costs by 35%.'; }, /'summary'[\s\S]*Missing words: builds\nAdded words: creates/],
+  ['an added skill', (p) => { p.skills[0].items += ', Rust'; }, /'skills'[\s\S]*Added words: rust/],
+  ['swapped bullets', (p) => { p.experience[0].bullets.reverse(); }, /'experience'[\s\S]*out of order/],
+  ['words moved between bullets', (p) => {
+    p.experience[0].bullets = ['Built a billing service in PostgreSQL', 'Moved the ledger to C# and Python'];
+  }, /'experience'[\s\S]*reworded or out of order/],
+]) {
+  test(`${name} is reported`, async (t) => {
+    const root = workspace(t);
+    assert.match(await runLatexLockedSections(build(root, change), { root }), expected);
+  });
+}
+
+test('changes to sections that are not locked are allowed', async (t) => {
+  const root = workspace(t, { locked: ['Awards'] });
+  const tex = build(root, (p) => { p.summary = 'Something else.'; p.experience[0].bullets.reverse(); });
+  assert.equal(await runLatexLockedSections(tex, { root }), null);
+});
+
+test('no locked_sections, an empty list or no profile changes nothing', async (t) => {
+  for (const locked of [null, []]) {
+    assert.equal(await runLatexLockedSections('no sections here', { root: workspace(t, { locked }) }), null);
+  }
+  const root = workspace(t);
+  rmSync(join(root, 'config'), { recursive: true });
+  assert.equal(await runLatexLockedSections('no sections here', { root }), null);
+});
+
+test('a locked name that is in no source is reported', async (t) => {
+  const root = workspace(t, { locked: ['Volunteering'] });
+  assert.match(await runLatexLockedSections(build(root), { root }), /'volunteering' not found[\s\S]*'awards'/);
+});
+
+test('latex-tex compares with the user\'s own .tex, not with cv.md', async (t) => {
+  const root = workspace(t, { locked: ['Skills'] });
+  const own = readFileSync(join(ROOT, 'examples', 'latex-tex', 'resume-subheading.tex'), 'utf-8');
+  const source = join(root, 'resume.tex');
+  writeFileSync(source, own);
+  const options = { root, extraSources: [source], compileOnly: true };
+  assert.equal(await runLatexLockedSections(own, options), null);
+
+  const head = own.lastIndexOf('\\section{', own.search(/\\section\{[^}]*Skills/) + 1);
+  assert.ok(head > 0, 'the example has a skills section');
+  const edited = own.slice(0, head) + own.slice(head).replace(/(\{: )(\w+)/, '$1Extra $2');
+  assert.notEqual(edited, own);
+  assert.match(await runLatexLockedSections(edited, options), /'skills'[\s\S]*Added words: extra/);
+});
+
+test('a locked section the user\'s own .tex never had does not block it', async (t) => {
+  const root = workspace(t, { locked: ['Awards'] });
+  const own = readFileSync(join(ROOT, 'examples', 'latex-tex', 'resume-subheading.tex'), 'utf-8');
+  const source = join(root, 'resume.tex');
+  writeFileSync(source, own);
+  assert.equal(await runLatexLockedSections(own, { root, extraSources: [source], compileOnly: true }), null);
+  assert.match(await runLatexLockedSections(own, { root, extraSources: [source] }), /'awards' was modified/);
+});
+
+test('commented-out LaTeX does not count as the section', async (t) => {
+  const root = workspace(t, { locked: ['Awards'] });
+  const tex = build(root).replace(/^(\s*)(\\resumeAwardHeading|\{\\textbf\{Community)/gm, '$1% $2');
+  assert.match(await runLatexLockedSections(tex, { root }), /'awards' was modified/);
+});
+
+test('texToText keeps the text and drops layout', () => {
+  const text = (tex) => texToText(tex).replace(/\s+/g, ' ').trim();
+  assert.equal(text(String.raw`\vspace{-3pt}\href{https://example.com/a}{\textbf{R\&D}} 35\%`), 'R&D 35%');
+  assert.equal(text(String.raw`\begin{itemize}[leftmargin=0.1in, label={}]\item One\\[4pt] Two\end{itemize}`), 'One Two');
+  assert.equal(text(String.raw`\begin{tabularx}{\textwidth}{@{}lX@{}}Go & Rust\end{tabularx}`), 'Go & Rust');
+});
+
+test('the CLI blocks before compiling, even with the fact check skipped', (t) => {
+  const root = workspace(t);
+  build(root, (p) => { delete p.awards; });
+  const result = run('generate-latex.mjs', [join(root, 'cv.tex'), join(root, 'cv.pdf'), '--skip-fact-check'], root);
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.valid, false);
+  assert.equal(report.compiled, false);
+  assert.match(report.issues[0], /Locked section 'awards' was modified/);
+});
