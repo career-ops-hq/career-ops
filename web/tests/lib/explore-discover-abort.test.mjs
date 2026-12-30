@@ -213,7 +213,10 @@ test("AI hunt writes its URL after the stream has settled, not before", () => {
   for (; at >= 0; at = body.indexOf("writeSearchUrl(", at + 1)) {
     assert.ok(at > request, "no URL write before the hunt request is sent");
   }
-  assert.ok(body.indexOf("writeSearchUrl(aiToParams(intent))", body.indexOf("} catch (e) {", request)) > 0);
+  // The catch that settles the request, not the one inside it that only words a cut-off stream.
+  const settled = body.indexOf("aborted = isAbortError(e)", request);
+  assert.ok(settled > request, "the hunt request is settled in a catch that tells an abort apart");
+  assert.ok(body.indexOf("writeSearchUrl(aiToParams(intent))", settled) > settled);
 });
 
 test("a settled run publishes its URL only while it still owns the generation", () => {
