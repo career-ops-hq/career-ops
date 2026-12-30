@@ -29,9 +29,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  atsOutranks, compFromAts, compFromReport, isPosted, normalizeCompFields, writeCompFields,
+  applyAtsComp as applyAtsCompToReport, compFromAts, compFromReport, writeCompFields,
 } from './lib/comp-fields.mjs';
-import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -78,11 +77,10 @@ export function applyAtsComp(path, atsText, { apply = false } = {}) {
   const fields = compFromAts(atsText);
   if (!fields) return { status: 'unparsed', fields: null };
   const md = readFileSync(path, 'utf-8');
-  if (!atsOutranks(normalizeCompFields(loadMachineSummary(md)))) return { status: 'kept', fields: null };
-  const own = compFromReport(md);
-  if (own.status === 'ambiguous' || isPosted(own.fields?.comp_source)) return { status: 'kept', fields: null };
-  const next = writeCompFields(md, fields);
-  if (next === null) return { status: 'no_machine_summary', fields };
+  const next = applyAtsCompToReport(md, atsText);
+  if (next === null) {
+    return writeCompFields(md, fields) === null ? { status: 'no_machine_summary', fields } : { status: 'kept', fields: null };
+  }
   if (apply && next !== md) writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
   return { status: apply ? 'written' : 'would_write', fields };
 }

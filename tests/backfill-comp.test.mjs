@@ -117,3 +117,13 @@ test('--apply --file=REPORT --ats=TEXT writes that report and no other', () => {
     assert.match(readFileSync(join(reports, '002-contoso.md'), 'utf8'), /comp_min: 90000/);
   });
 });
+
+test('an ATS figure is held back when Block D has an unattributed range', () => {
+  withDir((dir) => {
+    const path = join(dir, '003-unclear.md');
+    const md = `${report(['role: Analyst', 'advertised_comp: null', 'comp_source: none'])}\n## D) Compensation and Demand\n\nRange $100K-$130K mentioned in an old thread.\n`;
+    writeFileSync(path, md);
+    assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'kept');
+    assert.equal(readFileSync(path, 'utf8'), md);
+  });
+});
