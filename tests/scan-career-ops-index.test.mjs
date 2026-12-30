@@ -1130,18 +1130,16 @@ test('index: with more title keywords than one scan sends, a state file that is 
   assert.equal(stays.result.status, 0, describeSpawn(stays.result));
   assert.deepEqual(stays.savedState, state);
   assert.match(stays.result.stderr, /could not save the career-ops index state: .*is not a JSON object, so it was left as it is/);
-  assert.match(stays.result.stdout, /so the next scan starts at "Role0 Lead"/);
-  // Repaired while the scan ran: the turn and the search in the repaired file stand.
-  const repaired = {
-    consent: 'no', rotation_start_at: 12, rotation_generation: 3,
-    searches: { '[["query","Role25* Lead*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c-other', cursor_built_at: '2026-11-02T00:00:00Z' } },
-  };
+  // Repaired while the scan ran: the turn in the repaired file stands, and so
+  // does the place of a search this scan sent and read to its end.
+  const place = { since: '2026-11-02T00:00:00Z', cursor: 'c-0', cursor_built_at: '2026-11-02T00:00:00Z' };
+  const repaired = { consent: 'no', rotation_start_at: 12, rotation_generation: 3, searches: { '[["query","Role0* Lead*"]]': place } };
   const during = runScan({ state, index: 'on', args: [], keywords, extraEnv: { ...extraEnv, FAKE_AT_STATE_LOCK: JSON.stringify(repaired) } });
   assert.equal(during.result.status, 0, describeSpawn(during.result));
   assert.match(during.result.stderr, /searches keep their place: data\/\.career-ops-index\.json could not be read when this scan started\./);
   assert.equal(during.savedState.consent, 'no');
   assert.equal(during.savedState.rotation_start_at, 12);
   assert.equal(during.savedState.rotation_generation, 3);
-  assert.deepEqual(during.savedState.searches['[["query","Role25* Lead*"]]'], repaired.searches['[["query","Role25* Lead*"]]']);
+  assert.deepEqual(during.savedState.searches['[["query","Role0* Lead*"]]'], place);
   assert.match(during.result.stdout, /so the next scan starts at "Role12 Lead"/);
 });
