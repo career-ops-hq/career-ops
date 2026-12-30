@@ -23,7 +23,6 @@ export type ScheduledPipeline = {
   archivePostings: boolean;
   refresh: boolean;
   commute: boolean;
-  score?: { model?: string; limit: number; livenessGate: boolean; resumePaused: boolean };
 };
 
 export type ScheduledJob = {

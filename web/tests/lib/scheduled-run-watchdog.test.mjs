@@ -80,3 +80,12 @@ for (const [label, job, env, minutes] of [
   });
 }
 
+
+test("answers 504 after the limit even when a step keeps stderr open", async () => {
+  const h = routeHarness();
+  const { response } = await h.start();
+  // "close" never fires. Each timer may start the next one.
+  for (let i = 0; i < h.timers.length; i += 1) h.timers[i].callback();
+  const pending = new Promise((resolve) => setTimeout(resolve, 200, "pending"));
+  assert.equal(await Promise.race([response.then((r) => r.status), pending]), 504);
+});
