@@ -313,15 +313,19 @@ test('the commit step leaves the patterns in a Git hook of the user working', ()
   assert.deepEqual(inHead(git), ['store/pipeline.md']);
 
   // The hook does run: it stops a commit that stages nothing its pattern finds.
+  // A file that was left out is still named when the commit itself fails.
   writeFileSync(path.join(root, 'notes.txt'), 'no match for the pattern\n');
+  const lane = path.join(mkdtempSync(path.join(sandbox, 'lane-')), 'pipeline.md');
+  writeFileSync(lane, '- [ ] https://acme.test/jobs/lane | Acme | Engineer\n');
   process.env.GIT_CONFIG_VALUE_0 = path.dirname(hook);
   try {
-    result = commitCapture({ dataRoot: root, files: [path.join(root, 'notes.txt')], message: 'capture' });
+    result = commitCapture({ dataRoot: root, files: [lane, path.join(root, 'notes.txt')], message: 'capture' });
   } finally {
     process.env.GIT_CONFIG_VALUE_0 = hooks;
   }
   assert.equal(result.committed, false);
   assert.match(result.reason, /^commit-failed/);
+  assert.deepEqual(result.uncommitted, [{ file: path.join(real(path.dirname(lane)), 'pipeline.md'), why: 'outside-repo' }]);
 });
 
 test('a link to a folder commits the link, not what the folder holds', (t) => {

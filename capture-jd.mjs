@@ -796,7 +796,7 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
 
   const commit = git(['commit', '-m', message, '--', ...inRepo.map(lit)]);
   if (commit.status !== 0) {
-    return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}` };
+    return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}`, ...left };
   }
 
   const sha = git(['rev-parse', '--short', 'HEAD']);
