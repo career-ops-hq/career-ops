@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { NODE, ROOT } from './helpers.mjs';
 import { atomicWrite } from '../capture-jd.mjs';
 import { followupsLockKey } from '../followup-seed.mjs';
+import { setInboxSkip } from '../inbox-skip.mjs';
 import { atomicWriteFile } from '../scan.mjs';
 import { replaceUserFile, userFileWriteTarget } from '../tracker-utils.mjs';
 
@@ -158,6 +159,19 @@ test('agent-inbox.mjs ticks the request in the inbox that the link opens', { ski
     encoding: 'utf8', timeout: 30_000, env: { ...process.env, CAREER_OPS_INBOX: link },
   });
   assert.equal(readFileSync(opened, 'utf8'), '# Agent Inbox\n\n- [x] scan the boards → result: two new\n');
+  assert.equal(readFileSync(other, 'utf8'), 'another file\n');
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link stays a link');
+});
+
+test('inbox-skip.mjs ticks the row in the pipeline that the link opens', { skip }, async () => {
+  const url = 'https://jobs.example.com/acme/1';
+  const row = `${url} | Acme | Platform Engineer`;
+  const { link, opened, other } = linkThroughBridge('pipeline.md', `## Pending\n\n- [ ] ${row}\n`);
+  const result = await setInboxSkip(link, url, true);
+  assert.deepEqual([result.ok, result.matched, result.changed], [true, 1, 1]);
+  assert.equal(readFileSync(opened, 'utf8'), `## Pending\n\n- [x] ${row}\n`);
+  await setInboxSkip(link, url, false);
+  assert.equal(readFileSync(opened, 'utf8'), `## Pending\n\n- [ ] ${row}\n`, 'undo restores the same file');
   assert.equal(readFileSync(other, 'utf8'), 'another file\n');
   assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link stays a link');
 });
