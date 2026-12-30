@@ -679,6 +679,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Planning the steps": "Planlegging av trinnene",
   "Portals": "Portaler",
   "posted": "lagt ut",
+  "Posted {date}": "Publisert {date}",
   "Posted (newest)": "Publisert (nyeste)",
   "Posted (oldest)": "Publisert (eldste)",
   "Posted / est.": "Publisert / ansl.",
