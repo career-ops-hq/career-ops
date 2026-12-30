@@ -17,7 +17,7 @@ import {
   runNowPlan,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { removeOverlay, buildScanCommand, executeJob, requestedSteps } from "../../scripts/scheduled-jobs-runner.mjs";
+import { removeOverlay, buildScanCommand, executeJob, requestedSteps, plannedOnly } from "../../scripts/scheduled-jobs-runner.mjs";
 
 // A lane exported by the developer's shell must not change what a test expects.
 delete process.env.CAREER_OPS_PIPELINE;
@@ -758,4 +758,11 @@ test("a backtick-quoted lane in .env reads as dotenv reads it", () => {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("a planned step name admits only as many steps as were budgeted", () => {
+  const steps = [{ name: "refresh", id: 1 }, { name: "archive", id: 2 }, { name: "refresh", id: 3 }];
+  assert.deepEqual(plannedOnly(steps, ["refresh", "archive"]).map((step) => step.id), [1, 2]);
+  assert.deepEqual(plannedOnly(steps, ["refresh", "refresh"]).map((step) => step.id), [1, 3]);
+  assert.deepEqual(plannedOnly(steps, null), steps);
 });

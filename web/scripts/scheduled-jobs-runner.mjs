@@ -531,7 +531,7 @@ export function executeJob(root, job, options = {}) {
   // Steps without a --pipeline flag (archive, scoring) read the variable.
   const inboxEnv = { CAREER_OPS_PIPELINE: lane };
   const planned = options.plannedSteps;
-  const steps = postScanSteps(job, CODE_ROOT, root, lane).filter((step) => !planned || planned.includes(step.name)).map((step) => ({ ...step, env: inboxEnv }));
+  const steps = plannedOnly(postScanSteps(job, CODE_ROOT, root, lane), planned).map((step) => ({ ...step, env: inboxEnv }));
   let lockFd = null;
   try {
     lockFd = acquireScanLock(env, spawnFn);
@@ -631,6 +631,18 @@ async function takeDueJob(storePath) {
 function requestedJobId(args) {
   const index = args.indexOf("--job");
   return index >= 0 ? args[index + 1] || null : null;
+}
+
+/** Names repeat (every refresh script is "refresh"), so each planned name admits one step. */
+export function plannedOnly(steps, planned) {
+  if (!planned) return steps;
+  const left = [...planned];
+  return steps.filter((step) => {
+    const index = left.indexOf(step.name);
+    if (index < 0) return false;
+    left.splice(index, 1);
+    return true;
+  });
 }
 
 /** The step names a "Run now" request budgeted for, or null when the runner was started without them. */
