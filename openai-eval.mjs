@@ -489,6 +489,9 @@ try {
       headers,
       body: requestBody,
       signal,
+      // Never follow a redirect: Node re-POSTs the body on 307/308, sending the
+      // CV and JD to whatever host the redirect names. openai-tailor does the same.
+      redirect: 'error',
     });
   };
 
