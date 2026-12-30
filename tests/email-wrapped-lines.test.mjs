@@ -46,7 +46,10 @@ for (const [label, text, want] of [
   ['the line after a line that ends in a colon stays', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane'],
   ['a lower-case "on ... wrote:" line stays, and so does the line after it', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\nhi Jane', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\nhi Jane'],
   ['"on ..." stays when "wrote:" is on the next line', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam Poe <sam@example.com>\nwrote:\nhi Jane', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam Poe <sam@example.com>\nwrote:\nhi Jane'],
+  ['"on ..." stays when the header runs over three lines', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam Poe\n<sam@example.com>\nwrote:\nhi Jane', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam Poe\n<sam@example.com>\nwrote:\nhi Jane'],
+  ['"on ... wrote:" stays when quoted lines follow', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\n> hi Jane', 'no news about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\n> hi Jane'],
   ['a line that opens with "on" and is no email header is joined', 'invite you to an interview\non tuesday at 10:00', 'invite you to an interview on tuesday at 10:00'],
+  ['a wrapped "on ..." line right above a header is joined', 'looking forward to meeting you\non 12 January 2027 at 10:00\nOn Tue, 29 Dec 2026, Sam wrote:\nhi Jane', 'looking forward to meeting you on 12 January 2027 at 10:00\nOn Tue, 29 Dec 2026, Sam wrote:\nhi Jane'],
   ['a line that opens with "if" is joined like any other', 'invite you to an interview\nif there is a match', 'invite you to an interview if there is a match'],
   ['a line that opens with a capital stays', 'the interview\nWith kind regards', 'the interview\nWith kind regards'],
   ['a line that opens with a digit stays', 'call us on\n555 0100', 'call us on\n555 0100'],
@@ -214,13 +217,13 @@ for (const [label, body] of [
   if (readLower.classification === 'invite' && !readLower.refusedCall) pass('analyzeInvite: an earlier email under a lower-case "on ... wrote:" is still the earlier email');
   else fail(`analyzeInvite: an earlier email under a lower-case "on ... wrote:" was read as the reply: ${readLower.classification}, refused call ${show(readLower.refusedCall)}`);
 
-  // Its send time is not a time offered for an interview.
-  {
+  // Its send time is not a time offered for an interview, quoted with ">" or not.
+  for (const old of ['hi Jane, is there any news?', '> hi Jane, is there any news?']) {
     const { type, suggestedTrackerUpdate } = classifyReply({
       from: 'Jane Roe <jane@acme.example>', subject: 'Re: Interview at Acme Robotics', received_at: '2026-12-30T12:00:00Z',
-      body_snippet: 'Hi Sam,\n\nThanks for your patience, there is no news yet about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\nhi Jane, is there any news?',
+      body_snippet: `Hi Sam,\n\nThanks for your patience, there is no news yet about your interview\non Tue, 29 Dec 2026 at 10:00, Sam wrote:\n${old}`,
     });
-    same('classifyReply: the send time of an earlier email under a lower-case "on ... wrote:" is no interview time', `${type} -> ${suggestedTrackerUpdate}`, 'Unknown -> Needs Review');
+    same(`classifyReply: the send time of an earlier email under a lower-case "on ... wrote:" is no interview time: ${show(old)}`, `${type} -> ${suggestedTrackerUpdate}`, 'Unknown -> Needs Review');
   }
 
   // "... has been cancelled" over a line that opens with "if" reads "cancelled
