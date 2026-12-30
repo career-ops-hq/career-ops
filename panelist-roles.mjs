@@ -98,8 +98,13 @@ export function loadTable(path = DEFAULT_TABLE) {
 }
 
 /** Classify one title. No title or no keyword hit -> the fallback. */
+// "Principal Engineer" is a senior individual contributor, not a manager: drop
+// the word when a technical title follows it ("Principal Data Scientist").
+// "School Principal" and "Principal Engineering Manager" keep it.
+const PRINCIPAL_IC = /(?<![\p{L}\p{N}])principal\s+(?=(?:[\p{L}\p{N}&\/+#.-]+\s+){0,3}?(?:engineer|developer|scientist|architect)(?![\p{L}\p{N}]))/gu;
+
 export function classifyTitle(title, table) {
-  const t = String(title ?? '').toLowerCase();
+  const t = String(title ?? '').toLowerCase().replace(PRINCIPAL_IC, '');
   const hits = t ? table.roles.filter((r) => r.keywords.some((k) => k.re.test(t))) : [];
   if (hits.length === 0) return { role: table.fallback.id, label: table.fallback.label, focus: table.fallback.focus, alsoMatches: [] };
   return { role: hits[0].id, label: hits[0].label, focus: hits[0].focus, alsoMatches: hits.slice(1).map((h) => h.id) };

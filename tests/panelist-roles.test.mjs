@@ -109,6 +109,12 @@ eq('no keyword hit is unknown', classifyTitle('Wizard of Snacks', table).role, '
 eq('empty title is unknown', classifyTitle('', table).role, 'unknown');
 eq('whole-word keyword: hr', [classifyTitle('HR Business Partner', table).role, classifyTitle('Shrimp Buyer', table).role], ['recruiter-ta-hr', 'unknown']);
 eq('whole-word keyword: lead is not leadership', classifyTitle('Leadership Coach', table).role, 'unknown');
+for (const title of ['Principal Engineer', 'Principal Software Engineer', 'Principal Data Scientist', 'Principal Architect']) {
+  eq(`principal before a technical title: ${title}`, classifyTitle(title, table).role, 'technical');
+}
+for (const title of ['School Principal', 'Engineering Manager', 'Principal Engineering Manager']) {
+  eq(`manager title stays: ${title}`, classifyTitle(title, table).role, 'hiring-manager');
+}
 
 // 6. Prompt-injection style text is data: no panelist, nothing executed
 {
