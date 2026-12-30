@@ -1679,3 +1679,23 @@ test('an edit to a file only the failed new version has does not block the next 
   replace();
   assert.equal(readFileSync(join(r, `${added}.bak`), 'utf-8'), 'my edit');
 });
+
+test('a backup still names a set-aside pack file after its pack is removed', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  for (const name of ['cv-template.plain.html.bak', 'notes.bak']) writeFileSync(join(r, 'templates/demo', name), 'mine');
+  removePack(r, 'demo');
+  const { warnings, failed } = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(failed, []);
+  assert.deepEqual(warnings.map((w) => w.split(' ')[0]), ['templates/demo/cv-template.plain.html.bak']);
+});
+
+test('a backup says when a recorded pack file is missing', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  rmSync(join(r, 'templates/demo/cv-template.plain.html'));
+  const { warnings, failed } = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(failed, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^templates\/demo\/cv-template\.plain\.html is recorded in templates\.lock but is missing/);
+});
