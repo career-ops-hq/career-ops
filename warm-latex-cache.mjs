@@ -123,7 +123,8 @@ export function buildProbeTex(variant, dir, { probeRoot = probeDataRoot(dir), ti
 /** Build one template variant into `dir` and compile it, returning the outcome. */
 function warmVariant(variant, dir, timeoutMs) {
   const pdf = join(dir, `${variant}.pdf`);
-  const build = buildProbeTex(variant, dir);
+  const probeRoot = probeDataRoot(dir);
+  const build = buildProbeTex(variant, dir, { probeRoot });
   if (!build.ok) {
     return { variant, ok: false, kind: 'build', detail: build.detail };
   }
@@ -136,7 +137,8 @@ function warmVariant(variant, dir, timeoutMs) {
     cwd: ROOT,
     encoding: 'utf-8',
     timeout: timeoutMs + 30_000,
-    env: { ...process.env, LATEX_COMPILE_TIMEOUT_MS: String(timeoutMs) },
+    // The probe is not the user's CV, so their cv.locked_sections must not apply.
+    env: { ...probeEnv(probeRoot), LATEX_COMPILE_TIMEOUT_MS: String(timeoutMs) },
   });
   const ms = Date.now() - started;
   let report = null;

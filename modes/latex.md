@@ -4,7 +4,7 @@ Export a tailored, ATS-optimized CV as a `.tex` file and compile it to PDF via `
 
 ## Pipeline
 
-**Locked Sections:** If `cv.locked_sections` is defined in `profile.yml`, NEVER remove, shorten, or paraphrase those sections during CV generation or tailoring. They must appear verbatim. `generate-latex.mjs` checks this before compiling: a locked section must keep every word of `cv.md`, with its bullets unchanged and in order. If it stops, restore the section from `cv.md` and rebuild.
+**Locked Sections:** If `cv.locked_sections` is defined in `profile.yml`, NEVER remove, shorten, or paraphrase those sections during CV generation or tailoring. They must appear verbatim. `generate-latex.mjs` checks this before compiling: a locked section must keep every word of `cv.md`, each entry its own dates and bullets, and every bullet whole and in order. If it stops, restore the section from `cv.md` and rebuild. If it says the `.tex` has no such section and the template has no block for it (Certifications, for example), rebuilding cannot help: tell the user to use `pdf` mode or a `.tex` template that has the section. Never unlock a section yourself.
 
 1. Read `cv.md` as source of truth
 2. Read `config/profile.yml` for candidate identity and contact info

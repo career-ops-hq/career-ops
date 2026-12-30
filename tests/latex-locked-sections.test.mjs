@@ -1,5 +1,5 @@
 // tests/latex-locked-sections.test.mjs — cv.locked_sections on the LaTeX path (#10594)
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runLatexLockedSections } from '../generate-latex.mjs';
 import { texToText } from '../lib/latex-locked-sections.mjs';
+
+// The calls below run in this process, where a developer's own profile override
+// would win over the fixture's profile.
+const PROFILE_OVERRIDE = process.env.CAREER_OPS_PROFILE;
+delete process.env.CAREER_OPS_PROFILE;
+after(() => { if (PROFILE_OVERRIDE !== undefined) process.env.CAREER_OPS_PROFILE = PROFILE_OVERRIDE; });
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ALL = ['Professional Summary', 'Experience', 'Projects', 'Awards', 'Education', 'Skills'];
@@ -80,12 +86,18 @@ const run = (script, args, root) => spawnSync(process.execPath, [join(ROOT, scri
   cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' },
 });
 
-/** Build a .tex with the real builder and shipped template. */
+/**
+ * Build a .tex with the real builder and shipped template. cv.md is set aside
+ * meanwhile: the builder's fact gate would stop some of the changes first.
+ */
 function build(root, change = () => {}) {
   const payload = structuredClone(PAYLOAD);
   change(payload);
   writeFileSync(join(root, 'cv.json'), JSON.stringify(payload));
+  const cv = readFileSync(join(root, 'cv.md'), 'utf-8');
+  rmSync(join(root, 'cv.md'));
   const result = run('build-cv-latex.mjs', [join(root, 'cv.json'), join(root, 'cv.tex')], root);
+  writeFileSync(join(root, 'cv.md'), cv);
   assert.equal(result.status, 0, result.stderr);
   return readFileSync(join(root, 'cv.tex'), 'utf-8');
 }
@@ -103,7 +115,7 @@ for (const [name, change, expected] of [
   ['swapped bullets', (p) => { p.experience[0].bullets.reverse(); }, /'experience'[\s\S]*out of order/],
   ['words moved between bullets', (p) => {
     p.experience[0].bullets = ['Built a billing service in PostgreSQL', 'Moved the ledger to C# and Python'];
-  }, /'experience'[\s\S]*reworded or out of order/],
+  }, /'experience'[\s\S]*reworded, split, merged or out of order/],
 ]) {
   test(`${name} is reported`, async (t) => {
     const root = workspace(t);
@@ -159,6 +171,74 @@ test('commented-out LaTeX does not count as the section', async (t) => {
   const root = workspace(t, { locked: ['Awards'] });
   const tex = build(root).replace(/^(\s*)(\\resumeAwardHeading|\{\\textbf\{Community)/gm, '$1% $2');
   assert.match(await runLatexLockedSections(tex, { root }), /'awards' was modified/);
+});
+
+const TWO_JOBS = CV.replace('## Projects', `### Second Corp — Paris
+
+**Data Developer**
+
+2018 - 2020
+
+- Wrote the nightly reports
+- Ran the data warehouse
+
+## Projects`);
+const SECOND_JOB = {
+  company: 'Second Corp', role: 'Data Developer', location: 'Paris', dates: '2018 - 2020',
+  bullets: ['Wrote the nightly reports', 'Ran the data warehouse'],
+};
+
+for (const [name, change, expected] of [
+  ['two untouched jobs pass', () => {}, null],
+  ['dates swapped between jobs', ([a, b]) => { [a.dates, b.dates] = [b.dates, a.dates]; }, /moved between entries/],
+  ['a bullet moved to another job', ([a, b]) => { b.bullets.unshift(a.bullets.pop()); }, /out of order: moved the ledger/],
+  ['the first bullet moved to the job before', ([a, b]) => { a.bullets.push(b.bullets.shift()); }, /moved between entries/],
+  ['jobs in another order', (jobs) => { jobs.reverse(); }, /moved between entries/],
+  ['a bullet split in two', ([a]) => { a.bullets.splice(0, 1, 'Built a billing service', 'in Python'); }, /split, merged/],
+  ['two bullets merged', ([a]) => { a.bullets = [a.bullets.join(' ')]; }, /split, merged/],
+]) {
+  test(`experience entries: ${name}`, async (t) => {
+    const root = workspace(t, { cv: TWO_JOBS, locked: ['Experience'] });
+    const tex = build(root, (p) => { p.experience.push(structuredClone(SECOND_JOB)); change(p.experience); });
+    const issue = await runLatexLockedSections(tex, { root });
+    if (expected) assert.match(issue, expected);
+    else assert.equal(issue, null);
+  });
+}
+
+test('reordered words outside an entry are reported', async (t) => {
+  const root = workspace(t, { locked: ['Professional Summary'] });
+  const tex = build(root, (p) => { p.summary = 'Builds tools & payment systems; cut costs by 35%.'; });
+  assert.match(await runLatexLockedSections(tex, { root }), /order of the words changed/);
+});
+
+test('comments, tags and entities in cv.md are not expected as words', async (t) => {
+  const cv = CV
+    .replace('Builds payment systems & tools', '<!-- visibility: ask -->\nBuilds <b>payment</b> systems &amp; tools')
+    .replace('- Languages', '- <br>Languages');
+  const root = workspace(t, { cv, locked: ['Professional Summary', 'Skills'] });
+  assert.equal(await runLatexLockedSections(build(root), { root }), null);
+});
+
+test('a URL shown in cv.md must stay visible or become a link', async (t) => {
+  const url = 'https://example.com/ledger';
+  const root = workspace(t, { cv: CV.replace('[Ledger CLI](https://example.com/ledger)', `Ledger CLI ${url}`), locked: ['Projects'] });
+  assert.equal(await runLatexLockedSections(build(root), { root }), null);
+  const without = build(root, (p) => { delete p.projects[0].url; });
+  assert.match(await runLatexLockedSections(without, { root }), /Missing links: example\.com\/ledger/);
+  const other = build(root, (p) => { p.projects[0].bullets[0] += ' https://example.com/other'; });
+  assert.match(await runLatexLockedSections(other, { root }), /Added links: example\.com\/other/);
+});
+
+test('a section the template cannot render says so', async (t) => {
+  const root = workspace(t, { cv: `${CV}\n## Certifications\n\n- Example Certificate\n`, locked: ['Certifications'] });
+  assert.match(await runLatexLockedSections(build(root), { root }), /'certifications'[\s\S]*has no such section/);
+});
+
+test('text inside iffalse does not count', async (t) => {
+  const root = workspace(t, { locked: ['Awards'] });
+  const tex = build(root).replace(/(\\resumeAwardListStart\n)([\s\S]*?)(\\resumeAwardListEnd)/, '$1\\iffalse $2 \\fi $3');
+  assert.match(await runLatexLockedSections(tex, { root }), /Missing words: community award/);
 });
 
 test('texToText keeps the text and drops layout', () => {
