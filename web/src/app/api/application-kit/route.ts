@@ -106,7 +106,9 @@ function kitsDir() { return path.join(careerOpsRoot(), "data", "application-kits
 export function readKits() {
   const dir = kitsDir();
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((file) => file.endsWith(".json")).map((file) => {
+  // On a disk that cannot hold extended attributes, macOS keeps them in a
+  // binary `._<name>` file beside each kit.
+  return fs.readdirSync(dir).filter((file) => file.endsWith(".json") && !file.startsWith("._")).map((file) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
     } catch (err: any) {
@@ -426,12 +428,12 @@ function runCli(
       clearTimeout(timer);
       reject(err);
     });
-    child.on("close", (code: number | null) => {
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code !== 0 && !stdout.trim()) {
-        reject(new Error(stderr.slice(0, 500) || `CLI exited with code ${code}`));
+      if (code !== 0 || signal != null) {
+        reject(new Error(stderr.slice(0, 500) || (signal ? `CLI terminated by signal ${signal}` : `CLI exited with code ${code}`)));
       } else {
         resolve({ stdout, stderr });
       }
