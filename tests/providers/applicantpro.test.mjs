@@ -81,6 +81,13 @@ try {
   } else fail('extractDomainId should return null without an id');
 
   // ── parseListResponse(): normalization, gotchas, malformed rows ──
+  const [escapedJob] = mod.parseListResponse({
+    success: true,
+    data: { jobs: [{ id: 1, title: '  R&amp;D   Engineer  ' }] },
+  }, ORIGIN, 'Acme Example');
+  if (escapedJob?.title === 'R&D Engineer') pass('list titles decode HTML entities before whitespace normalization');
+  else fail(`list title was ${escapedJob?.title}`);
+
   const jobs = mod.parseListResponse(listJson(), ORIGIN, 'Acme Example');
   if (jobs.length === 4 && jobs.map((j) => j.externalId).join() === '9000001,9000002,9000003,9000004') {
     pass('keeps the four well-formed postings; drops empty title, missing id, hostile id, duplicate id and null rows');

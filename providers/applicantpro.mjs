@@ -190,7 +190,7 @@ export function parseListResponse(json, origin, companyName) {
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const id = coerceId(row.id);
-    const title = typeof row.title === 'string' ? row.title.replace(/\s+/g, ' ').trim() : '';
+    const title = typeof row.title === 'string' ? decodeEntities(row.title).replace(/\s+/g, ' ').trim() : '';
     // The id becomes a URL path segment: digits only, so nothing host
     // controlled can add a path, query or lone surrogate to the dedup key.
     if (!title || !id || !/^\d+$/.test(id) || seen.has(id)) continue;
