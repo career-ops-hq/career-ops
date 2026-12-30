@@ -1060,7 +1060,7 @@ try {
       // the move pending until the user merges it, as for follow-ups below.
       // Moving again is safe: the rows moved above no longer cite the old number.
       const strayLedger = findStray('contacts.tsv');
-      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; merge its rows into ${strayLedger.resolved} and delete it`);
+      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLedger.resolved} and delete it, otherwise move it out of ${dirname(strayLedger.stray)}`);
     },
     followups: async (moves) => {
       const { recordFollowupRedirects } = await import('./followup-seed.mjs');
@@ -1071,7 +1071,7 @@ try {
       // A stray log may hold more of the moved row's follow-ups (#9088): keep
       // the move pending until the user merges it. A redirect is recorded once.
       const strayLog = findStray('follow-ups.md');
-      if (strayLog) throw new Error(`${strayLog.stray} is no longer read; merge its rows into ${strayLog.resolved} and delete it, or set CAREER_OPS_FOLLOWUPS`);
+      if (strayLog) throw new Error(`${strayLog.stray} is no longer read; if it belongs to this tracker, merge its rows into ${strayLog.resolved} and delete it, otherwise set CAREER_OPS_FOLLOWUPS to ${strayLog.resolved}`);
     },
     salary: async (moves) => {
       const { copySalaryObservations, observationsPath } = await import('./salary-gap.mjs');

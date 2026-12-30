@@ -17,7 +17,7 @@ import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget, statusDateInCell } from './tracker-parse.mjs';
-import { followupsPath, getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
+import { followupsPath, getCareerOpsRoot, getProfilePath, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1405,8 +1405,22 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
 }
 
 // --- Main analysis (disk-backed CLI entry point) ---
+// A log left in data/ goes unread once CAREER_OPS_TRACKER moves the ledgers, and
+// its applications can look overdue (#9088). It may belong to another tracker,
+// so it is named, never merged.
+function warnUnreadLog() {
+  try {
+    for (const { stray, resolved } of strayLedgers(CAREER_OPS, { followups: FOLLOWUPS_FILE, only: 'follow-ups.md' })) {
+      console.error(`[followup-cadence] ${stray} is not read; this tracker's log is ${resolved}. Merge its rows there only if they belong to this tracker.`);
+    }
+  } catch (err) {
+    console.error(`[followup-cadence] cannot look for an unread follow-up log: ${err.message}`);
+  }
+}
+
 function analyze() {
   if (!loadFollowupsEnabled()) return analyzeFromContent('', '', { enabled: false });
+  warnUnreadLog();
   const trackerContent = existsSync(APPS_FILE) ? readFileSync(APPS_FILE, 'utf-8') : '';
   const followupsContent = existsSync(FOLLOWUPS_FILE) ? readFileSync(FOLLOWUPS_FILE, 'utf-8') : '';
   const statusLogContent = existsSync(STATUS_LOG_FILE) ? readFileSync(STATUS_LOG_FILE, 'utf-8') : '';

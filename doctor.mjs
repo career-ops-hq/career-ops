@@ -1773,7 +1773,7 @@ function checkStrayLedgers(root) {
   return {
     warn: true,
     label: `${stray.length} follow-up/contacts ledger${stray.length === 1 ? ' is' : 's are'} no longer read`,
-    fix: stray.map(({ name, stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; merge the rows there if they belong to it, then delete ${file}`
+    fix: stray.map(({ name, stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; if the rows belong to this tracker, merge them there, then delete ${file}; otherwise keep ${file}`
       + (name === 'follow-ups.md' ? `. If it is another tracker's log, set CAREER_OPS_FOLLOWUPS to ${resolved} (close-stale --confirm refuses until then)` : '')),
   };
 }
@@ -1817,6 +1817,9 @@ async function main() {
   console.log('================\n');
 
   const browserProcessEnv = snapshotBrowserProcessEnv();
+  // Before resolveActiveCli() loads .env: the scripts that read the ledgers never
+  // load it, so a tracker only .env names moves nothing for them.
+  const strayLedgerCheck = checkStrayLedgers(projectRoot);
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
   // A data root inside the plugin copy is deleted on the next plugin update,
   // so the checks that create User Layer folders and files skip it.
@@ -1855,7 +1858,7 @@ async function main() {
     await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
-    checkStrayLedgers(projectRoot),
+    strayLedgerCheck,
     ...(userLayerWritable
       ? [checkAutoDir('data'), checkPipelineFile(), checkAutoDir('output'), checkAutoDir('reports')]
       : []),
@@ -2174,6 +2177,9 @@ async function onboardingState(root) {
     .filter((prereq) => !prereqPresent(root, prereq))
     .map(({ path }) => path);
 
+  // Before resolveActiveCli() loads .env: the scripts that read the ledgers never
+  // load it, so a tracker only .env names moves nothing for them.
+  const strayLedgerCheck = checkStrayLedgers(root);
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
 
   // MCP project configuration belongs to the launch checkout. `root` is the
@@ -2197,7 +2203,6 @@ async function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
-  const strayLedgerCheck = checkStrayLedgers(root);
   const fakeIpOptIn = checkFakeIpOptIn(root);
   const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [

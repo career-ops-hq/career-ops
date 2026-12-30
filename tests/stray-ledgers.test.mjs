@@ -256,6 +256,49 @@ test('verify-pipeline names a stray ledger before the tracker exists', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('doctor ignores a tracker only .env names: the ledger scripts never load it', () => {
+  const root = movedTracker();
+  try {
+    writeFileSync(join(root, '.env'), `CAREER_OPS_TRACKER=${join(root, 'elsewhere', 'applications.md')}\n`);
+    // Unset, not blank: dotenv leaves a variable that exists alone.
+    const env = { ...process.env, CAREER_OPS_ROOT: root };
+    for (const k of [...LANES, 'CAREER_OPS_CLI', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete env[k];
+    for (const args of [['--json'], []]) {
+      const r = spawnSync(NODE, [join(ROOT, 'doctor.mjs'), ...args], { cwd: ROOT, env, encoding: 'utf8' });
+      assert.ok(r.stdout.trim(), r.stderr);
+      assert.doesNotMatch(r.stdout, /no longer read/, `doctor ${args.join(' ')}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('no advice deletes a ledger that may be another tracker\'s', () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  const stray = join(root, 'data', 'contacts.tsv');
+  writeFileSync(join(root, 'elsewhere', '.dedup-pending-moves.json'),
+    JSON.stringify({ contacts: [{ from: 9, to: 1 }], followups: [], salary: [], interviews: [] }));
+  try {
+    const lanes = { CAREER_OPS_TRACKER: tracker };
+    const { warnings } = JSON.parse(run('doctor.mjs', ['--json'], root, lanes).stdout);
+    assert.ok(warnings.some((w) => w.includes(`otherwise keep ${stray}`)), JSON.stringify(warnings));
+    const dedup = run('dedup-tracker.mjs', [], root, lanes);
+    assert.match(dedup.stderr, /contacts\.tsv is no longer read; if it belongs to this tracker/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('followup-cadence names a follow-up log it does not read, on stderr only', () => {
+  const root = movedTracker();
+  try {
+    const lanes = { CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') };
+    const r = run('followup-cadence.mjs', [], root, lanes);
+    assert.equal(r.status, 0, r.stderr);
+    JSON.parse(r.stdout);
+    assert.ok(r.stderr.includes(`${join(root, 'data', 'follow-ups.md')} is not read`), r.stderr);
+    const own = run('followup-cadence.mjs', [], root, { ...lanes, CAREER_OPS_FOLLOWUPS: join(root, 'own.md') });
+    assert.doesNotMatch(own.stderr, /is not read/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // chmod does not bind root, and Windows has no such mode.
 const noModes = process.platform === 'win32' || process.getuid?.() === 0;
 
