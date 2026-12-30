@@ -133,6 +133,14 @@ test('relative --file and --reports resolve from the data root', () => {
   });
 });
 
+test('a data root with no reports directory has nothing to backfill', () => {
+  withDir((root) => {
+    assert.equal(backfillReports(join(root, 'reports')).counts.total, 0);
+    writeFileSync(join(root, 'not-a-directory'), '');
+    assert.throws(() => backfillReports(join(root, 'not-a-directory')), { code: 'ENOTDIR' });
+  });
+});
+
 test('an ATS figure is held back when Block D has an unattributed range', () => {
   withDir((dir) => {
     const path = join(dir, '003-unclear.md');

@@ -39,7 +39,13 @@ const REPORT_NAME_RE = /^\d{3,}-(?!\d{2}-\d{2}-).+\.md$/;
 
 /** Scan a reports directory. Pure except for the optional write. */
 export function backfillReports(dir, { apply = false } = {}) {
-  const files = readdirSync(dir).filter((f) => REPORT_NAME_RE.test(f) && !/-RESERVED\.md$/.test(f)).sort();
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const files = names.filter((f) => REPORT_NAME_RE.test(f) && !/-RESERVED\.md$/.test(f)).sort();
   const counts = { total: files.length, parsed: 0, ambiguous: 0, none: 0, structured: 0, no_machine_summary: 0, written: 0, would_change: 0, estimate_cleared: 0, posted: 0 };
   const rows = [];
   for (const f of files) {
