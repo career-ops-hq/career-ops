@@ -220,6 +220,14 @@ test('comments, tags and entities in cv.md are not expected as words', async (t)
   assert.equal(await runLatexLockedSections(build(root), { root }), null);
 });
 
+test('a comment is hidden whole, and a code span keeps the comment it shows', async (t) => {
+  const cv = CV.replace('- Keeps books from the command line', '- Keeps books <!-- see `ledger` docs --> from the command line `<!-- raw -->`');
+  const root = workspace(t, { cv, locked: ['Projects'] });
+  const bullet = (text) => build(root, (p) => { p.projects[0].bullets = [text]; });
+  assert.equal(await runLatexLockedSections(bullet('Keeps books from the command line `<!-- raw -->`'), { root }), null);
+  assert.match(await runLatexLockedSections(bullet('Keeps books from the command line'), { root }), /Missing words: raw/);
+});
+
 test('a URL shown in cv.md must stay visible or become a link', async (t) => {
   const url = 'https://example.com/ledger';
   const root = workspace(t, { cv: CV.replace('[Ledger CLI](https://example.com/ledger)', `Ledger CLI ${url}`), locked: ['Projects'] });
@@ -252,6 +260,12 @@ test('a one-line project item passes, and its description may not be split', asy
   assert.equal(await runLatexLockedSections(build(root, (p) => projects(p, ['Keeps books from the command line'])), { root }), null);
   const split = build(root, (p) => projects(p, ['Keeps books', 'from the command line']));
   assert.match(await runLatexLockedSections(split, { root }), /split, merged/);
+});
+
+test('a heading may not take the start of a bullet', async (t) => {
+  const root = workspace(t, { locked: ['Projects'] });
+  const tex = build(root, (p) => { p.projects[0].name = 'Ledger CLI Keeps books'; p.projects[0].bullets = ['from the command line']; });
+  assert.match(await runLatexLockedSections(tex, { root }), /split, merged/);
 });
 
 test('escaped characters, code spans and URL case are read as shown', async (t) => {
