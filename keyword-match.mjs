@@ -85,8 +85,8 @@ export function normalizeText(s) {
  * stays a hyphen, and a missing separator ("fullstack") is still another word.
  *
  * "++" and "#" belong to the name in front of them, so "C" is not found in "C++"
- * or "C#". An "&" between two single letters makes one name as well: "R" is not
- * found in "R&D", but it is in "R&Python".
+ * or "C#", but "Python" is in "#Python#Java". An "&" between two single letters
+ * makes one name as well: "R" is not found in "R&D", but it is in "R&Python".
  *
  * @param {string} t - A term already passed through normalizeText().
  * @returns {RegExp} A global pattern.
@@ -94,8 +94,8 @@ export function normalizeText(s) {
 function termPattern(t) {
   const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
-  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|(?<![\\p{L}\\p{N}])[a-z]&', '|&[a-z](?![\\p{L}\\p{N}#]|\\+\\+)'] : ['', ''];
-  return new RegExp(`(?<![a-z0-9]${joinedBefore})${escaped}(?![a-z0-9#]|\\+\\+${joinedAfter})`, 'gu');
+  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|(?<![\\p{L}\\p{N}])[a-z]&', '|&[a-z](?![\\p{L}\\p{N}]|#(?!\\p{L})|\\+\\+)'] : ['', ''];
+  return new RegExp(`(?<![a-z0-9]${joinedBefore})${escaped}(?![a-z0-9]|#(?!\\p{L})|\\+\\+${joinedAfter})`, 'gu');
 }
 
 /**

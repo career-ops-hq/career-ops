@@ -11,6 +11,7 @@ test('a one-letter language is not found inside another name', () => {
     ['R', 'Led the R&D team.'],
     ['D', 'Led the R&D team.'],
     ['R', 'Led R&D+ teams.'],
+    ['R', '#R&D#Python'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).missing, [keyword], cv);
 });
 
@@ -27,6 +28,8 @@ test('the language itself is still found next to them', () => {
     ['R', 'Python&R'],
     ['R', 'R&Développement'],
     ['R', 'Idée&R'],
+    ['Python', '#Python#Java'],
+    ['C++', '#C++#Python'],
     ['Java', 'Java 17+, Spring'],
     ['Research', 'Research&Development'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).present, [keyword], cv);
