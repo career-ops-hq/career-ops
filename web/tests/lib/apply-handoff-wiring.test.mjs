@@ -5,6 +5,7 @@
 // Run: node --test tests/lib/apply-handoff-wiring.test.mjs
 
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
@@ -52,6 +53,7 @@ export async function fillSession(id, answers, fields, cvPath, cvUploadName, rea
   globalThis.__applyFixture.fillCalls += 1;
   globalThis.__applyFixture.fillAnswers = answers;
   globalThis.__applyFixture.readbackAnswers = readbackAnswers;
+  globalThis.__applyFixture.duringFill?.();
   return globalThis.__applyFixture.fillResult;
 }
 export async function heldFill() { return null; }
@@ -70,7 +72,10 @@ export async function finalizeDrivenSession() {
 }
 export async function extractCurrent() { return { form: {} }; }
 export function isApplicationFormFn() { return true; }
-export async function refusedDestination() { return null; }
+export async function refusedDestination() {
+  globalThis.__applyFixture.duringRefusedCheck?.();
+  return globalThis.__applyFixture.refused ?? null;
+}
 export async function restoreTags() {}
 `;
 const cvStub = `
@@ -81,7 +86,10 @@ export async function resolveSessionCv() {
 export function uploadNameForCv() { return "Fixture-Candidate.pdf"; }
 `;
 const driveStub = `
-export async function driveSession() { return globalThis.__applyFixture.driveResult; }
+export async function driveSession() {
+  globalThis.__applyFixture.duringDrive?.();
+  return globalThis.__applyFixture.driveResult;
+}
 `;
 const diagnoseStub = `
 export async function verifyFill(frame, fields, answers) {
@@ -124,7 +132,7 @@ function resetFixture(over = {}) {
       id: "sess-1",
       title: "Role at Fixture",
       url: "https://jobs.example.test/apply",
-      page: {},
+      page: { on() {}, off() {}, mainFrame: () => ({ url: () => "https://jobs.example.test/apply" }) },
       frame: {},
       fields: [],
     },
@@ -258,13 +266,107 @@ test("an AI drive with nothing to review opens no window, and says what is known
   }
 });
 
-test("a page that moved while the AI drive attached the CV is not shown while an answer is missing", async () => {
+/** A page that the test can move, as the browser would report it. */
+function movingPage() {
+  const page = new EventEmitter();
+  let url = "https://jobs.example.test/apply";
+  const frame = { url: () => url };
+  page.mainFrame = () => frame;
+  return {
+    page,
+    move() {
+      url = "https://jobs.example.test/thanks";
+      page.emit("framenavigated", frame);
+    },
+  };
+}
+
+/** The drive's answer when the page moves by itself at `when`. */
+async function driveWhilePageMoves(when, over = {}) {
+  const { page, move } = movingPage();
+  resetFixture({ ...over, [when]: move });
+  globalThis.__applyFixture.session.page = page;
+  return (await postDrive({ answers: [] })).at(-1);
+}
+
+test("a page that moved by itself during an AI drive is shown, though there is no form on it", async () => {
+  const held = { reached: false, turns: 1, reason: "agent-done", steps: [], held: true };
+  for (const [name, over, codes, opened] of [
+    ["the AI is stuck on it", { driveResult: { reached: false, turns: 1, reason: "stuck", steps: [] } }, ["page-moved"], 1],
+    ["it can't be read as a form", { finalizeResult: null }, ["fill-unverified", "page-moved"], 1],
+    ["it starts submitting only then", { finalizeResult: null, handoffResult: false }, ["fill-unverified", "page-moved", "submit-held"], 1],
+    ["it is still blocked", { driveResult: held }, ["page-moved", "submit-held"], 0],
+    ["a newer fill has it", { driveResult: { ...held, held: false, takenOver: () => true } }, ["page-moved", "fill-ended"], 0],
+  ]) {
+    const done = await driveWhilePageMoves("duringDrive", over);
+    assert.equal(done.filled, false, name);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
+    assert.equal(globalThis.__applyFixture.handoffCalls.length, opened, name);
+  }
+});
+
+test("an AI drive that fails after its page moved by itself still says that it may have been sent", async () => {
+  const failed = await driveWhilePageMoves("duringDrive", { handoffThrow: "the window could not be opened" });
+  assert.equal(failed.t, "error");
+  assert.match(failed.message, /may already have been sent.*the window could not be opened/);
+  assert.equal(globalThis.__applyFixture.session.moved, true, "later fills repeat it");
+  // A failure on a page that stayed put says only what failed.
+  resetFixture({ handoffThrow: "the window could not be opened" });
+  assert.deepEqual((await postDrive({ answers: [] })).at(-1), { t: "error", message: "the window could not be opened" });
+});
+
+test("a page that moves after the CV fill's last look at it is not said to be filled", async () => {
+  const done = await driveWhilePageMoves("duringFill", { cvPath: "/fixture/cv.pdf" });
+  assert.equal(done.filled, false);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["page-moved"]);
+  assert.equal(globalThis.__applyFixture.session.moved, true, "later fills repeat it");
+});
+
+test("a page that moved by itself onto a site that is never filled is not opened, and may have been sent", async () => {
+  const refused = { vendor: "workday", label: "Workday", postingUrl: "https://fictional.wd1.myworkdayjobs.com/job/1" };
+  for (const [name, when, over] of [
+    ["with no form on it", "duringDrive", { finalizeResult: null }],
+    ["with the AI stuck on it", "duringDrive", { driveResult: { reached: false, turns: 1, reason: "stuck", steps: [] } }],
+    ["with a form to review", "duringDrive", {}],
+    ["while the CV was attached", "duringFill", { cvPath: "/fixture/cv.pdf" }],
+    ["as the drive itself found", "duringDrive", { driveResult: { reached: false, turns: 1, reason: "unsupported", steps: [], unsupported: refused } }],
+  ]) {
+    const answer = await driveWhilePageMoves(when, { refused, ...over });
+    assert.equal(answer.t, "unsupported", name);
+    assert.match(answer.message, /may already have been sent.*Workday/, name);
+    assert.deepEqual(globalThis.__applyFixture.handoffCalls, [], name);
+  }
+  // A page that the AI's own press took there has sent nothing.
+  resetFixture({ driveResult: { reached: false, turns: 1, reason: "unsupported", steps: [], unsupported: refused } });
+  const pressed = (await postDrive({ answers: [] })).at(-1);
+  assert.equal(pressed.t, "unsupported");
+  assert.doesNotMatch(pressed.message, /may already have been sent/);
+  // Unless an earlier fill saw the page move.
+  resetFixture({ driveResult: { reached: false, turns: 1, reason: "unsupported", steps: [], unsupported: refused } });
+  globalThis.__applyFixture.session.moved = true;
+  assert.match((await postDrive({ answers: [] })).at(-1).message, /may already have been sent.*Workday/);
+});
+
+test("a fill that starts while the site of a moved page is checked keeps the page", async () => {
+  for (const [name, when, over, codes] of [
+    ["with no form on it", "duringDrive", { finalizeResult: null }, ["fill-unverified", "page-moved", "fill-ended"]],
+    ["with a form to review", "duringDrive", {}, ["page-moved", "fill-ended"]],
+  ]) {
+    let taken = false;
+    const done = await driveWhilePageMoves(when, { ...over, driveResult: { reached: true, turns: 1, reason: "agent-done", steps: [], takenOver: () => taken }, duringRefusedCheck: () => { taken = true; } });
+    assert.equal(done.filled, false, name);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
+    assert.deepEqual(globalThis.__applyFixture.handoffCalls, [], name);
+  }
+});
+
+test("a page that moved while the AI drive attached the CV is shown, whatever is still missing", async () => {
   resetFixture({ cvPath: "/fixture/cv.pdf", fillResult: { steps: [], movedNow: true, issues: [fillIssue("page-moved")] } });
   globalThis.__applyFixture.session.fields = [{ id: "visa", type: "text", label: "Will you require visa sponsorship?", required: true }];
   const done = (await postDrive({ answers: [] })).find((event) => event.t === "done");
   assert.equal(done.filled, false);
   assert.deepEqual(done.gaps.map((gap) => gap.code), ["screening-empty", "page-moved"]);
-  assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+  assert.deepEqual(globalThis.__applyFixture.handoffCalls, ["sess-1"]);
 });
 
 test("the AI drive passes on what attaching the CV did to the page", async () => {
