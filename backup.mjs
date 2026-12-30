@@ -127,17 +127,25 @@ const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-
 
 // A User Layer file that DATA_CONTRACT.md lists and USER_PATHS does not: your
 // benchmark overrides, the reference ranges funnel-velocity.mjs reports your
-// funnel against. The other paths that list leaves out stay out, because a copy
-// restored later can act on newer data or bring back a rule you removed (the
-// destination never deletes):
-// - config/cv-facts.json: the CV fact checks apply whatever it allows, so an
-//   old copy would bring back an allowance you took away.
-// - batch/tracker-additions/: a restore can put rows merged long ago back in
-//   the queue for merge-tracker.mjs.
-// - config/system-overlay.txt: it steers what update-system.mjs merges.
-// - the tracker and status log in the original root layout: two files written
-//   apart, so a copy can hold one without the other's latest change.
+// funnel against. The others it leaves out are in LEFT_OUT_USER_PATHS.
 const MORE_USER_FILES = ['config/benchmarks.yml'];
+
+const ROOT_TRACKER_REASON = 'the tracker and its status log are written separately, so a copy can hold one without the latest change to the other';
+
+/**
+ * User Layer paths a backup leaves out on purpose, each with the reason the run
+ * prints when it finds one. A copy restored later can act on newer data or bring
+ * back a rule you removed (the destination never deletes). They are gitignored,
+ * so a run that skipped one without saying so would read as a complete backup.
+ * applications.md and status-log.tsv are the original root layout's.
+ */
+export const LEFT_OUT_USER_PATHS = {
+  'applications.md': ROOT_TRACKER_REASON,
+  'batch/tracker-additions': 'a restore could queue rows that were merged since. Run node merge-tracker.mjs to put them in the tracker',
+  'config/cv-facts.json': 'a restore could bring back an allowance you have since removed',
+  'config/system-overlay.txt': 'it decides what the next update merges, so an old copy could change that',
+  'status-log.tsv': ROOT_TRACKER_REASON,
+};
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
@@ -170,6 +178,34 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
     }
   });
   return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+}
+
+/**
+ * One warning for each LEFT_OUT_USER_PATHS entry that exists under `dataRoot`
+ * and that `entries` (the paths being backed up) does not cover: a path declared
+ * in config/local-paths.txt is copied. Only pending rows count in
+ * batch/tracker-additions/, which merge-tracker.mjs reads as its top-level .tsv files.
+ */
+function leftOutWarnings(dataRoot, entries) {
+  const isCovered = (path) => entries.some((e) => path === e || path.startsWith(`${e}/`));
+  const warnings = [];
+  for (const [path, reason] of Object.entries(LEFT_OUT_USER_PATHS)) {
+    if (isCovered(path)) continue;
+    try {
+      if (path === 'batch/tracker-additions') {
+        const pending = readdirSync(join(dataRoot, path))
+          .filter((name) => name.endsWith('.tsv') && !name.startsWith('._') && !isCovered(`${path}/${name}`));
+        if (pending.length > 0) warnings.push(`${pending.length} pending tracker row file(s) in ${path}/ not copied: ${reason}, or back them up separately.`);
+      } else if (lstatSync(join(dataRoot, path), { throwIfNoEntry: false })) {
+        warnings.push(`${path} not copied: ${reason}. Back it up separately.`);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+        warnings.push(`could not check ${path}, which a backup leaves out: ${error.message}`);
+      }
+    }
+  }
+  return warnings;
 }
 
 /**
@@ -650,6 +686,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   let skippedAgentFiles = 0;
   const entries = backupPaths(dataRoot, result.warnings, result.failed);
+  result.warnings.push(...leftOutWarnings(dataRoot, entries));
   for (const entry of entries) {
     // Count what a synced destination leaves out, from the effective backup
     // paths themselves (declared ones such as .claude/settings.local.json too),
