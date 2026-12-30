@@ -9,7 +9,8 @@
  * does the evidence pass they hand it to.
  *
  * A line break still separates wherever it may be a real one: a blank line, a
- * quoted line, a line that opens with a capital, and a labelled line.
+ * line that opens with a capital, a quoted or labelled line and the line after
+ * it, and the line after one that ends in a colon.
  *
  * Run: node test-all.mjs --only email-wrapped-lines
  */
@@ -40,6 +41,8 @@ for (const [label, text, want] of [
   ['a blank line stays', 'decided not to move\n\nforward', 'decided not to move\n\nforward'],
   ['a line of spaces is a blank line', 'decided not to move\n \t\nforward', 'decided not to move\n\nforward'],
   ['a quoted line stays', 'decided not to move\n> forward', 'decided not to move\n> forward'],
+  ['the line after a quoted line stays', '> is the interview still on?\nsorry, it is not', '> is the interview still on?\nsorry, it is not'],
+  ['the line after a line that ends in a colon stays', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane', 'On Tue, 5 Jan 2027, Sam Poe wrote:\nhi Jane'],
   ['a line that opens with a capital stays', 'the interview\nWith kind regards', 'the interview\nWith kind regards'],
   ['a line that opens with a digit stays', 'call us on\n555 0100', 'call us on\n555 0100'],
   ['a list item stays', 'we offer\n- phone screen', 'we offer\n- phone screen'],
@@ -128,6 +131,7 @@ for (const [sentence, want] of [
   ['We would like to invite you to an interview next week.', 'invite'],
   ['We may invite you to interview in the future.', 'unknown'],
   ['If there is a match, we will invite you to an interview.', 'unknown'],
+  ['If your profile is a match, we will invite you to interview.', 'unknown'],
   ['We have decided not to invite you to a phone screen.', 'unknown'],
 ]) expectSameInEveryLayout('analyzeInvite', analyzeAnswer, sentence, want);
 
@@ -154,6 +158,54 @@ for (const [label, body] of [
   const reply = replyAnswer(body);
   if (!/^(?:Rejected|Interview|Offer)\b/.test(reply) && !/-> (?:Rejected|Interview|Offer)\b/.test(reply)) pass(`classifyReply: ${label} does not make a phrase`);
   else fail(`classifyReply: ${label} made a phrase: ${reply}`);
+}
+
+// ── A reply typed in lower case under a quoted email ───────────────
+// The line under a quoted line, or under "On ... wrote:", is not part of it.
+{
+  const head = 'From: Jane Roe <jane@acme.example>\nSubject: Re: Invitation to interview\n\nHi Sam,\n\n';
+  const tail = '\n\nJane Roe\nAcme Robotics';
+  const reply = (subject, body) => {
+    const { type, suggestedTrackerUpdate } = classifyReply({ from: 'Jane Roe <jane@acme.example>', subject, body_snippet: body });
+    return `${type} -> ${suggestedTrackerUpdate}`;
+  };
+
+  const calledOff = `${head}> I look forward to the interview on 12.01.2027 at 10:00.\nunfortunately your interview with Acme Robotics has been cancelled.${tail}`;
+  same('analyzeInvite: a cancellation typed under a quoted line still cancels', analyzeInvite(calledOff, []).classification, 'unknown');
+  same('classifyReply: a cancellation typed under a quoted line still cancels',
+    reply('Re: Invitation to interview', '> I look forward to the interview on 12.01.2027 at 10:00.\nsorry, your interview has been cancelled.'), 'Unknown -> Needs Review');
+
+  const noCall = `${head}> Could we do a phone screen first?\nwe cannot set up a phone screen with you as the team is travelling. Please schedule your interview with Acme Robotics.${tail}`;
+  if (analyzeInvite(noCall, []).refusedCall) pass('analyzeInvite: a refused call typed under a quoted line is still found');
+  else fail('analyzeInvite: a refused call typed under a quoted line was read as part of the quote');
+
+  const overflow = 'Subject: Invitation to interview - Acme Robotics\n\nHi Sam,\n\nGood news: the role at Acme Robotics is open again. Please schedule your interview here.\n\nJane Roe\n\n'
+    + '> Thank you for applying to Acme Robotics. After careful review we have decided not to move\nforward with your application.\n> Jane';
+  same('classifyEmail: the last words of a quoted line, pushed onto the next, do not finish its phrase', emailAnswer(overflow).split(' [')[0], 'invite strong');
+  same('classifyReply: a question quoted above the answer does not make a rejection',
+    reply('Your application to Acme Robotics', '> I wanted to ask whether you have decided not to move\nforward to scheduling? yes, and we will be in touch.'), 'Unknown -> Needs Review');
+
+  const earlier = 'Subject: Invitation to interview - Acme Robotics\n\nHi Sam,\n\nPlease schedule your interview with Acme Robotics here: https://calendly.com/acme/30min\n\nJane Roe\n\n'
+    + 'On Tue, 5 Jan 2027, Sam Poe <sam@example.com> wrote:\nhi Jane, the recruiter told me that Acme Robotics cannot set up a phone screen with me as the team is travelling. is that right?\n';
+  const read = analyzeInvite(earlier, []);
+  if (read.classification === 'invite' && !read.refusedCall) pass('analyzeInvite: an earlier email in lower case under "On ... wrote:" is still the earlier email');
+  else fail(`analyzeInvite: an earlier email in lower case under "On ... wrote:" was read as the reply: ${read.classification}, refused call ${show(read.refusedCall)}`);
+
+  // A cancellation with no full stop, and the next line in lower case: joined, it
+  // reads "has been cancelled if you have any questions". It already happened.
+  for (const [layout, gap] of [['on the next line', '\n'], ['on the same line', ' ']]) {
+    const body = `Your interview with Acme Robotics has been cancelled${gap}if you have any questions, just reply to this mail`;
+    same(`analyzeInvite: a cancellation that already happened stays one before "if you have any questions" ${layout}`,
+      analyzeInvite(head + body + tail, []).classification, 'unknown');
+    same(`classifyReply: a cancellation that already happened stays one before "if you have any questions" ${layout}`,
+      reply('Re: Invitation to interview', body), 'Unknown -> Needs Review');
+  }
+  same('classifyReply: a cancellation that depends on a condition is still none',
+    reply('Re: Invitation to interview', 'Your interview on 12.01.2027 at 10:00 is cancelled\nif you do not confirm by Friday.'), 'Interview -> Interview');
+
+  // The subject is read the same way as the body.
+  same('classifyReply: a no-break space in the subject', reply('Interview\u00a0invitation', 'Details will follow.'), 'Interview -> Interview');
+  same('classifyReply: a tab in the subject', reply('Position has been\tfilled', 'Details will follow.'), 'Rejected -> Rejected');
 }
 
 // A header block in lower case keeps its lines, so the subject is still known as

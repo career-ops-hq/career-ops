@@ -918,7 +918,7 @@ export function isAIInterviewerPlatform(text) {
 // --- Email-type classification (#2098) ---
 
 // Phrasings that suggest a rejection email. Case-insensitive substring match
-// against the raw text — small, documented, and extensible, same discipline
+// against the text, wrapped lines joined — small, documented, and extensible, same discipline
 // as COMPANY_LINE_PATTERNS above: this is "does this look like a rejection",
 // not an exhaustive NLP classifier. Ordered roughly by how common each
 // phrasing is in real ATS-generated rejection templates.
