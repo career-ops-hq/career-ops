@@ -31,9 +31,16 @@ import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 import {
   applyAtsComp as applyAtsCompToReport, compFromAts, compFromReport, writeCompFields,
 } from './lib/comp-fields.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+
+const USAGE = `Usage:
+  node backfill-comp.mjs [--reports DIR] [--json]     # dry-run
+  node backfill-comp.mjs --apply [--reports DIR]      # write
+  node backfill-comp.mjs --apply --file REPORT --ats "180000-220000 USD"`;
+const VALUE_FLAGS = ['--reports', '--file', '--ats'];
+const KNOWN_FLAGS = ['--apply', '--json', ...VALUE_FLAGS, '--help', '-h'];
 
 const REPORT_NAME_RE = /^\d{3,}-(?!\d{2}-\d{2}-).+\.md$/;
 
@@ -99,8 +106,12 @@ function fmt(fields) {
 
 function main() {
   const args = process.argv.slice(2);
+  // A flag this script cannot read must stop it: without --file it writes to every report.
+  validateFlags(args, KNOWN_FLAGS, USAGE, {
+    valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true, usageExitCode: 2,
+  });
   const apply = args.includes('--apply');
-  if (hasFlag(args, '--file')) {
+  if (hasFlag(args, '--file') || hasFlag(args, '--ats')) {
     const file = flagValue(args, '--file');
     if (!file || !hasFlag(args, '--ats')) {
       console.error('usage: node backfill-comp.mjs [--apply] --file REPORT --ats "<salary text>"');
@@ -132,10 +143,4 @@ function main() {
   if (!apply) console.log('dry-run: nothing written. Re-run with --apply to write.');
 }
 
-if (isMainModule(import.meta.url)) {
-  if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    console.log('Usage:\n  node backfill-comp.mjs [--reports DIR] [--json]     # dry-run\n  node backfill-comp.mjs --apply [--reports DIR]      # write\n  node backfill-comp.mjs --apply --file REPORT --ats "180000-220000 USD"');
-  } else {
-    main();
-  }
-}
+if (isMainModule(import.meta.url)) main();
