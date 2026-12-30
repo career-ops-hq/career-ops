@@ -67,6 +67,7 @@ export async function ReportView({
   id,
   app,
   report,
+  file = null,
   canDelete = false,
   pdfFileReady = false,
   applyPdfReady = false,
@@ -80,8 +81,8 @@ export async function ReportView({
   id: string;
   app: Application | null;
   report: string | null;
-  /** kept in the props contract (the page passes it) but no longer surfaced —
-   *  the raw .md filename is a dev artifact, not header content. */
+  /** Not shown: the raw .md filename is a dev artifact, not header content. It
+   *  tells apart two jobs that had the same number, for unsaved answers. */
   file?: string | null;
   canDelete?: boolean;
   /** A tailored CV file is on disk (index or a matching cv-* name). Not the tracker mark. */
@@ -333,7 +334,7 @@ export async function ReportView({
               block, and it must work even when the apply flow cannot open the
               employer's form. */}
           <div className="print:hidden">
-            <ApplicationQuestions n={id} />
+            <ApplicationQuestions key={file ?? id} n={id} file={file ?? id} />
           </div>
           <div className="print:hidden">
             <ScoreMethodology />

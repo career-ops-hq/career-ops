@@ -133,7 +133,9 @@ function kitsDir() { return path.join(careerOpsRoot(), "data", "application-kits
 export function readKits() {
   const dir = kitsDir();
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((file) => file.endsWith(".json")).map((file) => {
+  // On a disk that cannot hold extended attributes, macOS keeps them in a
+  // binary `._<name>` file beside each kit.
+  return fs.readdirSync(dir).filter((file) => file.endsWith(".json") && !file.startsWith("._")).map((file) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
     } catch (err: any) {
