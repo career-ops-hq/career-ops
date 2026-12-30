@@ -9,11 +9,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadYaml } from '../lib/yaml-document.mjs';
+import { withPipelineLock } from '../pipeline-lock.mjs';
 import { run, nameMatches, parseArgs, backupStamp, EXCLUDED_ATS, USAGE } from '../employers-pick.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../employers-pick.mjs', import.meta.url));
@@ -195,7 +196,7 @@ test('--write adds the entries, keeps every comment, leaves a backup, and a seco
     const bak = join(fx.dir, `portals.yml.bak-${backupStamp(new Date('2026-12-11T10:20:30.456Z'))}`);
     assert.equal(backupStamp(new Date('2026-12-11T10:20:30.456Z')), '2026-12-11T102030456Z');
     assert.equal(readFileSync(bak, 'utf8'), PORTALS);
-    assert.ok(!readdirSync(fx.dir).some((f) => f.includes('.tmp-')), 'no temp file left behind');
+    assert.ok(!readdirSync(fx.dir).some((f) => f.includes('.tmp')), 'no temp file left behind');
 
     const again = await fx.go('acme', 'telefonica', 'big corp', '--write', '--json');
     assert.equal(again.code, 0, again.stderr);
@@ -203,6 +204,134 @@ test('--write adds the entries, keeps every comment, leaves a backup, and a seco
     assert.equal(j.new.length, 0);
     assert.equal(j.written, false);
     assert.equal(readFileSync(fx.portalsPath, 'utf8'), text);
+  } finally { fx.done(); }
+});
+
+/** Make portals.yml a link, or skip where this account cannot create one (Windows, EPERM). */
+function linkPortals(t, target, link) {
+  try { symlinkSync(target, link, 'file'); return true; } catch (e) {
+    if (/** @type {any} */ (e)?.code !== 'EPERM') throw e;
+    t.skip('needs a file symlink, which this account cannot create (EPERM)');
+    return false;
+  }
+}
+
+test('--write through a linked portals.yml changes the file it leads to and keeps the link', async (t) => {
+  const fx = fixture({ portals: null });
+  // Outside the workspace, reached by a relative link to a second link.
+  const shared = mkdtempSync(join(tmpdir(), 'employers-pick-shared-'));
+  try {
+    const target = join(shared, 'my-portals.yml');
+    writeFileSync(target, PORTALS);
+    if (process.platform !== 'win32') chmodSync(target, 0o600);
+    if (!linkPortals(t, target, join(fx.dir, 'second-link.yml'))) return;
+    if (!linkPortals(t, 'second-link.yml', fx.portalsPath)) return;
+
+    const r = await fx.go('acme', '--write');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /1 added to portals\.yml\./);
+    assert.ok(lstatSync(fx.portalsPath).isSymbolicLink(), 'portals.yml is still a link');
+    assert.ok(lstatSync(join(fx.dir, 'second-link.yml')).isSymbolicLink(), 'so is the link it leads to');
+    assert.deepEqual(loadYaml(readFileSync(target, 'utf8')).tracked_companies.map((e) => e.name), ['Vercel Inc', 'Acme Labs', 'Acme Robotics']);
+    if (process.platform !== 'win32') assert.equal(statSync(target).mode & 0o777, 0o600, 'the file keeps its permissions');
+
+    // The copy is beside the real file, and the output names it there.
+    const bak = `my-portals.yml.bak-${backupStamp(new Date('2026-12-11T10:20:30.456Z'))}`;
+    assert.deepEqual(readdirSync(shared).sort(), ['my-portals.yml', bak]);
+    assert.equal(readFileSync(join(shared, bak), 'utf8'), PORTALS);
+    assert.ok(r.stdout.includes(bak), r.stdout);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml', 'second-link.yml'], 'nothing new beside the link');
+  } finally { fx.done(); rmSync(shared, { recursive: true, force: true }); }
+});
+
+/**
+ * Start the command while something else holds the lock on `lockPath`, and run
+ * `during` once the command waits for that lock. The pause between two tries for
+ * the lock is the only timer the command sets, so a command that never waits
+ * finishes first, and fails here however slow the machine is.
+ */
+async function whileLocked(t, lockPath, go, during) {
+  let going;
+  await withPipelineLock(lockPath, async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const waits = new Promise((resolve) => {
+      t.mock.method(globalThis, 'setTimeout', (...args) => { resolve('waits'); return realSetTimeout(...args); });
+    });
+    going = go();
+    const first = await Promise.race([waits, going.then(() => 'finished')]);
+    t.mock.restoreAll();
+    assert.equal(first, 'waits', 'the command waits for the lock');
+    during();
+  });
+  return going;
+}
+
+test('a link that changes while the command waits: the lock and the write are both for the file it led to', async (t) => {
+  const fx = fixture({ portals: null });
+  try {
+    const first = join(fx.dir, 'first.yml');
+    const second = join(fx.dir, 'second.yml');
+    for (const f of [first, second]) writeFileSync(f, PORTALS);
+    if (!linkPortals(t, first, fx.portalsPath)) return;
+    const r = await whileLocked(t, first, () => fx.go('acme', '--write'), () => {
+      rmSync(fx.portalsPath);
+      symlinkSync(second, fx.portalsPath, 'file');
+      writeFileSync(first, `${PORTALS}# Added by the lock holder.\n`);
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(readFileSync(first, 'utf8'), /- name: Acme Robotics/);
+    assert.match(readFileSync(first, 'utf8'), /# Added by the lock holder\./);
+    assert.equal(readFileSync(second, 'utf8'), PORTALS);
+  } finally { fx.done(); }
+});
+
+// Windows drops the ".." before it follows a link, so both spellings name one file there.
+test('a path with ".." after a linked folder: the file the system opens is changed, under the lock discover-ats takes for that path', { skip: process.platform === 'win32' }, async (t) => {
+  const fx = fixture();
+  try {
+    mkdirSync(join(fx.dir, 'shared', 'child'), { recursive: true });
+    const opened = join(fx.dir, 'shared', 'portals.yml');
+    writeFileSync(opened, PORTALS);
+    symlinkSync(join(fx.dir, 'shared', 'child'), join(fx.dir, 'linked'));
+    const portalsPath = `${fx.dir}/linked/../portals.yml`;
+    const r = await whileLocked(t, portalsPath, () => run(['acme', '--write'], { ...fx.deps, portalsPath }), () => {
+      writeFileSync(opened, `${PORTALS}# Added by the lock holder.\n`);
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(readFileSync(opened, 'utf8'), /- name: Acme Robotics/);
+    assert.match(readFileSync(opened, 'utf8'), /# Added by the lock holder\./);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
+  } finally { fx.done(); }
+});
+
+const modeDenies = process.platform !== 'win32' && process.getuid?.() !== 0;
+test('--write refuses a read-only file, linked or not, and leaves no copy', { skip: !modeDenies && 'mode bits do not deny the write here' }, async () => {
+  for (const linked of [true, false]) {
+    const fx = fixture({ portals: null });
+    try {
+      const file = linked ? join(fx.dir, 'real.yml') : fx.portalsPath;
+      writeFileSync(file, PORTALS);
+      if (linked) symlinkSync(file, fx.portalsPath);
+      chmodSync(file, 0o444);
+      const before = readdirSync(fx.dir);
+      const r = await fx.go('acme', '--write');
+      assert.equal(r.code, 1);
+      assert.equal(r.stdout, '');
+      assert.match(r.stderr, /is not writable, so nothing was added/);
+      assert.equal(readFileSync(file, 'utf8'), PORTALS);
+      assert.deepEqual(readdirSync(fx.dir), before);
+    } finally { fx.done(); }
+  }
+});
+
+test('a portals.yml that links to a missing file is an error, and nothing is created', async (t) => {
+  const fx = fixture({ portals: null });
+  try {
+    if (!linkPortals(t, 'not-there.yml', fx.portalsPath)) return;
+    const r = await fx.go('acme', '--write');
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /portals\.yml not found at /);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml']);
   } finally { fx.done(); }
 });
 

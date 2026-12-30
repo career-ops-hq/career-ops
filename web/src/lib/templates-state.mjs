@@ -82,8 +82,8 @@ export function loadFailureView(listIsCurrent, hasList) {
 
 /**
  * Which of a card's actions to disable while a template is open in the editor.
- * The editor holds unsaved text the section cannot see, so whatever would unmount
- * it waits for Close, which already offers "Discard and close": removing its own
+ * The editor holds unsaved text, so whatever would unmount it waits for Close,
+ * which already offers "Discard and close": removing its own
  * template (rename or delete), or switching the editor to another card. Edit on
  * its own card is a no-op and stays on; other cards' rename and delete leave the
  * open template alone.

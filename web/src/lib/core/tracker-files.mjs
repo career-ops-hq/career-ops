@@ -16,13 +16,34 @@ function rawTrackerPath(root) {
   );
 }
 
+// Mirror of path-resolver.mjs `realTrackerPath`, which says why. Not
+// realpathSync.native(): on macOS that writes names in their stored case, and
+// report links are checked against the data root as it was typed.
+function realTrackerPath(file) {
+  if (process.platform === "win32") return fs.realpathSync(file);
+  let real = path.sep;
+  const names = file.split(path.sep);
+  while (names.length) {
+    const next = path.join(/* turbopackIgnore: true */ real, names.shift());
+    if (!fs.lstatSync(/* turbopackIgnore: true */ next).isSymbolicLink()) {
+      real = next;
+      continue;
+    }
+    fs.statSync(/* turbopackIgnore: true */ next); // Throws for a link that leads nowhere or in a circle.
+    const target = fs.readlinkSync(/* turbopackIgnore: true */ next);
+    if (path.isAbsolute(target)) real = path.sep;
+    names.unshift(...target.split(path.sep));
+  }
+  return real;
+}
+
 // Synchronous mirror of path-resolver.mjs for the synchronous web readers.
 // tracker-files.test.mjs checks parity against the core resolver, including
 // overrides, legacy layouts, and symlinks.
 export function resolveTrackerPath(root) {
   const candidate = rawTrackerPath(root);
   try {
-    return fs.realpathSync(candidate);
+    return realTrackerPath(candidate);
   } catch {
     return candidate;
   }
