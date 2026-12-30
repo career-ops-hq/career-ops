@@ -20,7 +20,8 @@
  * and an unknown key is not a broken install. It is almost always a typo,
  * and the right response is to name it, not to refuse to run. A known key
  * set to a value its reader ignores is an error: spend_tier, language.output,
- * and cv.output_format otherwise fall back with no signal.
+ * and cv.output_format otherwise fall back with no signal, and a wrong
+ * re_apply_windows entry holds no posting back.
  * `portals.yml` gets validate-portals.mjs and the plugin registry gets
  * validate-plugin-registry.mjs; this is the same family for the one file
  * that had none.
@@ -206,9 +207,80 @@ function shownValue(value) {
   return typeof value === 'string' ? JSON.stringify(value) : typeof value;
 }
 
+/** Words of a cross_role_bucket that name no role: "all_EM_roles" means EM. */
+export const GENERIC_BUCKET_WORDS = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
+
+const isMapping = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// About a thousand years. Dates are compared as YYYY-MM-DD text, so a window
+// that runs past the year 9999 ends at once, and a longer one is no date at all.
+const MAX_WINDOW_DAYS = 365_000;
+
+/**
+ * The fields of re_apply_windows that are wrong or missing. scan.mjs warns with
+ * these messages, and so does this script. `off` marks a window that cannot be
+ * read: scan.mjs leaves it out. The others are incomplete and stay in use.
+ * With `same_role_days: 0` the user ended the window, so it needs no role.
+ *
+ * @param {unknown} windows - The profile's re_apply_windows value.
+ * @returns {{company: string|null, key: string, off: boolean, message: string}[]}
+ */
+export function reApplyWindowProblems(windows) {
+  if (!windows || (Array.isArray(windows) && windows.length === 0)) return [];
+  if (!isMapping(windows)) {
+    return [{
+      company: null,
+      key: 're_apply_windows',
+      off: true,
+      message: 're_apply_windows must be a mapping with one block per company name. No re-apply window is applied.',
+    }];
+  }
+  // Named by kind, not printed: a YAML list can hold itself.
+  const got = (value) => {
+    if (typeof value === 'string') return `is ${JSON.stringify(value)}`;
+    if (Array.isArray(value)) return 'is a list';
+    return `is ${isMapping(value) ? 'a mapping' : value}`;
+  };
+  const problems = [];
+  for (const [company, win] of Object.entries(windows)) {
+    const report = (field, off, what) => {
+      const key = ['re_apply_windows', company, field].filter(Boolean).join('.');
+      problems.push({ company, key, off, message: `${key} ${what}.` });
+    };
+    const add = (field, what) => report(field, true, `${what}. This window is off, so a scan can add roles you already applied for`);
+    if (!isMapping(win)) {
+      add('', 'must be a mapping with last_apply_date, same_role_days and applied_to');
+      continue;
+    }
+
+    const { last_apply_date: date, same_role_days: days, applied_to: roles, cross_role_bucket: bucket } = win;
+    const dateHint = 'Use the day you applied as YYYY-MM-DD, for example "2026-01-31"';
+    if (date === undefined) add('last_apply_date', `is missing. ${dateHint}`);
+    else if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
+      add('last_apply_date', `${got(date)}. ${dateHint}`);
+    }
+
+    const daysHint = `Use a whole number of days up to ${MAX_WINDOW_DAYS}, without a unit or quotes, for example 180`;
+    if (days === undefined) report('same_role_days', false, `is missing, which counts as 0 days. ${daysHint}`);
+    else if (!Number.isInteger(days) || days < 0 || days > MAX_WINDOW_DAYS) add('same_role_days', `${got(days)}. ${daysHint}`);
+
+    const rolesOk = roles === undefined || (Array.isArray(roles) && roles.every((role) => typeof role === 'string'));
+    if (!rolesOk) add('applied_to', `${Array.isArray(roles) ? 'has an item that is not text' : got(roles)}. Use a list of role titles, for example ["Data Engineer"]`);
+    const bucketOk = bucket === undefined || typeof bucket === 'string';
+    if (!bucketOk) add('cross_role_bucket', `${got(bucket)}. Use one text value, for example "all_EM_roles"`);
+    if (rolesOk && bucketOk && days !== 0) {
+      const namesRole = (roles ?? []).some((role) => role.trim())
+        || (bucket ?? '').split('_').some((word) => word.trim() && !GENERIC_BUCKET_WORDS.has(word.trim().toLowerCase()));
+      if (!namesRole) report('', false, 'names no role, so it holds nothing back. List the titles you applied for in applied_to, for example ["Data Engineer"]');
+    }
+  }
+  return problems;
+}
+
 /**
  * Known keys whose readers silently substitute a default. Missing keys stay
- * valid. A present value that those readers will not use is an error.
+ * valid, except the fields of a re-apply window, which needs them to work. A
+ * present value that those readers will not use is an error.
  *
  * @param {object} parsed
  * @param {object[]} findings
@@ -278,6 +350,10 @@ function checkKnownValues(parsed, findings, file) {
         });
       }
     }
+  }
+
+  for (const { key, message } of reApplyWindowProblems(parsed.re_apply_windows)) {
+    findings.push({ level: 'error', code: 'bad-value', key, message: `${file}: ${message}` });
   }
 }
 

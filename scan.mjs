@@ -38,7 +38,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, isRegionKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -68,10 +68,13 @@ import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpC
 import { buildTrustValidator } from './providers/_trust-validator.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
+import { isCurrencyCode } from './providers/_salary-text.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
+import { ignoredFilterValues } from './validate-portals.mjs';
 import { portalTopLevelTypos } from './validate-portals.mjs';
+import { GENERIC_BUCKET_WORDS, reApplyWindowProblems } from './validate-profile.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
@@ -79,6 +82,7 @@ import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './pr
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -103,7 +107,7 @@ import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './prov
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
   INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
-  indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
@@ -260,7 +264,7 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
 // itself is thrown after the flush, so the new text is on disk either way.
 export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-  const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   let directoryFd = null;
@@ -504,9 +508,10 @@ export function matchedTitleKeywords(title, titleFilter) {
 //     tiers, which never read the metro, and a keyword that also names the
 //     metro's state ("TX", "New York") gains nothing here.
 //   - `allow` non-empty → must match a keyword, an exact worldwide label when
-//     non-strict and both allow-lists contain only countries (#6413), OR the
-//     TITLE carries an explicit remote marker (see titleSignalsRemote below),
-//     unless `remote_title_fallback: false` disables that final title rescue.
+//     non-strict and both allow-lists contain only countries (#6413), or
+//     countries and regions, OR the TITLE carries an explicit remote marker
+//     (see titleSignalsRemote below), unless `remote_title_fallback: false`
+//     disables that final title rescue.
 
 // Normalize a keyword list from portals.yml: tolerates a bare string
 // (wrapped to a 1-item array), null/undefined (→ []), and non-string
@@ -972,8 +977,12 @@ export function buildLocationFilter(locationFilter) {
   const allow = compileLocationKeywordList(allowList, { stateNameSkipsDc: true });
   // Do not widen city-only or mixed city/country targeting. Reuse the shared
   // country vocabulary rather than introducing a second country-name list.
+  // A region next to a country ("United States, Europe") is no narrower than the
+  // country, so it keeps the rule on. A list of regions alone does not turn it on.
+  const allowPlaces = [...alwaysAllowKeywords, ...allowKeywords];
   const countryOnlyAllow = allowKeywords.length > 0
-    && [...alwaysAllowKeywords, ...allowKeywords].every(isCountryKeyword);
+    && allowPlaces.some(isCountryKeyword)
+    && allowPlaces.every(k => isCountryKeyword(k) || isRegionKeyword(k));
   // Only a list the user already filled: an empty `allow` means "everything not
   // blocked passes", and adding a matcher to it would reject every other place.
   if (usExpansion && allow.length > 0) {
@@ -997,8 +1006,10 @@ export function buildLocationFilter(locationFilter) {
     return [...new Set([value, exactLocationValue(value)])].filter(Boolean);
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
+  // Read one entry at a time: a region in the list ("Worldwide", "Europe") empties
+  // the whole set above, but it does not take the US off the list.
+  const usHome = homeKeywords.some(k => homeCountryCodes([k], US_STATE_NAMES).has('US'));
   // The URL hint can name a place the display string leaves out ("Remote").
-  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${withUsStateComma(hint)}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
@@ -1904,7 +1915,12 @@ export function buildSalaryFilter(salaryFilter) {
         console.error(`Warning: salary_filter.min_by_currency.${cur} must be a non-negative number, entry ignored`);
         continue;
       }
-      floors.set(String(cur).trim().toUpperCase(), n);
+      const code = cur.trim().toUpperCase();
+      // Warn only: a board can send its own text ("NIS"), and then the floor works.
+      if (!isCurrencyCode(code)) {
+        console.error(`Warning: salary_filter.min_by_currency.${cur} is not a known currency code such as USD — its floor applies only to jobs that give exactly this as their currency`);
+      }
+      floors.set(code, n);
     }
     if (floors.size === 0) return () => true;
     return (salary) => {
@@ -1940,6 +1956,11 @@ export function buildSalaryFilter(salaryFilter) {
 
   // If both min and max are 0, no filtering applied
   if (min === 0 && max === 0) return () => true;
+
+  // Warn only: a board can send its own text ("NIS"), and then the filter works.
+  if (filterCurrency && !isCurrencyCode(filterCurrency)) {
+    console.error(`Warning: salary_filter.currency "${filterCurrency}" is not a known currency code such as USD — jobs that state pay in any other currency are dropped`);
+  }
 
   return (salary) => {
     // If no salary data exists, pass (conservative - many providers don't expose salary)
@@ -2198,32 +2219,28 @@ export function loadCandidateYears(profilePath = PROFILE_PATH) {
   return undefined;
 }
 
+// config/profile.yml `re_apply_windows`. A wrong or missing field is named, and
+// an entry that cannot be read is left out: dropped in silence, the roles the
+// user applied for came back into the inbox. The scan itself goes on.
 export function loadReApplyWindows(profilePath = PROFILE_PATH) {
   if (!existsSync(profilePath)) return {};
+  let text;
+  let windows;
   try {
-    const raw = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
-    const windows = raw.re_apply_windows || {};
-    const validWindows = {};
-    for (const [company, win] of Object.entries(windows)) {
-      if (!win || typeof win !== 'object') continue;
-      const lastApplyDate = win.last_apply_date;
-      if (typeof lastApplyDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(lastApplyDate)) continue;
-      if (isNaN(Date.parse(lastApplyDate))) continue;
-
-      const sameRoleDays = win.same_role_days;
-      if (sameRoleDays !== undefined && (!Number.isInteger(sameRoleDays) || sameRoleDays < 0)) continue;
-
-      if (win.applied_to !== undefined && !Array.isArray(win.applied_to)) continue;
-      if (win.applied_to !== undefined && win.applied_to.some(x => typeof x !== 'string')) continue;
-
-      if (win.cross_role_bucket !== undefined && typeof win.cross_role_bucket !== 'string') continue;
-
-      validWindows[company] = win;
+    text = readFileSync(profilePath, 'utf-8');
+    windows = loadYaml(text)?.re_apply_windows;
+  } catch (err) {
+    // A profile problem is not reported for windows the user never set.
+    if (text === undefined || /^[^#\n]*\bre_apply_windows\b/m.test(text)) {
+      console.warn(`⚠️  re_apply_windows could not be read from ${profilePath}, so no re-apply window is applied: ${String(err?.message ?? err).split('\n')[0]}`);
     }
-    return validWindows;
-  } catch {
     return {};
   }
+  const problems = reApplyWindowProblems(windows);
+  for (const { message } of problems) console.warn(`⚠️  ${profilePath}: ${message}`);
+  if (!windows || typeof windows !== 'object' || Array.isArray(windows)) return {};
+  const off = new Set(problems.filter((problem) => problem.off).map(({ company }) => company));
+  return Object.fromEntries(Object.entries(windows).filter(([company]) => !off.has(company)));
 }
 
 export function buildCooldownFilter(windows, today) {
@@ -2231,7 +2248,6 @@ export function buildCooldownFilter(windows, today) {
     return () => ({ skip: false });
   }
 
-  const genericKeywords = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
   // applied_to roles and bucket words match a title as a single title_filter
   // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
   // accents are folded and runs of spacing collapse, so a board's "SENIOR
@@ -2248,7 +2264,7 @@ export function buildCooldownFilter(windows, today) {
       : [],
     bucket: typeof window?.cross_role_bucket === 'string'
       ? window.cross_role_bucket.split('_').map((kw) => foldTitle(kw).trim())
-        .filter((kw) => kw && !genericKeywords.has(kw))
+        .filter((kw) => kw && !GENERIC_BUCKET_WORDS.has(kw))
         .map((kw) => {
           const match = compileKeyword(kw);
           return kw === 'em' ? (title) => match(title) || title.includes('engineering manager') : match;
@@ -4893,6 +4909,24 @@ export async function appendToScanHistory(offers, date, status = 'added', {
 }
 
 /**
+ * For a file written after the postings are in the pipeline: when it cannot be
+ * written, warn and go on, so the run still reports the postings it saved.
+ *
+ * @param {string} file - Named in the warning.
+ * @param {() => unknown} save
+ * @returns {Promise<boolean>} False when it could not be saved.
+ */
+export async function saveOrWarn(file, save) {
+  try {
+    await save();
+    return true;
+  } catch (err) {
+    console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+    return false;
+  }
+}
+
+/**
  * appendToScanHistory for a skip bucket a scanner refills on every run: only
  * the offers not yet recorded under `status` are written (unrecordedOffers),
  * so the file grows with new postings rather than with scans (#2695). This is
@@ -5007,12 +5041,28 @@ export function findBlacklistEntry(blacklist, company, url) {
  * Load data/blacklist.md if the user opted in. Absent file = empty Map = no
  * filtering anywhere — the scan stays byte-identical to a pre-#1742 run.
  *
+ * Only a path with nothing at it is an absent file. existsSync also answers
+ * false for a list in a folder that cannot be opened and for a link whose target
+ * is gone, and every listed company then came through without a word.
+ *
  * @param {string} [filePath] - Override for tests.
  * @returns {Map<string, {company: string, since: string, scope: string, reason: string}>}
+ * @throws {Error} When there is a list and it cannot be read.
  */
 export function loadBlacklist(filePath = BLACKLIST_PATH) {
-  if (!existsSync(filePath)) return new Map();
-  return parseBlacklist(readFileSync(filePath, 'utf-8'));
+  let text;
+  try {
+    text = readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    // Node's message goes on to name the path, which the error below does.
+    let reason = err.message.split(',')[0];
+    if (err.code === 'ENOENT') {
+      if (!lstatSync(filePath, { throwIfNoEntry: false })) return new Map();
+      reason = 'it is a link to a file that does not exist';
+    }
+    throw new Error(`your do-not-apply list ${filePath} cannot be read: ${reason}`, { cause: err });
+  }
+  return parseBlacklist(text);
 }
 
 /**
@@ -5851,7 +5901,7 @@ async function main() {
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexSharedSince = resolveFirstSeenSince(indexState.lastBuiltAt);
-  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince });
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince, startAt: indexState.rotationStartAt });
   // Each search from where it stands: its own bound, and the cursor of a read
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
@@ -6034,7 +6084,7 @@ async function main() {
       // Only a real boolean false turns an entry off. The string "false" and
       // YAML's old `no` stay in the run, and the count alone does not say which
       // company. validate-portals already rejects this shape; say it here too,
-      // with the name, because scan does not run that validator.
+      // with the name, because scan does not run that validator's entry checks.
       if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') {
         enabledWarnings.push(
           `${entry.name}: enabled is ${JSON.stringify(entry.enabled)}, not a boolean. Only boolean false turns a company off, so this one stays in the run and is scanned if a provider matches it.`,
@@ -6067,6 +6117,11 @@ async function main() {
 
   resolveEntries(companies);
   resolveEntries(boards, { isBoard: true });
+
+  // A block written in the wrong shape reads as "not set" and lets every job
+  // through. Say so before the --company check below, which cannot tell a
+  // company list without dashes from a name that is not there.
+  for (const line of await ignoredFilterValues(config)) console.warn(`⚠️  ${PORTALS_PATH}: ${line}`);
 
   // The index runs on a whole scan only, never with --company. With ask and no
   // stored answer, the question comes before any request, and only a yes sends.
@@ -6214,6 +6269,9 @@ async function main() {
   console.log(`Scanning ${parts.join('; ')} via providers`);
   if (dryRun) console.log('(dry run — no files will be written)\n');
   for (const warning of enabledWarnings) console.error(`Warning: ${warning}`);
+  for (const { name, title_filter: own } of targets) {
+    for (const line of await ignoredFilterValues({ title_filter: own })) console.warn(`⚠️  ${PORTALS_PATH}: ${name}: ${line}`);
+  }
   if (unclaimed.length > 0) {
     console.log('No provider matched these entries. Set provider to an id this scanner loads, point careers_url at a board a provider detects, or set scan_method: websearch so the handoff list names the company:');
     for (const entry of unclaimed) {
@@ -6852,7 +6910,7 @@ async function main() {
           for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0, answered: Number.isInteger(read.answered) ? read.answered : undefined };
         let reading = INDEX_HELD_FILE;
         try {
           // One an earlier scan held back stays on this list until here: when
@@ -7158,17 +7216,6 @@ async function main() {
   // the pipeline: it then leaves the held file, so it is not listed twice.
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
-  // The postings are saved by now. A side file that cannot be written must not
-  // turn the scan into a failed one with no receipt. False when it failed.
-  const saveOrWarn = async (file, save) => {
-    try {
-      await save();
-      return true;
-    } catch (err) {
-      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
-      return false;
-    }
-  };
   // Read, merge and write under the lock, so two scans (or a scan and
   // --index-held-add) running at once never drop each other's rows.
   const indexHeldSaved = dryRun || await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
@@ -7189,6 +7236,8 @@ async function main() {
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
   let indexContinues = false;
+  // Whether this scan's rotation position is the one the state file holds now.
+  let indexRotationSaved = false;
   if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
     try {
@@ -7216,10 +7265,22 @@ async function main() {
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      await writeIndexState(DATA_ROOT, {
-        searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
+      const nextStart = indexNextStartAt(indexPlan, indexOutcome.answered);
+      const active = indexActiveSearchKeys(config, { firstSeenSince: indexSharedSince });
+      // Against the state as the lock holds it, not as this scan found it:
+      // another scan may have saved while this one waited for the file.
+      await writeIndexState(DATA_ROOT, (current) => ({
+        searches: mergeIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, current.searches, { active }),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
-      });
+        // The next scan goes on from where this one's title keywords stopped,
+        // so a list longer than the Map's searches per scan is read in full
+        // over consecutive scans instead of its tail never being read (#10440).
+        // A position another scan moved is newer than this one's: it stands.
+        ...indexRotationPatch({ saved: indexState, current, nextStart, total: indexPlan.total }),
+      }));
+      const savedRotation = readIndexState(DATA_ROOT);
+      indexRotationSaved = savedRotation.rotationStartAt === nextStart
+        && savedRotation.rotationGeneration > (indexState.rotationGeneration ?? 0);
       indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
         indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {
@@ -7379,7 +7440,15 @@ async function main() {
   // only if this one saved the place. A busy Map has its own line above.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
-    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${indexContinues ? '; the next scan goes on from where it stopped' : ''}.`);
+    // With the rotation the next scan may send other keywords first: the
+    // searches left open keep their place, and a later scan resumes them.
+    const openKeys = indexPlan.searches
+      .filter((search, i) => indexOutcome.searches[i] && !indexOutcome.searches[i].done)
+      .map((search) => indexSearchKey(search));
+    const nextWindow = buildIndexSearches(config, { firstSeenSince: indexSharedSince, startAt: indexNextStartAt(indexPlan, indexOutcome.answered) });
+    const resumesNext = openKeys.some((key) => nextWindow.searches.some((search) => indexSearchKey(search) === key));
+    const goesOn = indexContinuesPhrase({ continues: indexContinues, resumesNext });
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads${goesOn}.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
@@ -7390,7 +7459,14 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    const unsearched = indexUnsearchedLine(config, { othersUseAll });
+    // What the next scan will really start at: a dry run would advance, a scan
+    // whose write failed keeps the saved position.
+    // What the next scan will really start at: what a dry run would save, the
+    // position this scan saved, or the one another scan saved over it.
+    const reportedStart = dryRun || indexRotationSaved
+      ? indexNextStartAt(indexPlan, indexOutcome?.answered)
+      : readIndexState(DATA_ROOT).rotationStartAt;
+    const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });
     if (unsearched) console.log(unsearched);
   }
   if (blacklist.size > 0) {
