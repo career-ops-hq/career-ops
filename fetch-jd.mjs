@@ -117,16 +117,17 @@ Options:
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
   const browser = args.includes('--browser');
-  let captcha = null;
+  let stop = null;
   let challenged = false;
   const onFailure = (err) => {
-    if (err?.captcha) captcha = err;
+    if (err?.captcha || (err?.code === 'automation_refused' && !stop)) stop = err;
     if (err?.code === 'bot_challenge') challenged = true;
   };
   let result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS, { onFailure }))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible, onFailure }));
-  // Only a person can pass a CAPTCHA, so the browser is not sent to one.
-  if (!result && browser && captcha) console.error(`fetch-jd: ${captcha.code}: ${captcha.message}`);
+  // Only a person can pass a CAPTCHA, so the browser is not sent to one, nor to a
+  // site that does not allow automated access.
+  if (!result && browser && stop) console.error(`fetch-jd: ${stop.code}: ${stop.message}`);
   else if (!result && browser) result = await readInBrowser(url, args.includes('--page-only'), challenged);
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the

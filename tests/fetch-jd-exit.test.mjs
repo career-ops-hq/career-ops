@@ -101,6 +101,21 @@ test('--browser is not sent to a page that asks for a CAPTCHA, but is to a plain
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('--browser is not sent to a site that does not allow automated access, and neither is a request', () => {
+  const env = { CAREER_OPS_PORTALS: join(ROOT, 'no-such-portals.yml'), PLAYWRIGHT_BROWSERS_PATH: ROOT, PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: join(ROOT, 'no-chromium'), CAREER_OPS_BROWSER_AUTODETECT: '0' };
+  const preload = `globalThis.fetch = async (input) => {
+  if (/finn\\.no/.test(String(input))) { writeSync(2, 'asked finn.no\\n'); return new Response('{}'); }
+  return new Response(null, { status: 302, headers: { location: 'https://www.finn.no/job/ad/100001' } });
+};`;
+  // The second has the path of an Eightfold posting, whose API is on the same host.
+  for (const url of ['https://careers.example.com/job/1', 'https://www.finn.no/careers?pid=100001', 'https://www.finn.no/job/ad/100001']) {
+    const result = runFetchJd(preload, ['--browser'], url, env);
+    assert.equal(result.status, 1, describeSpawn(result));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^fetch-jd: automation_refused: finn\.no does not allow automated access[^\n]*\n$/, describeSpawn(result));
+  }
+});
+
 test('an error after the request exits 1 with its message, without calling process.exit', () => {
   // A hit whose JD cannot be written: main() rejects after its request, which
   // is what sends it to the catch handler.

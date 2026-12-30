@@ -853,6 +853,25 @@ test('a site that does not allow automated access is never asked, by HTTP or in 
   assert.equal(sent.code, 'automation_refused', 'also behind a redirect');
   assert.equal(worthBrowser(sent), false);
   assert.equal(calls.length, 1, 'the redirect is not followed');
+  // Nor through the ATS API, which an Eightfold-shaped path would reach on any host.
+  const { fetchJdViaKnownApi } = await import('../browser-extract.mjs');
+  const failures = [];
+  assert.equal(await fetchJdViaKnownApi('https://www.finn.no/careers?pid=100001', undefined, undefined, { onFailure: (err) => failures.push(err.code) }), null);
+  assert.deepEqual([failures, calls.length], [['automation_refused'], 1]);
+});
+
+test('a page that leads to a site without automated access outweighs an API error and a short API text', async () => {
+  const url = 'https://job-boards.greenhouse.io/acme/jobs/1234567';
+  const away = () => new Response(null, { status: 302, headers: { location: 'https://www.finn.no/job/ad/100001' } });
+  const stub = () => new Response(JSON.stringify({ id: 1234567, title: 'Engineer', content: `<p>${'Build and run the billing platform with our team in Pune. '.repeat(5)}</p>`, location: { name: 'Pune' } }), { status: 200 });
+  stubFetch({ 'boards-api.greenhouse.io': stub, 'job-boards.greenhouse.io': away });
+  assert.equal((await readJdPlain(url)).code, 'automation_refused');
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  for (const [api, code] of [[() => html('', 429), 'automation_refused'], [() => html('Hold on', 429, { 'cf-mitigated': 'challenge' }), 'automation_refused'], [() => html('<main>Please verify that you are human to continue</main>', 403), 'bot_challenge']]) {
+    stubFetch({ '/wday/cxs/': api, myworkdayjobs: away });
+    const read = await readJdPlain(job);
+    assert.deepEqual([read.code, worthBrowser(read)], [code, false]);
+  }
 });
 
 test('Chromium that does not start is one setup problem: every posting says so, without waits', async () => {

@@ -54,7 +54,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { evaluateIsolated } from './lib/isolated-evaluate.mjs';
-import { fetchJdFromPage, numbersDiffer, postingsAreAmbiguous, sameDocument } from './lib/jd-page-fetch.mjs';
+import { automationRefused, automationRefusedBy, fetchJdFromPage, numbersDiffer, postingsAreAmbiguous, sameDocument } from './lib/jd-page-fetch.mjs';
 import { isCaptchaPage, markChallenge } from './lib/challenge-page.mjs';
 import { fetchJson, fetchText, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
@@ -1365,6 +1365,12 @@ export const JD_FETCHERS = {
  *   description text: `text` is empty and `evidence` names the source; the caller must not fall back to the page.
  */
 export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs = WORKDAY_TIMEOUT_MS, { onFailure } = {}) {
+  // An Eightfold-shaped path is taken for one on any host.
+  const site = URL.canParse(url) ? automationRefusedBy(new URL(url).hostname) : '';
+  if (site) {
+    onFailure?.(automationRefused(site));
+    return null;
+  }
   const resolved = resolveJdApi(url);
   if (!resolved || !JD_TEXT_API_ATS.has(resolved.ats)) return null;
   const fetcher = JD_FETCHERS[resolved.ats];
