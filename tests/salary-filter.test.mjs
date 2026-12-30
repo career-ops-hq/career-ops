@@ -544,16 +544,24 @@ section('buildSalaryFilter — validation (CodeRabbit hardening)');
   assert(blankCurrency({ min: 1, max: 2, currency: 'USD' }) === false && warnings.length === 0,
     'empty currency → still filters on the amounts, no warning');
 
-  // Boards pass their own text through, so a code outside ISO 4217 ("NIS") can match a job.
-  for (const [currency, own] of [[' eur ', 'EUR'], ['NIS', 'NIS']]) {
+  // Boards pass their own text through, so a code outside ISO 4217 ("NIS") can
+  // match a job: it keeps filtering, and the warning says what that drops.
+  for (const [currency, own, warned] of [[' eur ', 'EUR', 0], ['NIS', 'NIS', 1], ['yen', 'YEN', 1], ['any', 'ANY', 1]]) {
     warnings = [];
     const filter = buildSalaryFilter({ min: 100000, currency });
     assert(filter({ min: 150000, max: 200000, currency: own }) === true
       && filter({ min: 1, max: 2, currency: own }) === false
-      && filter({ min: 150000, max: 200000, currency: 'USD' }) === false
-      && warnings.length === 0,
-      `currency ${JSON.stringify(currency)} → still filters on ${own}, no warning`);
+      && filter({ min: 150000, max: 200000, currency: 'USD' }) === false,
+      `currency ${JSON.stringify(currency)} → still filters on ${own}`);
+    assert(warnings.length === warned && warnings.every((w) => w.includes(`salary_filter.currency "${own}"`)),
+      `currency ${JSON.stringify(currency)} → ${warned ? 'one warning that names it' : 'no warning'}`);
   }
+
+  // With no amount to compare nothing is dropped, so there is nothing to warn about.
+  warnings = [];
+  const noAmounts = buildSalaryFilter({ currency: 'any' });
+  assert(noAmounts({ min: 1, max: 2, currency: 'USD' }) === true && warnings.length === 0,
+    'currency "any" without min and max → no filtering, no warning');
 
   // Restore console.error
   console.error = originalError;

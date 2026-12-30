@@ -22,9 +22,9 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { postingKey } from '../../url-key.mjs';
 import { resolvePipelinePath } from '../../path-resolver.mjs';
-import { entryUrl, pipelineEntries } from '../../lib/pipeline-md.mjs';
+import { entryUrl, isLabeledCell, pipelineEntries } from '../../lib/pipeline-md.mjs';
 import {
-  extractUrls, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
+  extractUrls, extractLinkTexts, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
   getMessageBody, companyFromUrl,
 } from './_helpers.mjs';
 
@@ -165,9 +165,28 @@ export default {
       }
 
       const seed = parseRoleAtCompany(subject);
-      const cleanUrls = extractUrls(getMessageBody(msg.payload)).filter(isCleanUrl);
+      const htmlParts = [];
+      const body = getMessageBody(msg.payload, seed?.role ? undefined : htmlParts);
+      // Keyed by posting, not exact URL: the plain-text part links the same job
+      // without the HTML part's tracking params and carries no link text.
+      const digestTitles = new Map();
+      for (const html of htmlParts) {
+        for (const [url, text] of extractLinkTexts(html)) {
+          if (!isCleanUrl(url)) continue;
+          const key = postingKey(url);
+          if (digestTitles.has(key)) continue;
+          // A digest can use "role|location|company", but a lone unspaced pipe can be part of a role.
+          const fields = text.split('|');
+          const hasSuffix = fields.length >= 3 || text.includes(' |') || text.includes('| ');
+          const role = hasSuffix ? fields[0].trim() : text;
+          if (!role) continue;
+          const title = isLabeledCell(role) ? role.replace(/:\s*/, ' - ').slice(0, 200) : role;
+          digestTitles.set(key, title);
+        }
+      }
+      const cleanUrls = extractUrls(body).filter(isCleanUrl);
       const candidates = cleanUrls.map(url => ({
-        title: seed?.role || 'Job lead (email)',
+        title: seed?.role || digestTitles.get(postingKey(url)) || 'Job lead (email)',
         url,
         company: companyFromUrl(url) || seed?.company || '',
         location: '',

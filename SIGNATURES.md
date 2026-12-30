@@ -275,3 +275,4 @@ public commit with a stated reason.
 - @Pradhyumn1408 | 2026-12-26 | id:125951846 | src:https://github.com/career-ops-hq/career-ops/discussions/10126 | n:227
 - @queenofgenovia | 2026-12-26 | id:374060406 | src:https://github.com/career-ops-hq/career-ops/discussions/10183 | n:228
 - @mohssineAboutaj | mohssine aboutaj | 2026-12-27 | "i can filter what company i wanna work on based on my prefernces instead of doing this manually, which is a big move" | id:30943833 | src:https://github.com/career-ops-hq/career-ops/discussions/10217 | n:229
+- @obeckman | 2026-12-29 | id:23051318 | src:https://github.com/career-ops-hq/career-ops/discussions/10494 | n:230

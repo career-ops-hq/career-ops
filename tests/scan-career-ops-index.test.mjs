@@ -473,11 +473,12 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   const ownAhead = { ...others, '[["query","Engineer*"]]': { since: '2999-01-01T00:00:00Z', cursor: 'c2', cursor_built_at: BUILT } };
   const replaced = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: ownAhead } });
   assert.deepEqual(replaced.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(replaced.indexRequests) } });
-  // The file holds 200 searches. When it is full, this scan's own is still kept.
-  const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
+  // The file holds 1000 searches, one per keyword the rotation can wait on.
+  // When it is full, this scan's own is still kept.
+  const full = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
   assert.deepEqual(last.savedState.searches['[["query","Engineer*"]]'], { since: firstSince(last.indexRequests) });
-  assert.equal(Object.keys(last.savedState.searches).length, 200);
+  assert.equal(Object.keys(last.savedState.searches).length, 1000);
 });
 
 test('index: a no saved while a scan saves its place stays a no', () => {
@@ -598,7 +599,9 @@ test('index: title keywords past the limit are named next to the receipt, and on
   const extraEnv = { FAKE_INDEX_429_AFTER: '1' };
   const run = runScan({ index: 'on', keywords, args: ['--dry-run'], extraEnv });
   assert.equal(run.result.status, 0, describeSpawn(run.result));
-  const said = `Not searched on the Map: 1 of your ${total} title keywords, the last one in your list ("Role${INDEX_MAX_SEARCHES - 1} Lead"). The Map takes ${INDEX_MAX_SEARCHES} per scan, so put the ones that matter most first.`;
+  // The Map answers once and then asks for less: the rest of this scan's own
+  // window was never asked about, so it counts with the keyword left over.
+  const said = `Not searched on the Map: ${total - 1} of your ${total} title keywords this scan ("Role0 Lead", "Role1 Lead", "Role2 Lead" and ${total - 4} more). The Map takes ${INDEX_MAX_SEARCHES} per scan and turns through your list, so the next scan would start at "Role0 Lead" (a dry run saves nothing).`;
   const lines = run.result.stdout.split('\n');
   const at = lines.findIndex((l) => l.startsWith('Sent to the Map: '));
   assert.equal(lines[at + 1], `${said} Your other sources still use all ${total}.`);
@@ -1066,4 +1069,24 @@ test('--verify: a kept Map offer found dead hands over to its live copy in anoth
   assert.equal(result.status, 0, describeSpawn(result));
   assert.ok(receipt.added_urls.some((u) => u === LIVE), `the live copy stands in: ${JSON.stringify(receipt.added_urls)}`);
   assert.ok(!receipt.added_urls.some((u) => u === DEAD), 'the dead one is not added');
+});
+
+test('index: a scan that saves after another one keeps its searches and does not undo its rotation', () => {
+  // Another scan saved while this one waited for the state file: it moved the
+  // rotation on (generation 3) and left a search of its own with a cursor.
+  const theirs = {
+    consent: 'no', rotation_start_at: 12, rotation_generation: 3,
+    searches: { '[["query","Role25* Lead*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c-other', cursor_built_at: '2026-11-02T00:00:00Z' } },
+  };
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const { result, savedState } = runScan({
+    index: 'on', args: ['--json'], keywords,
+    extraEnv: { FAKE_AT_STATE_LOCK: JSON.stringify(theirs), FAKE_INDEX_429_AFTER: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(savedState.consent, 'no', 'their write landed before this one');
+  assert.equal(savedState.searches['[["query","Role25* Lead*"]]']?.cursor, 'c-other', 'their search keeps its cursor');
+  assert.ok(savedState.searches['[["query","Role0* Lead*"]]'], 'this scan saved its own search too');
+  assert.equal(savedState.rotation_start_at, 12, 'a position another scan moved is newer than this one\'s');
+  assert.equal(savedState.rotation_generation, 3, 'and its generation stands too');
 });
