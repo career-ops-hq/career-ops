@@ -3125,6 +3125,17 @@ check_evidence_freshness() {
   echo ""
 }
 
+# effective_state_rows hides an unfinished row behind a finished one. When the two
+# name different reports, the unfinished attempt is still its own result.
+unfinished_rows_beside_finished() {
+  awk -F'\t' '
+    $1 !~ /^[0-9]+$/ { next }
+    $3 ~ /^(completed|skipped|needs_confirmation)\r?$/ { done[$1] = 1; named[$1, $6] = 1; next }
+    $3 ~ /^(processing|rate_limited)\r?$/ && $6 ~ /^[0-9]+$/ { id[++n] = $1; num[n] = $6 }
+    END { for (i = 1; i <= n; i++) if (done[id[i]] && !((id[i], num[i]) in named)) print id[i] "\t" num[i] "\tbeside" }
+  ' "$STATE_FILE"
+}
+
 # A run stopped before its final merge leaves its tracker rows waiting, and with
 # nothing left to process no later run would merge them. The merge takes every
 # waiting row, so it holds off while an offer is unfinished: its worker may have
@@ -3139,7 +3150,14 @@ merge_leftover_results() {
   done
   [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
   while IFS=$'\t' read -r id report_num listed; do
-    if [[ "$listed" == "yes" ]]; then
+    if [[ "$listed" == "beside" ]]; then
+      for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
+        [[ -f "$tsv" ]] || continue
+        echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id has an unfinished row for report $report_num beside a finished row for another report."
+        echo "Run node merge-tracker.mjs to merge them as they are."
+        return 0
+      done
+    elif [[ "$listed" == "yes" ]]; then
       echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
       echo "Run batch-runner.sh without filters to finish it and merge them."
       return 0
@@ -3154,7 +3172,8 @@ merge_leftover_results() {
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
     $3 == "processing" || $3 == "rate_limited" {
       print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
-    }' "$INPUT_FILE" <(effective_state_rows))
+    }' "$INPUT_FILE" <(effective_state_rows)
+    unfinished_rows_beside_finished)
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
 }

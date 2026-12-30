@@ -130,3 +130,12 @@ test('a recovery record of an older report number does not replace a finished ro
   assert.match(out, /Superseded: offer id=1/);
   assert.equal(rows[0].split('\t')[5], '006', JSON.stringify(rows));
 });
+
+test('waiting results of an unfinished row with another report number are not merged', (t) => {
+  for (const unfinished of ['processing', 'rate_limited']) {
+    const { out } = run(t, numbered('completed', '005') + numbered(unfinished, '006'), ['--retry-failed'],
+      { 'tracker-additions/006-x.tsv': 'x\n' });
+    assert.doesNotMatch(out, /Merging results that an earlier run left/, unfinished);
+    assert.match(out, /offer #1 has an unfinished row for report 006/, unfinished);
+  }
+});
