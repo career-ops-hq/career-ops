@@ -1458,11 +1458,17 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
   const body = joinWrappedLines(text);
-  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
+  const evidenceOf = (read) => inviteEvidence({ subject: subject.trim(), text: read, refusalHits: invitePhraseHits(read) });
+  const evidence = evidenceOf(body);
+  // A wrapped line never takes a cancellation back: "... has been cancelled" over
+  // "if you have any questions" is a condition once joined, so the text as
+  // written is read for a cancellation too.
+  const asWritten = String(text || '');
+  const calledOff = evidence.calledOff || (asWritten !== body && evidenceOf(asWritten).calledOff);
   let classification = phrases.classification;
   if (classification !== 'rejection') {
-    if (evidence.invite) classification = 'invite';
-    else if (classification === 'invite' && (evidence.receipt || evidence.calledOff)) classification = 'unknown';
+    if (evidence.invite && !calledOff) classification = 'invite';
+    else if (classification === 'invite' && (evidence.receipt || calledOff)) classification = 'unknown';
   }
   // Additive (#5732): top-level so every existing key keeps its shape. Read after
   // the evidence pass, so a promoted invite still gets length-not-stated.

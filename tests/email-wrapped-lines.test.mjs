@@ -191,17 +191,30 @@ for (const [label, body] of [
   if (read.classification === 'invite' && !read.refusedCall) pass('analyzeInvite: an earlier email in lower case under "On ... wrote:" is still the earlier email');
   else fail(`analyzeInvite: an earlier email in lower case under "On ... wrote:" was read as the reply: ${read.classification}, refused call ${show(read.refusedCall)}`);
 
-  // A cancellation with no full stop, and the next line in lower case: joined, it
-  // reads "has been cancelled if you have any questions". It already happened.
-  for (const [layout, gap] of [['on the next line', '\n'], ['on the same line', ' ']]) {
-    const body = `Your interview with Acme Robotics has been cancelled${gap}if you have any questions, just reply to this mail`;
-    same(`analyzeInvite: a cancellation that already happened stays one before "if you have any questions" ${layout}`,
+  // A wrapped line never takes a cancellation back. Joined, these read "cancelled
+  // if ...", which is a condition on one line; as written, the interview is off,
+  // so the email is for the user to read, as on main.
+  for (const body of [
+    'Your interview with Acme Robotics has been cancelled\nif you have any questions, just reply to this mail',
+    'We cancelled your interview\nif you have any questions, just reply to this mail',
+    'Your interview with Acme Robotics is cancelled,\nif you have any questions, just reply to this mail',
+    'Your interview on 12.01.2027 at 10:00 is cancelled\nif you have any questions, just reply to this mail',
+    'Your interview on 12.01.2027 at 10:00 is cancelled\nif you do not confirm by Friday.',
+    'Ihr Vorstellungsgespräch ist abgesagt\nwenn Sie Fragen haben, schreiben Sie uns',
+  ]) {
+    same(`analyzeInvite: a cancellation holds when the next line opens with "if": ${show(body)}`,
       analyzeInvite(head + body + tail, []).classification, 'unknown');
-    same(`classifyReply: a cancellation that already happened stays one before "if you have any questions" ${layout}`,
+    same(`classifyReply: a cancellation holds when the next line opens with "if": ${show(body)}`,
       reply('Re: Invitation to interview', body), 'Unknown -> Needs Review');
   }
-  same('classifyReply: a cancellation that depends on a condition is still none',
-    reply('Re: Invitation to interview', 'Your interview on 12.01.2027 at 10:00 is cancelled\nif you do not confirm by Friday.'), 'Interview -> Interview');
+  // And a cancellation that itself wraps is found in the joined text.
+  same('analyzeInvite: a cancellation that wraps before "has been cancelled" cancels',
+    analyzeInvite(`${head}Unfortunately your interview with Acme Robotics\nhas been cancelled.${tail}`, []).classification, 'unknown');
+  same('classifyReply: a cancellation that wraps before "has been cancelled" cancels',
+    reply('Re: Invitation to interview', 'Your interview with Acme Robotics\nhas been cancelled.'), 'Unknown -> Needs Review');
+  // On one line a rule about not confirming cancels nothing, as before.
+  same('classifyReply: a rule about not confirming, on one line, cancels nothing',
+    reply('Re: Invitation to interview', 'Your interview on 12.01.2027 at 10:00 is cancelled if you do not confirm by Friday.'), 'Interview -> Interview');
 
   // The subject is read the same way as the body.
   same('classifyReply: a no-break space in the subject', reply('Interview\u00a0invitation', 'Details will follow.'), 'Interview -> Interview');

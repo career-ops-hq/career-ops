@@ -1292,10 +1292,14 @@ export function classifyReply(cand) {
   // an Interview unless it asks for an action first. Receipt wording alone
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const evidenceOf = (text) => inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const invite = evidenceOf(body);
   // A cancelled interview, with nothing offered instead, is for the user to read:
-  // the interview words below would suggest Interview.
-  if (invite.calledOff) {
+  // the interview words below would suggest Interview. A wrapped line never takes
+  // a cancellation back ("... has been cancelled" over "if you have any questions"
+  // is a condition once joined), so the body as written is read for one too.
+  const asWritten = String(cand.body_snippet || '');
+  if (invite.calledOff || (asWritten !== body && evidenceOf(asWritten).calledOff)) {
     return {
       type: 'Unknown',
       evidence: ['interview called off, nothing else invites'],
