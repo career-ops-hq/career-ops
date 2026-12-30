@@ -161,7 +161,11 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
   // stays in the list, so the run still says it skipped one. So does a path that
   // cannot be looked at: runBackup() reports it as a failed file and carries on
   // with the rest.
-  const moreFiles = MORE_USER_FILES.filter((rel) => {
+  const activeProfile = hasProfileOverride() ? resolve(getProfilePath()) : null;
+  const profileFiles = activeProfile && within(activeProfile, resolve(dataRoot))
+    ? [relative(dataRoot, activeProfile).split(sep).join('/')]
+    : [];
+  const moreFiles = [...MORE_USER_FILES, ...profileFiles].filter((rel) => {
     try {
       const stat = lstatSync(join(dataRoot, rel), { throwIfNoEntry: false });
       return !stat || stat.isFile() || stat.isSymbolicLink();
@@ -169,7 +173,10 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
       return true;
     }
   });
-  return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  const entries = [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  // Keep explicit children available if walking their parent fails. Deduplicate
+  // discovered files in runBackup, not candidates that may never be readable.
+  return entries;
 }
 
 /**
@@ -510,7 +517,8 @@ function listEntry(dataRoot, entry, { include, onError, onSkip = () => {} }) {
     onSkip(entry);
     return [];
   }
-  if (isExcluded(entry, include)) return [];
+  const components = entry.split('/');
+  if (components.some((_, index) => isExcluded(components.slice(0, index + 1).join('/'), include))) return [];
   const paths = st.isDirectory()
     ? walkTree(abs, {
       // Symlinks are skipped (the default), so the backup never follows a link
@@ -650,6 +658,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   let skippedAgentFiles = 0;
   const entries = backupPaths(dataRoot, result.warnings, result.failed);
+  const discovered = new Set();
   for (const entry of entries) {
     // Count what a synced destination leaves out, from the effective backup
     // paths themselves (declared ones such as .claude/settings.local.json too),
@@ -671,7 +680,11 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
       fail(entry, error);
       continue;
     }
-    for (const file of files) copyFile(dataRoot, file, file.rel);
+    for (const file of files) {
+      if (discovered.has(file.rel)) continue;
+      discovered.add(file.rel);
+      copyFile(dataRoot, file, file.rel);
+    }
   }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;
@@ -684,9 +697,12 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     } catch (error) {
       memoryState = error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 'absent' : error;
     }
-    // A fork can declare its own claude-memory path (config/local-paths.txt).
-    // Its files were just copied to that folder, so the memory copy stays out of it.
-    const taken = entries.map((e) => e.toLowerCase()).some((e) => e === CLAUDE_MEMORY_FOLDER || e.startsWith(`${CLAUDE_MEMORY_FOLDER}/`));
+    // Only eligible discovered payloads claim this namespace. Missing, excluded
+    // or symlinked candidates must not prevent a requested memory export.
+    const taken = [...discovered].some((rel) => {
+      const e = rel.split(sep).join('/').toLowerCase();
+      return e === CLAUDE_MEMORY_FOLDER || e.startsWith(`${CLAUDE_MEMORY_FOLDER}/`);
+    });
     if (taken) {
       fail(CLAUDE_MEMORY_FOLDER, new Error(`a backed-up path is named ${CLAUDE_MEMORY_FOLDER}, where the Claude memory copy goes; memory was not copied`));
     } else if (memoryState === 'absent') {
@@ -718,7 +734,14 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   if (skippedAgentFiles > 0) {
     result.warnings.push(`${skippedAgentFiles} agent-tool settings file(s) (.claude/, opencode.json, plugins.local/) were not copied: the destination is in a ${syncedTo} folder and they can contain tokens. Back them up to a folder that is not synced.`);
   }
-  if (!dryRun && result.found > 0) {
+  const markerTaken = [...discovered].some((rel) => {
+    const e = rel.split(sep).join('/').toLowerCase();
+    return e === MANIFEST_NAME || e.startsWith(`${MANIFEST_NAME}/`);
+  });
+  if (markerTaken) {
+    result.warnings.push(`${MANIFEST_NAME} is a backed-up payload path; the completion marker was not written.`);
+  }
+  if (!dryRun && result.found > 0 && !markerTaken) {
     try {
       writeManifestWithRetry(join(dest, MANIFEST_NAME), `${JSON.stringify({
         lastRun: new Date().toISOString(),

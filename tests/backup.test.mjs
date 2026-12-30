@@ -6,6 +6,8 @@ import { pathToFileURL } from 'url';
 import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync, realpathSync, utimesSync, symlinkSync, chmodSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 
 console.log('\nbackup.mjs — back up the User Layer to a drive or folder');
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'co-backup-')));
@@ -401,6 +403,138 @@ try {
     if (savedOverride === undefined) delete process.env.CAREER_OPS_PROFILE;
     else process.env.CAREER_OPS_PROFILE = savedOverride;
   }
+  // An active profile inside the data root is backed up at its own relative path.
+  const activeRoot = join(tmp, 'active-profile-root');
+  const activeDest = join(tmp, 'backup', 'active-profile');
+  const activeText = 'cv:\n  template: mine\n';
+  put(activeRoot, 'cv.md', 'cv');
+  put(activeRoot, 'config/alternate.yml', activeText);
+  put(activeRoot, 'templates/cv-template.mine.html', 'active variant');
+  process.env.CAREER_OPS_PROFILE = join(activeRoot, 'config', 'alternate.yml');
+  try {
+    const activeRun = b.runBackup({ dataRoot: activeRoot, dest: activeDest });
+    assert.equal(readFileSync(join(activeDest, 'config', 'alternate.yml'), 'utf8'), activeText);
+    assert.equal(readFileSync(join(activeDest, 'templates', 'cv-template.mine.html'), 'utf8'), 'active variant');
+    assert.deepEqual(activeRun.failed, []);
+    assert.ok(!activeRun.warnings.some((w) => w.includes('CAREER_OPS_PROFILE')));
+
+    // Covered directories must not count the active profile twice, and a shared
+    // name prefix alone must not hide a profile outside that directory.
+    for (const profileRel of ['data/profile.yml', 'database/profile.yml']) {
+      const countedRoot = join(tmp, `counted-${profileRel.split('/')[0]}`);
+      const countedDest = join(tmp, 'backup', `counted-${profileRel.split('/')[0]}`);
+      put(countedRoot, 'cv.md', 'cv');
+      put(countedRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(countedRoot, profileRel);
+      const expectedBytes = Buffer.byteLength('cv') + Buffer.byteLength(activeText);
+      for (const dryRun of [true, false]) {
+        const countedRun = b.runBackup({ dataRoot: countedRoot, dest: countedDest, dryRun });
+        assert.equal(countedRun.found, 2, `${profileRel}: found (dryRun=${dryRun})`);
+        assert.equal(countedRun.copied, 2, `${profileRel}: copied (dryRun=${dryRun})`);
+        assert.equal(countedRun.unchanged, 0, `${profileRel}: unchanged (dryRun=${dryRun})`);
+        assert.equal(countedRun.bytes, expectedBytes, `${profileRel}: bytes (dryRun=${dryRun})`);
+        assert.deepEqual(countedRun.failed, []);
+        if (dryRun) assert.equal(existsSync(countedDest), false);
+      }
+      assert.equal(readFileSync(join(countedDest, profileRel), 'utf8'), activeText);
+      const unchangedRun = b.runBackup({ dataRoot: countedRoot, dest: countedDest });
+      assert.equal(unchangedRun.found, 2);
+      assert.equal(unchangedRun.copied, 0);
+      assert.equal(unchangedRun.unchanged, 2);
+      assert.equal(unchangedRun.bytes, 0);
+    }
+
+    // A failed parent listing must not hide a separately declared readable child.
+    const fallbackRoot = join(tmp, 'fallback-root');
+    put(fallbackRoot, 'config/local-paths.txt', 'fork-notes/\nfork-notes/profile.yml\n');
+    put(fallbackRoot, 'fork-notes/profile.yml', activeText);
+    process.env.CAREER_OPS_PROFILE = join(fallbackRoot, 'fork-notes/profile.yml');
+    const originalReaddir = fs.readdirSync;
+    fs.readdirSync = (path, ...args) => {
+      if (resolve(path) === resolve(fallbackRoot, 'fork-notes')) {
+        throw Object.assign(new Error('synthetic directory listing denied'), { code: 'EACCES' });
+      }
+      return originalReaddir(path, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      for (const dryRun of [true, false]) {
+        const fallbackDest = join(tmp, 'backup', `fallback-${dryRun}`);
+        const fallback = b.runBackup({ dataRoot: fallbackRoot, dest: fallbackDest, dryRun });
+        assert.equal(fallback.found, 2);
+        assert.equal(fallback.copied, 2);
+        assert.ok(fallback.failed.some((f) => f.path === 'fork-notes' && /listing denied/.test(f.error)));
+        if (!dryRun) assert.equal(readFileSync(join(fallbackDest, 'fork-notes/profile.yml'), 'utf8'), activeText);
+      }
+    } finally {
+      fs.readdirSync = originalReaddir;
+      syncBuiltinESMExports();
+    }
+
+    // A profile at the marker path remains restorable, including on repeat runs.
+    const markerRoot = join(tmp, 'marker-profile-root');
+    const markerDest = join(tmp, 'backup', 'marker-profile');
+    put(markerRoot, b.MANIFEST_NAME, activeText);
+    process.env.CAREER_OPS_PROFILE = join(markerRoot, b.MANIFEST_NAME);
+    for (const dryRun of [true, false, false]) {
+      const markerRun = b.runBackup({ dataRoot: markerRoot, dest: markerDest, dryRun });
+      assert.equal(markerRun.found, 1);
+      assert.deepEqual(markerRun.failed, []);
+      assert.ok(markerRun.warnings.some((w) => /completion marker was not written/.test(w)));
+      if (!dryRun) assert.equal(readFileSync(join(markerDest, b.MANIFEST_NAME), 'utf8'), activeText);
+    }
+
+    // A candidate that contributes no payload cannot reserve the memory namespace.
+    const profileMemory = join(tmp, 'profile-memory');
+    put(profileMemory, 'MEMORY.md', 'fresh memory');
+    for (const profileRel of ['claude-memory/missing.yml', 'claude-memory/.env']) {
+      const emptyRoot = join(tmp, `empty-memory-${profileRel.endsWith('.env')}`);
+      put(emptyRoot, 'cv.md', 'cv');
+      if (profileRel.endsWith('.env')) put(emptyRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(emptyRoot, profileRel);
+      for (const dryRun of [true, false]) {
+        const emptyDest = join(tmp, 'backup', `empty-memory-${profileRel.endsWith('.env')}-${dryRun}`);
+        const memoryRun = b.runBackup({ dataRoot: emptyRoot, dest: emptyDest, dryRun, includeClaudeMemory: true, memoryDir: profileMemory });
+        assert.equal(memoryRun.claudeMemory, 1);
+        assert.deepEqual(memoryRun.failed, []);
+        if (!dryRun) assert.equal(readFileSync(join(emptyDest, 'claude-memory/MEMORY.md'), 'utf8'), 'fresh memory');
+      }
+    }
+
+    // Selecting a normally excluded file must not bypass the exclusions.
+    put(activeRoot, 'config/.env', activeText);
+    process.env.CAREER_OPS_PROFILE = join(activeRoot, 'config', '.env');
+    const excludedDest = join(tmp, 'backup', 'excluded-profile');
+    const excludedRun = b.runBackup({ dataRoot: activeRoot, dest: excludedDest });
+    assert.equal(existsSync(join(excludedDest, 'config', '.env')), false);
+    assert.deepEqual(excludedRun.failed, []);
+
+    // Explicit profile entries must not bypass excluded ancestor directories.
+    for (const profileRel of ['.env.private/profile.yml', 'config/cache.tmp/profile.yml']) {
+      put(activeRoot, profileRel, activeText);
+      process.env.CAREER_OPS_PROFILE = join(activeRoot, profileRel);
+      const ancestorDest = join(tmp, 'backup', `excluded-${profileRel.split('/')[0]}`);
+      const ancestorRun = b.runBackup({ dataRoot: activeRoot, dest: ancestorDest });
+      assert.equal(existsSync(join(ancestorDest, profileRel)), false);
+      assert.deepEqual(ancestorRun.failed, []);
+    }
+
+    // A profile under a linked parent still follows the normal skip-and-warn policy.
+    if (canLink) {
+      symlinkSync(join(activeRoot, 'config'), join(activeRoot, 'linked-config'));
+      process.env.CAREER_OPS_PROFILE = join(activeRoot, 'linked-config', 'alternate.yml');
+      const linkedDest = join(tmp, 'backup', 'linked-profile');
+      const linkedRun = b.runBackup({ dataRoot: activeRoot, dest: linkedDest });
+      assert.equal(existsSync(join(linkedDest, 'linked-config', 'alternate.yml')), false);
+      assert.ok(linkedRun.warnings.some((w) => w.includes('alternate.yml') && w.includes('symlink')));
+      assert.deepEqual(linkedRun.failed, []);
+    }
+  } finally {
+    if (savedOverride === undefined) delete process.env.CAREER_OPS_PROFILE;
+    else process.env.CAREER_OPS_PROFILE = savedOverride;
+  }
+  pass('backs up the active in-root profile without bypassing exclusions or symlink policy');
+
   // Without an override, a profile elsewhere (the process-wide data root) is not consulted,
   // even when that profile selects the variant.
   const noOvRoot = join(tmp, 'no-ov-root');
