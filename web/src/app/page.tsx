@@ -1,5 +1,5 @@
 import { readApplications, readInbox, requestReportReader, doctorState, withCloseDates, readAwaitingAges, readStaleThreshold } from "@/lib/career-ops";
-import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay } from "@/lib/home/awaiting.mjs";
+import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay, rowKeys } from "@/lib/home/awaiting.mjs";
 import { cardReason } from "@/lib/machine-summary.mjs";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { todaySnapshot } from "@/lib/home/today-snapshot.mjs";
@@ -25,13 +25,16 @@ export default async function Home() {
   if (showFirstRunHome(phase, snapshot.inbox.length)) return <FirstRunHome />;
 
   const { inbox, applications } = todaySnapshot(snapshot, scoreNum);
+  // What is read for one job is kept under its row, never under its number: a
+  // tracker can hold a number twice, and the second job is not the first.
+  const keyOf = rowKeys(applications);
   const reasons: Record<string, CardReason> = {};
   const legitimacy: Record<string, string> = {};
   const postingUrls: Record<string, string> = {};
   const readReport = requestReportReader();
   const loaded = new Map<string, { reason: CardReason | null; legitimacy: string; reportUrl: string; reportFile: string | null }>();
   const readApp = (app: (typeof applications)[number]) => {
-    const hit = loaded.get(app.n);
+    const hit = loaded.get(keyOf(app));
     if (hit) return hit;
     const report = readReport(app);
     const content = report?.content ?? "";
@@ -42,7 +45,7 @@ export default async function Home() {
       reportUrl: parsed.fields.find((field) => field.label === "URL")?.value ?? "",
       reportFile: report?.file ?? null,
     };
-    loaded.set(app.n, entry);
+    loaded.set(keyOf(app), entry);
     return entry;
   };
   // One calendar day for the server and the browser. A second local day, after
@@ -52,25 +55,26 @@ export default async function Home() {
   // A broken portals.yml still renders the page with the default threshold,
   // and the dashboard says what is wrong (a missing file is not reported).
   const stale = readStaleThreshold();
-  const ages = await readAwaitingAges(applications, applyDay, (app) => applyPostingUrl(readApp(app).reportUrl, app.url, app.applyLink), stale.days);
-  const shown = pickAwaitingDecision(applications, scoreNum, 6, (app) => ages[app.n]?.open.state === "closed");
+  const ages = await readAwaitingAges(applications, applyDay, (app) => applyPostingUrl(readApp(app).reportUrl, app.url, app.applyLink), stale.days, keyOf);
+  const shown = pickAwaitingDecision(applications, scoreNum, 6, (app) => ages[keyOf(app)]?.open.state === "closed");
   const applyTarget = pickApplyNext(
     applications,
     scoreNum,
-    (app) => (ages[app.n]?.open.state === "closed" ? "" : readApp(app).reason?.decision ?? ""),
+    (app) => (ages[keyOf(app)]?.open.state === "closed" ? "" : readApp(app).reason?.decision ?? ""),
     (app) => readApp(app).legitimacy,
     applyDay,
   );
   const awaiting = includeApplyTarget(shown, applyTarget);
   for (const app of awaiting) {
     const entry = readApp(app);
-    if (entry.reason) reasons[app.n] = entry.reason;
-    if (entry.legitimacy) legitimacy[app.n] = entry.legitimacy;
-    postingUrls[app.n] = applyPostingUrl(entry.reportUrl, app.url, app.applyLink);
+    if (entry.reason) reasons[keyOf(app)] = entry.reason;
+    if (entry.legitimacy) legitimacy[keyOf(app)] = entry.legitimacy;
+    postingUrls[keyOf(app)] = applyPostingUrl(entry.reportUrl, app.url, app.applyLink);
   }
   const disks = await readCvDiskForRows(
     awaiting.map((app) => ({
       n: app.n,
+      key: keyOf(app),
       company: app.company,
       trackerMarked: (app.pdf ?? "").includes("✅"),
       // An empty report cell still has a file such as 7-fixture.md. The report
@@ -80,7 +84,7 @@ export default async function Home() {
   );
   const applyFacts: Record<string, { pdfOnDisk: boolean; postingUrl: string }> = {};
   for (const app of awaiting) {
-    applyFacts[app.n] = { pdfOnDisk: disks[app.n]?.applyPdfReady ?? false, postingUrl: postingUrls[app.n] ?? "" };
+    applyFacts[keyOf(app)] = { pdfOnDisk: disks[keyOf(app)]?.applyPdfReady ?? false, postingUrl: postingUrls[keyOf(app)] ?? "" };
   }
   // Established / in-between: the dual-loop retention dashboard. Show the setup
   // banner whenever ANY prereq is missing (mirrors the core doctor.mjs), so a

@@ -10,7 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget } from "../../src/lib/home/awaiting.mjs";
+import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget, rowKeys } from "../../src/lib/home/awaiting.mjs";
 import { cardReason } from "../../src/lib/machine-summary.mjs";
 import { scoreNum as scoreOf } from "../../src/lib/report-sections.mjs";
 
@@ -303,4 +303,33 @@ test("a posting that closes today is still Apply next", () => {
 test("a row with no close date stays Apply next", () => {
   const rows = [queued("2", "4.8/5", "Fixture Undated")];
   assert.equal(pickApplyNext(rows, scoreOf, () => "Apply", () => "", "2026-11-15")?.company, "Fixture Undated");
+});
+
+// A tracker can hold a number twice. What Today reads for a job is filed under
+// the row, so the second job does not show what was read for the first.
+test("two rows with one number get a key each, in the list they are in", () => {
+  const rows = [queued("12", "4.5/5", "Fixture Alpha"), queued("12", "4.3/5", "Fixture Beta"), queued("14", "4.1/5", "Fixture Delta")];
+  const keyOf = rowKeys(rows);
+  assert.equal(new Set(rows.map(keyOf)).size, 3);
+  // The browser gets a copy of the list in the same order, and finds the same keys.
+  const copy = rows.map((row) => ({ ...row }));
+  assert.deepEqual(copy.map(rowKeys(copy)), rows.map(keyOf));
+  // A row of another list is not one of these rows, whatever its number.
+  assert.equal(keyOf(copy[0]), "");
+});
+
+test("the Apply target gets its card when only the other row with its number is shown", () => {
+  const others = ["4.9/5", "4.8/5", "4.7/5", "4.6/5", "4.5/5"].map((score, i) => queued(String(20 + i), score, `Fixture Other ${i}`));
+  const skip = queued("12", "4.4/5", "Fixture Beta");
+  const apply = queued("12", "4.0/5", "Fixture Alpha");
+  const rows = [...others, skip, apply];
+  const keyOf = rowKeys(rows);
+  const calls = { [keyOf(skip)]: "Skip", [keyOf(apply)]: "Apply" };
+  const shown = pickAwaitingDecision(rows, scoreOf);
+  const target = pickApplyNext(rows, scoreOf, (row) => calls[keyOf(row)] ?? "");
+  assert.equal(target, apply);
+  assert.equal(shown.includes(apply), false);
+  assert.deepEqual(includeApplyTarget(shown, target), [...shown, apply]);
+  // A target that already has its card adds nothing.
+  assert.equal(includeApplyTarget([...shown, apply], target).length, 7);
 });

@@ -189,3 +189,21 @@ test("readStaleThreshold reports a broken portals.yml and stays quiet about a mi
     fixture.restore();
   }
 });
+
+// Two rows with one number are two postings. A caller that shows both names
+// each row, and each then keeps the facts of its own posting.
+test("a caller's own key keeps two rows with one number apart", async () => {
+  const fixture = useRoot();
+  try {
+    const rows = [{ n: "12", url: POSTING }, { n: "12", url: "https://jobs.example.com/role/43" }];
+    const ages = await readAwaitingAges(rows, TODAY, () => "", 60, (app) => String(rows.indexOf(app)));
+    assert.equal(ages["0"].open.state, "closed");
+    assert.equal(ages["1"].open.state, "unchecked");
+    assert.equal(ages["12"], undefined);
+    // Without one, the number is the key, as before.
+    const byNumber = await readAwaitingAges([rows[0]], TODAY);
+    assert.equal(byNumber["12"].open.state, "closed");
+  } finally {
+    fixture.restore();
+  }
+});

@@ -4,7 +4,9 @@ import { cvDiskState } from "@/lib/cv-disk-state.mjs";
 import { listOutputPdfNames } from "@/lib/output-pdf-names.mjs";
 import { reportApplyPdfReady, tailoredCvOnDisk } from "@/lib/tailored-cv-ready.mjs";
 
-type CvRow = { n: string; company: string; trackerMarked?: boolean; reportNumber?: number | null };
+/** `key` names the row in the result. Without it the number does, and two
+ *  rows with one number then share an entry. */
+type CvRow = { n: string; key?: string; company: string; trackerMarked?: boolean; reportNumber?: number | null };
 
 export async function readCvDiskForRows(rows: CvRow[]) {
   const filenames = listOutputPdfNames(path.join(careerOpsRoot(), "output"), isRegularContainedFile);
@@ -22,7 +24,7 @@ export async function readCvDiskForRows(rows: CvRow[]) {
         : (await pdfPathStatusForReport(String(row.reportNumber))).status;
       const onDisk = tailoredCvOnDisk({ indexStatus, filenames, company: row.company, reportNumber: row.reportNumber, otherCompanies });
       const disk = cvDiskState({ onDisk, trackerMarked: Boolean(row.trackerMarked) });
-      return [row.n, { ...disk, applyPdfReady: reportApplyPdfReady(indexStatus) }] as const;
+      return [row.key ?? row.n, { ...disk, applyPdfReady: reportApplyPdfReady(indexStatus) }] as const;
     }),
   );
   return Object.fromEntries(pairs);

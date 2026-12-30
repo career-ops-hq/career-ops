@@ -34,8 +34,8 @@ test("the report Apply button is not ready from a loose cv file", () => {
   assert.match(page, /applyPdfReady=\{disk\.applyPdfReady\}/);
   assert.match(view, /pdfReady=\{applyPdfReady\}/);
   assert.doesNotMatch(view, /pdfReady=\{disk\.exists\}/);
-  assert.match(home, /pdfOnDisk: disks\[app\.n\]\?\.applyPdfReady/);
-  assert.doesNotMatch(home, /pdfOnDisk: disks\[app\.n\]\?\.exists/);
+  assert.match(home, /pdfOnDisk: disks\[keyOf\(app\)\]\?\.applyPdfReady/);
+  assert.doesNotMatch(home, /pdfOnDisk: disks\[[^\]]*\]\?\.exists/);
   assert.match(home, /reportFile: report\?\.file \?\? null/);
   assert.match(home, /reportNumberFor\(app\.n, app, readApp\(app\)\.reportFile\)/);
   assert.doesNotMatch(home, /reportNumberFor\(app\.n, app, null\)/);

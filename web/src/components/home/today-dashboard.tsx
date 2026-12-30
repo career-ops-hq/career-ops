@@ -17,7 +17,7 @@ import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
 import { undoStatus } from "@/lib/pipeline-status.mjs";
-import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget } from "@/lib/home/awaiting.mjs";
+import { pickAwaitingDecision, groupAwaiting, pickApplyNext, includeApplyTarget, rowKeys } from "@/lib/home/awaiting.mjs";
 import { orderTodayQueue } from "@/lib/home/today-queue.mjs";
 import { selectDueFollowups } from "@/lib/core/followup-view.mjs";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
@@ -44,13 +44,15 @@ export function TodayDashboard({
   applyDay,
 }: {
   applications: Application[];
+  /** The report's call for a row. This and the three records below are filed
+   *  under rowKeys(applications), the row's place in the list, not its number. */
   reasons: Record<string, CardReason>;
-  /** Block-G legitimacy per report number, read by the page from each report. */
+  /** Block-G legitimacy per row, read by the page from the row's own report. */
   legitimacy: Record<string, string>;
   inbox: Pick<InboxJob, "url" | "done">[];
   inBetween: boolean;
   applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string }>;
-  /** Days since found and posted, and the last still-open check, per row number. */
+  /** Days since found and posted, and the last still-open check, per row. */
   ages?: Record<string, AwaitingAge>;
   /** Why portals.yml could not be read for the Stale threshold; the cards then use 60 days. */
   staleConfigError?: string | null;
@@ -158,23 +160,24 @@ export function TodayDashboard({
   // Awaiting decision: scored (Evaluated) but no terminal status yet. The
   // ordering lives in lib/home/awaiting.mjs so it can be tested — see the file
   // for why "first six in the array" was a bug waiting for #3529.
-  const ranked = useMemo(() => pickAwaitingDecision(applications, scoreNum, 6, (row) => ages[row.n]?.open.state === "closed"), [applications, ages]);
+  const keyOf = useMemo(() => rowKeys(applications), [applications]);
+  const ranked = useMemo(() => pickAwaitingDecision(applications, scoreNum, 6, (row) => ages[keyOf(row)]?.open.state === "closed"), [applications, ages, keyOf]);
   const applyTarget = useMemo(
     () => pickApplyNext(
       applications,
       scoreNum,
-      (row) => (ages[row.n]?.open.state === "closed" ? "" : reasons[row.n]?.decision ?? ""),
-      (row) => legitimacy[row.n],
+      (row) => (ages[keyOf(row)]?.open.state === "closed" ? "" : reasons[keyOf(row)]?.decision ?? ""),
+      (row) => legitimacy[keyOf(row)],
       applyDay,
     ),
-    [applications, reasons, legitimacy, applyDay, ages],
+    [applications, reasons, legitimacy, applyDay, ages, keyOf],
   );
   const awaiting = useMemo(() => includeApplyTarget(ranked, applyTarget), [ranked, applyTarget]);
   // With the legitimacy, a flagged posting is grouped as the report page
   // labels it (#5300).
   const awaitingGroups = useMemo(
-    () => groupAwaiting(awaiting, (a) => legitimacy[a.n], (a) => ages[a.n]?.open.state === "closed"),
-    [awaiting, legitimacy, ages],
+    () => groupAwaiting(awaiting, (a) => legitimacy[keyOf(a)], (a) => ages[keyOf(a)]?.open.state === "closed"),
+    [awaiting, legitimacy, ages, keyOf],
   );
 
   const newThisWeek = freshCount;
@@ -357,8 +360,8 @@ export function TodayDashboard({
               n={applyTarget.n}
               company={companyPresentation(applyTarget).label}
               score={applyTarget.score}
-              pdfOnDisk={applyFacts[applyTarget.n]?.pdfOnDisk ?? false}
-              postingUrl={applyFacts[applyTarget.n]?.postingUrl ?? ""}
+              pdfOnDisk={applyFacts[keyOf(applyTarget)]?.pdfOnDisk ?? false}
+              postingUrl={applyFacts[keyOf(applyTarget)]?.postingUrl ?? ""}
             />
           )}
           {awaitingGroups.map(([label, group]) => (
@@ -372,8 +375,8 @@ export function TodayDashboard({
                   <DecisionCard
                     key={applications.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
                     app={a}
-                    reason={reasons[a.n]}
-                    age={ages[a.n]}
+                    reason={reasons[keyOf(a)]}
+                    age={ages[keyOf(a)]}
                     saving={savingDecisions.includes(a.n)}
                     onSaving={(on) => setSavingDecisions((current) => (on ? [...current, a.n] : current.filter((n) => n !== a.n)))}
                     onDecided={(status) => {

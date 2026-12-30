@@ -108,3 +108,32 @@ test("an untagged cover row is not a CV on disk, and an untagged cv row is", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Two rows with one number are two jobs, each with a report of its own. A
+// caller that shows both names each row, and each keeps its own CV check.
+test("a caller's own key keeps two rows with one number apart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cv-disk-key-"));
+  try {
+    await mkdir(join(root, "output"), { recursive: true });
+    await mkdir(join(root, "data"), { recursive: true });
+    await writeFile(join(root, "output", "cv-fixture-alpha.pdf"), "%PDF-1.1\n");
+    await writeFile(join(root, "data", "pdf-index.tsv"), "12\toutput/cv-fixture-alpha.pdf\t\t\t2026-11-06\tcv\n");
+    process.env.CAREER_OPS_ROOT = root;
+    process.env.CAREER_OPS_PDF_INDEX = join(root, "data", "pdf-index.tsv");
+    process.env.CAREER_OPS_CODE_ROOT = repo;
+
+    const rows = [
+      { n: "12", key: "0", company: "Fixture Alpha", reportNumber: 12 },
+      { n: "12", key: "1", company: "Fixture Beta", reportNumber: 13 },
+    ];
+    const keyed = await readCvDiskForRows(rows);
+    assert.equal(keyed["0"].applyPdfReady, true);
+    assert.equal(keyed["1"].applyPdfReady, false);
+    assert.equal(keyed["12"], undefined);
+    // Without one, the number is the key, as before.
+    const byNumber = await readCvDiskForRows([{ n: "12", company: "Fixture Alpha", reportNumber: 12 }]);
+    assert.equal(byNumber["12"].applyPdfReady, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
