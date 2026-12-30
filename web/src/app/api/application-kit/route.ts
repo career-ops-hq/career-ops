@@ -140,6 +140,7 @@ export function hasKitMarker(notes: string, id: string): boolean {
 
 type TrackerRow = {
   number: number;
+  date: string;
   company: string;
   role: string;
   report: string;
@@ -152,6 +153,7 @@ function readTrackerRows(root: string): TrackerRow[] {
   return parseApplications(content, root, codeRoot)
     .map((row) => ({
       number: Number.parseInt(row.n, 10),
+      date: row.date || "",
       company: row.company || "",
       role: row.role || "",
       report: row.report || "",
@@ -199,6 +201,28 @@ export function applicationDate(appliedAt: unknown) {
 
 export class PartialSaveError extends Error {}
 
+function findDateInAdditions(root: string, kitId: string): string | null {
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  if (!fs.existsSync(additionsDir)) return null;
+  try {
+    const files = fs.readdirSync(additionsDir).filter((f) => f.endsWith(".tsv"));
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(additionsDir, file), "utf8");
+      if (hasKitMarker(content, kitId)) {
+        const lines = content.split("\n").filter((l) => l.trim());
+        if (lines.length >= 2) {
+          const cells = lines[1].split("\t");
+          if (cells.length >= 2) {
+            const candidate = cells[1].trim();
+            if (isRealISODate(candidate)) return candidate;
+          }
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
 /**
  * set-status exits 0 once the status is written, even when the status-log line
  * or the follow-up could not be. Storing the kit as applied then would leave
@@ -218,7 +242,6 @@ export function assertStatusComplete(rowNum: number, stdout: string) {
 
 export async function syncKitToTracker(kit: any, kitFile?: string) {
   const root = careerOpsRoot();
-  const today = applicationDate(kit.appliedAt);
   const company = trackerCell(kit.company || "Company");
   const role = trackerCell(kit.role || "Role");
   const companyKey = identityValue(company);
@@ -249,6 +272,22 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   }
 
   const selected = identityMatches[0] || roleMatches[0];
+
+  let recoveredDate = (selected && selected.date && isRealISODate(selected.date))
+    ? selected.date
+    : (selected && selected.date ? applicationDate(selected.date) : null);
+  if (!recoveredDate) {
+    recoveredDate = findDateInAdditions(root, kit.id);
+  }
+
+  const today = recoveredDate || (kit.appliedAt ? applicationDate(kit.appliedAt) : localISODate());
+  if (recoveredDate) {
+    if (!kit.appliedAt || applicationDate(kit.appliedAt) !== recoveredDate) {
+      kit.appliedAt = recoveredDate;
+    }
+  } else {
+    kit.appliedAt = kit.appliedAt || new Date().toISOString();
+  }
 
   if (selected) {
     const rowNum = selected.number;
@@ -618,7 +657,6 @@ export async function PATCH(req: Request) {
       if (err?.code === "ENOENT") return Response.json({ error: "Application kit not found." }, { status: 404 });
       return Response.json({ error: "Application kit is invalid or unreadable." }, { status: 500 });
     }
-    kit.appliedAt = kit.appliedAt || new Date().toISOString();
     if (updates.coverLetter !== undefined) {
       kit.coverLetter = updates.coverLetter;
       kit.coverLetterUsed = updates.coverLetter;

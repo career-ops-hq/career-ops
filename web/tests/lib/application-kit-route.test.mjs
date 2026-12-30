@@ -577,3 +577,41 @@ test("a kit is not stored as applied when its follow-up could not be written, an
     else process.env.CAREER_OPS_FOLLOWUPS = previousFollowups;
   }
 });
+
+test("retrying a partial save preserves the original committed application date (#10549)", async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-preserve-date-"));
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  const previousFollowups = process.env.CAREER_OPS_FOLLOWUPS;
+  const followupsDir = join(altRoot, "followups");
+  const followupsPath = join(followupsDir, "follow-ups.md");
+  const kitFile = join(altRoot, "data", "application-kits", "kit-pd.json");
+  const kit = { id: "kit-pd", company: "Preserve Co", role: "Developer" };
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_FOLLOWUPS = followupsPath;
+  try {
+    await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+    await writeFile(
+      join(altRoot, "data", "applications.md"),
+      "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-01 | Preserve Co | Developer | 4.0/5 | Evaluated | ❌ | [1](reports/001-preserve-co-2026-11-01.md) | Application kit: kit-pd | |\n",
+    );
+    await writeFile(kitFile, `${JSON.stringify({ ...kit, appliedAt: null })}\n`);
+    await writeFile(followupsDir, "");
+    await assert.rejects(syncKitToTracker({ ...kit, appliedAt: null }, kitFile), /Save again to finish/);
+    const storedPartial = JSON.parse(await readFile(kitFile, "utf8"));
+    assert.equal(storedPartial.appliedAt, null);
+
+    await rm(followupsDir);
+    await mkdir(followupsDir);
+    const result = await syncKitToTracker({ ...kit, appliedAt: null }, kitFile);
+    assert.equal(result.rowNum, 1);
+    const storedFinal = JSON.parse(await readFile(kitFile, "utf8"));
+    assert.equal(storedFinal.appliedAt, "2026-11-01");
+    const updatedApps = await readFile(join(altRoot, "data", "applications.md"), "utf8");
+    assert.match(updatedApps, /\| 1 \| 2026-11-01 \| Preserve Co \|/);
+  } finally {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+    if (previousFollowups === undefined) delete process.env.CAREER_OPS_FOLLOWUPS;
+    else process.env.CAREER_OPS_FOLLOWUPS = previousFollowups;
+  }
+});
