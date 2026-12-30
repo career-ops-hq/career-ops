@@ -46,10 +46,10 @@ test('states.yml declares Timeout and Offline as terminal states with working al
   assert.equal(offline.label, 'Offline');
   assert.equal(offline.terminal, true);
 
-  for (const alias of ['timeout', 'timed_out', 'timed out', 'no_response', 'no response']) {
+  for (const alias of ['timeout', 'timed_out', 'timed out', 'no_response', 'no response', 'no_reply', 'no reply', 'sin respuesta', '已超时', '已超時', '超时', '超時', 'sans réponse', 'sans_reponse', 'yanıt yok', 'yanit_yok', 'yanit yok']) {
     assert.equal(resolveCanonicalState(alias, states), 'Timeout', `alias "${alias}" -> Timeout`);
   }
-  for (const alias of ['offline', 'closed', 'expired', 'position closed']) {
+  for (const alias of ['offline', 'closed', 'expired', 'position closed', 'posting_closed', 'posting closed', '已下线', '已下線', '下线', '下線', 'offre fermée', 'offre_fermee']) {
     assert.equal(resolveCanonicalState(alias, states), 'Offline', `alias "${alias}" -> Offline`);
   }
 });
