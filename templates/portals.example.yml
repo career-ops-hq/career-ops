@@ -523,14 +523,15 @@
 #
 # Whole-word / stem matching (opt-in, per entry): a plain keyword is a
 # substring, so a negative "java" also rejects "JavaScript" and "ios" rejects
-# "curiosity". Prefix an entry with `word:` or `stem:` — identical semantics to
-# title_filter (see that section above for the full table):
+# "curiosity". Prefix an entry with `word:` or `stem:`, which set the same word
+# boundaries as in title_filter (see that section above for the full table):
 #   - `word:java`   whole word only — keeps "JavaScript", still blocks a Java shop
 #   - `stem:ios`    left boundary only — keeps "curiosity", still blocks "iOS"
 # A keyword that STARTS the unwanted word ("java" in "javascript") needs
 # `word:`; one that lands MID-word ("ios" in "curiosity") is closed by `stem:`
 # too. Entries without a prefix are unchanged, so existing configs behave
-# exactly as before.
+# exactly as before. Unlike in title_filter, a hyphen and a space are different
+# here: list both "full stack" and "full-stack" to match both.
 #
 # Example: keep roles that mention Rust/Go, drop legacy PHP/WordPress shops
 # content_filter:
@@ -723,9 +724,21 @@ title_filter:
   # 2-3 letter keyword ("AI", "ML", "VP"), which is matched on word boundaries
   # so it does not fire inside another word ("AI" will not match "Maintenance").
   # A CJK character counts as a boundary, so "AI" does match "AI工程师".
-  # Either way an entry expresses the exact spelling you write, and nothing
-  # else: real titles vary in separator and word order, and every variant your
-  # list does not literally contain is dropped in silence.
+  # Either way an entry expresses the phrase you write, and nothing else: real
+  # titles vary in separator and word order, and every variant your list does
+  # not contain is dropped in silence.
+  #
+  # The exception is a hyphen or a space between words. Either one matches both,
+  # in both lists and with the prefixes below, so list one spelling:
+  #
+  #   full stack    "Full Stack Engineer" yes   "Full-Stack Engineer" yes
+  #   full-stack    "Full Stack Engineer" yes   "Full-Stack Engineer" yes
+  #
+  # A hyphen next to a single letter or digit matches only as written:
+  # "Control-M" does not match "Export Control Manager". To cover "E-Commerce" and
+  # "E Commerce", write `stem:E Commerce` (prefixes below): a plain "E Commerce"
+  # also matches "Mobile Commerce". A joined spelling ("fullstack") needs its own
+  # entry.
   #
   # Prefix an entry with `word:` to demand a WHOLE WORD at any length, in either
   # list. This matters most on the negative side, where a short word hides inside
@@ -961,7 +974,8 @@ title_filter:
 # `positive_extra` keywords are ADDITIVE to (never a replacement for)
 # title_filter.positive above, and the global `negative` list still applies.
 # They match the way title_filter.positive does: case, accents and spacing
-# are folded, and AND-groups and `word:`/`stem:` prefixes work.
+# are folded, a hyphen and a space match each other, and AND-groups and
+# `word:`/`stem:` prefixes work.
 #
 # v1 keeps matching simple and explicit: a literal slug list, no
 # company-type inference and no domain heuristics. A company not listed in
@@ -1018,7 +1032,8 @@ title_filter:
 # "Cryptocurrency". Prefix an entry with `stem:` when a longer form matters, the
 # same prefix title_filter uses — `stem:smart contract` matches "Smart
 # Contracts" and carries no junk risk, since no unrelated word begins with it.
-# `word:` is accepted too and is simply explicit about the default.
+# `word:` is accepted too and is simply explicit about the default. Unlike in
+# title_filter, an entry matches only the hyphen or space you write.
 #
 # Known limit: an aggregator board is not one employer. A job aggregator that
 # carries some in-domain roles passes the gate and brings its unrelated

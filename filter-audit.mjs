@@ -34,7 +34,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { matchedTitleKeywords, seenJobKey, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
-import { foldTitle } from './title-keywords.mjs';
+import { foldTitle, spacedSpelling } from './title-keywords.mjs';
 import { normalizeCompanyName, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { parseScore, unwrapReportUrlToken } from './tracker-parse.mjs';
@@ -134,18 +134,34 @@ export function readScoresByUrl(reports) {
   return map;
 }
 
-// Keywords that compile to the same matcher are one keyword. matchedTitleKeywords
-// returns one hit per entry, so a duplicate ("AI" twice, or "AI" and "ai")
-// gave one title two hits, zeroed `unique` for both and called a load-bearing
-// keyword redundant. The first spelling is kept; the rest are reported.
+// Keywords with one key are one keyword: they differ only in case, accents,
+// spacing, or a hyphen the title filter also reads as a space.
+const keywordKey = (keyword) => spacedSpelling(foldTitle(keyword).trim());
+
+// matchedTitleKeywords returns one hit per entry, so a duplicate ("AI" twice, or
+// "AI" and "ai") gave one title two hits, zeroed `unique` for both and called a
+// load-bearing keyword redundant. The first spelling is kept; the rest are
+// reported. A fully spaced spelling replaces a hyphenated one kept before it:
+// it matches everything the hyphenated one does, but not the other way round
+// ("commerce platform" matches "Ecommerce Platform", "commerce-platform" does
+// not), so deleting the reported one loses no job (#10586). Two spellings that
+// each keep a hyphen ("go-to market", "go to-market") are one keyword too, or
+// each would take the other's unique hits. The kept one may not cover the
+// reported one when a match starts mid-word, so there deleting the reported one
+// can lose a title.
 function dedupePositives(list) {
   const byKey = new Map();
   const duplicates = [];
   for (const k of Array.isArray(list) ? list : []) {
     if (typeof k !== 'string' || !k.trim()) continue;
-    const key = foldTitle(k).trim();
-    if (byKey.has(key)) duplicates.push(k);
-    else byKey.set(key, k);
+    const key = keywordKey(k);
+    const isSpaced = (keyword) => foldTitle(keyword).trim() === key;
+    const kept = byKey.get(key);
+    if (kept === undefined) byKey.set(key, k);
+    else if (isSpaced(k) && !isSpaced(kept)) {
+      duplicates.push(kept);
+      byKey.set(key, k);
+    } else duplicates.push(k);
   }
   return { positives: [...byKey.values()], duplicates };
 }
@@ -198,10 +214,16 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
     // Keyword provenance is kept per contributing entry: the pooled key
     // merges a KK with a GK, and a row must only ever be replayed against
     // the entries whose explicit form does not conflict with it.
+    // Each entry uses the pooled spelling of its keywords, which is the one
+    // `stats` counts under.
+    const pooledSpelling = new Map(own.map((k) => [keywordKey(k), k]));
     const kept = contribs ?? [{ name: names?.[0] ?? company, positive }];
     scopes.set(key, {
       filter: { positive: own },
-      contribs: kept.map((c) => ({ name: c.name, positive: dedupePositives(c.positive).positives })),
+      contribs: kept.map((c) => ({
+        name: c.name,
+        positive: dedupePositives(c.positive).positives.map((k) => pooledSpelling.get(keywordKey(k))),
+      })),
       stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
     });
   }

@@ -141,3 +141,22 @@ test('conflicting CJK entities keep their own keyword scopes', () => {
   assert.equal(kw['Welding'], 1);
   assert.equal(kw['Robotics'], 1);
 });
+
+test('conflicting CJK entities may spell one keyword differently', () => {
+  // The two entries share one pooled scope, which keeps one spelling. The rows
+  // of the entity that wrote the other are matched and credited under the kept
+  // one.
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [
+      { name: '株式会社アカネ', title_filter: { positive: ['Full-Stack'] } },
+      { name: '合同会社アカネ', title_filter: { positive: ['Full Stack'] } },
+    ],
+  };
+  const r = audit(cfg.title_filter, [
+    row(1, 'Full-Stack Engineer', '株式会社アカネ'),
+    row(2, 'Full Stack Engineer', '合同会社アカネ'),
+  ], new Map(), companyTitleFilters(cfg));
+  assert.equal(r.unmatchedRows, 0);
+  assert.deepEqual(r.companyRows.map((x) => [x.keyword, x.hits, x.unique]), [['Full Stack', 2, 2]]);
+});

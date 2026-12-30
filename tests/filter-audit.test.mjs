@@ -64,6 +64,44 @@ test('a duplicated keyword is audited once and does not zero its own unique', ()
   }
 });
 
+test('two spellings of one keyword are audited once, and the spaced one is kept', () => {
+  // Both match the offer (#10586), so audited apart each would take the other's
+  // unique hit and both would be called safe to delete. The spaced spelling is
+  // kept whichever comes first: it matches everything the hyphenated one does.
+  const offer = [{ url: 'https://x.example/1', title: 'Full-Stack Engineer' }];
+  for (const [positive, kept, duplicates] of [
+    [['full stack', 'full-stack'], 'full stack', ['full-stack']],
+    [['Full-Stack', 'Full Stack'], 'Full Stack', ['Full-Stack']],
+    [['full-stack', 'Full-Stack', 'full stack'], 'full stack', ['Full-Stack', 'full-stack']],
+    [['word:full-stack', 'word:full stack'], 'word:full stack', ['word:full-stack']],
+    [['full-stack + engineer', 'full stack + engineer'], 'full stack + engineer', ['full-stack + engineer']],
+  ]) {
+    const r = audit({ positive }, offer, new Map());
+    assert.deepEqual(
+      { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+      { rows: [[kept, 1]], duplicates, redundant: [] },
+      JSON.stringify(positive),
+    );
+  }
+});
+
+test('two spellings that each keep a hyphen are audited once, and the first is kept', () => {
+  // Audited apart, each would take the other's unique hits and both would be
+  // called safe to delete.
+  const r = audit({ positive: ['go-to market', 'go to-market'] }, [{ url: 'https://x.example/1', title: 'Go-to-Market Lead' }], new Map());
+  assert.deepEqual(
+    { rows: r.rows.map((x) => [x.keyword, x.unique]), duplicates: r.duplicates, redundant: r.redundant },
+    { rows: [['go-to market', 1]], duplicates: ['go to-market'], redundant: [] },
+  );
+});
+
+test('spellings that match different titles stay separate keywords', () => {
+  for (const positive of [['e-commerce', 'e commerce'], ['full stack', 'word:full-stack'], ['full stack', 'fullstack']]) {
+    const r = audit({ positive }, [{ url: 'https://x.example/1', title: 'Office Manager' }], new Map());
+    assert.deepEqual([r.keywords, r.duplicates], [2, []], JSON.stringify(positive));
+  }
+});
+
 test('skipped_title rows are left out, and a posting counts once', () => {
   const tsv = [
     HEADER,

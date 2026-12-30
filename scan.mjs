@@ -1304,12 +1304,13 @@ export function buildPostedDateFilter(afterIso, beforeIso, now) {
 //   - `positive` non-empty → at least one keyword must be present
 //
 // A keyword may opt in to boundary-anchored matching with a `word:` or `stem:`
-// prefix (identical to `title_filter` — see title-keywords.mjs). Without a
-// prefix an entry is a plain substring, so a bare negative `java` rejects every
-// posting mentioning "JavaScript" and `ios` rejects "curiosity"; `word:java` /
-// `stem:ios` fix that one entry while leaving the rest of the list untouched
-// (#3274). The substring default is deliberate and unchanged: flipping it would
-// silently narrow every configured install.
+// prefix (the boundaries `title_filter` uses, but a hyphen and a space stay
+// different: see title-keywords.mjs). Without a prefix an entry is a plain
+// substring, so a bare negative `java` rejects every posting mentioning
+// "JavaScript" and `ios` rejects "curiosity"; `word:java` / `stem:ios` fix that
+// one entry while leaving the rest of the list untouched (#3274). The substring
+// default is deliberate and unchanged: flipping it would silently narrow every
+// configured install.
 //
 // `content_filter.by_title_keyword` (optional): scopes a stricter positive/
 // negative pair to only the jobs whose title matched a specific
@@ -2252,7 +2253,9 @@ export function buildCooldownFilter(windows, today) {
   // applied_to roles and bucket words match a title as a single title_filter
   // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
   // accents are folded and runs of spacing collapse, so a board's "SENIOR
-  // SOFTWARE  ENGINEER" is still the role applied to. A word of two or three
+  // SOFTWARE  ENGINEER" is still the role applied to. So is "Full-Stack
+  // Engineer" for "Full Stack Engineer", and the reverse: compileKeyword reads
+  // both spellings, within its limits (#10586). A word of two or three
   // letters matches only as a whole word, so all_PM_roles does not hide
   // "Equipment Specialist" and all_AI_roles does not hide "Retail Account
   // Manager". A blank role matches nothing; as a substring it matched every
