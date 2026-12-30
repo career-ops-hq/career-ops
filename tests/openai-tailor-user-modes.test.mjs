@@ -91,12 +91,13 @@ test('the request carries modes/_profile.md and modes/_custom.md from the data r
   assert.ok(r.body.includes('HOUSE-RULE-MARKER-4K9'), 'modes/_custom.md is missing from the request');
 });
 
-test('the system prompt names every phrase checked at render time', async () => {
+test('the system prompt lists each phrase checked at render time on its own line', async () => {
   const r = await run(makeRoot({}));
   assert.equal(r.code, 0, r.out.slice(-400));
   const { content } = JSON.parse(r.body).messages.find((m) => m.role === 'system');
   const prompt = typeof content === 'string' ? content : content.map((part) => part.text).join('\n');
-  const missing = BANNED_PHRASES.filter((phrase) => !prompt.includes(JSON.stringify(phrase)));
+  const lines = new Set(prompt.split('\n'));
+  const missing = BANNED_PHRASES.filter((phrase) => !lines.has(phrase));
   assert.deepEqual(missing, []);
 });
 

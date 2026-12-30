@@ -270,7 +270,7 @@ WRITING GUARDRAILS (_writing.md)
 ${writingContext}
 
 Avoid introducing the following phrases. The renderer rejects them unless the candidate's own wording or explicit allow lists already support them.
-${JSON.stringify(BANNED_PHRASES)}
+${BANNED_PHRASES.join('\n')}
 
 ═══════════════════════════════════════════════════════
 PDF TAILORING MODE (pdf.md)
