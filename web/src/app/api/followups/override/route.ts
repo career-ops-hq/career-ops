@@ -49,6 +49,9 @@ export async function POST(req: Request) {
   if (appNum === null) {
     return Response.json({ error: "appNum (application #) required" }, { status: 400 });
   }
+  if (body.date != null && typeof body.date !== "string") {
+    return Response.json({ error: "date must be a string" }, { status: 400 });
+  }
   const date = (body.date ?? "").trim();
   if (!isRealISODate(date)) {
     return Response.json({ error: "date must be a real calendar date (YYYY-MM-DD)" }, { status: 400 });

@@ -17,8 +17,10 @@ import { Modal } from "@/components/ui/modal";
 import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
 import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { scoreNum } from "@/lib/format";
+import { canOpenFollowups } from "@/lib/nav-destinations.mjs";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cleanMessages } from "@/lib/assistant-history.mjs";
+import { readAssistantStream } from "@/lib/assistant-stream.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
 import { StatusWriteError, writeAssistantStatus } from "@/lib/assistant-status-write.mjs";
 import { postAssistantWrite } from "@/lib/assistant-file-write.mjs";
@@ -35,7 +37,7 @@ type Part =
   | { type: "note"; text: string }
   | { type: "card"; jobId: string }
   | { type: "batch"; batchId: string; jobIds: string[] }
-  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
+  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; saved?: true; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
 type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
@@ -584,11 +586,13 @@ export function AssistantConsole() {
     }
     return copy;
   }
-  const setStreamText = (text: string) =>
+  const setStreamText = (update: string | ((previous: string) => string)) =>
     setMessages((ms) =>
       patchLastAssistant(ms, (m) => {
         const parts = [...m.parts];
         const idx = parts.findIndex((p) => p.type === "text");
+        const previous = idx < 0 ? undefined : parts[idx];
+        const text = typeof update === "function" ? update(previous?.type === "text" ? previous.text : "") : update;
         if (idx === -1) parts.unshift({ type: "text", text });
         else parts[idx] = { type: "text", text };
         return { ...m, parts };
@@ -606,8 +610,9 @@ export function AssistantConsole() {
     if (parts.length) appendParts(parts);
   }
 
-  function buildCtx(): ActionCtx {
+  function buildCtx(followupsEnabled: boolean, setApplyField: ActionCtx["setApplyField"]): ActionCtx {
     return {
+      followupsEnabled,
       t,
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
@@ -618,19 +623,16 @@ export function AssistantConsole() {
         return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
-      rememberFact: (fact) => {
-        fetch("/api/memory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fact }),
-        }).catch(() => {});
-      },
+      rememberFact: (fact) =>
+        postAssistantWrite("/api/memory", { fact }).then((failure) =>
+          failure ? t("This was NOT saved to your profile: {failure}.", { failure }) : null,
+        ),
       writeStatus: async (n, status) => {
         await writeAssistantStatus(n, status);
         router.refresh();
         pipelineRef.current.refetch();
       },
-      setApplyField: (idOrLabel, value) => applyRef.current.setAnswer(idOrLabel, value),
+      setApplyField,
       startApply: (u) => {
         router.push("/apply");
         setTimeout(() => applyRef.current.open(u), 60);
@@ -658,8 +660,9 @@ export function AssistantConsole() {
     };
   }
 
-  function runDispatch(id: string, args: Record<string, unknown>) {
-    const res = dispatch(id, args, buildCtx());
+  async function runDispatch(id: string, args: Record<string, unknown>, setApplyField: ActionCtx["setApplyField"]) {
+    const followupsEnabled = id === "navigate" && await canOpenFollowups(args?.path);
+    const res = dispatch(id, args, buildCtx(followupsEnabled, setApplyField));
     if (res.status === "done") appendCards(res);
     else if (res.status === "ignored") {
       if (res.note) appendParts([{ type: "note", text: res.note }]);
@@ -723,7 +726,7 @@ export function AssistantConsole() {
         setMessages((ms) => ms.map((m) => {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: "✓ saved" }) : p);
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
           if (!message && info.note) parts.push({ type: "note", text: info.note });
           return { ...m, parts };
         }));
@@ -785,12 +788,15 @@ export function AssistantConsole() {
     handledRef.current = new Set();
     const shimsDone = new Set<string>();
     try {
+      // Capture the form and its editor together, before saving or streaming can yield.
+      const form = applyContext();
+      const setApplyField = form ? applyRef.current.bindAnswerEditor() : () => false;
       await flushChat();
       reachedAssistant = true;
       const res = await fetch("/api/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + applyContext() }),
+        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + form }),
       });
       if (!res.ok || !res.body) {
         failed = true;
@@ -798,15 +804,18 @@ export function AssistantConsole() {
         setStreamText(`⚠️ ${err.error || t("Assistant unavailable.")}`);
         return;
       }
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
       let acc = "";
       let display = "";
       let hasActionOutput = false;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, { stream: true });
+      let notices = "";
+      for await (const event of readAssistantStream(res.body)) {
+        if (event.type !== "text") {
+          notices += event.text;
+          failed = failed || event.failed === true;
+          setStreamText((display + notices).trimStart());
+          continue;
+        }
+        acc += event.text;
 
         const { complete, hidePartialFrom } = parseEnvelopes(acc);
         const cuts: [number, number][] = complete.map((e) => [e.start, e.end]);
@@ -824,7 +833,7 @@ export function AssistantConsole() {
           shimRems.push(String(f).trim());
           return "";
         });
-        setStreamText(display.trimStart());
+        setStreamText((display + notices).trimStart());
 
         for (const e of complete) {
           const key = `${e.start}|${e.id}|${e.argsJson}`;
@@ -836,32 +845,32 @@ export function AssistantConsole() {
           } catch {
             continue;
           }
-          hasActionOutput = runDispatch(e.id, args) || hasActionOutput;
+          hasActionOutput = await runDispatch(e.id, args, setApplyField) || hasActionOutput;
         }
         for (const p of shimNavs) {
           const k = `go:${p}`;
           if (!shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("navigate", { path: p }) || hasActionOutput;
+            hasActionOutput = await runDispatch("navigate", { path: p }, setApplyField) || hasActionOutput;
           }
         }
         for (const f of shimRems) {
           const k = `rem:${f}`;
           if (f && !shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("remember", { fact: f }) || hasActionOutput;
+            hasActionOutput = await runDispatch("remember", { fact: f }, setApplyField) || hasActionOutput;
           }
         }
       }
       // Hidden/truncated envelopes are wire data, not a usable reply. A valid
       // action-only response still counts, without approving its confirmation.
-      if (!display.trim() && !hasActionOutput) {
+      if (!display.trim() && !hasActionOutput && !failed) {
         failed = true;
         setStreamText(t("_(no output — is the CLI authenticated?)_"));
       }
     } catch (error) {
       failed = true;
-      setStreamText(reachedAssistant ? t("⚠️ Connection error.") : t("⚠️ Request not sent: {error}", {
+      setStreamText(previous => reachedAssistant ? `${previous}\n\n${t("⚠️ Connection error.")}` : t("⚠️ Request not sent: {error}", {
         error: error instanceof Error ? error.message : t("conversation could not be saved"),
       }));
     } finally {
@@ -1186,7 +1195,7 @@ export function AssistantConsole() {
               onClick={() => setOpen(false)}
               className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
             >
-              <Settings className="size-3.5" /> {t("Pick a CLI in Config to enable the assistant →")}
+              <Settings className="size-3.5" /> {t("Pick a CLI in Config or see how to install one on the server →")}
             </Link>
           )}
 
@@ -1260,7 +1269,7 @@ export function AssistantConsole() {
               {t("Delete conversation?")}
             </h3>
           </div>
-          <p className="text-xs text-muted">
+          <p className="break-words text-xs text-muted">
             {rich(t("This will permanently remove <b>“</b>{title}<b>”</b> from disk. This cannot be undone."), {
               title: (
                 <span className="font-medium text-foreground">
@@ -1383,6 +1392,8 @@ function ConfirmationCard({ part, onConfirm }: {
   const resultId = `${id}-result`;
   const resultRef = useRef<HTMLDivElement>(null);
   const decisionRef = useRef<HTMLButtonElement | null>(null);
+  const previousState = useRef(part.state);
+  const [announcement, setAnnouncement] = useState("");
 
   // Only continue focus from the decision control being removed. Arrival,
   // history restoration and unrelated focus must never pull the user here.
@@ -1395,38 +1406,50 @@ function ConfirmationCard({ part, onConfirm }: {
     }
   }, [part.state]);
 
+  // Focus reads "saving…"; a save that finishes later is announced with its
+  // summary, since several can be pending. Only on that change, so a language
+  // switch or a reopened panel does not repeat it. A failure is an alert.
+  useLayoutEffect(() => {
+    if (previousState.current === part.state) return;
+    previousState.current = part.state;
+    setAnnouncement(part.saved ? `${part.summary} ${t("✓ saved")}` : "");
+  }, [part.state, part.saved, part.summary, t]);
+
   function decide(button: HTMLButtonElement, accept: boolean) {
     decisionRef.current = document.activeElement === button ? button : null;
     onConfirm(part.cid, accept);
   }
 
   return (
-    <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
-      <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
-      {part.state === "pending" ? (
-        <div className="mt-2 flex gap-2">
-          <button
-            aria-label={t("Confirm: {summary}", { summary: part.summary })}
-            onClick={(e) => decide(e.currentTarget, true)}
-            className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
-          >
-            {t("Confirm")}
-          </button>
-          <button
-            aria-label={t("Cancel: {summary}", { summary: part.summary })}
-            onClick={(e) => decide(e.currentTarget, false)}
-            className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            {t("Cancel")}
-          </button>
-        </div>
-      ) : (
-        <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
-          <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
-            {part.message ?? ({ done: t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
-          </span>
-        </div>
-      )}
-    </div>
+    <>
+      <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
+        <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
+        {part.state === "pending" ? (
+          <div className="mt-2 flex gap-2">
+            <button
+              aria-label={t("Confirm: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, true)}
+              className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
+            >
+              {t("Confirm")}
+            </button>
+            <button
+              aria-label={t("Cancel: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, false)}
+              className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        ) : (
+          <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
+            <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
+              {part.message ?? ({ done: part.saved ? t("✓ saved") : t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
+            </span>
+          </div>
+        )}
+      </div>
+      <span role="status" className="sr-only">{announcement}</span>
+    </>
   );
 }

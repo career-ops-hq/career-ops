@@ -19,13 +19,10 @@ import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../src/lib/scheduled-scan-timeout.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
-export const MAX_ATTEMPTS = 3;
-export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
-const MIN_SCAN_TIMEOUT_MINUTES = 5;
-const MAX_SCAN_TIMEOUT_MINUTES = 600;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -289,7 +286,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     rolesFound: parsed.saved === true && Number.isFinite(count) ? count : 0,
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
+    resumable: parsed.outageCheckpointWritten === true,
   };
+}
+
+/*
+ * A stop the next run continues from a checkpoint is planned, so the process
+ * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * Any other failed result throws, which exits 1.
+ */
+export function completionOutput(claim, result) {
+  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
 /*
@@ -299,23 +307,9 @@ function outageStoppedResult(startedAt, attempt, parsed) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
-/**
- * The scan's time limit: the job's own `scanTimeoutMinutes`, then
- * CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES, then 25 minutes.
- */
-export function scanTimeoutMs(job, env = process.env) {
-  for (const value of [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES]) {
-    if (value === undefined || value === null || String(value).trim() === "") continue;
-    const minutes = Number(value);
-    if (!Number.isFinite(minutes) || minutes <= 0) continue;
-    return Math.min(MAX_SCAN_TIMEOUT_MINUTES, Math.max(MIN_SCAN_TIMEOUT_MINUTES, Math.round(minutes))) * 60_000;
-  }
-  return SCAN_TIMEOUT_MS;
-}
-
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
-  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
+  const timeoutMs = scanTimeoutMs(options.scanTimeoutMinutes === undefined ? job : { scanTimeoutMinutes: options.scanTimeoutMinutes }, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -341,6 +335,10 @@ export function executeJob(root, job, options = {}) {
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
             CAREER_OPS_SCAN_RUN: scanRunId,
+            // A run the 15-minute tick started (not one run by hand): the
+            // scanner spreads its first request to the career-ops index.
+            // With it, the time limit below: the spread takes at most half of it.
+            ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
@@ -370,7 +368,10 @@ export function executeJob(root, job, options = {}) {
             };
           }
           if (parsed?.stoppedEarly === true) {
-            return stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true);
+            return {
+              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
+              resumable: parsed.checkpointAvailable === true,
+            };
           }
           // spawnSync with a timeout drops the handler's stdout and still reports status 0.
           // partialSave counts only when this attempt stamped it. An older
@@ -491,6 +492,11 @@ async function main() {
   const root = getCareerOpsRoot();
   const args = process.argv.slice(2);
   const manualJobId = requestedJobId(args);
+  const timeoutIndex = args.indexOf("--scan-timeout-minutes");
+  const scanTimeoutMinutes = timeoutIndex < 0 ? undefined : Number(args[timeoutIndex + 1]);
+  if (timeoutIndex >= 0 && (!manualJobId || !Number.isInteger(scanTimeoutMinutes) || scanTimeoutMinutes < 5 || scanTimeoutMinutes > 600)) {
+    throw new Error("Manual scan timeout must be an integer from 5 to 600 minutes.");
+  }
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
   // A start from the page's "Check due jobs now" is not the outside scheduler
@@ -527,10 +533,9 @@ async function main() {
 
       if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job);
+      const result = executeJob(root, claim.job, manualJobId ? { scanTimeoutMinutes } : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
-      if (result.state === "failed") throw new Error(result.message);
-      return { status: "success", jobId: claim.job.id, ...result };
+      return completionOutput(claim, result);
     },
     { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
   );

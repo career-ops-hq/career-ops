@@ -60,19 +60,22 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
-import { findColumn } from './process-quality.mjs';
+import { findColumn, splitTableRow } from './process-quality.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, replaceUserFile } from './tracker-utils.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const DEFAULT_APPS_FILE = resolveTrackerPath(DATA_ROOT);
-const DEFAULT_INTERVIEWS_FILE = existsSync(join(DATA_ROOT, 'data/active-interviews.md'))
-  ? join(DATA_ROOT, 'data/active-interviews.md')
-  : join(DATA_ROOT, 'active-interviews.md');
+/** active-interviews.md of the workspace a tracker belongs to. */
+export function interviewsPath(workspaceRoot) {
+  const inData = join(workspaceRoot, 'data/active-interviews.md');
+  return existsSync(inData) ? inData : join(workspaceRoot, 'active-interviews.md');
+}
+const DEFAULT_INTERVIEWS_FILE = interviewsPath(DATA_ROOT);
 
 // --- CLI args ---
 const args = process.argv.slice(2);
@@ -224,6 +227,44 @@ export function extractTrackerRef(notes) {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/**
+ * How many `#N in tracker` references to one row a text holds, counting every
+ * reference on a line.
+ * @param {string} content
+ * @param {number} num
+ * @returns {number}
+ */
+export function countTrackerRefs(content, num) {
+  return [...content.matchAll(new RegExp(TRACKER_REF_RE.source, 'gi'))].filter(m => Number(m[1]) === num).length;
+}
+
+/**
+ * Point `#N in tracker` references in active-interviews.md at the row that
+ * kept their place (dedup-tracker). The file is hand-edited, so the reference
+ * is rewritten in place. A move whose source number is a live row is skipped.
+ * Moves are applied in order, so a chain carries on.
+ *
+ * @param {string} path - active-interviews.md.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function rekeyTrackerRefs(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  let content = readFileSync(path, 'utf-8');
+  let moved = 0;
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    content = content.replace(new RegExp(TRACKER_REF_RE.source, 'gi'), (ref, num) => {
+      if (Number(num) !== from) return ref;
+      moved++;
+      return ref.replace(num, String(to));
+    });
+  }
+  if (moved > 0) replaceUserFile(path, content);
+  return { moved };
+}
+
 // --- applications.md loader (line-number aware, for git blame) ---
 function loadTrackerWithLines(appsFile) {
   if (!existsSync(appsFile)) return [];
@@ -263,17 +304,15 @@ export function parseActiveInterviewsWithLines(content) {
   }
   if (tableLineIdxs.length < 2) return [];
 
-  const splitRow = line =>
-    line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   const isSeparatorRow = cells => cells.every(cell => /^:?-+:?$/.test(cell));
 
-  const header = splitRow(lines[tableLineIdxs[0]]);
+  const header = splitTableRow(lines[tableLineIdxs[0]]);
   const colCount = header.length;
   if (colCount === 0) return [];
 
   const rows = [];
   for (const idx of tableLineIdxs.slice(1)) {
-    const cells = splitRow(lines[idx]);
+    const cells = splitTableRow(lines[idx]);
     if (isSeparatorRow(cells)) continue;
     if (cells.length !== colCount) continue;
 

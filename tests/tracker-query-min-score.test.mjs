@@ -48,6 +48,7 @@ test('--min-score rejects a value that is not a score from 0 to 5', (t) => {
   for (const bad of ['high', '6', '-1', '']) {
     const result = query(root, ['--min-score', bad]);
     assert.equal(result.status, 1, describeSpawn(result, `--min-score ${bad}`));
-    assert.match(result.stderr, /--min-score must be a number from 0 to 5/);
+    // An empty value is refused by the shared flag guard (lib/cli-flags.mjs).
+    assert.match(result.stderr, bad === '' ? /--min-score requires a value/ : /--min-score must be a number from 0 to 5/);
   }
 });

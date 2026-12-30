@@ -74,6 +74,10 @@ export default {
           url: j.url.trim(),
           company: company || entry.name || 'RemoteOK',
           location: typeof j.location === 'string' ? repairFeedText(j.location).trim() : '',
+          // Every posting on this board is remote, and its location field is an
+          // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
+          // Without isRemote, workplace_policy reads it as an office location.
+          isRemote: true,
         };
         // `date` is ISO 8601 with an offset; without it max_posting_age_days
         // can't judge the row.

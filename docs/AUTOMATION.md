@@ -49,7 +49,26 @@ reports an outage without flagging every run that hit one dead board.
 
 The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
-failed, 0 when at least one was read.
+failed, 0 when at least one was read. `scan-ats-full.mjs` exits 2
+when it could not download any company list, or when not one board answered. A
+Workable that refuses its feed did answer. If the sweep
+stops early after a run of DNS failures or throttling, it exits 0, says so, and
+keeps its checkpoint for `--resume`.
+
+`batch-evaluate-gemini.mjs` reports its outcome the same way. When a Gemini
+call fails, it retries a timeout (408, or no response), a per-minute rate limit
+(429), a server error (500, 502, 503 or 504) or a network error, up to five
+attempts with backoff. Any other Gemini error fails on the first try. Fetching
+the posting page is not covered by these retries. Then it exits:
+
+| Exit | Meaning |
+|------|---------|
+| 0 | Every offer it started was evaluated, closed, or left for a re-check |
+| 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
+| 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
+
+A scheduler can treat 75 as expected on the free tier and alert on any other
+non-zero exit, so a crash or a run killed by the scheduler is reported too.
 
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
@@ -454,8 +473,9 @@ if [ -f "$CHECKPOINT" ]; then
   if [ "$rc" -eq 1 ]; then
     echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
   fi
-  # Any other code, including a signal from a sleep or a kill (above 128),
-  # keeps the checkpoint for the next attempt.
+  # A sweep that ran to its end (exit 0, or 2 when nothing answered) has removed
+  # the checkpoint. One that was stopped, or got a signal from a sleep or a kill
+  # (above 128), keeps it for the next attempt.
   exit "$rc"
 fi
 exec $AWAKE $SWEEP

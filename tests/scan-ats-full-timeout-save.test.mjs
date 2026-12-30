@@ -46,7 +46,7 @@ function childEnv(dir, mode) {
     CAREER_OPS_SCAN_HISTORY: '',
     CAREER_OPS_TRACKER: '',
     STUB_MODE: mode,
-    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
   };
 }
 

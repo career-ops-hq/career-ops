@@ -20,12 +20,25 @@ const { withHttpCache } = await import(pathToFileURL(join(ROOT, 'providers/_http
 const LATIN = Buffer.from([0x54, 0xe9, 0x63, 0x6e, 0x69, 0x63, 0x6f, 0x20, 0x96, 0x20, 0x41, 0xe7, 0xe3, 0x6f]);
 const EXPECTED = 'Técnico – Ação';
 
+// Every byte from 0x80 to 0x9F, and the WHATWG windows-1252 code point for
+// each. Node 22.13 and later decode these as C1 controls (nodejs/node#59515).
+const C1 = Buffer.from(Array.from({ length: 32 }, (_, i) => 0x80 + i));
+const C1_EXPECTED = String.fromCodePoint(
+  0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+  0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
+);
+
 let hits = 0;
 const server = createServer((req, res) => {
   hits++;
   if (req.url === '/latin' || req.url === '/cached') {
     res.writeHead(200, { 'content-type': 'text/html', 'content-length': LATIN.length });
     res.end(LATIN);
+    return;
+  }
+  if (req.url === '/c1') {
+    res.writeHead(200, { 'content-type': 'text/html', 'content-length': C1.length });
+    res.end(C1);
     return;
   }
   res.writeHead(404);
@@ -43,6 +56,10 @@ try {
   const iso = await via(() => fetchText(`${base}/latin`, { charset: 'iso-8859-1' }));
   if (iso === EXPECTED) pass('fetchText treats the iso-8859-1 label as windows-1252, as browsers do');
   else fail(`fetchText iso-8859-1: got ${JSON.stringify(iso)}`);
+
+  const c1 = await via(() => fetchText(`${base}/c1`, { charset: 'iso-8859-1' }));
+  if (c1 === C1_EXPECTED) pass('fetchText maps every byte from 0x80 to 0x9F to its windows-1252 character');
+  else fail(`fetchText 0x80-0x9F: got ${JSON.stringify(c1)}`);
 
   const plain = await via(() => fetchText(`${base}/latin`));
   if (plain.includes('�') && !plain.includes('é')) pass('fetchText without charset still decodes as UTF-8');

@@ -11,7 +11,6 @@ import { CvIngest } from "@/components/cv/cv-ingest";
 import {
   cvSaveUsesKeepalive,
   draftChange,
-  draftFromStore,
   editorReducer,
   editorStatus,
   initialEditor,
@@ -19,21 +18,13 @@ import {
   saveFollowUp,
   shouldSave,
 } from "@/lib/cv-editor-state.mjs";
+import { savedCvHash } from "@/lib/cv-hash.mjs";
+import { readDraft, writeDraft } from "@/lib/session-draft.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 
 const DRAFT_KEY = "career-ops.cv-draft";
 const AUTOSAVE_MS = 600;
-
-function readDraft() {
-  try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    return draftFromStore(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
 
 export function CvEditor() {
   const t = useT();
@@ -49,11 +40,11 @@ export function CvEditor() {
     if (state.snapshotPrior) snapshotPriorRef.current = true;
   }, [state]);
 
-  const pump = useCallback((confirmed?: { content: string; exists: boolean }) => {
+  const pump = useCallback((confirmed?: { content: string; exists: boolean; hash: string }) => {
     if (runningRef.current) return;
     const job = pendingRef.current;
     const current = stateRef.current;
-    const base = confirmed ?? { content: current.saved, exists: current.exists };
+    const base = confirmed ?? { content: current.saved, exists: current.exists, hash: current.savedHash };
     if (!job || current.phase !== "ready" || job.text !== current.content || job.text === base.content) {
       pendingRef.current = null;
       return;
@@ -62,7 +53,7 @@ export function CvEditor() {
     runningRef.current = true;
     const snapshot = job.text;
     const backup = snapshotPriorRef.current;
-    const expected = { content: base.content, exists: base.exists };
+    const expected = { hash: base.hash, exists: base.exists };
     dispatch({ type: "save-start", content: snapshot });
     const payload = { content: snapshot, backup, expected };
     fetch("/api/cv", {
@@ -72,8 +63,13 @@ export function CvEditor() {
       keepalive: cvSaveUsesKeepalive(job.keepalive, payload),
     })
       .then(async (res) => {
+        // The next save names the hash this one returns, so read it before
+        // another save can start.
+        const saved = res.ok ? ((await res.json().catch(() => ({}))) as { hash?: unknown }) : null;
+        // A 200 whose body was lost still wrote `snapshot`: name it by its hash.
+        const savedHash = saved ? (typeof saved.hash === "string" ? saved.hash : await savedCvHash(snapshot)) : "";
         runningRef.current = false;
-        if (!res.ok) {
+        if (!saved) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
           dispatch({
             type: "save-failed",
@@ -83,10 +79,11 @@ export function CvEditor() {
           });
           return;
         }
+        const hash = savedHash;
         if (backup) snapshotPriorRef.current = false;
-        dispatch({ type: "save-ok", content: snapshot });
+        dispatch({ type: "save-ok", content: snapshot, hash });
         window.dispatchEvent(new CustomEvent("co-cv-saved"));
-        const follow = saveFollowUp(stateRef.current, snapshot);
+        const follow = saveFollowUp(stateRef.current, snapshot, hash);
         if (follow) {
           pendingRef.current = followUpJob(job, pendingRef.current, follow.text);
           pump(follow.expected);
@@ -114,7 +111,7 @@ export function CvEditor() {
     fetch("/api/cv")
       .then(async (res) => {
         if (!res.ok) throw new Error("load failed");
-        return res.json() as Promise<{ content?: unknown; exists?: unknown }>;
+        return res.json() as Promise<{ content?: unknown; exists?: unknown; hash?: unknown }>;
       })
       .then((data) => {
         if (!live) return;
@@ -122,7 +119,8 @@ export function CvEditor() {
           type: "loaded",
           content: typeof data.content === "string" ? data.content : "",
           exists: data.exists === true,
-          draft: readDraft(),
+          hash: typeof data.hash === "string" ? data.hash : "",
+          draft: readDraft(DRAFT_KEY),
         });
       })
       .catch(() => {
@@ -139,13 +137,7 @@ export function CvEditor() {
 
   useEffect(() => {
     const draft = draftChange(state);
-    if (draft === undefined) return;
-    try {
-      if (!draft) sessionStorage.removeItem(DRAFT_KEY);
-      else sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    } catch (error) {
-      if (!(error instanceof DOMException)) throw error;
-    }
+    if (draft !== undefined) writeDraft(DRAFT_KEY, draft);
   }, [state]);
 
   useEffect(() => {
@@ -226,9 +218,9 @@ export function CvEditor() {
           <CvIngest
             variant="editor"
             onSavingChange={setImportSaving}
-            onSaved={(markdown) => {
+            onSaved={(markdown, hash) => {
               if (stateRef.current.conflict) return;
-              dispatch({ type: "imported", content: markdown });
+              dispatch({ type: "imported", content: markdown, hash });
               setImporting(false);
               setImportSaving(false);
             }}

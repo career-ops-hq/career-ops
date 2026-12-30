@@ -97,6 +97,39 @@ try {
   if (mod.parseJazzHRList(genuinelyEmptyBoard, board, 'X').length === 0) pass('a genuinely empty board with a bare-root nav link returns [] instead of throwing');
   else fail('genuinely empty board with nav link was not handled');
 
+  // A deactivated account answers 200 with a notice page. It must be reported
+  // as a dead board (status 404), and either marker is enough.
+  const inactiveTitle = '<title>JazzHR - Inactive Career Page</title>';
+  const inactiveHeading = '<h1>This account is no longer active. <a href="https://info.jazzhr.com/job-seekers.html">Learn more about JazzHR.</a></h1>';
+  const inactiveMeta = '<meta name="description" content="This JazzHR account is no longer active." />';
+  for (const [label, html] of [
+    ['the full notice page', `<html><head>${inactiveTitle}${inactiveMeta}</head><body>${inactiveHeading}</body></html>`],
+    ['the page title alone', `<html><head>${inactiveTitle}</head><body></body></html>`],
+    ['the heading alone', `<html><body>${inactiveHeading}</body></html>`],
+    ['the meta description alone', `<html><head>${inactiveMeta}</head><body></body></html>`],
+  ]) {
+    let error = null;
+    try {
+      await provider.fetch({ name: 'X', careers_url: board }, { fetchText: async () => html });
+    } catch (e) { error = e; }
+    if (error?.status === 404 && /no longer active/.test(error.message)) pass(`inactive account: ${label} throws with status 404`);
+    else fail(`inactive account: ${label} was not reported as a dead board: ${error ? `${error.status} ${error.message}` : 'no error'}`);
+  }
+
+  // The tenant name must not change how the error is classified: the word
+  // "network" in a message reads as a network failure.
+  const { classifyFetchError } = await import(pathToFileURL(join(ROOT, 'verify-portals.mjs')).href);
+  let networkTenantError = null;
+  try {
+    await provider.fetch({ name: 'X', careers_url: 'https://examplenetwork.applytojob.com/apply' }, { fetchText: async () => `<html><body>${inactiveHeading}</body></html>` });
+  } catch (e) { networkTenantError = e; }
+  if (classifyFetchError(networkTenantError) === 'slug_gone') pass('inactive account: a tenant name with "network" is still classified as slug_gone');
+  else fail(`inactive account: a tenant name with "network" was classified as ${classifyFetchError(networkTenantError)}`);
+
+  const liveWithPhrase = mod.parseJazzHRList(`${list}<p>This account is no longer active.</p>`, board, 'X');
+  if (liveWithPhrase.length === 2) pass('the inactive-account sentence on a board with postings does not hide them');
+  else fail(`live board with the inactive-account sentence failed ${JSON.stringify(liveWithPhrase)}`);
+
   const noTitleCard = `<ul><li class="list-group-item"><h3><a href="https://exampleco.applytojob.com/apply/C3/"></a></h3><ul><li><i class="fa fa-map-marker"></i>Remote</li></ul></li><li class="list-group-item"><h3><a href="/apply/B2/Analyst">Analyst</a></h3><ul><li><i class="fa fa-map-marker"></i>Remote</li></ul></li></ul>`;
   const skipped = mod.parseJazzHRList(noTitleCard, board, 'X');
   if (skipped.length === 1 && skipped[0].title === 'Analyst') pass('skips a card with no title, keeps the rest');

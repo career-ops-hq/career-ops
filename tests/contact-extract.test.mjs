@@ -249,6 +249,55 @@ console.log('4. CLI: no auto-match and no override writes nothing, exits 0');
   check('contacts.tsv NOT created', !existsSync(contactsFile));
 }
 
+console.log('CLI: a spaced name shared by two employers stays ambiguous with --yes');
+for (const trackedCompany of ['NorthStar', 'NORTHSTAR']) {
+  const { dir, trackerFile, contactsFile } = setupWorkspaceTwoRows();
+  writeFileSync(trackerFile, readFileSync(trackerFile, 'utf8')
+    .replace('Acme Inc', trackedCompany).replace('Globex', 'Star'));
+  const emailFile = writeEmail(dir, {
+    subject: 'Interview invitation',
+    from: 'Alex Morgan <alex@provider.example>',
+    body: 'This is the North Star team.',
+  });
+  const res = run(trackerFile, contactsFile, ['--file', emailFile, '--yes']);
+  check('ambiguous employer leaves a manual match choice', res.status === 0
+    && res.stdout.includes('Could not match this reply to a single tracker row'), res.stdout || res.stderr);
+  check('ambiguous employer writes no contact', !existsSync(contactsFile));
+}
+
+console.log('CLI: inferred company spelling needs corroboration before an unattended save');
+for (const [trackedCompany, body] of [
+  ['하나', '하나로 채용팀입니다.'],
+  ['NORTHSTAR', 'This is the North Star team.'],
+]) {
+  const { dir, trackerFile, contactsFile } = setupWorkspace();
+  writeFileSync(trackerFile, readFileSync(trackerFile, 'utf8').replace('Acme Inc', trackedCompany));
+  const emailFile = writeEmail(dir, {
+    subject: 'Interview invitation',
+    from: 'Alex Morgan <alex@provider.example>',
+    body,
+  });
+  const unconfirmed = run(trackerFile, contactsFile, ['--file', emailFile, '--yes']);
+  check('inferred spelling alone does not save a contact', unconfirmed.status === 0
+    && !existsSync(contactsFile), unconfirmed.stdout || unconfirmed.stderr);
+  const confirmed = run(trackerFile, contactsFile, ['--file', emailFile, '--yes', '--tracker', '12']);
+  check('a tracker override still permits the save', confirmed.status === 0
+    && existsSync(contactsFile), confirmed.stdout || confirmed.stderr);
+}
+
+for (const body of ['하나 채용팀입니다.', '하나의 Backend Engineer 채용팀입니다.']) {
+  const { dir, trackerFile, contactsFile } = setupWorkspace();
+  writeFileSync(trackerFile, readFileSync(trackerFile, 'utf8').replace('Acme Inc', '하나'));
+  const emailFile = writeEmail(dir, {
+    subject: 'Interview invitation',
+    from: 'Alex Morgan <alex@provider.example>',
+    body,
+  });
+  const res = run(trackerFile, contactsFile, ['--file', emailFile, '--yes']);
+  check('a standalone name or independently matched role still permits the save', res.status === 0
+    && existsSync(contactsFile), res.stdout || res.stderr);
+}
+
 // ---------------------------------------------------------------------------
 console.log('5. CLI: --company/--tracker override bypasses auto-match');
 {

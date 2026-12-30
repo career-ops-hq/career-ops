@@ -11,9 +11,9 @@ import {
 } from '../user-agent.mjs';
 import { providerFetchContext, isBlockedAddress, blockedAddressError } from './_ip-guard.mjs';
 import { currentConnectionScope, currentAbortSignal } from './_connection-scope.mjs';
-import { directConnect } from './_tls-connect.mjs';
+import { directConnect, BROWSER_LIKE_TLS, isBrowserLikeTlsHost } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
-import { paceHost } from './_host-pacing.mjs';
+import { isFamilyRateLimitStatus, paceHost } from './_host-pacing.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
 
 /** @typedef {import('./_types.js').Context} Context */
@@ -63,6 +63,7 @@ export function resolveDefaultTimeoutMs(raw, fallback = 10_000) {
 }
 
 let proxyAgent;
+let browserLikeProxyAgent;
 let proxySignature;
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
@@ -123,8 +124,19 @@ async function proxyFor(url) {
     // undici 8 an http:// target is forwarded as an absolute-form request
     // instead, which is what turned tests/providers/proxy-egress.test.mjs red.
     proxyAgent = new EnvHttpProxyAgent({ httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect });
+    // ProxyAgent uses `connect` only for the connection to the proxy. The TLS
+    // session to the target, inside the CONNECT tunnel, is built from
+    // `requestTls`. Without it, a request to an isBrowserLikeTlsHost() host
+    // behind a proxy sends Node's default ClientHello and Cloudflare
+    // challenges it (#9414). preferH2 makes undici offer ALPN h2 first, the
+    // order BROWSER_LIKE_TLS uses.
+    browserLikeProxyAgent = new EnvHttpProxyAgent({
+      httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect,
+      requestTls: { ...BROWSER_LIKE_TLS, preferH2: true },
+    });
     proxySignature = signature;
   }
+  if (isBrowserLikeTlsHost(target.hostname)) return { dispatcher: browserLikeProxyAgent, proxyHost, fetchImpl: undiciFetch };
   return { dispatcher: proxyAgent, proxyHost, fetchImpl: undiciFetch };
 }
 
@@ -161,12 +173,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   // synchronous part of fetch() has returned, and the context has to still be
   // entered when it does.
   //
-  // A host in a paced family (providers/_host-pacing.mjs — every Workday
-  // tenant shares one Cloudflare edge) waits for the family's next slot
-  // first, BEFORE the request timer is armed, so queueing never counts as a
-  // timeout. Only real network requests get here: an http-cache hit never
-  // reaches fetchWithTimeout, so it costs no slot. The outcome feeds the
-  // family's adaptive interval.
+  // A host in a paced family (providers/_host-pacing.mjs: every Workday
+  // tenant shares one Cloudflare edge, every Greenhouse board one API host)
+  // waits for the family's next slot first, BEFORE the request timer is
+  // armed, so queueing never counts as a timeout. Only real network requests
+  // get here: an http-cache hit never reaches fetchWithTimeout, so it costs no
+  // slot. The outcome feeds the family's adaptive interval.
   const pacer = await paceHost(targetHost);
   try {
     const result = await providerFetchContext.run({ url: String(url), targetHost, proxyHost },
@@ -174,11 +186,17 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
     pacer?.onSuccess();
     return result;
   } catch (err) {
-    if (pacer && (err?.status === 429 || isCloudflareChallenge(err))) {
+    if (pacer && (err?.status === 429 || isCloudflareChallenge(err) || isFamilyRateLimitStatus(targetHost, err?.status))) {
       pacer.onRateLimited(parseRetryAfterMs(err?.retryAfter));
     }
     throw err;
   }
+}
+
+let httpReplies = 0;
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
+export function httpReplyCount() {
+  return httpReplies;
 }
 
 // redirect defaults to 'error': a provider fetch must never follow a 3xx, or a
@@ -250,12 +268,14 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
         dispatcher: requestDispatcher,
       });
     } catch (err) {
+      if (isRefusedRedirectError(err)) httpReplies++;
       if (!dispatcher && ['ENOTFOUND', 'EAI_AGAIN'].includes(err?.cause?.code)
         && (process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY)) {
         err.message += ' (proxy variables are set but provider requests use direct fetch; set CAREER_OPS_TRUST_PROXY_EGRESS=1 only if your proxy blocks private destination addresses)';
       }
       throw err;
     }
+    httpReplies++;
     // 304 is the answer to If-None-Match, not a failed board. Count it as a
     // success and let the caller reuse the body it saved.
     if (acceptNotModified && res.status === 304) {
@@ -367,6 +387,29 @@ function bodyTooLarge(size, maxBytes) {
  * @param {number|undefined|null} value - The caller's ceiling, if any.
  * @returns {number} The ceiling in bytes.
  */
+// Bytes 0x80–0x9F in windows-1252, as the WHATWG Encoding Standard maps them
+// (iso-8859-1 and latin1 are labels for the same encoding). Node 22.13 and
+// later decode this range as C1 control characters (nodejs/node#59515), so an
+// en dash (0x96) came back as U+0096; the table decodes it the same on every
+// Node.
+const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F'
+  + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178';
+
+/**
+ * A decoder for the bytes of a body served in `charset`. Throws a RangeError
+ * for a label that names no encoding.
+ *
+ * @param {string} charset - An encoding label, e.g. "iso-8859-1".
+ * @returns {(bytes: Buffer) => string}
+ */
+function charsetDecoder(charset) {
+  const decoder = new TextDecoder(charset);
+  if (decoder.encoding !== 'windows-1252') return (bytes) => decoder.decode(bytes);
+  // Buffer's latin1 maps every byte to the same code point; only 0x80–0x9F
+  // differ from windows-1252.
+  return (bytes) => bytes.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WINDOWS_1252_C1[c.charCodeAt(0) - 0x80]);
+}
+
 function resolveMaxBytes(value) {
   if (value === undefined || value === null) return DEFAULT_MAX_BODY_BYTES;
   if (typeof value === 'boolean' || (typeof value === 'string' && value.trim() === '')) {
@@ -409,7 +452,7 @@ function resolveMaxBytes(value) {
  * @returns {Promise<string>} The body, decoded as UTF-8 unless `charset` names another encoding.
  */
 export async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
-  const decoder = charset ? new TextDecoder(charset) : null;
+  const decode = charset ? charsetDecoder(charset) : null;
   const declared = Number(res.headers.get('content-length'));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
     // Cancel before refusing: an unread body keeps its socket alive, and a
@@ -423,11 +466,11 @@ export async function readBodyCapped(res, maxBytes, { truncate = false, charset 
     throw bodyTooLarge(declared, maxBytes);
   }
   const reader = res.body?.getReader?.();
-  if (!reader && decoder) {
+  if (!reader && decode) {
     // Same as below, but the bytes are needed to decode them.
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > maxBytes && !truncate) throw bodyTooLarge(bytes.length, maxBytes);
-    return decoder.decode(bytes.subarray(0, maxBytes));
+    return decode(bytes.subarray(0, maxBytes));
   }
   if (!reader) {
     // No stream to count (a mocked or exotic response): the whole body is
@@ -466,7 +509,7 @@ export async function readBodyCapped(res, maxBytes, { truncate = false, charset 
     }
   }
   const body = Buffer.concat(chunks);
-  return decoder ? decoder.decode(body) : body.toString('utf8');
+  return decode ? decode(body) : body.toString('utf8');
 }
 
 function boardText(text) {
@@ -495,7 +538,7 @@ async function readBoardText(url, opts, maxBytes, conditional) {
 
 function fetchCachedBody(url, opts, maxBytes, json) {
   // An unknown charset label is a provider bug: say so before any request.
-  if (opts.charset) new TextDecoder(opts.charset);
+  if (opts.charset) charsetDecoder(opts.charset);
   return cachedText(url, opts, async (requestUrl, requestOpts, conditional) => {
     const loaded = await readBoardText(requestUrl, requestOpts, maxBytes, conditional);
     // A body that does not parse is not a board we should serve again.
@@ -822,6 +865,65 @@ export function isRefusedRedirectError(err) {
   return err?.status === undefined
     && err instanceof TypeError
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
+}
+
+// Error codes, anywhere on the cause chain, and the label failureCause()
+// gives them. undici reports every transport failure as `TypeError: fetch
+// failed` and hangs the reason off `.cause` (sometimes two levels down), so the
+// message alone says nothing about why a board failed.
+const CAUSE_CODES = [
+  [/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_NONAME|ENOTIMP|EREFUSED|ESERVFAIL)$/, 'dns'],
+  [/^(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/, 'timeout'],
+  [/^(ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CLOSED)$/, 'connection'],
+  [/^(CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|ERR_SSL_)/, 'tls'],
+  [/^ECAREEROPS_BLOCKED_ADDRESS$/, 'blocked-address'],
+  [/^response_too_large$/, 'too-large'],
+];
+
+/**
+ * A short, stable label for why a board fetch failed, the same for every
+ * provider, so a sweep can count failures by cause and a person can see at a
+ * glance what to fix. Labels: `rate-limited`, `http-404`, `http-403`,
+ * `http-4xx`, `http-5xx`, `redirect` (a 3xx, refused or surfaced), `timeout`,
+ * `aborted`, `dns`, `connection`, `tls`, `blocked-address`, `too-large`,
+ * `parse` (the body was not what the provider expected), `truncated` (the
+ * board answered, but not all of it could be read), `other`.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+// "lever: unexpected response for acme — expected an array", "epam: unexpected
+// search response", "homerun: malformed feed": the provider read the body and
+// it was not what the API returns. Not "unexpected port", which is a URL check.
+const SHAPE_ERROR_RE = /^[\w.-]+: (?:unexpected (?:[\w-]+ )?(?:response|payload|page)\b|malformed (?:feed|response|payload)\b)/i;
+
+export function failureCause(err) {
+  const status = err?.status;
+  if (status === 429 || err?.rateLimited === true) return 'rate-limited';
+  if (typeof status === 'number') {
+    if (status === 404 || status === 403) return `http-${status}`;
+    if (status >= 300 && status < 400) return 'redirect';
+    if (status >= 500) return 'http-5xx';
+    if (status >= 400) return 'http-4xx';
+  }
+  if (isRefusedRedirectError(err)) return 'redirect';
+  if (err?.truncated === true) return 'truncated';
+  for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
+    // fetchInContext tags its own timer's abort, which arrives as an AbortError.
+    if (e.timedOut === true || e.name === 'TimeoutError') return 'timeout';
+    if (e.name === 'AbortError') return 'aborted';
+    if (e.name === 'SyntaxError') return 'parse';
+  }
+  // Providers report a body of the wrong shape with a plain Error worded
+  // "unexpected … response" or "malformed feed" (ADDING_A_PROVIDER.md,
+  // "Defensive parsing"). Checked before the abort/timeout wording below, so a
+  // board name inside the message cannot change the label.
+  if (SHAPE_ERROR_RE.test(String(err?.message || ''))) return 'parse';
+  if (/\babort/i.test(String(err?.message || ''))) return 'aborted';
+  if (/\btimed? ?out\b/i.test(String(err?.message || ''))) return 'timeout';
+  return 'other';
 }
 
 /**

@@ -125,6 +125,23 @@ During the agent's scan, keep the **`local_parser_ok`** set in memory. This set 
 
 **Recommended Level 0:** run `node scan.mjs` (or `npm run scan`) at the start of the agent's workflow. This covers local parsers + APIs in a single zero-token step and returns which companies used the `local-parser` successfully.
 
+### The career-ops Map: one question, asked in the chat
+
+`node scan.mjs` can also search the career-ops Map, a public, read-only catalog of postings read from employers' job boards. Only the scan's search filters are sent, never the CV or the profile. `index:` in `portals.yml` decides (`on`, `off` or `ask`; absent means `ask`). With `ask`, the user's one answer is saved in `data/.career-ops-index.json` (`consent`: `yes` or `no`). Every scan that sends something to the Map prints one line saying what went (`Sent to the Map: …`), and a scan that read it prints how many of the new offers it found (`The career-ops Map found …`). Pass both on as printed; do not add to what they say was sent.
+
+Before you run `node scan.mjs --index-consent yes`, read `consent` in `data/.career-ops-index.json` under the data root:
+
+- **No file, or no `consent` in it: not asked yet.** Ask the user in the chat, word for word: "Search the career-ops Map too? Only your search filters are sent, never your CV." Then stop and wait for their reply. There is no default answer: never answer for the user. Do this when the scan prints `career-ops Map: not asked (no terminal)`, and also when the user asks you to search or use the Map: naming the Map is not a yes, because they have not seen what is sent. Only after they reply to the question, run `node scan.mjs --index-consent yes` or `node scan.mjs --index-consent no` with their answer. It saves the answer and exits without scanning; scan again if they want the Map now.
+- **`no`, and the user says "use the career-ops Map"** or asks to turn it on: that is a yes, since they have already answered the question. Run `node scan.mjs --index-consent yes`.
+- **`no`, and later in the conversation the user complains** that the scan is slow, costly or brings few results: offer the Map **once**. Say what it does ("it adds jobs from the job boards on the career-ops Map") and that only the search filters are sent, never the CV. Do not say or imply that it is faster or cheaper. Run `node scan.mjs --index-consent yes` only if they say yes. If they say no, do not offer it again in this conversation.
+- **`yes`:** the scan already searches it. To turn it off, run `node scan.mjs --index-consent no`.
+
+If the command says `index: off` (or `on`) in `portals.yml` wins, tell the user; do not edit `portals.yml` without asking.
+
+Each scan keeps at most `index_per_company` new Map offers per company (default 5, set in `portals.yml`) and saves the rest in `data/career-ops-map-held.jsonl`; the summary line says how many and from which companies. When the user asks for them, `node scan.mjs --index-held` lists them and `node scan.mjs --index-held-add <company|all>` moves them to the pipeline. Do neither unless the user asks, and do not change `index_per_company` without asking.
+
+**Never call the career-ops Map server yourself (curl, fetch, any HTTP client). In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user's yes.**
+
 ### Level 1 — Direct Playwright (PRIMARY)
 
 **For each company in `tracked_companies` that is not in `local_parser_ok`:** Navigate to its `careers_url` with Playwright (`browser_navigate` + `browser_snapshot`), read ALL visible job listings, and extract the title + URL for each. This is the most reliable method because:
@@ -461,6 +478,20 @@ New added to pipeline.md: N
 ```
 
 **Session title counts:** end the summary with `Title counts: {remaining}/{found}` and the URLs of the postings still counted, so the interactive parent session can rename itself and hand those URLs to `pipeline`. `found` is every posting that passed the scanner's filters plus every search hit taken forward for checking. `remaining` is `found` less each one removed since: a duplicate, a dead or unconfirmed link, a title or location miss. The router's **Session Title** rule (`SKILL.md`, #5303) holds the full definitions. A worker running this mode never renames anything.
+
+## Share suggestion
+
+The scanner prints it as the last line of its output. If you saved the output to a file or read only part of it, search it for `🤝 Share:`. If that line is there, ask the user one question after the summary, in their language, with the number from that line:
+
+> You track N job boards the career-ops registry doesn't have yet. Share them with everyone who uses career-ops? Only each board's address is sent to career-ops.org: not your name, your CV or your search.
+
+- Ask it once. A worker or an unattended run never asks (the scanner already leaves the line out there).
+- **No:** run `node employers-gap.mjs --answer no` and go on. The scanner will not suggest it again for these boards.
+- **Yes:** run, in order:
+  1. `node employers-gap.mjs --answer yes`
+  2. `node employers-gap.mjs --out data/share-companies.txt`: reads one page of each board and keeps only the ones that list jobs today. Tell the user how many addresses it wrote out of the N, and that the others are not sent because they list no jobs today or could not be read.
+  3. `node employers-gap.mjs --send data/share-companies.txt`: sends those addresses, and nothing else, to career-ops.org.
+  Show the user its receipt as it prints it. If it says "Not sent", the list stays in `data/share-companies.txt`: offer the pull request in `modes/discover.md`, "Share a company with the registry", and open nothing without their yes.
 
 ## Managing careers_url
 

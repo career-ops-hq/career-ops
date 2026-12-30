@@ -249,6 +249,8 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'portal_health_stale_days',
   'host_pacing',
   'rate_limit_retry',
+  'index',
+  'index_per_company',
 ];
 
 export function portalTopLevelTypos(config) {
@@ -356,8 +358,8 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
   }
 
   // The languages a posting is wanted in, best first. scan.mjs skips an entry
-  // it cannot read, so a malformed list would quietly fall back to the default
-  // version — the typo can only surface here.
+  // it cannot read and falls back to the default version, so the typo surfaces
+  // here and in the warning scan.mjs prints from ignoredFilterValues().
   if (config.preferred_languages !== undefined) {
     const list = config.preferred_languages;
     if (!Array.isArray(list) && typeof list !== 'string') {
@@ -501,6 +503,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       validateKeywordList(config.visa_filter.positive, 'visa_filter.positive', errors);
       validateKeywordList(config.visa_filter.negative, 'visa_filter.negative', errors);
+      validateKeywordList(config.visa_filter.location_pass, 'visa_filter.location_pass', errors);
     }
   }
 
@@ -682,6 +685,88 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
   validateEntryList(config.job_boards, 'job_boards', 'job board');
 
   return { errors, warnings };
+}
+
+// The blocks scan.mjs reads leniently: a value it cannot use counts as "not
+// set", and the scan goes on. The blocks it refuses to start on
+// (employment_type_filter, staffing_agency_filter, field_filters) are not here.
+const LENIENT_SCAN_BLOCKS = [
+  'title_filter', 'location_filter', 'workplace_filter', 'content_filter',
+  'visa_filter', 'experience_filter', 'preferred_languages',
+];
+// The two that `enabled: false` turns off. The others do not read `enabled`.
+const SWITCHABLE_BLOCKS = new Set(['visa_filter', 'experience_filter']);
+
+// What the scan does with the value instead, where that can be said.
+const SCAN_EFFECTS = {
+  title_filter: 'Put the words in lists under positive and negative. As written it leaves out no job.',
+  location_filter: 'Put the places in lists such as allow and block. As written it leaves out no job.',
+  'location_filter.strict': 'Write true or false. As written it counts as false, so strict leaves out no job.',
+  'location_filter.remote_title_fallback': 'Write true or false. As written it counts as true, so a remote title can keep a job whose place is not under allow.',
+  workplace_filter: 'Put the types in a list under allow. As written it leaves out no job.',
+  'workplace_filter.allow': 'Write it as a list, for example [remote]. As written the filter leaves out no job.',
+  'workplace_filter.include_unknown': 'Write true or false. As written it counts as true, so this filter keeps jobs that name no workplace type.',
+  content_filter: 'Put the words in lists under positive and negative. As written it leaves out no job.',
+  'content_filter.by_title_keyword': 'As written no title keyword has a rule of its own.',
+  visa_filter: 'As written the filter is on with its default words, and can leave out jobs. To turn it off, set enabled: false under it.',
+  'visa_filter.enabled': 'Write true or false. Any other value, no and off included, leaves the filter on, so it can leave out jobs.',
+  'visa_filter.require_mention': 'Write true or false. As written it counts as false.',
+  'experience_filter.action': 'As written it counts as label, so no job is left out.',
+  'experience_filter.stretch_years': 'Write it without a unit or quotes. A number above 60 is used as it is, any other value counts as 1.',
+  'experience_filter.concurrency': 'As written it counts as 4.',
+  preferred_languages: 'As written no language is preferred.',
+  tracked_companies: 'Start each company with a dash: "- name: ...". As written no company is scanned.',
+  job_boards: 'Start each board with a dash: "- name: ...". As written no board is scanned.',
+};
+
+// scan.mjs or lib/scan-settings.mjs already says these.
+const SAID_ELSEWHERE = /^(experience_filter(\.enabled|\.years)?$|title_filter\.seniority_boost(\[|$))/;
+
+// A blank value is not set, for the scan too: `years:` means the profile's, and
+// a blank by_title_keyword rule checks nothing. Three levels reach those rules.
+function withoutBlanks(block, levels = 3) {
+  if (!isObject(block) || levels === 0) return block;
+  return Object.fromEntries(Object.entries(block)
+    .filter(([, value]) => value !== null && value !== '')
+    .map(([key, value]) => [key, withoutBlanks(value, levels - 1)]));
+}
+
+/**
+ * What validatePortalsConfig finds in the blocks scan.mjs reads leniently, one
+ * line each, with SCAN_EFFECTS where it has an entry. For a warning, never an
+ * exit: these configs have always loaded.
+ *
+ * Silent for a block or value that is blank, for a block that is switched off,
+ * for SAID_ELSEWHERE, and for the single entries of the two lists.
+ *
+ * @param {unknown} config - parsed portals.yml
+ * @returns {Promise<string[]>}
+ */
+export async function ignoredFilterValues(config) {
+  if (!isObject(config)) return [];
+  const read = {};
+  for (const key of LENIENT_SCAN_BLOCKS) {
+    if (!config[key] || (SWITCHABLE_BLOCKS.has(key) && config[key].enabled === false)) continue;
+    read[key] = withoutBlanks(config[key]);
+  }
+  for (const key of ['tracked_companies', 'job_boards']) {
+    if (config[key] && !Array.isArray(config[key])) read[key] = config[key];
+  }
+  let found;
+  try {
+    found = await validatePortalsConfig(read);
+  } catch (err) {
+    return [`the filters could not be checked: ${err.message}`];
+  }
+  const { errors, warnings } = found;
+  // The other warnings are about lists that work but match nothing.
+  const bareStrings = warnings.filter(({ path }) => path.startsWith('title_filter.'));
+  return [...errors, ...bareStrings]
+    .filter(({ path }) => !SAID_ELSEWHERE.test(path))
+    .map(({ path, message }) => {
+      const what = message.startsWith(path) ? message : `${path}: ${message}`;
+      return Object.hasOwn(SCAN_EFFECTS, path) ? `${what}. ${SCAN_EFFECTS[path]}` : what;
+    });
 }
 
 function formatIssue(issue) {

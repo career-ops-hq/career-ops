@@ -19,7 +19,9 @@
  *
  * A gambit report (`**Mode:** gambit`, modes/gambit.md) is out of scope: it has
  * no posting (`**URL:** N/A (no posting)`), and the synthetic role it evaluates
- * is written in the report itself, so there is nothing to archive.
+ * is written in the report itself, so there is nothing to archive. A file named
+ * only by a date (`2026-11-01.md`) is out of scope too: it is the scan digest
+ * `scan-ats-full.mjs --md-out reports` writes, not a report.
  *
  * (b) reuses jd-capture.mjs's findCaptureForReport — the same report-number
  * lookup outcome.mjs already relies on — rather than inventing a new slug
@@ -82,7 +84,8 @@ import { join, dirname, basename, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
-import { findCaptureForReport } from './jd-capture.mjs';
+import { findCaptureForReport, companyNameFromReport } from './jd-capture.mjs';
+import { isBareDateName } from './lib/output-names.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import {
@@ -105,7 +108,7 @@ const STATES_FILE = join(CAREER_OPS, 'templates/states.yml');
 // lifecycle-ordering purposes (tracker-sync-check.mjs) — an offer in hand is
 // still an active, undecided application, not a closed file, and the JD may
 // still be needed for negotiation or comparison.
-const RETROACTIVE_TERMINAL_LABELS = new Set(['Rejected', 'Discarded', 'SKIP', 'Hired']);
+const RETROACTIVE_TERMINAL_LABELS = new Set(['Rejected', 'Timeout', 'Offline', 'Discarded', 'SKIP', 'Hired']);
 
 // Below this many non-whitespace characters, a "## Job Description" section
 // is treated as an unfilled placeholder, not an archive — a bare heading
@@ -614,11 +617,14 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
   const classification = classifyReportsByTrackerState(trackerPath, statesPath);
   const trackerCaptures = mapTrackerCaptureLinks(trackerPath, jdsDir);
 
+  // `._<name>` is the metadata file macOS keeps beside each file on a disk
+  // without extended attributes (exFAT), not a report.
   const files = readdirSync(reportsDir)
-    .filter((f) => f.endsWith('.md') && !/^\d+-RESERVED\.md$/.test(f))
+    .filter((f) => f.endsWith('.md') && !f.startsWith('._') && !/^\d+-RESERVED\.md$/.test(f))
     .sort();
 
   for (const file of files) {
+    if (isBareDateName(file)) continue; // a scan digest, not a report
     reportsScanned += 1;
 
     let content;
@@ -635,7 +641,13 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
     const meta = parseReportFilename(file);
     let capture = null;
     if (meta && existsSync(jdsDir)) {
-      capture = findCaptureForReport(jdsDir, meta.reportNum, { companySlug: meta.companySlug });
+      // The report's own slug is the folded spelling, which cannot say which
+      // letters it replaced; the frontmatter carries the name the capture was
+      // named from, so both spellings of the same employer resolve.
+      capture = findCaptureForReport(jdsDir, meta.reportNum, {
+        companySlug: meta.companySlug,
+        companyName: companyNameFromReport(content),
+      });
     }
     if (capture !== null) continue;
 

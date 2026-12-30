@@ -14,7 +14,7 @@ You should see a line such as `12 LinkedIn jobs added. Open Pipeline to review t
 
 A job that is already in the pipeline or the tracker is not added again.
 
-To use a saved email instead of a paste, choose the file next to the paste box. `.eml` and `.txt` both work.
+To use a saved email instead of a paste, choose the file next to the paste box. `.eml` and `.txt` both work. So does the source of the email, which Gmail opens with **Show original**.
 
 ## Paste from the terminal
 

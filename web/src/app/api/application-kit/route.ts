@@ -13,6 +13,7 @@ import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
+import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
@@ -105,7 +106,9 @@ function kitsDir() { return path.join(careerOpsRoot(), "data", "application-kits
 export function readKits() {
   const dir = kitsDir();
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((file) => file.endsWith(".json")).map((file) => {
+  // On a disk that cannot hold extended attributes, macOS keeps them in a
+  // binary `._<name>` file beside each kit.
+  return fs.readdirSync(dir).filter((file) => file.endsWith(".json") && !file.startsWith("._")).map((file) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
     } catch (err: any) {
@@ -206,7 +209,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const score = typeof kit.matchScore === "number" && Number.isFinite(kit.matchScore)
     ? `${kit.matchScore}/5`
     : "";
-  const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "application";
+  const slug = companySlug(company)?.slug || "application";
   const marker = kitMarker(String(kit.id));
   const appsPath = resolveTrackerPath(root);
 
@@ -296,10 +299,13 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // Ensure applications.md exists
-    const currentApps = fs.existsSync(appsPath) ? fs.readFileSync(appsPath, "utf8") : "";
-    if (!currentApps.trim()) {
-      fs.mkdirSync(path.dirname(appsPath), { recursive: true });
+    // A tracker that exists but is blank gets its header here. A missing one is
+    // left to merge-tracker, which creates it where every CLI writer does
+    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
+    // read path falls back to the legacy root applications.md when no tracker
+    // exists, so creating it here put a first tracker, and the status-log.tsv
+    // set-status writes beside it, at the data root.
+    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
       fs.writeFileSync(appsPath, defaultHeader, "utf8");
     }
 
@@ -422,12 +428,12 @@ function runCli(
       clearTimeout(timer);
       reject(err);
     });
-    child.on("close", (code: number | null) => {
+    child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code !== 0 && !stdout.trim()) {
-        reject(new Error(stderr.slice(0, 500) || `CLI exited with code ${code}`));
+      if (code !== 0 || signal != null) {
+        reject(new Error(stderr.slice(0, 500) || (signal ? `CLI terminated by signal ${signal}` : `CLI exited with code ${code}`)));
       } else {
         resolve({ stdout, stderr });
       }

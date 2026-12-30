@@ -67,7 +67,7 @@ try {
 
   // The file list is the updater's USER_PATHS, not a second copy.
   const listed = b.backupPaths(tmp);
-  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/local-paths.txt']) {
+  for (const p of ['cv.md', 'data', 'reports', '.career-ops-web', 'config/profile.yml', 'config/privacy.yml', 'config/local-paths.txt']) {
     assert.ok(listed.includes(p), `backs up ${p}`);
   }
   assert.ok(!listed.some((p) => p.endsWith('/')), 'no trailing slashes');
@@ -657,8 +657,10 @@ try {
   for (const blank of [['--claude-memory-dir', ''], ['--claude-memory-dir', '   '], ['--claude-memory-dir=']]) {
     const blankRun = spawnSync(NODE, ['backup.mjs', '--dest', join(tmp, 'backup', 'blank'), ...blank, '--json'], { cwd: ROOT, env: memEnv, encoding: 'utf8' });
     assert.equal(blankRun.status, 2, JSON.stringify(blank) + blankRun.stdout + blankRun.stderr);
-    // The `=` spelling is already refused by the shared flag check, which reports on stderr.
-    assert.match(blank.length === 1 ? blankRun.stderr : JSON.parse(blankRun.stdout).error, blank.length === 1 ? /requires a value/ : /needs a folder/);
+    // An empty value, in either spelling, is refused by the shared flag check,
+    // which reports on stderr; a value of spaces reaches backup.mjs's own check.
+    const shared = blank.length === 1 || blank[1] === '';
+    assert.match(shared ? blankRun.stderr : JSON.parse(blankRun.stdout).error, shared ? /requires a value/ : /needs a folder/);
   }
   assert.equal(existsSync(join(tmp, 'backup', 'blank')), false);
   // Memory files do not hide an empty data root.

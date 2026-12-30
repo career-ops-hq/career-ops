@@ -31,7 +31,7 @@ for (const file of [
   'cv-sections-core.mjs', 'path-resolver.mjs',
 ]) copyFileSync(join(ROOT, file), join(sandbox, file));
 mkdirSync(join(sandbox, 'lib'), { recursive: true });
-for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'dir-lock.mjs', 'rename-retry.mjs', 'lock-path.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs', 'cv-section-aliases.mjs']) {
+for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'pdf-verify.mjs', 'dir-lock.mjs', 'rename-retry.mjs', 'lock-path.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs', 'cv-section-aliases.mjs']) {
   copyFileSync(join(ROOT, 'lib', file), join(sandbox, 'lib', file));
 }
 mkdirSync(join(sandbox, 'data'), { recursive: true });
@@ -74,6 +74,9 @@ writeFileSync(join(sandbox, 'inflated.html'), cvDoc('Led a team of 40 engineers 
 // Counts the extractor cannot read (its lexicon covers English, German and
 // French): the verdict is `warn`, which is the verdict this flag targets.
 writeFileSync(join(sandbox, 'unreadable-counts.html'), cvDoc('Dirigió 45 técnicos de mantenimiento en 3 obras.'), 'utf-8');
+// A count whose noun no source counts is only a note (#9684): the verdict is
+// `warn`, but the strict flag must not turn it into a failure.
+writeFileSync(join(sandbox, 'count-note.html'), cvDoc('Led a team of 4 engineers, cut p95 latency by 30%, and operated 40 warehouses.'), 'utf-8');
 
 function run(args) {
   const result = spawnSync(NODE, [script, ...args], {
@@ -90,6 +93,16 @@ function run(args) {
 const rendered = (file) => existsSync(join(sandbox, file));
 
 try {
+  const missingPolicy = run(['honest.html', 'out/missing-policy.pdf', '--strict-fact-check']);
+  if (missingPolicy.status === 1 && !rendered('out/missing-policy.pdf')
+      && /No config\/cv-facts.json/.test(missingPolicy.output)
+      && !/Fact check passed/.test(missingPolicy.output)) {
+    pass('--strict-fact-check refuses a missing policy before publishing');
+  } else {
+    fail(`missing policy: status=${missingPolicy.status}\n${missingPolicy.output}`);
+  }
+  mkdirSync(join(sandbox, 'config'), { recursive: true });
+  writeFileSync(join(sandbox, 'config', 'cv-facts.json'), '{}');
   // Control: the fixture really is warn-only. Without this, a strict failure
   // below could just be a `block` the gate was already reporting.
   const control = run(['unreadable-counts.html', 'out/warn-default.pdf']);
@@ -110,6 +123,19 @@ try {
     pass('--strict-fact-check fails the render on a warn verdict and prints the warning first');
   } else {
     fail(`strict warn: status=${strictWarn.status} pdf=${rendered('out/warn-strict.pdf')}\n${strictWarn.output.trim()}`);
+  }
+
+  // A warn verdict that is only the unverifiable-count note stays a note under
+  // the strict flag: without the noun lexicon the reading cannot tell a count
+  // from any word after a number, so it is printed and the render proceeds.
+  const strictNote = run(['count-note.html', 'out/count-note-strict.pdf', '--strict-fact-check']);
+  if (strictNote.status === 0 && rendered('out/count-note-strict.pdf')
+      && /CV fact check warning: count-note\.html/.test(strictNote.output)
+      && /no source counts warehouses/.test(strictNote.output)
+      && !/--strict-fact-check: a warning is fatal/.test(strictNote.output)) {
+    pass('--strict-fact-check prints an unverifiable-count note and still renders');
+  } else {
+    fail(`strict count note: status=${strictNote.status} pdf=${rendered('out/count-note-strict.pdf')}\n${strictNote.output.trim()}`);
   }
 
   // The warning text itself is unchanged: the flag changes the exit, not the

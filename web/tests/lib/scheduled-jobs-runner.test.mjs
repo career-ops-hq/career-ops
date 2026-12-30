@@ -20,21 +20,20 @@ import {
   buildScanCommand,
   claimDueJob,
   claimManualJob,
+  completionOutput,
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
-  MAX_ATTEMPTS,
   MAX_RUNS,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
   writeJobPortals,
-  SCAN_TIMEOUT_MS,
-  scanTimeoutMs,
   touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -265,6 +264,35 @@ test("an empty job negative list keeps the full profile's own negatives, not the
   }
 });
 
+test("only a run the 15-minute tick started marks the scan as scheduled", () => {
+  // The scanner spreads its first request to the career-ops index on that mark;
+  // a job run by hand from the web must not wait.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-trigger-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  const job = { id: "33333333-3333-4333-8333-333333333333", engine: "portals", filters: { positive: ["engineer"] } };
+  const saved = process.env.CAREER_OPS_SCAN_TRIGGER;
+  delete process.env.CAREER_OPS_SCAN_TRIGGER;
+  try {
+    const seen = [];
+    const limits = [];
+    const spawnFn = (_node, _args, options) => {
+      seen.push(options.env.CAREER_OPS_SCAN_TRIGGER);
+      limits.push(options.env.CAREER_OPS_SCAN_TIMEOUT_MS);
+      return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+    };
+    assert.equal(executeJob(temp, job, { spawnFn, trigger: "schedule" }).state, "success");
+    assert.equal(executeJob(temp, job, { spawnFn }).state, "success");
+    assert.deepEqual(seen, ["schedule", undefined]);
+    // The scheduled run also carries its time limit, so the index spread fits in it.
+    assert.equal(limits[0], String(25 * 60 * 1_000));
+    assert.equal(limits[1], undefined);
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_SCAN_TRIGGER;
+    else process.env.CAREER_OPS_SCAN_TRIGGER = saved;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scheduled scan hands core the profile path the web resolves, not the raw relative value", () => {
   // The scanner runs with cwd = the checkout, but the web resolves a relative
   // CAREER_OPS_PROFILE under the data root it passes, so forwarding the raw value
@@ -424,12 +452,12 @@ test("lock creation cleans directories when owner metadata writes fail", async (
 // This store used to classify that answer by platform: contention on win32, an
 // immediate throw elsewhere, with a `platform` option so both halves ran on
 // every runner. The shared protocol classifies by error code alone
-// (isMkdirContention), on every platform, and these tests follow it. POSIX
-// never answers mkdir with EPERM for contention, so the cost there is only
-// this: a genuine permissions failure waits out the lock budget instead of
-// throwing at once, and then surfaces as a timeout that names the EPERM (the
-// "persistent" test below). The core took that trade for #2777 because the
-// alternative on Windows was a writer killed mid-contention and its item lost.
+// (isMkdirContention), on every platform, and these tests follow it: a refusal
+// that lasts waits out the lock budget and then surfaces as a timeout that names
+// the EPERM (the "persistent" test below). The core took that trade for #2777
+// because the alternative on Windows was a writer killed mid-contention and its
+// item lost. The exception, off Windows, is a folder that cannot be written to:
+// that throws at once (tests/dir-lock.test.mjs). The folder here can be.
 function injectMkdirFailures(target, code, failures = Number.POSITIVE_INFINITY) {
   const state = { attempts: 0 };
   state.restore = patchFs("mkdirSync", (original) => (dir, ...args) => {
@@ -811,6 +839,26 @@ test("a job or the environment sets the scan time limit, bounded to 5-600 minute
   }
 });
 
+test("a manual timeout snapshot overrides an edited job for every worker attempt", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-manual-snapshot-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    const timeouts = [];
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 25 }, {
+      scanTimeoutMinutes: 5,
+      env: { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" },
+      spawnFn: (_command, _args, options) => {
+        timeouts.push(options.timeout);
+        return { status: 1, stdout: "", stderr: "Synthetic failure" };
+      },
+    });
+    assert.deepEqual(timeouts, [300_000, 300_000, 300_000]);
+    assert.equal(result.state, "failed");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scan failure messages skip progress, stack frames and the Node banner", () => {
   assert.equal(stderrCause(`${FULL_SCAN_PROGRESS}Error: portals.yml not found. Run onboarding first.\n`), "Error: portals.yml not found. Run onboarding first.");
   const uncaught = [
@@ -1143,6 +1191,53 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+test("a stop that the next run resumes exits 0, and a failure with no resume is rejected and still throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  const claim = { job };
+  const scan = (parsed) =>
+    executeJob(temp, job, { spawnFn: () => ({ status: 0, stdout: JSON.stringify(parsed), stderr: "" }) });
+  try {
+    const outage = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: true });
+    const stopped = completionOutput(claim, outage);
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.jobId, JOB_ID);
+    assert.equal(stopped.state, "failed");
+
+    const early = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: true });
+    assert.equal(completionOutput(claim, early).status, "stopped");
+
+    const noResume = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: false });
+    assert.throws(() => completionOutput(claim, noResume), /Resolver stopped the sweep/);
+
+    const earlyNoResume = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: false });
+    assert.throws(() => completionOutput(claim, earlyNoResume), /Sweep stopped before it finished/);
+
+    const crashed = executeJob(temp, job, { spawnFn: () => ({ status: 1, stdout: "", stderr: "boom", error: undefined }) });
+    assert.throws(() => completionOutput(claim, crashed));
+
+    assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the runner process exits 1 when the run throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-throw-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const missing = spawnSync(process.execPath, [runner, "--job", JOB_ID], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Scheduled job not found/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("writeJobPortals writes the job's filters into data/tmp", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
   try {

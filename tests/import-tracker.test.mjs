@@ -51,6 +51,7 @@ function makeRoot({ tracker = trackerText(EXISTING), csv = TEAL_CSV, baseDir = t
 function run(fx, args = [], { csv = fx.csvPath, cwd, env: extra } = {}) {
   const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER_DB: join(fx.root, 'tracker.db') };
   delete env.CAREER_OPS_ADDITIONS;
+  delete env.CAREER_OPS_BATCH_STATE;
   delete env.CAREER_OPS_REPORTS_DIR;
   delete env.CAREER_OPS_PDF_INDEX;
   Object.assign(env, extra);
@@ -115,6 +116,110 @@ test('rows the tracker already holds, unapplied stages and unknown stages are no
     assert.equal(rowFor(text, 'Cobaltline Energy'), undefined, 'a bookmarked posting was never applied to');
     assert.equal(rowFor(text, 'Marrowfield Foods'), undefined, 'an unknown stage is not guessed');
     assert.match(r.stdout, /"Hold for later review"/, 'the unknown stage is named');
+  });
+});
+
+test('a tracked posting is found again when the import adds a channel tag to its link', () => {
+  const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const personio = 'https://globex-example.jobs.personio.de/job/100000';
+  const generic = 'https://careers.example.com/jobs/10';
+  const tracker = trackerText([
+    `| 1 | 2026-06-01 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | [lever](${lever}) |`,
+    `| 2 | 2026-06-02 | Globex Example | Data Engineer | 4.0/5 | Applied | ❌ | — | | [personio](${personio}) |`,
+    `| 3 | 2026-06-03 | Initech Example | Data Engineer | 3.8/5 | Applied | ❌ | — | | [example](${generic}) |`,
+  ]);
+  const otherLever = 'https://jobs.lever.co/umbrella-example/0b5f3a6e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+  const csv = [
+    'Company,Job Position,Status,Date Applied,Job URL',
+    `Acme Example,Data Engineer,Applied,2026-06-01,${lever}?source=LinkedIn`,
+    `Globex Example,Data Engineer,Applied,2026-06-02,${personio}?source=LinkedIn`,
+    // A careers site of its own may route postings by query, so the tag stays part of its link.
+    `Initech Example,Data Engineer,Applied,2026-06-03,${generic}?source=LinkedIn`,
+    // Two spellings of one posting in the same file are one row.
+    `Umbrella Example,Data Engineer,Applied,2026-06-04,${otherLever}`,
+    `Umbrella Example,Data Engineer,Interviewing,2026-06-05,${otherLever}?source=LinkedIn`,
+    // Two postings under one title stay two rows.
+    'Umbrella Example,Data Engineer,Applied,2026-06-06,https://jobs.lever.co/umbrella-example/9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a',
+  ].join('\n');
+  withRoot({ tracker, csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const rows = rowsOf(readFileSync(fx.trackerPath, 'utf-8'));
+    const count = (company) => rows.filter((c) => c[3] === company).length;
+    assert.equal(count('Acme Example'), 1, 'a Lever link with ?source=LinkedIn is the tracked posting');
+    assert.equal(count('Globex Example'), 1, 'a Personio link with ?source=LinkedIn is the tracked posting');
+    assert.equal(count('Initech Example'), 2, 'a generic careers link keeps its query');
+    assert.equal(count('Umbrella Example'), 2, 'one posting spelled twice is one row; a second posting is another');
+  });
+});
+
+test('a language version of a tracked posting is its own row, and the preview names the linked row', () => {
+  const personio = 'https://globex-example.jobs.personio.de/job/100000';
+  const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const tracker = trackerText([
+    `| 1 | 2026-06-01 | Globex Example | Data Engineer | 4.0/5 | Applied | ❌ | — | | [personio](${personio}) |`,
+    '| 2 | 2026-06-02 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | |',
+    `| 3 | 2026-06-03 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | [lever](${lever}) |`,
+  ]);
+  const csv = [
+    'Company,Job Position,Status,Date Applied,Job URL',
+    `Globex Example,Data Engineer,Applied,2026-06-04,${personio}?language=de`,
+    `Acme Example,Data Engineer,Applied,2026-06-05,${lever}?source=LinkedIn`,
+  ].join('\n');
+  withRoot({ tracker, csv }, (fx) => {
+    const r = run(fx);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /1 to import/, describeSpawn(r));
+    assert.match(r.stdout, /#3\b/, 'the tagged Lever link is tracked as #3, the row with its link');
+    assert.doesNotMatch(r.stdout, /#2\b/, 'not as #2, the row with no link');
+  });
+});
+
+test('the merge rechecks a tagged link against a row tracked after the import was planned', () => {
+  const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const tracker = trackerText([
+    `| 1 | 2026-06-01 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | [lever](${lever}) |`,
+  ]);
+  withRoot({ tracker, csv: 'Company,Title\n' }, (fx) => {
+    // The TSV import-tracker writes for a row it planned before #1 was merged.
+    const additions = join(fx.root, 'additions');
+    mkdirSync(additions);
+    mkdirSync(join(fx.root, 'batch'), { recursive: true });
+    writeFileSync(join(fx.root, 'batch', 'batch-state.tsv'), BATCH_HEADER);
+    writeFileSync(join(additions, '2-acme-example.tsv'),
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\n'
+      + `2\t2026-06-05\tAcme Example\tData Engineer\tApplied\tN/A\t❌\t—\tImported\t${lever}?source=LinkedIn\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: fx.trackerPath, CAREER_OPS_ADDITIONS: additions,
+      CAREER_OPS_BATCH_STATE: join(fx.root, 'batch', 'batch-state.tsv'), CAREER_OPS_MERGE_CSV_IMPORT: '1' };
+    delete env.CAREER_OPS_DATA_DIR;
+    const r = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { encoding: 'utf-8', env, timeout: 60_000 });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /already tracked as #1/, describeSpawn(r));
+    assert.equal(rowsOf(readFileSync(fx.trackerPath, 'utf-8')).length, 1);
+  });
+});
+
+test('the merge recheck names the row that carries the posting link before an unlinked row', () => {
+  const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const tracker = trackerText([
+    '| 1 | 2026-06-01 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | |',
+    `| 2 | 2026-06-03 | Acme Example | Data Engineer | 4.0/5 | Applied | ❌ | — | | [lever](${lever}) |`,
+  ]);
+  withRoot({ tracker, csv: 'Company,Title\n' }, (fx) => {
+    const additions = join(fx.root, 'additions');
+    mkdirSync(additions);
+    mkdirSync(join(fx.root, 'batch'), { recursive: true });
+    writeFileSync(join(fx.root, 'batch', 'batch-state.tsv'), BATCH_HEADER);
+    writeFileSync(join(additions, '3-acme-example.tsv'),
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\n'
+      + `3\t2026-06-05\tAcme Example\tData Engineer\tApplied\tN/A\t❌\t—\tImported\t${lever}?source=LinkedIn\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: fx.trackerPath, CAREER_OPS_ADDITIONS: additions,
+      CAREER_OPS_BATCH_STATE: join(fx.root, 'batch', 'batch-state.tsv'), CAREER_OPS_MERGE_CSV_IMPORT: '1' };
+    delete env.CAREER_OPS_DATA_DIR;
+    const r = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { encoding: 'utf-8', env, timeout: 60_000 });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /already tracked as #2/, describeSpawn(r));
+    assert.equal(rowsOf(readFileSync(fx.trackerPath, 'utf-8')).length, 2);
   });
 });
 
@@ -272,6 +377,54 @@ test('a date column mixing day-first and month-first dates is refused', () => {
   });
 });
 
+test('a long date with its weekday and an ordinal day keeps its date', () => {
+  // A spreadsheet's long date format leads with the weekday, and hand-typed dates
+  // carry ordinals. Neither was read, so each row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"Tuesday, December 1, 2026"',
+    'Globex Example,Engineer,"Dec. 22nd, 2026"',
+    'Initech Example,Developer,3rd Nov 2026',
+    'Hooli Example,Designer,"Tue, 22 Dec 2026"',
+    'Umbrella Example,Manager,"Monday, December 1, 2026"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-12-01');
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-11-03');
+    assert.equal(rowFor(text, 'Hooli Example')[2], '2026-12-22');
+    // 1 December 2026 is a Tuesday: the date is not guessed from a wrong weekday.
+    assert.match(rowFor(text, 'Umbrella Example')[9], /no date in source/);
+  });
+});
+
+test('a written-out date with a time of day keeps its date', () => {
+  // The time made the date unreadable, so the row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"November 3, 2026 9:15 AM"',
+    'Globex Example,Engineer,"Tue, 22 Dec 2026 14:30:00"',
+    'Initech Example,Developer,"Dec 1st, 2026, at 2:00 PM"',
+    'Hooli Example,Designer,"November 31, 2026 9:15 AM"',
+    'Umbrella Example,Tester,"November 4, 2026 9 AM"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-11-03');
+    assert.doesNotMatch(rowFor(text, 'Acme Example')[9], /no date in source/);
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-12-01');
+    assert.equal(rowFor(text, 'Umbrella Example')[2], '2026-11-04');
+    // A day the calendar does not have stays unreadable, time or not.
+    assert.match(rowFor(text, 'Hooli Example')[9], /no date in source/);
+  });
+});
+
 test('a Huntr-style export reads its list and created date', () => {
   const csv = 'Job Title,Company,Created At,List,Source\nAnalyst,Initech Example,2026-09-14T15:04:05.000Z,Interview,LinkedIn\nEngineer,Hooli Example,2026-09-15T09:00:00.000Z,Wishlist,Indeed\n';
   withRoot({ csv }, (fx) => {
@@ -288,6 +441,69 @@ test('a file with no role column is refused with the headers it has', () => {
     assert.equal(r.status, 1, describeSpawn(r));
     assert.match(r.stderr, /"Employer", "Salary"/);
   });
+});
+
+test('a semicolon CSV, as Excel saves it where the decimal sign is a comma, is imported', () => {
+  const csv = '\uFEFF' + [
+    'Company;Job Title;Status;Date Applied;Location;Job URL;Notes',
+    'Müller Example GmbH;Analytics Engineer, Platform;Applied;05.11.2026;Köln;https://jobs.example.com/mueller/1;"Remote; two days on site"',
+    'Exemple SA;Data Analyst;Interviewing;12.11.2026;"Lyon, France";;',
+  ].join('\r\n') + '\r\n';
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    const mueller = rowFor(text, 'Müller Example GmbH');
+    assert.deepEqual(mueller.slice(2, 7), ['2026-11-05', 'Müller Example GmbH', 'Analytics Engineer, Platform', 'N/A', 'Applied']);
+    assert.match(mueller[9], /Remote; two days on site/, 'a quoted semicolon stays inside its cell');
+    assert.match(mueller[10], /\(https:\/\/jobs\.example\.com\/mueller\/1\)/);
+    assert.deepEqual(rowFor(text, 'Exemple SA').slice(2, 7), ['2026-11-12', 'Exemple SA', 'Data Analyst', 'N/A', 'Interview']);
+  });
+});
+
+test('a semicolon CSV with no role column is refused with each header named', () => {
+  withRoot({ csv: 'Company;Salary;Notes\nAcme Example;100;\n' }, (fx) => {
+    const r = run(fx);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stderr, /No role column found/);
+    assert.match(r.stderr, /"Company", "Salary", "Notes"/);
+  });
+});
+
+test('a semicolon CSV with commas inside a header is imported', () => {
+  withRoot({ csv: 'Company;Title;Notes, contacts, links\nAcme Example;Analyst;call Sam\n' }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example')[4], 'Analyst');
+  });
+});
+
+test('a comma CSV stays one when its header holds more semicolons than commas', () => {
+  const csv = 'Company,Title,"Notes; contacts; links; next steps"\nAcme Example,Analyst,met Sam; call back\n';
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example')[4], 'Analyst');
+  });
+});
+
+test('a CSV that is not UTF-8 is refused instead of importing damaged names', () => {
+  const files = {
+    // Excel's plain "CSV" format on a Western European or American Windows.
+    'Windows-1252': Buffer.from('Company,Title,Status\r\nMüller Example GmbH,Analyst,Applied\r\n', 'latin1'),
+    // Without a byte order mark and accented letters, UTF-16 is valid UTF-8 with NULs in it.
+    'UTF-16LE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le'),
+    'UTF-16BE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le').swap16(),
+  };
+  for (const [encoding, csv] of Object.entries(files)) {
+    withRoot({ csv }, (fx) => {
+      const before = readFileSync(fx.trackerPath, 'utf-8');
+      const r = run(fx, ['--confirm']);
+      assert.equal(r.status, 1, `${encoding}: ${describeSpawn(r)}`);
+      assert.match(r.stderr, /not UTF-8.*"CSV UTF-8"/, encoding);
+      assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before, `${encoding}: nothing is written`);
+    });
+  }
 });
 
 test('--confirm refuses links a tracker with no URL column cannot keep', () => {
