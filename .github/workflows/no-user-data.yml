@@ -8,12 +8,14 @@ name: No user data in PRs
 # what an update must never overwrite, this one says what must never enter the
 # repo. batch/ is where the two part company - its tracked scripts are shipped
 # by the system, so they are SYSTEM_PATHS there, while the worker output written
-# beside them is private data (#4531). Uses the API (listFiles) so it works for
-# fork PRs too.
+# beside them is private data (#4531). On a pull request the changed files come
+# from the API (listFiles), so it works for fork PRs without checking them out.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Reports on each merge queue entry, so the check can be made required (#5587).
+  merge_group:
 
 permissions:
   contents: read
@@ -23,14 +25,39 @@ jobs:
   guard:
     runs-on: ubuntu-latest
     steps:
+      # Only the queue needs a checkout: a merge group has no pull request to list
+      # files from. Depth 2 holds the entry's squash commit and its parent, which
+      # is the group's base_sha.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'merge_group'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
-            const pull_number = context.payload.pull_request.number;
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner, repo, pull_number, per_page: 100,
-            });
+
+            // Files the pull request adds or modifies. A deletion is allowed.
+            const pullRequestFiles = async ({ number }) => {
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner, repo, pull_number: number, per_page: 100,
+              });
+              return files.filter((f) => f.status !== 'removed').map((f) => f.filename);
+            };
+
+            // The same for a merge queue entry, from git: the compare API stops at
+            // 300 files. --no-renames lists a file moved into a user-layer path
+            // under its new name. A base that is not on disk fails the check.
+            const mergeGroupFiles = async ({ base_sha, head_sha }) => {
+              const { stdout } = await exec.getExecOutput('git', [
+                'diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', base_sha, head_sha, '--',
+              ], { silent: true });
+              return stdout.split('\0').filter(Boolean);
+            };
+
+            const { merge_group, pull_request } = context.payload;
+            const files = merge_group ? await mergeGroupFiles(merge_group) : await pullRequestFiles(pull_request);
 
             // User-layer paths from DATA_CONTRACT.md and update-system.mjs.
             // Every update-system.mjs USER_PATHS entry must be blocked here
@@ -106,8 +133,6 @@ jobs:
             };
 
             const bad = files
-              .filter((f) => f.status !== 'removed')
-              .map((f) => f.filename)
               .filter((f) => USER_PATHS.some((re) => re.test(f)) && !isScaffold(f));
 
             if (bad.length) {
