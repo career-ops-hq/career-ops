@@ -236,6 +236,36 @@ test('every Italian, Swiss and Brazilian region code after its own city names no
   }
 });
 
+test('a Swiss canton code after its city in French, Italian or Romansh names no country', () => {
+  const cities = {
+    AI: ['Appenzello'], BE: ['Berne', 'Berna'], BS: ['Bâle', 'Basilea'], FR: ['Fribourg', 'Friburgo'],
+    GE: ['Genf', 'Ginevra'], GL: ['Glaris', 'Glarona'], GR: ['Coire', 'Coira', 'Cuira'], LU: ['Lucerne', 'Lucerna'],
+    SG: ['Saint-Gall', 'St-Gall', 'St. Gall', 'San Gallo'], SH: ['Schaffhouse', 'Sciaffusa'],
+    SO: ['Soleure', 'Soletta'], SZ: ['Schwytz', 'Svitto'],
+  };
+  for (const [code, names] of Object.entries(cities)) {
+    for (const name of names) {
+      for (const place of [`${name}, ${code}`, `${name}, Canton ${name}, ${code}`, `${name}, ${code} (Hybrid)`]) {
+        assert.deepEqual(placeCountryCodes(place), [], place);
+      }
+    }
+  }
+  // The country's name as the filter reads it, which for SH can differ between Node versions.
+  const nameOf = new Intl.DisplayNames(['en'], { type: 'region' });
+  for (const [place, code, abroad] of [['Saint-Gall, SG', 'SG', 'Jurong, SG'], ['Coire, Grisons, GR', 'GR', 'Athens, GR'],
+    ['Schaffhouse, SH', 'SH', 'Jamestown, SH'], ['Soletta, SO', 'SO', 'Mogadishu, SO']]) {
+    const country = nameOf.of(code);
+    assert.equal(buildLocationFilter({ allow: [country] })(abroad, undefined, 'Engineer'), true, `allow ${country}: ${abroad}`);
+    assert.equal(buildLocationFilter({ block: [country] })(place, undefined, 'Engineer'), true, `block ${country}: ${place}`);
+    assert.equal(buildLocationFilter({ allow: [country] })(place, undefined, 'Engineer'), false, `allow ${country}: ${place}`);
+  }
+  // Another city, another canton's code or a second place beside it keeps the country.
+  for (const [place, code] of [['Jurong, SG', 'SG'], ['Athens, GR', 'GR'], ['Jamestown, SH', 'SH'], ['Mogadishu, SO', 'SO'],
+    ['Saint-Gall, GR', 'GR'], ['Coire, Athens, GR', 'GR']]) {
+    assert.deepEqual(placeCountryCodes(place), [code], place);
+  }
+});
+
 test('allow, always_allow and block by country name read the two-letter code', () => {
   for (const [place, country] of PLACES) {
     assert.equal(buildLocationFilter({ allow: [country] })(place, undefined, 'Engineer'), true, `allow ${place}`);

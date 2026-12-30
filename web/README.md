@@ -57,6 +57,9 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   On a later day, the applied date is the day of your first try if that try
   left a tracker addition that can be read, and otherwise that later day. It
   never submits anything for you.
+- **Report notes** — on a report, **What I did** answers a CV Match requirement.
+  Each note is a file in `documents/notes/`, which `intake` reads. Your CV changes
+  only through `intake`.
 - **Today / Analytics / CV / Config** — action queue, funnel + pipeline Sankey,
   CV editing with preview, settings. In **CV**, use **Upload PDF / TeX** to
   import a replacement, review the converted Markdown, then select **Update cv.md**.
@@ -67,7 +70,8 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
 Open **Evaluation options** below the pasted-URL form, or select sections when
 confirming **Score shortlist** or **Score this** on one shortlist item. Full evaluation is the default. **Essentials**
 keeps a short job summary; you can also choose optional sections individually.
-Your selection is remembered in this browser.
+Your selection is remembered in this browser. **Re-score** on a report page offers
+the same sections.
 
 Every selection keeps the fit score, requirements and gaps, evidence confidence,
 basic posting checks, and the archived job description. Focused reports identify

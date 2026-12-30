@@ -18,7 +18,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { WORKABLE_FEED_URL } from '../providers/workable.mjs';
-import { pass, fail, run, formatRunFailure, NODE, ROOT } from './helpers.mjs';
+import { pass, fail, run, lastRunFailure, formatRunFailure, NODE, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — --resume and the Workable feed source');
 
@@ -62,12 +62,17 @@ function writeCheckpoint(dir, fields) {
   }), 'utf-8');
 }
 
-function resume(dir) {
-  const out = run(NODE, [join(dir, 'launch.mjs'), '--ats', 'workable', '--json', '--resume', '--dry-run'], {
+// `exit` is the status the run has to end with.
+function resume(dir, exit = 0) {
+  let out = run(NODE, [join(dir, 'launch.mjs'), '--ats', 'workable', '--json', '--resume', '--dry-run'], {
     cwd: dir,
     env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0' },
     timeout: 120_000,
   });
+  if (exit) {
+    const failure = out === null ? lastRunFailure() : null;
+    out = failure?.status === exit ? failure.stdout : null;
+  }
   if (out === null) return null;
   try { return JSON.parse(out); } catch { return { unparsed: out }; }
 }
@@ -122,7 +127,8 @@ function resume(dir) {
       datasets: {},
       current: { name: 'workable', resumeAt: 3, datasetLen: 5 },
     });
-    const json = resume(dir);
+    // Workable is out of reach and only the saved copy is read: exit 2.
+    const json = resume(dir, 2);
     if (json === null) {
       fail(`resumed run did not complete${formatRunFailure()}`);
     } else {
@@ -212,7 +218,8 @@ globalThis.fetch = async (url) => {
     const discarded = /company dataset changed|Starting a fresh sweep|could not download company list/.test(text);
     const companyList = join(dir, 'data', 'cache', 'ats-companies', 'workable.json');
     if (
-      result.status === 0
+      // The feed is out of reach here, so the sweep read nothing: exit 2.
+      result.status === 2
       && restarted
       && !discarded
       && json?.resumed === true
