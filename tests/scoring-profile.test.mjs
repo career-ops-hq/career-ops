@@ -171,8 +171,10 @@ test('with no portals.yml the preferred employer rule is the profile rule alone'
   delete process.env.CAREER_OPS_PORTALS;
   try {
     mkdirSync(join(root, 'config'), { recursive: true });
-    writeFileSync(join(root, 'config', 'profile.yml'), 'name: x\n');
-    assert.equal(readScoringRules(root).preferred_employer.test('Acme Labs'), false);
+    writeFileSync(join(root, 'config', 'profile.yml'), 'scoring:\n  prefer_tracked_companies: true\n  rules:\n    preferred_employer: Globex\n');
+    const rules = readScoringRules(root);
+    assert.equal(rules.preferred_employer.test('Globex'), true);
+    assert.equal(rules.preferred_employer.test('Acme Labs'), false);
   } finally {
     if (saved !== undefined) process.env.CAREER_OPS_PORTALS = saved;
     rmSync(root, { recursive: true, force: true });
