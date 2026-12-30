@@ -156,6 +156,8 @@ const STATUS_RANK = {
   // Evaluated must not outrank Rejected. A higher score used to promote a
   // rejection to Evaluated, or delete the rejected row, on a title match.
   'rejected': 2,
+  'timeout': 2,
+  'offline': 2,
   'evaluated': 2,
   // A pitch that went out outranks a report that is still only evaluated, so a
   // later evaluation of the same role cannot demote it. Below Applied: nothing
@@ -239,7 +241,8 @@ function isAdvancedStatus(status) {
  * @returns {boolean}
  */
 function isRejectedStatus(status) {
-  return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
+  const id = resolveCanonicalStateId(status, CANONICAL_STATES);
+  return id === 'rejected' || id === 'timeout' || id === 'offline';
 }
 
 /**
@@ -753,12 +756,18 @@ for (const [company, companyEntries] of groups) {
     let bestStatus = keeper.status;
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
-      // Rejected and Evaluated share a rank. The higher score must not leave
-      // the surviving same-report row as Evaluated.
-      const rejectionWins = rank === bestStatusRank
-        && isRejectedStatus(cluster[k].status)
-        && !isRejectedStatus(bestStatus);
-      if (rank > bestStatusRank || rejectionWins) {
+      // Rejected/Timeout/Offline outrank pre-response states (Evaluated,
+      // Speculative, Applied — all ranks < responded) on a same-report merge
+      // regardless of row order. Responded and later stages still advance.
+      const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
+      const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
+      const candidateIsTerminal = isRejectedStatus(cluster[k].status);
+      const bestIsTerminal = isRejectedStatus(bestStatus);
+      const isTimeoutOrOffline = (id) => id === 'timeout' || id === 'offline';
+      const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
+      const terminalBeatsPreResponse = isTimeoutOrOffline(candidateId) && bestStatusRank < STATUS_RANK.responded && !bestIsTerminal;
+      const preResponseBlockedByTerminal = isTimeoutOrOffline(bestId) && rank < STATUS_RANK.responded && !candidateIsTerminal;
+      if ((rank > bestStatusRank && !preResponseBlockedByTerminal) || rejectionWins || terminalBeatsPreResponse) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }

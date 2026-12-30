@@ -15,11 +15,12 @@
  * Pin format (parsed by `parseNextOverrides` in followup-cadence.mjs):
  *   - next #<appNum> <YYYY-MM-DD> (set <YYYY-MM-DD>)
  * First date = seeded next-follow-up date. `(set …)` = the day the pin was
- * written. The LAST pin per application wins, so re-seeding with --force is
- * always safe — it just appends a fresh pin.
+ * written. Re-seeding with --force replaces that application's prior pins
+ * with a fresh automatic pin.
  *
  * Apply-date resolution order (see resolveAppliedDate): explicit --date, then
- * "Applied YYYY-MM-DD" in the row's notes, then the tracker's `date` column,
+ * "Applied YYYY-MM-DD" in the row's notes, then the transition date or legacy
+ * Applied status-cell date, then the tracker's `date` column,
  * then today. Every result carries an `appDateSource` saying which of those it
  * came from, so a measured date is never mistaken for a guessed one.
  *
@@ -32,7 +33,7 @@
  *
  * Idempotency: by default, seeding a given appNum is a NO-OP FOREVER once
  * either a pin or a logged follow-up exists for it (exit 0, seeded:false).
- * Pass --force to append a fresh pin anyway.
+ * Pass --force to replace prior pins with a fresh automatic pin anyway.
  *
  * Usage:
  *   node followup-seed.mjs <appNum> [--date YYYY-MM-DD] [--force] [--dry-run] [--json]
@@ -69,7 +70,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
 import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
-import { isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
+import { fragmentRouteKey, isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
 import { isUnsetUrlCell, markedNotesReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -78,6 +79,7 @@ import {
   loadFollowupsEnabled,
   normalizeStatus,
   parseAppliedDate,
+  resolveAppliedDate as resolveCadenceAppliedDate,
   parseFollowups,
   parseNextOverrides,
   parseDate,
@@ -176,7 +178,7 @@ export function isValidCalendarDate(str) {
  * @param {string|null|undefined} [statusChangeDate] - The day a caller moved the row
  *   to Applied. It ranks below the notes date, which the user wrote on purpose, and
  *   above the evaluation-date column, which is only a proxy.
- * @returns {{appliedDate: string, appDateSource: 'explicit'|'notes'|'status-change'|'evaluation-date'|'today'}}
+ * @returns {{appliedDate: string, appDateSource: 'explicit'|'notes'|'status-change'|'status-cell'|'evaluation-date'|'today'}}
  * @throws {SeedError} INVALID_DATE when the notes carry an impossible date.
  */
 export function resolveAppliedDate(row, explicitDate, statusChangeDate) {
@@ -189,6 +191,8 @@ export function resolveAppliedDate(row, explicitDate, statusChangeDate) {
     return { appliedDate: notesDate, appDateSource: 'notes' };
   }
   if (statusChangeDate) return { appliedDate: statusChangeDate, appDateSource: 'status-change' };
+  const recovered = resolveCadenceAppliedDate({ ...row, notes: '' });
+  if (recovered.appDateSource === 'status-cell') return recovered;
   // Only a usable calendar date qualifies: a blank or malformed `date` cell
   // must not become a pin with a "null" next-date, which is the same failure
   // the notes branch throws over.
@@ -258,10 +262,13 @@ function readTrackerRows(trackerPath) {
 function isSameJob(a, b, trackerPath) {
   if (a.company === b.company && a.role === b.role) return true;
   // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
-  // that may stand for several openings, such as a list of them, proves nothing.
+  // that may stand for several openings, such as a list of them, proves nothing,
+  // unless both are one `#/jobs/` link, query included.
   const [urlA, urlB] = [a, b].map(({ url, report, notes = '' }) => (isUnsetUrlCell(url)
     ? reportUrlToken(containedReportFile(isUnsetUrlCell(report) ? markedNotesReportLinks(notes).at(-1)?.link : report, resolveWorkspaceRoot(trackerPath)))
     : url));
+  const route = fragmentRouteKey(urlA);
+  if (route && route === fragmentRouteKey(urlB)) return true;
   return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
 }
 
@@ -484,7 +491,7 @@ export async function replaceNextPin(appNum, options = {}) {
   if (!isRealCalendarDate(options.date)) {
     throw new SeedError('INVALID_DATE', `next date must be a real calendar date in YYYY-MM-DD form: ${options.date}`);
   }
-  const why = String(options.why ?? '').trim();
+  const why = String(options.why ?? '').trim() || 'explicit pin';
   if (/[\t\r\n]/.test(why)) {
     throw new SeedError('USAGE', 'pin note cannot contain a tab or newline');
   }
@@ -743,7 +750,7 @@ export async function seedFollowup(appNum, options = {}) {
     const { content, result } = plan(options.expectRow ?? before.row);
     if (result.seeded) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      replaceUserFile(followupsPath, appendPins(content, [result.pin]));
+      replaceUserFile(followupsPath, appendPins(options.force && content != null ? withoutPins(content, appNum) : content, [result.pin]));
     }
     return result;
   } finally {
@@ -846,7 +853,10 @@ export async function seedBackfill(options = {}) {
 
     if (newPins.length > 0) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      replaceUserFile(followupsPath, appendPins(existingContent, newPins));
+      const base = options.force && existingContent != null
+        ? seeded.reduce((content, plan) => withoutPins(content, plan.appNum), existingContent)
+        : existingContent;
+      replaceUserFile(followupsPath, appendPins(base, newPins));
     }
 
     return { seeded, skipped };

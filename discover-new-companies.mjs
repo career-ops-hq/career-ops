@@ -176,7 +176,13 @@ for (const entry of portalsRaw.tracked_companies || []) {
 // findBlacklistEntry (company name, or an opt-in domain-scope host suffix), and
 // one matching row excludes the whole company — a name-only row and a
 // domain-matched row for the same employer must not split into "keep" and "skip".
-const blacklist = loadBlacklist(BLACKLIST_PATH);
+let blacklist;
+try {
+  blacklist = loadBlacklist(BLACKLIST_PATH);
+} catch (err) {
+  console.error(`ERROR: ${err.message}`);
+  process.exit(1);
+}
 const blacklisted = new Set();
 
 // ── Walk the history ────────────────────────────────────────────────────────
