@@ -25,6 +25,8 @@ test('the language itself is still found next to them', () => {
     ['C', 'C&C++'],
     ['R', 'R&Python'],
     ['R', 'Python&R'],
+    ['R', 'R&Développement'],
+    ['R', 'Idée&R'],
     ['Java', 'Java 17+, Spring'],
     ['Research', 'Research&Development'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).present, [keyword], cv);
