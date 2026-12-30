@@ -2361,7 +2361,21 @@ process_offer() {
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
-    node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
+    # The reader writes its count of description words here, without the ATS header.
+    local jd_api_count_file
+    # Without a count file the reader writes nothing and the text is counted below.
+    jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || jd_api_count_file=""
+    if [[ -n "$jd_api_count_file" ]]; then
+      # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+      # If cygpath is missing or fails, keep the path: the text is then counted here.
+      local count_path
+      case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$jd_api_count_file" 2>/dev/null)" && jd_api_count_file="$count_path" ;;
+      esac
+      track_offer_file "$jd_api_count_file"
+    fi
+    CAREER_OPS_JD_WORDS_FILE="$jd_api_count_file" \
+      node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
       # Exit 3: the posting's own data says it is closed (validThrough in the past,
       # closure text on the page, an ATS delisting flag). Do not fall back to
@@ -2372,6 +2386,10 @@ process_offer() {
       jd_api_words=$(wc -w < "$jd_api_tmp" 2>/dev/null) || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
       jd_api_words="${jd_api_words:-0}"
+      local jd_api_body
+      jd_api_body=$(cat "$jd_api_count_file" 2>/dev/null) || jd_api_body=""
+      jd_api_body="${jd_api_body//[^0-9]/}"
+      jd_api_words="${jd_api_body:-$jd_api_words}"
       if grep -q 'Job description truncated here: the posting is longer than' "$jd_api_tmp" 2>/dev/null; then
         # fetch-jd.mjs marked this text as cut short. Scoring and archiving it
         # would treat a partial JD as the whole posting, so leave the JD file
@@ -2383,6 +2401,8 @@ process_offer() {
       fi
     fi
     rm -f "$jd_api_tmp"
+    # The count file is optional: failing to remove it must not end the offer.
+    rm -f "$jd_api_count_file" || echo "    ⚠️  Could not remove the word count file $jd_api_count_file"
   fi
 
   local liveness_verdict_file=""
@@ -2438,7 +2458,19 @@ process_offer() {
       local jd_thin_terminal=0   # a browser verdict that must not be retried
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
-      if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
+      local be_count_file
+      be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || be_count_file=""
+      if [[ -n "$be_count_file" ]]; then
+        # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+        # If cygpath is missing or fails, keep the path: the text is then counted here.
+        local count_path
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$be_count_file" 2>/dev/null)" && be_count_file="$count_path" ;;
+        esac
+        track_offer_file "$be_count_file"
+      fi
+      if CAREER_OPS_JD_WORDS_FILE="$be_count_file" \
+          node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
         node -e '
           let d = "";
           process.stdin.on("data", (c) => d += c);
@@ -2448,6 +2480,10 @@ process_offer() {
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
         be_words=$(wc -w < "$jd_file" 2>/dev/null) || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
+        local be_body
+        be_body=$(cat "$be_count_file" 2>/dev/null) || be_body=""
+        be_body="${be_body//[^0-9]/}"
+        be_words="${be_body:-$be_words}"
         # Words of invisible characters count in wc -w; the guard strips them (#46).
         if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then
           echo "    🎭 Browser extract: recovered ${be_words} words"
@@ -2487,6 +2523,7 @@ process_offer() {
         esac
       fi
       rm -f "$be_out" "$be_err"
+      rm -f "$be_count_file" || echo "    ⚠️  Could not remove the word count file $be_count_file"
     fi
     if [[ ! -s "$jd_file" ]]; then
       jd_thin_skip=1
