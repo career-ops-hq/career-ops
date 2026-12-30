@@ -1439,7 +1439,7 @@ async function cmdApply(ref, ctx) {
   try {
     resultObj = await callOpenRouter(
       systemPrompt,
-      `Generate application form answers based on this evaluation report:\n\n${reportContent}`
+      `Generate application form answers based on this evaluation report:${untrustedInput(reportContent, 'EVALUATION REPORT')}`
     );
   } catch (e) {
     console.error(`OpenRouter error: ${redactKey(e.message)}`);
