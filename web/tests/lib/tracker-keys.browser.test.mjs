@@ -381,6 +381,7 @@ test("a key pressed in the assistant panel leaves the table behind it alone", { 
   const original = fs.readFileSync(tracker, "utf8");
   // Own start values, so the result does not depend on the tests above.
   const start = { 10: "Applied", 11: "Evaluated", 12: "Evaluated", 13: "Evaluated" };
+  t.after(() => fs.writeFileSync(tracker, original));
   fs.writeFileSync(tracker, original.split("\n").map((line) => {
     const cells = line.split("|");
     const status = start[cells[1]?.trim()];
@@ -389,10 +390,7 @@ test("a key pressed in the assistant panel leaves the table behind it alone", { 
   }).join("\n"));
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome", headless: true });
-  t.after(async () => {
-    await browser.close();
-    fs.writeFileSync(tracker, original);
-  });
+  t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));

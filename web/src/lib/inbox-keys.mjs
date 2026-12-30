@@ -24,14 +24,14 @@ const NOT_TYPING_INPUTS = new Set(["checkbox", "radio", "button", "submit", "res
 export const OWN_KEYS_SELECTOR = "dialog, [role='dialog'], [data-own-keys]";
 
 /**
- * A text field, a select, or anything inside OWN_KEYS_SELECTOR (closestDialog)
+ * A text field, a select, or anything inside OWN_KEYS_SELECTOR (ownKeys)
  * takes the keys. A row checkbox does not: it keeps focus after a click, and
  * Shift+X or a tracker status key comes next.
- * @param {{ tagName?: string, type?: string, isContentEditable?: boolean, closestDialog?: boolean } | null | undefined} target
+ * @param {{ tagName?: string, type?: string, isContentEditable?: boolean, ownKeys?: boolean } | null | undefined} target
  */
 export function typingFromTarget(target) {
   if (!target) return false;
-  if (target.closestDialog) return true;
+  if (target.ownKeys) return true;
   const tag = String(target.tagName || "").toUpperCase();
   if (tag === "INPUT") return !NOT_TYPING_INPUTS.has(String(target.type || "text").toLowerCase());
   return tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable === true;

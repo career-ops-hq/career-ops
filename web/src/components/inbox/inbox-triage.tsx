@@ -375,7 +375,7 @@ export function InboxTriage({
         tagName: target.tagName,
         type: target instanceof HTMLInputElement ? target.type : undefined,
         isContentEditable: target instanceof HTMLElement && target.isContentEditable,
-        closestDialog: Boolean(target.closest(OWN_KEYS_SELECTOR)),
+        ownKeys: Boolean(target.closest(OWN_KEYS_SELECTOR)),
       } : null);
       const current = keyActions.current;
       const command = inboxCommand({
