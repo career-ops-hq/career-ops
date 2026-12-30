@@ -102,8 +102,17 @@ export function parseWidget(html, widgetUrl) {
       // The href comes from the page, and resolving it keeps an absolute scheme
       // rather than prefixing the widget origin: `javascript:alert(1)//job/42`
       // satisfies the /job/ match above and would become the posting URL. Only
-      // http(s) may reach the tracker.
+      // http(s) may reach the tracker — and only this widget's origin: an
+      // absolute off-host href would put an attacker host in Job.url (the dedup
+      // key written to scan history, tracker and reports).
       if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') continue;
+      // Compare the host (the widget URL is https; an http: posting link is
+      // upgraded just below, so scheme is not part of the same-origin test).
+      const widgetHost = new URL(widgetUrl).host.toLowerCase();
+      if (resolved.host.toLowerCase() !== widgetHost) continue;
+      // resolveWidgetUrl() upgrades the board URL to https; an http: posting
+      // link is upgraded the same way rather than kept in the clear.
+      if (resolved.protocol === 'http:') resolved.protocol = 'https:';
       url = resolved.href;
     } catch {
       continue;
