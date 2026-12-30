@@ -21,17 +21,17 @@ const QUEUE = pathToFileURL(join(ROOT, 'lib', 'test-queue.mjs')).href;
  * own that asks for the queue too, the way a suite inside a full run starts a
  * test-all of its own, and reports how that child fared.
  */
-function holder(lockDir, { nested = false } = {}) {
+function holder(lockDir, { nested = false, lane = 'full' } = {}) {
   // The nested child gives up quickly rather than waiting out the default hour:
   // if it ever queues behind its parent, that is the failure being tested.
   const nestedScript = `
     import { holdTestQueue } from ${JSON.stringify(QUEUE)};
-    console.log('NESTED ' + JSON.stringify(await holdTestQueue({ holderTimeoutMs: 2_000, retryMs: 20 })));
+    console.log('NESTED ' + JSON.stringify(await holdTestQueue({ lane: ${JSON.stringify(lane)}, holderTimeoutMs: 2_000, retryMs: 20 })));
   `;
   const script = `
     import { spawnSync } from 'node:child_process';
     import { holdTestQueue } from ${JSON.stringify(QUEUE)};
-    await holdTestQueue({ retryMs: 20 });
+    await holdTestQueue({ lane: ${JSON.stringify(lane)}, retryMs: 20 });
     console.log('HELD ' + Date.now());
     if (${nested}) {
       const r = spawnSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(nestedScript)}], { encoding: 'utf-8' });
@@ -177,4 +177,47 @@ test('a lock left by a run that no longer exists is taken over at once', async (
   assert.ok(held);
   const owner = JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf-8'));
   assert.equal(owner.pid, process.pid);
+});
+
+test('the --only lane serializes against itself without waiting behind a full run', async (t) => {
+  const lockDir = scratch(t);
+  const full = holder(lockDir, { lane: 'full' });
+  await full.held;
+
+  // Even while a full run holds the full lock, the first --only run acquires
+  // its own lane immediately without waiting.
+  const firstOnly = holder(lockDir, { lane: 'only' });
+  await firstOnly.held;
+
+  // A second --only run waits behind the first --only run.
+  const secondOnly = holder(lockDir, { lane: 'only' });
+  await secondOnly.waiting;
+
+  firstOnly.release();
+  secondOnly.release();
+  const [o1, o2] = await Promise.all([firstOnly.done, secondOnly.done]);
+  assert.equal(o1.status, 0, o1.out);
+  assert.equal(o2.status, 0, o2.out);
+  assert.ok(span(o2.out).start >= span(o1.out).end, `--only runs overlapped:\n${o1.out}\n${o2.out}`);
+  assert.match(o2.out, /another --only test-all\.mjs run holds the queue \(pid \d+ in /);
+  assert.doesNotMatch(o1.out, /holds the queue/, 'first --only run must not wait behind a full run');
+
+  full.release();
+  const f = await full.done;
+  assert.equal(f.status, 0, f.out);
+});
+
+test('CAREER_OPS_TEST_QUEUE=0 disables the --only lane and CAREER_OPS_TEST_QUEUE_ONLY_LOCK overrides it', async (t) => {
+  const lockDir = scratch(t);
+  const onlyLock = `${lockDir}-custom-only`;
+  assert.equal(
+    await holdTestQueue({ lane: 'only', env: { CAREER_OPS_TEST_QUEUE: '0', CAREER_OPS_TEST_QUEUE_ONLY_LOCK: onlyLock } }),
+    null,
+  );
+  assert.equal(existsSync(onlyLock), false);
+
+  const env = { CAREER_OPS_TEST_QUEUE_LOCK: lockDir, CAREER_OPS_TEST_QUEUE_ONLY_LOCK: onlyLock };
+  const held = await holdTestQueue({ lane: 'only', env, log: () => {} });
+  assert.equal(held?.lockDir, onlyLock);
+  assert.equal(env.CAREER_OPS_TEST_QUEUE, '0');
 });

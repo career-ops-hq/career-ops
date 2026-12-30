@@ -9,9 +9,9 @@
  * Usage:
  *   node test-all.mjs                        # Run all tests
  *   node test-all.mjs --quick                # Skip dashboard build (faster)
- *   node test-all.mjs --only <substring>      # Run ONLY discovered tests/**\/*.test.mjs
- *                                             # files whose path contains <substring>
- *                                             # (e.g. --only providers/themuse).
+ *   node test-all.mjs --only <a,b,...>        # Run ONLY discovered tests/**\/*.test.mjs
+ *                                             # files whose path contains any comma-separated
+ *                                             # part (e.g. --only providers/themuse,test-queue).
  *   node test-all.mjs --needs <tool,...>      # Run ONLY discovered suites that declare one of
  *                                             # these tools (browser, latex), with the tool
  *                                             # required: a suite that would skip without it
@@ -31,9 +31,10 @@
  *                                             # suite is in exactly one shard. See
  *                                             # tests/shard.mjs.
  *
- *   A full run (anything but --only) waits for any other full run on this
- *   machine to finish first; CAREER_OPS_TEST_QUEUE=0 skips the wait. See
- *   lib/test-queue.mjs.
+ *   A full run waits for any other full run on this machine to finish first;
+ *   a multi-file --only run waits in a separate lane from full runs, and a
+ *   single-file run does not queue. CAREER_OPS_TEST_QUEUE=0 skips the wait.
+ *   See lib/test-queue.mjs.
  *
  *   `--inline-child <result.json>` is how a run with more than one job starts
  *   those inline sections in a process of their own. It is not a way to run
@@ -317,11 +318,22 @@ function reportNodeTestSuite(rel, ok, stdout, detail, how) {
   }
 }
 
+function parseOnlyParts(filter) {
+  return filter.split(',').map((p) => p.trim()).filter(Boolean);
+}
+
 async function runDiscovered(filter = null, tools = null) {
   let files = discoverTests(TESTS_DIR);
   if (filter) {
+    const parts = parseOnlyParts(filter);
     const norm = (p) => p.slice(TESTS_DIR.length + 1).replace(/\\/g, '/');
-    files = files.filter((f) => norm(f).includes(filter));
+    const unmatched = parts.filter((part) => !files.some((f) => norm(f).includes(part)));
+    if (unmatched.length > 0) {
+      // Fail hard: a path typo must never silently turn CI green.
+      console.log(`  ❌ no test files matched --only "${unmatched.join('", "')}" under tests/`);
+      process.exit(1);
+    }
+    files = files.filter((f) => parts.some((part) => norm(f).includes(part)));
   }
   if (tools) {
     files = files.filter((f) => {
@@ -334,6 +346,17 @@ async function runDiscovered(filter = null, tools = null) {
     const what = [filter && `--only "${filter}"`, tools && `--needs ${tools.join(',')}`].filter(Boolean).join(' ');
     console.log(`  ❌ no test files matched${what ? ` ${what}` : ''} under tests/`);
     process.exit(1);
+  }
+  // Multi-file --only runs take turns in a separate lane from full runs so they
+  // don't contend on cores with each other or wait behind a full run. A
+  // single-file run doesn't queue.
+  if (files.length > 1 && (filter || tools)) {
+    try {
+      await holdTestQueue({ lane: 'only' });
+    } catch (err) {
+      console.log(`  ❌ ${err.message}`);
+      process.exit(1);
+    }
   }
   // One file gains nothing from a child process, and --jobs 1 is the original
   // in-process loop below: the fallback when a parallel run looks wrong, and
@@ -685,7 +708,7 @@ const USAGE = [
   'Usage:',
   '  node test-all.mjs                       Run all tests',
   '  node test-all.mjs --quick               Skip the dashboard build',
-  '  node test-all.mjs --only <substring>    Run only the discovered tests/**/*.test.mjs whose path matches',
+  '  node test-all.mjs --only <a,b,...>      Run only the discovered tests/**/*.test.mjs matching any part',
   '  node test-all.mjs --needs <tool,...>    Run only the suites that declare one of these tools',
   '  node test-all.mjs --jobs <N>            At most N discovered suites at a time',
   '  node test-all.mjs --shard <i>/<n>       The i-th of n slices of a full run (inline sections in shard 1)',
@@ -852,7 +875,7 @@ if (NEEDS !== null) {
     console.log(`  ❌ --needs takes a comma-separated list of: ${Object.keys(REQUIRED_TOOL_ENV).join(', ')}${unknown.length ? ` (got "${unknown.join('", "')}")` : ''}`);
     process.exit(1);
   }
-  if (ONLY !== null && (ONLY === '' || ONLY.startsWith('--'))) {
+  if (ONLY !== null && (ONLY === '' || ONLY.startsWith('--') || parseOnlyParts(ONLY).length === 0)) {
     console.log('  ❌ --only requires a path substring, e.g. --only providers/themuse');
     process.exit(1);
   }
@@ -866,7 +889,7 @@ if (NEEDS !== null) {
 }
 
 if (ONLY !== null) {
-  if (ONLY === '' || ONLY.startsWith('--')) {
+  if (ONLY === '' || ONLY.startsWith('--') || parseOnlyParts(ONLY).length === 0) {
     console.log('  ❌ --only requires a path substring, e.g. --only providers/themuse');
     process.exit(1);
   }
