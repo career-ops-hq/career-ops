@@ -956,6 +956,18 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
+  'decided to proceed with other candidates',
+  // The verbs alone are weak (see below). Naming the reader's own application
+  // is what makes them a rejection.
+  ...['your application', 'your candidacy'].flatMap(own => [
+    `not be moving forward with ${own}`,
+    `won't be moving forward with ${own}`,
+    `not be proceeding with ${own}`,
+    // Said by the employer: "if you decide not to proceed with your application" is no rejection.
+    `we have decided not to proceed with ${own}`,
+    `we've decided not to proceed with ${own}`,
+    `made the decision to not move forward with ${own}`,
+  ]),
 ];
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
@@ -992,6 +1004,7 @@ const REJECTION_PHRASES_WEAK = [
   'regret to inform',
   'will not be proceeding',
   'unable to offer you',
+  'position has been filled',
 ];
 
 // Strong-tier interview invite phrasings: unambiguous ATS or recruiter
@@ -1071,7 +1084,7 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase().replaceAll('\u2019', "'");
   const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;

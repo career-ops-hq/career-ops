@@ -1,0 +1,39 @@
+// The usual closing sentence of an ATS rejection names the application or the
+// candidacy it refuses. After an interview the same mail also says "interviewing
+// with us", which is an invite phrase, so the rejection was read as an invite.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyEmail } from '../invite-match.mjs';
+
+const REFUSALS = [
+  'We will not be moving forward with your application.',
+  'We won\u2019t be moving forward with your candidacy at this time.',
+  'We have made the decision to not move forward with your application.',
+  'We have decided not to proceed with your application at this time.',
+  'We\u2019ve decided not to proceed with your application.',
+  'We will not be proceeding with your candidacy.',
+  'We have decided to proceed with other candidates.',
+];
+
+for (const refusal of REFUSALS) {
+  test(`"${refusal}" is a rejection, also after an interview`, () => {
+    for (const text of [refusal, `Thank you for interviewing with us last week. ${refusal}`]) {
+      const { classification, phraseStrength } = classifyEmail(text);
+      assert.deepEqual([classification, phraseStrength], ['rejection', 'strong'], text);
+    }
+  });
+}
+
+test('a filled position is a rejection only next to a second rejection phrase', () => {
+  assert.equal(classifyEmail('We regret to inform you that the position has been filled.').classification, 'rejection');
+  assert.equal(classifyEmail('The Support Lead position has been filled, so your interview with Sam moves to Friday.').classification, 'invite');
+});
+
+test('wording about something else than the application stays out', () => {
+  for (const text of [
+    'We will be moving forward with your application.',
+    'The Q3 expansion will not be moving forward due to budget constraints.',
+    'We are unable to move forward with your application until we receive your transcript.',
+    'If you decide not to proceed with your application, please let us know before your interview with Sam.',
+  ]) assert.notEqual(classifyEmail(text).classification, 'rejection', text);
+});
