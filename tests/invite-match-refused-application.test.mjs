@@ -22,6 +22,9 @@ const REFUSALS = [
   'The hiring team will not be moving forward with your application.',
   'We regret to inform you that you won\u2019t be proceeding with your application.',
   'If you wonder why we will not be moving forward with your application, reply to this email.',
+  'Please reply if you have questions; the hiring team will not be proceeding with your application.',
+  'Please reply if you have questions\n\nThe hiring team will not be proceeding with your application.',
+  'If you ask, the hiring team decided not to move forward and will not be proceeding with your application.',
 ];
 
 for (const refusal of REFUSALS) {
