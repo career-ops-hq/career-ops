@@ -57,7 +57,7 @@ export function ActionsPanel() {
       inbox,
       applications,
       jobForUrl: (url) => jobsRef.current.filter((j) => j.kind === "evaluate" && j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
-      rememberFact: () => {},
+      rememberFact: async () => "This was NOT saved to your profile: this panel cannot save it.",
       writeStatus: () => {},
       setApplyField: () => false,
       startApply: () => {},
