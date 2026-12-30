@@ -62,6 +62,8 @@ try {
     const r = applyInboxSkip(archived, BETA, true, { pendingOnly: true });
     check(`a Pending section ends at "${heading}"`, r.changed === 1 && r.text === archived.replace(BETA_PENDING, BETA_SKIPPED));
   }
+  check('a level-one "# Pending" heading does not start the section',
+    applyInboxSkip(`# Pending\n\n${BETA_PENDING}\n`, BETA, true, { pendingOnly: true }).error === 'unmatched');
   const twice = FIXTURE.replace(BETA_PENDING, `${BETA_PENDING}\n${BETA_PENDING}`);
   check('expectOpen changes nothing when another row with the URL was added',
     applyInboxSkip(twice, BETA, true, { expectOpen: 1 }).error === 'count-changed'

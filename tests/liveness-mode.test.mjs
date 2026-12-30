@@ -27,7 +27,8 @@ test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips
   assert.ok(MODE.includes("grep -nE '^[^[:alnum:]]*##?[[:space:]]|\\[ \\]' \"{INBOX}\""), 'inbox search must find both heading levels, with the path quoted');
   assert.match(MODE, /non-breaking spaces\) and a byte-order mark/, 'headings and rows are recognized past any leading whitespace or BOM');
   assert.match(MODE, /starts with `#` or `##` and a space or tab is a section heading/, 'a heading may use a tab after #, as lib/pipeline-sections.mjs reads it');
-  assert.match(MODE, /between the first Pending heading .* and the next `#` or `##` heading/, 'only rows in the first Pending section are entries');
+  assert.match(MODE, /between the first `##` Pending heading .* and the next `#` or `##` heading/, 'only rows in the first Pending section are entries');
+  assert.match(MODE, /a `# Pending` heading does not start the section/, 'only ## opens Pending, as sectionKind() reads it');
   assert.match(MODE, /posting URL is its first `\|`-separated field/);
   assert.match(MODE, /Skip every `local:` entry, even one that holds a link/);
 });
