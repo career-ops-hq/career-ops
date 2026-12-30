@@ -77,9 +77,12 @@ For a role-less rejection that safely matches several eligible rows at one
 company, the digest keeps one email entry but lists one proposed `Rejected`
 update per row. This requires a reliable email `received_at`/`date`; without
 one, or when any tracked role is named, matching remains `ambiguous-match`.
-One significant word of a longer Latin-script role title in the body ("data",
-"support") is enough for that, but it does not pick one of several applications
-on its own: a footer can hold it too.
+One significant word of a longer role title in the body ("data", "support") is
+enough for that, but it does not pick one of several applications on its own: a
+footer can hold it too. Two title words in a row do pick it, as written in the
+tracker: an ending attached to a word can make it another word, so it is not
+looked for. In a script written without spaces between words (Chinese, Japanese,
+Thai), a part of a title can be all of it, so it still picks its application.
 The same `y/N` prompt still guards the entire batch—nothing is auto-applied.
 
 Integration proposals show their declared source and JSON-quoted evidence.

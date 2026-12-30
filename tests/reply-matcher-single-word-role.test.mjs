@@ -180,3 +180,62 @@ test('a Chinese title behind a code keeps its match', () => {
   assert.equal(result.application_num, 1);
   assert.equal(result.confidence, 'high');
 });
+
+test('a stray title word in a script that puts spaces between words picks neither application', () => {
+  for (const [first, second, body_snippet] of [
+    // The footers say "personal data policy" and "software update notice".
+    ['Аналитик данных', 'Инженер поддержки', 'Acme: мы не готовы продолжить. Политика обработки персональных данных.'],
+    ['Αναλυτής δεδομένων', 'Μηχανικός υποστήριξης', 'Acme: δεν θα συνεχίσουμε. Πολιτική προστασίας προσωπικών δεδομένων.'],
+    ['소프트웨어 엔지니어', '프로덕트 디자이너', 'Acme: 진행하지 않기로 했습니다. 소프트웨어 업데이트 안내.'],
+    ['डेटा विश्लेषक', 'सहायता अभियंता', 'Acme: हम आपके आवेदन पर आगे नहीं बढ़ेंगे। व्यक्तिगत डेटा नीति।'],
+  ]) assertAmbiguous(match({ body_snippet }, [row(1, first), row(2, second)]), first);
+});
+
+test('a Latin title word with punctuation inside it is one word too', () => {
+  for (const [title, footer] of [
+    ['Node.js Developer', 'Our site is built with Node.js.'],
+    ["Women's Health Advisor", "Join the Acme women's network."],
+  ]) assertAmbiguous(match({ body_snippet: `${REJECTION} ${footer}` }, [row(1, title), row(2, 'Support Engineer')]), title);
+  const named = match({ body_snippet: `${REJECTION} It was for the Node.js Developer role.` }, [row(1, 'Senior Node.js Developer'), row(2, 'Support Engineer')]);
+  assert.equal(named.application_num, 1);
+  assert.equal(named.confidence, 'high');
+});
+
+test('a title in such a script is still named by all of it, by two words in a row, or by its only word', () => {
+  const support = row(2, 'Инженер поддержки');
+  for (const [title, body_snippet] of [
+    ['Старший аналитик данных', 'Acme: по вакансии Старший аналитик данных мы не готовы продолжить.'],
+    ['Старший аналитик данных', 'Acme: по вакансии «Аналитик данных» мы не готовы продолжить.'],
+    ['Аналитик', 'Acme: по вакансии Аналитик мы не готовы продолжить.'],
+  ]) {
+    const result = match({ body_snippet }, [row(1, title), support]);
+    assert.equal(result.application_num, 1, body_snippet);
+    assert.equal(result.confidence, 'high', body_snippet);
+  }
+  // The other title, whole in the subject, wins over the stray word.
+  const subject = match({ subject: 'Acme: Инженер поддержки', body_snippet: 'Acme: мы не готовы продолжить. Политика обработки персональных данных.' }, [row(1, 'Аналитик данных'), support]);
+  assert.equal(subject.application_num, 2);
+  assert.equal(subject.confidence, 'high');
+});
+
+test('a title word with an ending attached can be another word, so it stays one stray word', () => {
+  // "Data 분석가" is a data analyst: 분석가 is not 분석 (analysis) with the particle 가.
+  // That row is unclear before and after; it keeps a rule for endings from coming back.
+  // So a real particle ("엔지니어로") is not looked for either.
+  for (const [title, footer] of [
+    ['Data 분석 엔지니어', 'Data 분석가 등 다른 포지션도 확인해 보세요.'],
+    ['시니어 소프트웨어 엔지니어', '소프트웨어 엔지니어링 블로그를 구독하세요.'],
+    ['시니어 소프트웨어 엔지니어', '소프트웨어 엔지니어로 지원해 주셔서 감사합니다.'],
+  ]) assertAmbiguous(match({ body_snippet: `Acme: 진행하지 않기로 했습니다. ${footer}` }, [row(1, title), row(2, '프로덕트 디자이너')]), title);
+});
+
+test('a title behind a code in a script written without spaces keeps its match', () => {
+  for (const [title, body_snippet] of [
+    ['PY02_エンジニア', 'Acme: エンジニアの選考結果をお知らせします。'],
+    ['TH01_วิศวกรซอฟต์แวร์', 'Acme: ผลการสมัครตำแหน่งวิศวกรซอฟต์แวร์ของคุณ'],
+  ]) {
+    const result = match({ body_snippet }, [row(1, title), row(2, 'Product Designer')]);
+    assert.equal(result.application_num, 1, title);
+    assert.equal(result.confidence, 'high', title);
+  }
+});
