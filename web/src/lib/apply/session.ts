@@ -642,11 +642,15 @@ async function fillFields(
       let ok = false;
       try {
         if (!(await mayFill())) throw new Error("not filled");
-        await frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
-        ok = true;
-        // The label may now become this name (askedAs).
-        const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
-        for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+        const box = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`);
+        // Nothing on the page is this box any more (restoreTags): nothing to wait for.
+        if (await box.count()) {
+          await box.first().setInputFiles(cvFile);
+          ok = true;
+          // The label may now become this name (askedAs).
+          const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+          for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+        }
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for

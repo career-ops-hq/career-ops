@@ -82,6 +82,7 @@ import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './pr
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -90,7 +91,7 @@ import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -263,7 +264,7 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
 // itself is thrown after the flush, so the new text is on disk either way.
 export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-  const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   let directoryFd = null;
@@ -5866,6 +5867,7 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
+  noteAgentSearchQueries(config, 'scan.mjs');
   // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
   // off or ask; with ask, the user's one stored answer decides.
   const indexSetting = resolveIndexSetting(config);

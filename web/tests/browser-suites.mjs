@@ -82,6 +82,7 @@ const SUITES = {
   "inbox-keys": { url: "INBOX_KEYS_TEST_URL", root: "INBOX_KEYS_TEST_ROOT", fixture: "inbox-undo" },
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
   "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
+  "match-notes": { url: "MATCH_NOTES_TEST_URL", root: "MATCH_NOTES_TEST_ROOT", fixture: "match-notes" },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
   "page-swap": { url: "PAGE_SWAP_TEST_URL", fixture: "pipeline-status" },
   "palette-escape": { url: "PALETTE_ESCAPE_TEST_URL", fixture: "pipeline-status" },
@@ -105,6 +106,7 @@ const SUITES = {
   "today-repeated-number": { url: "TODAY_REPEATED_TEST_URL", root: "TODAY_REPEATED_TEST_ROOT", fixture: "pipeline-status" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
+  "unsaved-text-kept": { url: "UNSAVED_TEXT_TEST_URL", root: "UNSAVED_TEXT_TEST_ROOT", fixture: "pipeline-status" },
   "worker-feedback": { url: "WORKER_FEEDBACK_TEST_URL", fixture: "blank" },
   "worker-gates": { url: "WORKER_GATE_TEST_URL", fixture: "inbox-undo" },
   "worker-navigation": { url: "WORKER_NAVIGATION_TEST_URL", fixture: "inbox-undo" },
@@ -138,7 +140,7 @@ const WINDOWS = process.platform === "win32";
 // detached gives the child a console window of its own, one per suite, and
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
+  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1", CAREER_OPS_DOCUMENTS_DIR: path.join(root, "documents") };
   for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
   // Empty, not deleted: Next fills a missing key from web/.env.local, and an
   // allowlist there would let proxy-gate's foreign requests through.

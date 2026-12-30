@@ -354,6 +354,23 @@ test("GET returns 500 when a saved kit is unreadable or malformed JSON (not ENOE
   }
 });
 
+test("GET lists the saved kits next to a macOS ._ companion file", async () => {
+  // On a disk that cannot hold extended attributes, such as an exFAT stick,
+  // macOS keeps them in a binary ._<name> file beside each file.
+  const companion = join(root, "data", "application-kits", `._${kitId}.json`);
+  const { kits } = await (await GET()).json();
+  assert.ok(kits.some((kit) => kit.id === kitId));
+  await writeFile(companion, Buffer.from("00051607000200004d6163204f532058", "hex"));
+  try {
+    const res = await GET();
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    assert.deepEqual(data.kits, kits);
+  } finally {
+    await rm(companion);
+  }
+});
+
 test("profile loading surfaces YAML parse errors and distinguishes ENOENT", async () => {
   const testRoot = await mkdtemp(join(tmpdir(), "career-ops-profile-test-"));
   const previous = process.env.CAREER_OPS_ROOT;

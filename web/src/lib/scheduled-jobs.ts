@@ -8,11 +8,20 @@ import {
 } from "./scheduled-jobs-store.mjs";
 import { cadenceReachesWeekdays, cleanEvery as cleanCadence, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
+import { cleanFullScan } from "./scheduled-full-scan.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
 export type JobStatus = "active" | "paused" | "deleted";
 export type ScanEngine = "full" | "portals";
 export type ScheduleUnit = "minutes" | "hours" | "days";
+
+/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */
+export type ScheduledFullScan = {
+  vendors?: string[];
+  skipVendors?: string[];
+  liveness: boolean;
+  report: boolean;
+};
 
 export type ScheduledJob = {
   id: string;
@@ -29,6 +38,7 @@ export type ScheduledJob = {
   scanTimeoutMinutes?: number;
   /** Days the job may run, 0 = Sunday, on its timezone's calendar. Absent = every day. */
   weekdays?: number[];
+  fullScan?: ScheduledFullScan;
   createdAt: string;
   updatedAt: string;
   lastRunAt?: string;
@@ -50,7 +60,7 @@ export type JobRun = {
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "weekdays">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "weekdays" | "fullScan">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -126,11 +136,18 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid weekdays.");
   }
 
+  let fullScan: ScheduledFullScan | undefined;
+  try {
+    fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
+  } catch (error) {
+    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid full scan options.");
+  }
+
   if (!cadenceReachesWeekdays(startAt, every, unit, timezone, weekdays)) {
     throw new ScheduledJobValidationError("No run of this schedule falls on a selected day. Change the days or the repeat interval.");
   }
 
-  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(weekdays ? { weekdays } : {}) };
+  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(weekdays ? { weekdays } : {}), ...(fullScan ? { fullScan } : {}) };
 }
 
 export function listScheduledJobs(): Pick<Store, "jobs" | "runs"> {
@@ -177,6 +194,7 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     Object.assign(current, fields, input.status ? { status: input.status } : {}, { updatedAt: new Date().toISOString() });
     if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
     if (!fields.weekdays) delete current.weekdays;
+    if (!fields.fullScan) delete current.fullScan;
     if (startChanged) current.nextRunAt = fields.startAt;
     else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone, fields.weekdays) || current.nextRunAt;
     return current;
