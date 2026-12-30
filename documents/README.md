@@ -12,6 +12,7 @@ source-annotated additions to `config/profile.yml` / `cv.md` /
 | `diplomas/` | Transcripts, degree certificates |
 | `references/` | Reference letters |
 | `ai-export/` | What an AI assistant you used knows about you, from the prompt in `docs/INTAKE_AI_EXPORT.md` (`.md` or `.txt`) |
+| `notes/` | "What I did" notes you save on a report page in the web app, one file per CV Match requirement |
 
 Your source documents here are **user layer**: gitignored, never touched by
 the updater, never leaving your machine. `README.md` and `.gitkeep` are the

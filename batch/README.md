@@ -124,6 +124,7 @@ Workers write one TSV per offer to `batch/tracker-additions/`. The merge script 
 - Column order conversion (TSV has status before score; applications.md has score before status)
 - In-place updates when a re-evaluation scores higher than the existing entry
 - Moving processed TSVs to `tracker-additions/merged/`
+- Leaving `{id}.tsv` where it is, with a warning, while `batch-state.tsv` marks that offer `failed`
 
 Run `npm run merge` manually if you need to merge outside of a batch run.
 
@@ -131,7 +132,7 @@ Run `npm run merge` manually if you need to merge outside of a batch run.
 
 Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox is a separate list. Without reconciliation, an offer evaluated by a batch run stays in the pipeline "Pendientes" section and gets surfaced again on the next scan or `/career-ops pipeline` run -- producing duplicate reports.
 
-`reconcile-pipeline.mjs` (run as `npm run reconcile`) closes that gap: after the tracker merge, every `completed` or `skipped` offer in `batch-state.tsv` whose URL is still in pipeline "Pendientes" is moved to "Procesadas" with its report link and score (entries without a report file on disk are left in place). It is idempotent -- safe to run after every batch, or manually.
+`reconcile-pipeline.mjs` (run as `npm run reconcile`) closes that gap: after the tracker merge, every `completed` or `skipped` offer in `batch-state.tsv` whose URL is still in pipeline "Pendientes" is moved to "Procesadas" with its report link and score (entries without a report file on disk are left in place, except a dealbreaker skip or a posting the runner found closed, which are checked off as `SKIP`). It is idempotent -- safe to run after every batch, or manually.
 
 ## Resumability
 
@@ -156,7 +157,7 @@ If the result cannot be saved in `batch-state.tsv`, or the worker is killed firs
 ./batch/batch-runner.sh --resume-paused
 ```
 
-If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. If an earlier attempt at an offer the run did not get to was cut off, or failed and left a tracker row, the results wait in `batch/tracker-additions/` instead, and the runner says so: the merge takes every waiting row. Next, run the batch with the options that the notice names, so that it gets to that offer and can merge them. A run that does not get to it, and `node merge-tracker.mjs`, can merge that attempt's row too. Keep `batch-state.tsv` until then: a new batch that starts its ids over can write over a waiting result. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before the next run: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
+If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. If an earlier attempt at an offer the run did not get to was cut off, or failed and left a tracker row, the results wait in `batch/tracker-additions/` instead, and the runner says so: the merge takes every waiting row. Next, run the batch with the options that the notice names, so that it gets to that offer and can merge them. A run that does not get to it, and `node merge-tracker.mjs`, can merge a cut-off attempt's row too. Keep `batch-state.tsv` until then: a new batch that starts its ids over can write over a waiting result. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before the next run: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
 
 Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 
