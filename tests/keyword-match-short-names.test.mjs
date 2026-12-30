@@ -9,6 +9,7 @@ test('a one-letter language is not found inside another name', () => {
     ['C', 'Ten years of C++ and C#.'],
     ['F', 'Wrote the pricing engine in F#.'],
     ['R', 'Led the R&D team.'],
+    ['D', 'Led the R&D team.'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).missing, [keyword], cv);
 });
 
@@ -19,6 +20,10 @@ test('the language itself is still found next to them', () => {
     ['C++', 'Languages: C, C++'],
     ['C#', 'C#/.NET services'],
     ['R', 'Models in R & Python for the R&D team.'],
+    ['C', 'C++&C'],
+    ['C', 'C&C++'],
+    ['R', 'R&Python'],
+    ['R', 'Python&R'],
     ['Java', 'Java 17+, Spring'],
     ['Research', 'Research&Development'],
   ]) assert.deepEqual(analyzeCoverage([keyword], cv).present, [keyword], cv);
@@ -26,4 +31,5 @@ test('the language itself is still found next to them', () => {
 
 test('a CV skill the posting names only as part of another one is listed', () => {
   assert.deepEqual(cvTermsNotInJd(['C++', 'R&D'], '## Skills\nC, R, C++'), ['C', 'R']);
+  assert.deepEqual(cvTermsNotInJd(['R&Python'], '## Skills\nR'), []);
 });

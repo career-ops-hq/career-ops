@@ -85,7 +85,8 @@ export function normalizeText(s) {
  * stays a hyphen, and a missing separator ("fullstack") is still another word.
  *
  * "++" and "#" belong to the name in front of them, so "C" is not found in "C++"
- * or "C#". An "&" does the same for a single letter: "R" is not found in "R&D".
+ * or "C#". An "&" between two single letters makes one name as well: "R" is not
+ * found in "R&D", but it is in "R&Python".
  *
  * @param {string} t - A term already passed through normalizeText().
  * @returns {RegExp} A global pattern.
@@ -93,8 +94,8 @@ export function normalizeText(s) {
 function termPattern(t) {
   const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
-  const word = t.length === 1 ? 'a-z0-9&' : 'a-z0-9';
-  return new RegExp(`(?<![${word}])${escaped}(?![${word}#]|\\+\\+)`, 'g');
+  const [joinedBefore, joinedAfter] = t.length === 1 ? ['|\\b[a-z]&', '|&[a-z](?![a-z0-9#+])'] : ['', ''];
+  return new RegExp(`(?<![a-z0-9]${joinedBefore})${escaped}(?![a-z0-9#]|\\+\\+${joinedAfter})`, 'g');
 }
 
 /**
