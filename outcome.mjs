@@ -689,7 +689,15 @@ try {
   try {
     if (existsSync(outcomeLogPath)) {
       const existingLog = readFileSync(outcomeLogPath, 'utf-8');
-      if (!existingLog.includes(newEntry.trim())) {
+      // A retry can repeat feedback within the current outcome, but a return
+      // to an earlier outcome must become the last entry read by calibrate.
+      const entries = existingLog.replace(/\r\n?/g, '\n').split(/^(?=## Entry: )/m);
+      let retry = false;
+      for (const entry of entries.reverse()) {
+        if (entry.match(/^- \*\*Outcome Type\*\*: *(\S+)/m)?.[1] !== normalizedOutcomeKey) break;
+        if (entry.trim() === newEntry.trim()) { retry = true; break; }
+      }
+      if (!retry) {
         writeFileAtomic(outcomeLogPath, existingLog.endsWith('\n') ? existingLog + '\n' + newEntry : existingLog + '\n\n' + newEntry, { mode: statSync(outcomeLogPath).mode & 0o777 });
       }
     } else {
