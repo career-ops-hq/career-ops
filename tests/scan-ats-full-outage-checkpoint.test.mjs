@@ -128,7 +128,7 @@ function sweep(dir, dnsCode, extraArgs = []) {
 function stoppedWithNothingRead() {
   const failure = lastRunFailure();
   return failure?.status === 2
-    && /^Error: no board answered \(\d+ tried\) before the sweep stopped, so nothing was read\./.test(failure.stderr.trim().split('\n').at(-1));
+    && /^Error: no board answered \(\d+ tried\) before DNS failures stopped the sweep, so nothing was read\./.test(failure.stderr.trim().split('\n').at(-1));
 }
 
 // --- a resolver outage leaves a resumable checkpoint, and --resume uses it ---

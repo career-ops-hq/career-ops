@@ -1234,7 +1234,7 @@ test("a sweep that exits 2 still has its result read: an outage stop is not retr
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit2-"));
   writePortals(temp);
   const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
-  const reason = "Error: no board answered (54 tried) before the sweep stopped, so nothing was read. --verbose lists the errors.";
+  const reason = "Error: no board answered (54 tried) before DNS failures stopped the sweep, so nothing was read. --verbose lists the errors.";
   try {
     // The resolver stopped the sweep before any board answered: the scanner
     // exits 2 for cron, and the run record is the one an exit-0 stop gets.

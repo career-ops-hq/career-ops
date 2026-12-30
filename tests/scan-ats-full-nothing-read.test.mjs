@@ -120,7 +120,7 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     for (const args of [['--json'], []]) {
       const r = await sweep({ ats: 'greenhouse', lists: { greenhouse: outage }, args });
       assert.equal(r.status, 2, describeSpawn(r));
-      assert.match(lastLine(r.stderr), /^Error: no board answered \(\d+ tried\) before the sweep stopped, so nothing was read\./);
+      assert.match(lastLine(r.stderr), /^Error: no board answered \(\d+ tried\) before DNS failures stopped the sweep, so nothing was read\./);
       if (args.length) assert.deepEqual([JSON.parse(r.stdout).stoppedByOutage, JSON.parse(r.stdout).outageCheckpointWritten], [true, true]);
       else assert.doesNotMatch(r.stdout, /Nothing new/);
     }

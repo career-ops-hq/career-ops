@@ -361,7 +361,8 @@ export function completionOutput(claim, result) {
  * Keep the temporary portal overlay scoped to each retry. A thrown setup or
  * spawn error is retryable just like a non-zero scanner exit, while cleanup
  * still runs before the next attempt. A scanner that ran into the timeout is
- * not retried: the same sweep would hit the same limit, three times over.
+ * not retried: the same sweep would hit the same limit, three times over. A
+ * sweep the resolver stopped is not retried either, whether it exits 0 or 2.
  */
 
 export function executeJob(root, job, options = {}) {

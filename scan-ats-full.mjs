@@ -839,9 +839,9 @@ const USAGE = `Usage:
 
 Exit status: 0 when the sweep ran, or stopped early after DNS failures or
 throttling (it says so, and --resume continues it); 1 on a configuration or
-fatal error; 2 when it ran to its end and reached nothing (no company list could
-be downloaded, or not one board it tried answered). A Workable that refuses its
-feed did answer.`;
+fatal error; 2 when it reached nothing (no company list could be downloaded, or
+not one board it tried answered), also when DNS failures stopped it before any
+board answered. A Workable that refuses its feed did answer.`;
 
 export function parseArgs(argv) {
   const args = argv.slice(2);
@@ -3289,6 +3289,8 @@ async function main() {
   // A parked source leaves the sweep unfinished just as an outage does: the
   // seed passes wait for the run that completes it, and the checkpoint stays.
   const parkedNames = [...parkedSources.keys()];
+  // The breaker's own stop, before parking marks the run unfinished as well.
+  const stoppedByResolver = stoppedByOutage;
   if (parkedNames.length) stoppedByOutage = true;
 
   // ── User tracker + scan-history ATS seeds (#3697) ───────────────
@@ -3484,24 +3486,26 @@ async function main() {
   // clean run with no matches. Any reply from a board, even a 404 or a page it
   // could not read, means the network works. Companies scanned before a --resume
   // count as answered, those of a saved Workable feed too: the checkpoint doesn't
-  // tell them apart. A sweep the breaker stopped keeps its checkpoint and is
-  // judged on the boards of this run alone: the lookups that stopped it are the
-  // outage, whatever an earlier run read. One stopped after a board answered
-  // exits 0 and says so in its result.
+  // tell them apart. A sweep that DNS failures stopped keeps its checkpoint and
+  // is judged on the boards of this run alone: the lookups that stopped it are
+  // the outage, whatever an earlier run read. One stopped after a board answered
+  // exits 0 and says so in its result, and so does a run that only a parked
+  // source leaves unfinished.
   // The line goes to stderr last, where a scheduler reads the cause.
   const savedFeeds = Object.keys(datasetStatus).filter((name) => SOURCES[name].loadDataset && datasetStatus[name] === 'stale');
   // A feed read from its saved copy was not downloaded.
   const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty' || savedFeeds.includes(name)), ...failedSeeds];
-  const boardsTried = totalCompaniesScanned - feedCompanies - (stoppedByOutage ? runStart.companiesScanned : 0);
-  const boardsFailed = totalErrors - (stoppedByOutage ? runStart.errors : 0);
-  const nothingReached = httpReplyCount() === findingReplies && (boardsTried > 0
-    ? (stoppedByOutage || !cc.totalCompaniesScanned) && boardsFailed >= boardsTried
-    : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
+  const boardsTried = totalCompaniesScanned - feedCompanies - (stoppedByResolver ? runStart.companiesScanned : 0);
+  const nothingReached = httpReplyCount() === findingReplies && (stoppedByResolver
+    ? totalErrors - runStart.errors >= boardsTried
+    : !stoppedByOutage && (boardsTried > 0
+      ? !cc.totalCompaniesScanned && totalErrors >= boardsTried
+      : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length));
   const exitCode = nothingReached ? 2 : 0;
   if (nothingReached) {
     const read = savedFeeds.length ? `only the saved ${savedFeeds.join(', ')} feed was read` : 'nothing was read';
     console.error(boardsTried > 0
-      ? `Error: no board answered (${boardsTried} tried)${stoppedByOutage ? ' before the sweep stopped' : ''}, so ${read}. --verbose lists the errors.`
+      ? `Error: no board answered (${boardsTried} tried)${stoppedByResolver ? ' before DNS failures stopped the sweep' : ''}, so ${read}. --verbose lists the errors.`
       : `Error: no company list could be downloaded (${failedLists.join(', ')}), so ${read}. See the errors above.`);
   }
 
