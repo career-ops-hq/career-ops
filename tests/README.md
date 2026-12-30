@@ -180,6 +180,7 @@ classes adds a row there instead of a new file.
 | Bug class | Contract suite | Add the row to |
 |-----------|----------------|----------------|
 | Line endings: a CRLF file must be edited or read like its LF version | `crlf-contract.test.mjs` | `WRITERS` or `READERS` |
+| Prompt text: a mode, `AGENTS.md` or the batch prompt must carry a rule, or must not carry a retired one | `prompt-rules-contract.test.mjs` | `RULES` |
 
 See `CONTRIBUTING.md` for the full contribution flow.
 
