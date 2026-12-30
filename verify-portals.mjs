@@ -545,6 +545,32 @@ export function unminedHints(cfg) {
 }
 
 /**
+ * What a failure says about its cause. A local parser that fails has a message
+ * that opens with the command line execFile ran, and the paths and arguments in
+ * it are not part of the cause.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+function failureText(err) {
+  const msg = String(err.message || err);
+  const commandLine = `Command failed: ${err.cmd}`;
+  return typeof err.cmd === 'string' && msg.startsWith(commandLine) ? msg.slice(commandLine.length) : msg;
+}
+
+/**
+ * Whether a text says "network" outside a path or an address: a stack trace
+ * from a parser in a folder named "network" is not a network failure. Words
+ * are split at spaces, so part of a path with a space in it can still count.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function mentionsNetwork(text) {
+  return text.split(/[\s'"()]+/).some((word) => /network/i.test(word) && !/\/|^[a-z]:\\/i.test(word));
+}
+
+/**
  * Classify a fetch/probe failure for scan summaries and slug diagnostics.
  *
  * @param {Error|{status?: number, name?: string, message?: string}|null|undefined} err
@@ -553,8 +579,8 @@ export function unminedHints(cfg) {
 export function classifyFetchError(err) {
   if (!err) return 'unknown';
   if (err.name === 'AbortError') return 'network';
-  const msg = String(err.message || err);
-  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network/i.test(msg)) {
+  const msg = failureText(err);
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed/i.test(msg) || mentionsNetwork(msg)) {
     return 'network';
   }
   const status = err.status;
@@ -962,9 +988,7 @@ export async function verifyCompanies(
   companies,
   { fetchJson = probeFetchJson, fetchText = probeFetchText, providers = null, httpCtx = null, concurrency = 6 } = {},
 ) {
-  const list = (Array.isArray(companies) ? companies : []).filter(
-    (c) => c && typeof c === 'object' && c.enabled !== false,
-  );
+  const list = (Array.isArray(companies) ? companies : []).filter(isChecked);
   if (list.length === 0) return [];
   const rows = new Array(list.length);
   let next = 0;
@@ -977,6 +1001,11 @@ export async function verifyCompanies(
   const safeConcurrency = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 6;
   await Promise.all(Array.from({ length: Math.min(safeConcurrency, list.length) }, worker));
   return rows;
+}
+
+/** Whether the sweep checks this entry: one without `enabled: false`. */
+function isChecked(entry) {
+  return Boolean(entry) && typeof entry === 'object' && entry.enabled !== false;
 }
 
 /**
@@ -1067,28 +1096,37 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
 }
 
 /**
+ * Every tracked_companies and job_boards entry of a portals.yml. The two carry the
+ * same entry shape and both feed the scanner, so both are swept: a job board going
+ * dark is exactly as worth surfacing as a company board 404ing.
+ *
+ * @param {any} config - A parsed portals.yml.
+ * @returns {Array<any>}
+ */
+export function portalsEntries(config) {
+  return [
+    ...(Array.isArray(config?.tracked_companies) ? config.tracked_companies : []),
+    ...(Array.isArray(config?.job_boards) ? config.job_boards : []),
+  ];
+}
+
+/**
  * Read a portals file and verify its tracked_companies and job_boards slugs.
  *
  * @param {string} filePath - Path to a portals.yml.
  * @param {{fetchJson?: Function}} [deps]
- * @returns {Promise<{found: boolean, results: Array<object>}>} found=false when
- *   the file is absent (a graceful no-op for fresh setups / CI).
+ * @returns {Promise<{found: boolean, results: Array<object>, entries: Array<object>}>}
+ *   found=false when the file is absent (a graceful no-op for fresh setups / CI).
+ *   `entries[i]` is the one `results[i]` was checked from.
  */
 export async function verifyPortalsFile(
   filePath,
   { fetchJson = probeFetchJson, providers = null, httpCtx = null } = {},
 ) {
-  if (!existsSync(filePath)) return { found: false, results: [] };
-  const config = loadYaml(readFileSync(filePath, 'utf-8'));
-  // tracked_companies and job_boards carry the same entry shape and both feed the
-  // scanner, so sweep both — a job board going dark is exactly as worth surfacing
-  // as a company board 404ing.
-  const entries = [
-    ...(Array.isArray(config?.tracked_companies) ? config.tracked_companies : []),
-    ...(Array.isArray(config?.job_boards) ? config.job_boards : []),
-  ];
+  if (!existsSync(filePath)) return { found: false, results: [], entries: [] };
+  const entries = portalsEntries(loadYaml(readFileSync(filePath, 'utf-8'))).filter(isChecked);
   const results = await verifyCompanies(entries, { fetchJson, providers, httpCtx });
-  return { found: true, results };
+  return { found: true, results, entries };
 }
 
 const ICON = { live: '✅', empty: '🟡', missing: '❌', skipped: '➖' };

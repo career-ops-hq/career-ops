@@ -259,7 +259,7 @@ test('check-liveness keeps the live posting open and still retires the closed on
     assert.ok(added.every((row) => row.split('\t')[5] === 'skipped_expired'));
 
     const row = readFileSync(log, 'utf-8').split('\n').find((line) => line.startsWith(PAGE));
-    assert.equal(row?.split('\t')[3], 'https://acmegmbh.recruitee.com/o/engineer-1', 'the log keeps the scanned URL and carries the live one');
+    assert.equal(row?.split('\t')[4], 'https://acmegmbh.recruitee.com/o/engineer-1', 'the log keeps the scanned URL and carries the live one');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

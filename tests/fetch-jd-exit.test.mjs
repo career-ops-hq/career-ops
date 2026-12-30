@@ -51,6 +51,14 @@ test('a posting page answering 404 exits 3 as closed, without calling process.ex
   assert.equal(result.stderr, '');
 });
 
+test('a Telegram post permalink answering 404 is a miss, not a closed posting', () => {
+  const result = runFetchJd(`globalThis.fetch = async () => new Response('', { status: 404 });`,
+    [], 'https://t.me/devjobs/12453');
+  assert.equal(result.status, 1, describeSpawn(result));
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+});
+
 test('--visible on a page with several postings exits 4 as ambiguous, so the caller reads no browser text', () => {
   const ld = (title) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title, description: '<p>' + 'You will design and run production services. '.repeat(30) + '</p>' })}</script>`;
   const listing = `<html><head>${ld('Job One')}${ld('Job Two')}</head><body><main>Open roles</main></body></html>`;
@@ -85,7 +93,7 @@ globalThis.fetch = async (url) => {
   const jd = `<html><head>${jobPostingScript}</head><body></body></html>`;
   const insecure = board.replace('https:', 'http:');
   const pages = { [board]: jd, [insecure]: jd }; // the http address is readable, and must not be read
-  const row = (result, address) => `url\tchecked_at\tresult\tposting_url\n${gone}\t2026-12-26\t${result}\t${address}\n`;
+  const row = (result, address) => `url\tchecked_at\tresult\tcode\tposting_url\n${gone}\t2026-12-26\t${result}\t\t${address}\n`;
 
   for (const status of [404, 410]) {
     const found = runFetchJd(stub, [], gone, { livenessLog: row('active', board), pages: { ...pages, [gone]: status } });
@@ -93,7 +101,7 @@ globalThis.fetch = async (url) => {
     assert.match(found.stdout, /design and run production services/);
   }
 
-  for (const livenessLog of ['', row('active', ''), row('expired', board), row('active', insecure)]) {
+  for (const livenessLog of ['', row('active', ''), row('expired', board), row('uncertain', board), row('active', insecure)]) {
     const closed = runFetchJd(stub, [], gone, { livenessLog, pages });
     assert.equal(closed.status, 3, describeSpawn(closed));
   }

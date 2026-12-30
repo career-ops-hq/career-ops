@@ -1,7 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { pdfDownloadHref, pdfRevealHref } from "../../src/lib/cv-pdf-query.mjs";
+import { cvPdfSelectors, pdfDownloadHref, pdfRevealHref, pdfViewHref } from "../../src/lib/cv-pdf-query.mjs";
+
+// The report page once sent its tracker row number as n, so a re-evaluated role
+// opened its outdated CV. Read back with the server's own query reader.
+for (const [label, reportNum, n] of [
+  ["the report number and the company", 4, "4"],
+  ["only the company when the report has no number", null, ""],
+]) {
+  test(`the view link carries ${label}`, () => {
+    const { pathname, searchParams } = new URL(pdfViewHref(reportNum, "Acme & Co"), "http://localhost");
+    assert.equal(pathname, "/api/cv-pdf");
+    assert.deepEqual(cvPdfSelectors(searchParams), { n, company: "Acme & Co", application: "", kind: "cv" });
+  });
+}
 
 test("download keeps the view query and adds download=1", () => {
   assert.equal(
