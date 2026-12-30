@@ -173,11 +173,13 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   const [, url, status, , , reportNum, score, error] = c;
   // "completed" and "skipped" (below --min-score) both produced a report. A
   // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its
-  // SKIP tracker row is the record.
+  // SKIP tracker row is the record. So is a posting the runner found closed. A
+  // JD nobody could read ("no usable JD text") is not finished and stays Pending.
   if (status !== 'completed' && status !== 'skipped') continue;
   if (!url || !url.trim()) continue;
-  const dealbreaker = status === 'skipped' && (error || '').startsWith('dealbreaker:');
-  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
+  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \()/.exec(error || '');
+  const skip = finished ? (finished[1] === 'dealbreaker:' ? 'dealbreaker' : 'posting closed') : null;
+  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), skip });
 }
 
 if (DONE.size === 0 && !REFILTER) {
@@ -326,9 +328,9 @@ function reconcile(lockedPath = null) {
       continue;
     }
 
-    if (done.dealbreaker) {
+    if (done.skip) {
       movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
-      moved.push({ url, company, role, num: '-', score: 'SKIP, dealbreaker' });
+      moved.push({ url, company, role, num: '-', score: `SKIP, ${done.skip}` });
       procUrls.add(key);
       removeIdx.add(i);
       continue;
