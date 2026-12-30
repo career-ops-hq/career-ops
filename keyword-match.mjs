@@ -84,20 +84,24 @@ export function normalizeText(s) {
  * skill "Fine-tuning" (see AMBIGUOUS_LOWER_CANONICAL). So a hyphen in the term
  * stays a hyphen, and a missing separator ("fullstack") is still another word.
  *
+ * "++" and "#" belong to the name in front of them, so "C" is not found in "C++"
+ * or "C#". An "&" does the same for a single letter: "R" is not found in "R&D".
+ *
  * @param {string} t - A term already passed through normalizeText().
  * @returns {RegExp} A global pattern.
  */
 function termPattern(t) {
   const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
-  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
+  const word = t.length === 1 ? 'a-z0-9&' : 'a-z0-9';
+  return new RegExp(`(?<![${word}])${escaped}(?![${word}#]|\\+\\+)`, 'g');
 }
 
 /**
  * Count boundary-delimited occurrences of `term` in `text`, case-insensitively.
  * A boundary means the term is not flanked by an alphanumeric character, so
  * "java" does not match inside "javascript" yet "c++", "ci/cd" and "node.js"
- * still match around their symbols.
+ * still match around their symbols (see termPattern() for "c" next to "c++").
  *
  * @param {string} term - Surface form to find.
  * @param {string} text - Haystack.
