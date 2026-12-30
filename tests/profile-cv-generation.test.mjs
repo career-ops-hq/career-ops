@@ -501,3 +501,42 @@ check('a report-shaped file name is not inferred when generate-cv had no --repor
   assert.equal(rows[0].split('\t')[0], '', 'the manifest row is unkeyed');
   assert.equal(existsSync(f.paths.pdf), false, 'the default output path was not written');
 }));
+
+// One cv.md entry marked ask-first: selected Profile facts drawn from it need
+// --allow-ask=<id> before the PDF fact gate will publish the CV.
+const askFirstCv = fixture.primary_cv.replace(
+  '### Acme — Fixture City\n**Software Engineer**\n2022–2024',
+  '### Acme — Fixture City\n<!-- visibility: ask -->\n**Software Engineer**\n2022–2024');
+
+check('an ask-first cv.md entry blocks generate-cv until --allow-ask names it', () => withFixture(f => {
+  assert.notEqual(askFirstCv, fixture.primary_cv);
+  writeFileSync(join(f.root, 'cv.md'), askFirstCv);
+  const result = f.rejects([], {}, /Fact check failed[\s\S]*ask-first/);
+  assert.match(result.stderr + result.stdout, /--allow-ask=acme-fixture-city/);
+}));
+
+check('generate-cv forwards --allow-ask=<id> for an approved ask-first entry and publishes the PDF', () => withFixture(f => {
+  writeFileSync(join(f.root, 'cv.md'), askFirstCv);
+  const result = f.cli(['--allow-ask=acme-fixture-city']);
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(readFileSync(f.paths.pdf, 'utf8'), PDF);
+  assert.ok(readFileSync(f.paths.capture, 'utf8').includes('Managed 20 people.'));
+}));
+
+check('repeated and comma-separated --allow-ask values are accepted by generate-cv', () => withFixture(f => {
+  writeFileSync(join(f.root, 'cv.md'), askFirstCv);
+  const repeat = f.cli(['--allow-ask=acme-fixture-city', '--allow-ask=acme-fixture-city']);
+  assert.equal(repeat.status, 0, describeSpawn(repeat));
+  assert.equal(readFileSync(f.paths.pdf, 'utf8'), PDF);
+  const comma = f.cli(['--allow-ask=acme-fixture-city,acme-fixture-city'], {}, { html: 'output/cv-v2.html', pdf: 'output/cv-v2.pdf' });
+  assert.equal(comma.status, 0, describeSpawn(comma));
+  assert.equal(readFileSync(join(f.root, 'output/cv-v2.pdf'), 'utf8'), PDF);
+}));
+
+check('an empty or space-form --allow-ask is rejected before Chromium launches', () => {
+  for (const args of [['--allow-ask='], ['--allow-ask', ''], ['--allow-ask', 'acme-fixture-city']]) withFixture(f => {
+    writeFileSync(join(f.root, 'cv.md'), askFirstCv);
+    f.rejects(args, {}, /--allow-ask/i);
+    assert.equal(existsSync(f.paths.html), false);
+  });
+});
