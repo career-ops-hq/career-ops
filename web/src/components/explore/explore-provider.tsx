@@ -603,15 +603,21 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         // The route sends the assistant's event stream. Only "text" is the AI's
         // own and can hold an offer. The last event says whether the CLI
         // finished, and a stream that ends without it throws.
-        for await (const event of readAssistantStream(r.body)) {
-          if (event.type === "text") {
-            handle(parser.feed(event.text));
-            continue;
+        try {
+          for await (const event of readAssistantStream(r.body)) {
+            if (event.type === "text") {
+              handle(parser.feed(event.text));
+              continue;
+            }
+            // The trace joins its pieces, so a notice keeps a line of its own.
+            const text = event.text.trim();
+            if (text) handle([{ kind: "narration", text: `\n${text}\n` }]);
+            if (event.failed) sawError = rawMsg(text) ?? msg("stream error");
           }
-          // The trace joins its pieces, so a notice keeps a line of its own.
-          const text = event.text.trim();
-          if (text) handle([{ kind: "narration", text: `\n${text}\n` }]);
-          if (event.failed) sawError = rawMsg(text) ?? msg("stream error");
+        } catch (e) {
+          // Cut off or unreadable. The reader's own message names the assistant.
+          if (isAbortError(e)) throw e;
+          sawError = msg("The search was cut off before it finished.");
         }
         handle(parser.flush());
       }

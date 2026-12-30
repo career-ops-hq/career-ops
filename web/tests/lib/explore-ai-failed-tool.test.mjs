@@ -24,7 +24,7 @@ import "../helpers/web-ts-alias-loader.mjs";
 import { readAssistantStream } from "../../src/lib/assistant-stream.mjs";
 import { isAbortError, isScannerMissing } from "../../src/lib/explore-error.mjs";
 
-const cliStub = `export const resolveCliOrFallback = () => ({ spec: { id: "claude", name: "Fixture CLI", args: (p) => ["-p", p] }, binPath: "/fixture/never-run", substitutedFrom: null });
+const cliStub = `export const resolveCliOrFallback = () => ({ spec: { id: globalThis.__exploreCli, name: "Fixture CLI", args: (p) => ["-p", p] }, binPath: "/fixture/never-run", substitutedFrom: null });
 export const cliSubstitutionNotice = () => null;
 export const cliUnavailableError = () => ({ error: "Fixture CLI unavailable" });`;
 // The stand-in CLI is this Node binary running the script the test chose, so
@@ -40,9 +40,13 @@ export function spawnHeadlessCli(bin, args, options) {
   globalThis.__exploreChild = child;
   return child;
 }`;
+// The stand-in has no --help for the probe of Codex's flags to read.
+const probe = new URL("../../src/lib/cli-fencing-probe.mjs", import.meta.url).href;
+const probeStub = `export * from ${JSON.stringify(probe)};
+export const codexFencingSupported = async () => true;`;
 register(`data:text/javascript,${encodeURIComponent(`
   export function resolve(specifier, context, nextResolve) {
-    const stubs = ${JSON.stringify({ "@/lib/clis": cliStub, "@/lib/spawn-cli.mjs": spawnStub })};
+    const stubs = ${JSON.stringify({ "@/lib/clis": cliStub, "@/lib/spawn-cli.mjs": spawnStub, "@/lib/cli-fencing-probe.mjs": probeStub })};
     if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
     return nextResolve(specifier, context);
   }
@@ -66,8 +70,8 @@ const wait = () => setInterval(() => {}, 1000);
 `;
 const tool = (body) => `${TOOL}${body}`;
 
-/** Point the route at an empty data root and choose what the stand-in CLI does. */
-function useTool(t, script) {
+/** Point the route at an empty data root and choose what the stand-in CLI does, and which CLI it stands for. */
+function useTool(t, script, cli = "claude") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "co-explore-ai-failed-"));
   fs.mkdirSync(path.join(root, "modes"));
   fs.writeFileSync(path.join(root, "modes", "_profile.md"), "# Profile\nTarget: platform roles in fictional cities.\n");
@@ -76,6 +80,7 @@ function useTool(t, script) {
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = path.dirname(WEB);
   globalThis.__exploreTool = script;
+  globalThis.__exploreCli = cli;
   t.after(() => {
     globalThis.__exploreChild?.kill("SIGKILL");
     for (const [key, value] of Object.entries(saved)) {
@@ -83,6 +88,7 @@ function useTool(t, script) {
       else process.env[key] = value;
     }
     delete globalThis.__exploreTool;
+    delete globalThis.__exploreCli;
     delete globalThis.__exploreChild;
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -92,7 +98,7 @@ function useTool(t, script) {
 async function search(onText) {
   const response = await POST(new Request("http://fixture.invalid/api/explore/ai", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "platform roles", cliId: "claude" }),
+    body: JSON.stringify({ query: "platform roles", cliId: globalThis.__exploreCli }),
   }));
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /^application\/x-ndjson/);
@@ -189,6 +195,38 @@ test("a line the CLI writes to stderr is a notice, never the AI's text", async (
   assert.deepEqual(last, failedWith("exited with code 1"));
 });
 
+// Codex prints nothing the route passes on. Its answer is the file it is told
+// to write, final-response.txt in its own working folder.
+const CODEX_ANSWER = `require("node:fs").writeFileSync("final-response.txt", ${JSON.stringify(ENVELOPE)});`;
+
+test("a Codex run that exits with an error after its answer keeps the answer and is marked incomplete", async (t) => {
+  useTool(t, `${CODEX_ANSWER} process.exitCode = 3;`, "codex");
+  const { text, last } = await search();
+  assert.equal(text, ENVELOPE.trim());
+  assert.deepEqual(last, failedWith("exited with code 3"));
+});
+
+test("a Codex run that fails without an answer says so, and its stderr stays on the server", async (t) => {
+  t.mock.method(console, "error", () => {});
+  useTool(t, `process.stderr.write("fatal: the whole prompt, as Codex echoes it"); process.exitCode = 3;`, "codex");
+  const { text, notices, last } = await search();
+  assert.equal(text, "");
+  assert.doesNotMatch(notices, /the whole prompt/);
+  assert.deepEqual(last, failedWith("exited with code 3; diagnostic output captured"));
+});
+
+test("a Codex run that ends cleanly without an answer is not a search that found nothing", async (t) => {
+  useTool(t, tool(""), "codex");
+  assert.deepEqual((await search()).last, failedWith("no final output from Codex"));
+});
+
+test("a Codex run that finished closes like any other", async (t) => {
+  useTool(t, CODEX_ANSWER, "codex");
+  const { text, last } = await search();
+  assert.equal(text, ENVELOPE.trim());
+  assert.deepEqual(last, { type: "complete", text: " ", failed: false });
+});
+
 // ── The page ────────────────────────────────────────────────────────────────
 
 const lines = (...events) => events.map((event) => JSON.stringify(event) + "\n").join("");
@@ -198,11 +236,11 @@ const FAILED = { type: "complete", text: "[Claude Code: search incomplete — AP
 
 // Explore's own discoverAI callback, taken from the provider and run with
 // stand-ins for React's setters, so the test sees what a user would.
-async function discover(wire) {
+async function discover(wire, before = {}) {
   const provider = fs.readFileSync(path.join(WEB, "src", "components", "explore", "explore-provider.tsx"), "utf8");
   const source = /const discoverAI = useCallback\((async [\s\S]*?\n  \}), \[\]\);/.exec(provider)?.[1];
   assert.ok(source, "discoverAI changed shape; update this test");
-  const seen = { phase: "idle", offers: [], partial: false, error: null, trace: [] };
+  const seen = { phase: "idle", offers: [], partial: false, error: null, trace: [], ...before };
   const set = (key) => (next) => { seen[key] = typeof next === "function" ? next(seen[key]) : next; };
   const stubs = {
     runningRef: { current: false },
@@ -242,8 +280,15 @@ test("Explore reads an offer that arrives in two text events", async () => {
 });
 
 test("Explore does not take a stream that was cut off for a finished search", async () => {
-  assert.deepEqual(await discover(lines(textEvent(ENVELOPE))), { phase: "results", offers: 1, partial: true, error: "Incomplete assistant stream" });
-  assert.deepEqual(await discover(lines(textEvent("Searching.\n"))), { phase: "failed", offers: 0, partial: false, error: "Incomplete assistant stream" });
+  const CUT_OFF = "The search was cut off before it finished.";
+  assert.deepEqual(await discover(lines(textEvent(ENVELOPE))), { phase: "results", offers: 1, partial: true, error: CUT_OFF });
+  assert.deepEqual(await discover(lines(textEvent("Searching.\n"))), { phase: "failed", offers: 0, partial: false, error: CUT_OFF });
+  assert.deepEqual(await discover("not an event\n"), { phase: "failed", offers: 0, partial: false, error: CUT_OFF });
+});
+
+test("a search that finished clears the mark an earlier, unfinished search left", async () => {
+  const unfinished = { partial: true, error: FAILED.text };
+  assert.deepEqual(await discover(lines(textEvent(ENVELOPE), DONE), unfinished), { phase: "results", offers: 1, partial: false, error: null });
 });
 
 test("Explore marks the list incomplete when the request is interrupted after an offer", async () => {

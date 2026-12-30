@@ -50,6 +50,13 @@ test("a CLI that failed after an offer shows the offer, marks the list incomplet
   await page.getByText(INCOMPLETE).waitFor();
   assert.equal(await page.getByText("Platform Engineer").count(), 1);
   assert.equal(await page.getByText(REASON, { exact: true }).count(), 1);
+  // The roles stay when the mode is switched. The scan's note about boards it
+  // could not reach is not theirs.
+  await page.locator("button[aria-pressed]", { hasText: "Scan" }).first().click();
+  await page.getByText("0 tokens spent").waitFor();
+  assert.equal(await page.getByText("Platform Engineer").count(), 1);
+  assert.equal(await page.getByText("some boards were unreachable").count(), 0);
+  assert.equal(await page.getByText(REASON, { exact: true }).count(), 1);
 });
 
 test("a search that finished shows no notice, and a failed Add says why", { skip, timeout: 90_000 }, async (t) => {

@@ -75,6 +75,9 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
   const t = useT();
   const isAi = mode === "ai";
   const employer = offers.some(o => CHINA_SOURCES.includes(o.source));
+  // Results stay on screen when the mode is switched, so the note about a
+  // search that did not finish goes by the search that found them.
+  const aiFound = offers.some(o => o.source === "ai-search");
   const [q, setQ] = useState("");
   const [sortSpec, setSortSpec] = useState<SortSpec[]>(() => [...DEFAULT_SORT]);
   const [hiddenBands, setHiddenBands] = useState<ReadonlySet<FitBand>>(() => new Set());
@@ -126,10 +129,10 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
           </p>
           <p className="text-[12px] text-faint">
             {isAi
-              ? t("found by AI on the open web · unverified until you evaluate") + (partial ? " · " + t("the search stopped early, so this list may be incomplete") : "")
+              ? t("found by AI on the open web · unverified until you evaluate") + (partial && aiFound ? " · " + t("the search stopped early, so this list may be incomplete") : "")
               : employer
                 ? t("From selected employer sites · check the original JD · 0 tokens spent")
-                : `${companiesScanned > 0 ? t("{n} companies scanned", { n: companiesScanned.toLocaleString(intlLocale(t.locale)) }) + " · " : ""}${t("0 tokens spent")}${partial ? " · " + t("some boards were unreachable (normal for public directories)") : ""}`}
+                : `${companiesScanned > 0 ? t("{n} companies scanned", { n: companiesScanned.toLocaleString(intlLocale(t.locale)) }) + " · " : ""}${t("0 tokens spent")}${partial && !aiFound ? " · " + t("some boards were unreachable (normal for public directories)") : ""}`}
           </p>
           {error && <p className="text-[12px] text-amber-800 dark:text-amber-300">{renderExploreMsg(t, error)}</p>}
         </div>
