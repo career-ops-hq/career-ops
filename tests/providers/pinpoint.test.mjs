@@ -334,6 +334,46 @@ try {
     }
   }
 
+  // Pay comes as numbers with their own period, currency and visibility. The rows
+  // go through the real salary filter, because a wrong amount hides a posting there.
+  {
+    const { buildSalaryFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const floor = buildSalaryFilter({ min: 120000, currency: 'USD' });
+    const yearly = {
+      compensation_minimum: 55000, compensation_maximum: 70000, compensation_currency: 'USD',
+      compensation_frequency: 'year', compensation_visible: true,
+    };
+    const salaryFor = (pay) => {
+      const [row] = parsePinpointResponse({ data: [
+        { title: 'Analyst', url: 'https://acme.pinpointhq.com/postings/1', ...yearly, ...pay },
+      ] }, 'Acme');
+      return row && 'salary' in row ? row.salary : 'none';
+    };
+    const check = (label, pay, expected, passes) => {
+      const salary = salaryFor(pay);
+      const kept = floor(salary === 'none' ? undefined : salary);
+      if (JSON.stringify(salary) === JSON.stringify(expected) && kept === passes) pass(`pinpoint salary: ${label}`);
+      else fail(`pinpoint salary: ${label}: got ${JSON.stringify(salary)}, kept ${kept}`);
+    };
+
+    check('a yearly range below the floor is dropped', {}, { min: 55000, max: 70000, currency: 'USD' }, false);
+    check('a yearly range that reaches the floor is kept', { compensation_maximum: 130000 }, { min: 55000, max: 130000, currency: 'USD' }, true);
+    check('one amount fills both bounds', { compensation_maximum: null }, { min: 55000, max: 55000, currency: 'USD' }, false);
+    check('a 0 bound is not an amount', { compensation_minimum: 0 }, { min: 70000, max: 70000, currency: 'USD' }, false);
+    check('swapped bounds are put in order', { compensation_minimum: 70000, compensation_maximum: 55000 }, { min: 55000, max: 70000, currency: 'USD' }, false);
+    check('the currency is upper-cased', { compensation_currency: ' usd ' }, { min: 55000, max: 70000, currency: 'USD' }, false);
+    check('an unusable currency is left off', { compensation_currency: '$' }, { min: 55000, max: 70000 }, false);
+
+    // Seen live: a visible "£0 / year" for a posting that states no pay.
+    check('0 to 0 states no pay', { compensation_minimum: 0, compensation_maximum: 0 }, 'none', true);
+    for (const period of ['hour', 'week', 'two_weeks', 'month', null, undefined]) {
+      check(`pay per ${period} is left out, not converted`, { compensation_frequency: period }, 'none', true);
+    }
+    check('hidden pay is left out', { compensation_visible: false }, 'none', true);
+    check('missing amounts state no pay', { compensation_minimum: null, compensation_maximum: null }, 'none', true);
+    check('amounts that are not positive numbers state no pay', { compensation_minimum: '55000', compensation_maximum: -1 }, 'none', true);
+  }
+
 } catch (e) {
   fail(`pinpoint provider tests crashed: ${e.message}`);
 }
