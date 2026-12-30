@@ -19,6 +19,9 @@ const REJECTED = [
   'Leider können wir Ihre Bewerbung nicht weiter berücksichtigen.',
   'Leider koennen wir Ihre Bewerbung nicht beruecksichtigen.',
   'Leider haben wir uns für einen anderen Bewerber entschieden, würden uns aber freuen, wenn Sie sich erneut bewerben.',
+  'Leider können Sie im weiteren Auswahlverfahren nicht berücksichtigt werden.',
+  'Leider können wir Ihre Bewerbung ohne Angabe von Gründen nicht berücksichtigen.',
+  'Vielen Dank für das nette Gespräch. Leider müssen wir Ihnen absagen.',
   'Leider haben wir keine positive Nachricht für Sie.',
   'Wir bedauern, dass wir Sie im weiteren Auswahlverfahren nicht berücksichtigen können.',
   'Deine Bewerbung hat es leider nicht in die engere Auswahl geschafft.',
@@ -73,6 +76,14 @@ const NEITHER = [
   'Wir haben uns für einen anderen Bewerber noch nicht entschieden.',
   'Bitte haben Sie Verständnis dafür dass wir unvollständige Unterlagen nicht berücksichtigen.',
   'Wir können Ihnen keine Absage erteilen.',
+  'Bei fehlenden Unterlagen können wir Ihre Bewerbung nicht berücksichtigen.',
+  'Ihre Bewerbung kann ohne Zeugnisse nicht berücksichtigt werden. Bitte senden Sie diese nach.',
+  'Wir müssen Ihnen absagen, aber nur wenn Ihre Unterlagen fehlen.',
+  'Leider muss ich Ihnen krankheitsbedingt absagen. Können wir das Gespräch verschieben?',
+  'Wir können Ihnen vor Abschluss der Prüfung keine positive Rückmeldung geben.',
+  'Die Stelle in Berlin ist besetzt, wir möchten Sie aber gerne für die Stelle in Hamburg zu einem Gespräch einladen.',
+  'Es ist noch offen, ob wir uns für einen anderen Kandidaten entschieden haben.',
+  'Wir haben Ihre Bewerbung erhalten. Bitte senden Sie uns Ihre Zeugnisse.',
   'Wir können Ihnen noch keine positive Rückmeldung geben.',
   'Wir haben noch keine positive Rückmeldung von der Fachabteilung erhalten und bitten Sie um Geduld.',
   `Leider können wir Ihre Bewerbung nicht berücksichtigen${' und auch später'.repeat(60)}, wenn Unterlagen fehlen.`,
@@ -96,6 +107,11 @@ test('a receipt that goes on to invite is an Interview', () => {
 test('a receipt with an English invitation from an unnamed sender is an Interview', () => {
   const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Ihre Bewerbung als Entwickler', body_snippet: 'Wir haben Ihre Bewerbung erhalten. We invite you to interview.' });
   assert.equal(reply.type, 'Interview');
+});
+
+test('a German invitation from an unnamed sender is not filed away as a receipt', () => {
+  const reply = classifyReply({ from: 'noreply@acme.example', subject: 'Ihre Bewerbung', body_snippet: 'Wir haben Ihre Bewerbung erhalten. Wir laden Sie herzlich zu einem Kennenlerngespräch ein.' });
+  assert.notEqual(reply.suggestedTrackerUpdate, 'none');
 });
 
 test('a long hostile text stays fast', () => {
