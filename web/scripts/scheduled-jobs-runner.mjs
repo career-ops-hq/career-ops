@@ -571,6 +571,8 @@ function runStep(root, job, step, spawnFn, lockFd) {
         added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
         // scan-dayforce.mjs exits 0 when only some boards fail.
         unread: Number(/^Errors \((\d+)\):/m.exec(output)?.[1] || 0),
+        // It skips a malformed entry before any read, and still exits 0.
+        malformed: Number(/^\s*Skipping (\d+) malformed/m.exec(output)?.[1] || 0),
       };
     }
     // A step that does its work in slices runs again while its output says so,
@@ -605,7 +607,7 @@ export function executeJob(root, job, options = {}) {
   const lane = laneInbox(root, CODE_ROOT, env);
   // detect-reposts.mjs reads the history but loads no .env.
   const history = scanHistoryOverride(root, CODE_ROOT, env);
-  const historyEnv = history ? { CAREER_OPS_SCAN_HISTORY: history } : {};
+  const historyEnv = { CAREER_OPS_SCAN_HISTORY: history };
   // Steps without a --pipeline flag (archive) read the variable.
   const stepsEnv = { CAREER_OPS_PIPELINE: lane, ...historyEnv };
   // Planned before the lock wait, as the request budget is: a board added meanwhile waits for the next run.
@@ -656,10 +658,12 @@ export function executeJob(root, job, options = {}) {
     }
     const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
     const unread = outcomes.reduce((sum, outcome) => sum + (outcome.unread ?? 0), 0);
+    const malformed = outcomes.reduce((sum, outcome) => sum + (outcome.malformed ?? 0), 0);
     const found = [
       scan.message,
       added ? `Dayforce added ${added} role${added === 1 ? "" : "s"}.` : "",
       unread ? `Dayforce could not read ${unread} board${unread === 1 ? "" : "s"}.` : "",
+      malformed ? `Dayforce skipped ${malformed} malformed board entr${malformed === 1 ? "y" : "ies"}.` : "",
     ].filter(Boolean).join(" ");
     return {
       ...scan,
