@@ -10,7 +10,8 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { pass, fail, rmSync } from './helpers.mjs';
+import { pathToFileURL } from 'url';
+import { pass, fail, warn, ROOT, rmSync } from './helpers.mjs';
 import {
   applyManifestRow,
   resolveArtifactKind,
@@ -18,7 +19,6 @@ import {
   ARTIFACT_KINDS,
 } from '../generate-pdf.mjs';
 import { parsePdfIndex } from '../find.mjs';
-import { keepTailoredHtml } from '../web/src/lib/pdf-render.mjs';
 
 console.log('\nPDF manifest keys on report number and artifact kind (#3887)');
 
@@ -140,46 +140,56 @@ const kinds = (lines) => lines.map((l) => l.split('\t')[5]);
   // mtime so a Studio save of older CV A cannot beat newer CV B in either
   // completion order, while a current-CV save (equal source mtime, later start)
   // still replaces its own row.
-  const dir = mkdtempSync(join(tmpdir(), 'keep-html-order-'));
-  try {
-    const htmlA = join(dir, 'scratch-a.html');
-    const publishedA = join(dir, 'cv-a.pdf');
-    const htmlB = join(dir, 'cv-b.html');
-    const mtimeA = new Date(now - 20_000);
-    const mtimeB = new Date(now - 10_000);
-    writeFileSync(htmlA, '<html>A</html>');
-    utimesSync(htmlA, mtimeA, mtimeA);
-    writeFileSync(htmlB, '<html>B</html>');
-    utimesSync(htmlB, mtimeB, mtimeB);
-    const warnings = [];
-    keepTailoredHtml({ html: htmlA, finalPdf: publishedA }, warnings);
-    const keptMtimeA = statSync(join(dir, 'cv-a.html')).mtimeMs;
-    const inputMtimeB = statSync(htmlB).mtimeMs;
-    const pdfAEdited = 'output/cv-a-edited.pdf';
-    const pdfB = 'output/cv-b.pdf';
+  // web/ is not shipped to core-only installs (#3269), so load it dynamically
+  // behind an existence check on web/src (same pattern as profile-keywords-parity).
+  const WEB_PDF_RENDER = join(ROOT, 'web', 'src', 'lib', 'pdf-render.mjs');
+  if (!existsSync(join(ROOT, 'web', 'src'))) {
+    warn('web/ not present in this checkout — skipping keepTailoredHtml mtime check');
+  } else if (!existsSync(WEB_PDF_RENDER)) {
+    fail('web/ exists but web/src/lib/pdf-render.mjs is missing — keepTailoredHtml mtime check cannot run (moved?)');
+  } else {
+    const { keepTailoredHtml } = await import(pathToFileURL(WEB_PDF_RENDER).href);
+    const dir = mkdtempSync(join(tmpdir(), 'keep-html-order-'));
+    try {
+      const htmlA = join(dir, 'scratch-a.html');
+      const publishedA = join(dir, 'cv-a.pdf');
+      const htmlB = join(dir, 'cv-b.html');
+      const mtimeA = new Date(now - 20_000);
+      const mtimeB = new Date(now - 10_000);
+      writeFileSync(htmlA, '<html>A</html>');
+      utimesSync(htmlA, mtimeA, mtimeA);
+      writeFileSync(htmlB, '<html>B</html>');
+      utimesSync(htmlB, mtimeB, mtimeB);
+      const warnings = [];
+      keepTailoredHtml({ html: htmlA, finalPdf: publishedA }, warnings);
+      const keptMtimeA = statSync(join(dir, 'cv-a.html')).mtimeMs;
+      const inputMtimeB = statSync(htmlB).mtimeMs;
+      const pdfAEdited = 'output/cv-a-edited.pdf';
+      const pdfB = 'output/cv-b.pdf';
 
-    // Order 1: newer CV B finishes first, then Studio save of older CV A finishes.
-    const afterB = applyManifestRow([HEADER], row({ pdf: pdfB, kind: 'cv', startedAt: now - 5_000, sourceMtime: inputMtimeB }));
-    const order1 = paths(applyManifestRow(afterB, row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA })));
-    JSON.stringify(order1) === JSON.stringify([pdfB])
-      ? pass('keepTailoredHtml preserves mtime so older save loses when newer B finishes first')
-      : fail(`older save beat newer B (B first): ${JSON.stringify(order1)}`);
+      // Order 1: newer CV B finishes first, then Studio save of older CV A finishes.
+      const afterB = applyManifestRow([HEADER], row({ pdf: pdfB, kind: 'cv', startedAt: now - 5_000, sourceMtime: inputMtimeB }));
+      const order1 = paths(applyManifestRow(afterB, row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA })));
+      JSON.stringify(order1) === JSON.stringify([pdfB])
+        ? pass('keepTailoredHtml preserves mtime so older save loses when newer B finishes first')
+        : fail(`older save beat newer B (B first): ${JSON.stringify(order1)}`);
 
-    // Order 2: Studio save of older CV A finishes first, then newer CV B finishes.
-    const afterA = applyManifestRow([HEADER], row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA }));
-    const order2 = paths(applyManifestRow(afterA, row({ pdf: pdfB, kind: 'cv', startedAt: now - 5_000, sourceMtime: inputMtimeB })));
-    JSON.stringify(order2) === JSON.stringify([pdfB])
-      ? pass('keepTailoredHtml preserves mtime so newer B wins when older save finishes first')
-      : fail(`older save beat newer B (A first): ${JSON.stringify(order2)}`);
+      // Order 2: Studio save of older CV A finishes first, then newer CV B finishes.
+      const afterA = applyManifestRow([HEADER], row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA }));
+      const order2 = paths(applyManifestRow(afterA, row({ pdf: pdfB, kind: 'cv', startedAt: now - 5_000, sourceMtime: inputMtimeB })));
+      JSON.stringify(order2) === JSON.stringify([pdfB])
+        ? pass('keepTailoredHtml preserves mtime so newer B wins when older save finishes first')
+        : fail(`older save beat newer B (A first): ${JSON.stringify(order2)}`);
 
-    // Current-CV save: equal source mtime, later start replaces its own row.
-    const afterOrigA = applyManifestRow([HEADER], row({ pdf: 'output/cv-a.pdf', kind: 'cv', startedAt: now - 5_000, sourceMtime: mtimeA.getTime() }));
-    const currentSave = paths(applyManifestRow(afterOrigA, row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA })));
-    JSON.stringify(currentSave) === JSON.stringify([pdfAEdited])
-      ? pass('keepTailoredHtml preserves mtime so a current-CV save replaces its row')
-      : fail(`current-CV save did not replace its row: ${JSON.stringify(currentSave)}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+      // Current-CV save: equal source mtime, later start replaces its own row.
+      const afterOrigA = applyManifestRow([HEADER], row({ pdf: 'output/cv-a.pdf', kind: 'cv', startedAt: now - 5_000, sourceMtime: mtimeA.getTime() }));
+      const currentSave = paths(applyManifestRow(afterOrigA, row({ pdf: pdfAEdited, kind: 'cv', startedAt: now - 1_000, sourceMtime: keptMtimeA })));
+      JSON.stringify(currentSave) === JSON.stringify([pdfAEdited])
+        ? pass('keepTailoredHtml preserves mtime so a current-CV save replaces its row')
+        : fail(`current-CV save did not replace its row: ${JSON.stringify(currentSave)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 
