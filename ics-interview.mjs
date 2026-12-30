@@ -415,7 +415,18 @@ function describeTime(t, warnings, label, vtimezones = new Map()) {
 // ---------------------------------------------------------------------------
 
 const URL_RE = /https?:\/\/[^\s<>"'\\)\]]+/gi;
-const MEETING_HOST_RE = /(zoom\.us|zoomgov\.com|teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|webex\.com|gotomeeting\.com|goto\.com|whereby\.com|bluejeans\.com|chime\.aws|hirevue\.com|calendly\.com)/i;
+const MEETING_DOMAINS = [
+  'zoom.us', 'zoomgov.com', 'teams.microsoft.com', 'teams.live.com', 'meet.google.com',
+  'webex.com', 'gotomeeting.com', 'goto.com', 'whereby.com', 'bluejeans.com',
+  'chime.aws', 'hirevue.com', 'calendly.com',
+];
+
+function hasMeetingHost(raw) {
+  const url = URL.parse(raw);
+  if (!url) return false;
+  const host = url.hostname.replace(/\.$/, '');
+  return MEETING_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
 
 /**
  * Drop sentence punctuation that trails a URL. A loop, not /[.,;:!?]+$/: that
@@ -433,7 +444,7 @@ export function findMeetingUrl(...texts) {
   for (const t of texts) {
     for (const m of String(t ?? '').matchAll(URL_RE)) urls.push(trimTrailingPunctuation(m[0]));
   }
-  return urls.find((u) => MEETING_HOST_RE.test(u)) ?? urls[0] ?? null;
+  return urls.find(hasMeetingHost) ?? urls[0] ?? null;
 }
 
 function personName(prop) {
