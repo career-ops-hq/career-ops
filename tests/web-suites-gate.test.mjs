@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { listTree } from '../lib/walk-tree.mjs';
 import { nodeTestBudgetMs, ROOT, startOrder } from './helpers.mjs';
 import { pickShard } from './shard.mjs';
-import { noWeb, runWebSuites, webBudgetMs, webSuites } from './web-suites.mjs';
+import { noWeb, runWebSuites, suitesAtOnce, webBudgetMs, webSuites } from './web-suites.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'web-suites-gate-'));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
@@ -39,6 +39,10 @@ test('a run that hits its time limit says so (#8375)', () => {
 test('the time limit grows with the number of suites, from 180 s (#8375)', () => {
   assert.equal(webBudgetMs(10), 180_000);
   assert.equal(webBudgetMs(500), 500_000);
+});
+
+test('a part runs half the cores at a time, rounded up', () => {
+  assert.deepEqual([1, 2, 3, 4, 8].map(suitesAtOnce), [1, 1, 2, 2, 4]);
 });
 
 test("the runner's own limit on each part is longer than the part's", { skip: noWeb }, () => {

@@ -32,6 +32,14 @@ export function webBudgetMs(count) {
 }
 
 /**
+ * How many suites one part runs at a time: half the cores, rounded up. Rounded
+ * down, a 3-core macOS runner ran them one by one and hit the time limit.
+ */
+export function suitesAtOnce(cores) {
+  return Math.ceil(cores / PARTS);
+}
+
+/**
  * Run some suites in one `node --test` child.
  *
  * @param {string[]} files
@@ -42,8 +50,7 @@ export function runWebSuites(files, timeout) {
   // With NODE_TEST_CONTEXT inherited from the `node --test` this runs under, the
   // child would report to that runner and exit 0 whatever its tests did.
   const { NODE_TEST_CONTEXT, ...env } = process.env;
-  const cores = Math.max(1, Math.floor(availableParallelism() / PARTS));
-  const args = ['--experimental-strip-types', '--test', `--test-concurrency=${cores}`, ...files];
+  const args = ['--experimental-strip-types', '--test', `--test-concurrency=${suitesAtOnce(availableParallelism())}`, ...files];
   if (run(NODE, args, { timeout, env }) !== null) return null;
   return `web suites failed (${describeRunEnd(lastRunFailure(), timeout)})${formatRunFailure()}`;
 }
