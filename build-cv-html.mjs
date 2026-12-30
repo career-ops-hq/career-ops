@@ -876,6 +876,13 @@ function renderHtml(template, payload, templatePath) {
   // Only emitted partial markup can leave a token here. Candidate text was
   // escaped before insertion, and the outer fill never reuses an inserted token.
   checkTemplateTokens(html);
+  // A variant run's CV names its fact policy, so every later render of this HTML
+  // (CV Studio, the dashboard, --batch) keeps cv.md as the only source (#6792).
+  if (payload.strict_source) {
+    const head = /<head(?:\s[^>]*)?>/i;
+    if (!head.test(html)) throw new Error('strict_source needs a template with a <head>, to record the fact policy in');
+    html = html.replace(head, '$&\n<meta name="career-ops-fact-policy" content="strict-source">');
+  }
   return html;
 }
 

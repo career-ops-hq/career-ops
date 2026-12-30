@@ -16,11 +16,11 @@ import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { isAbsolute, join, basename } from 'path';
+import { isAbsolute, join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading, inlineTitleDates } from './lib/cv-markdown.mjs';
 import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
@@ -1666,6 +1666,14 @@ export function skillToolClaims(text) {
   return claims;
 }
 
+// `**Title** (dates)` on one line: the title and dates of a role that starts
+// there. A bracket that is not dates (`**Engineer** (Contract)`) starts nothing (#6792).
+function inlineRoleDates(line) {
+  const inline = inlineTitleDates(line);
+  if (!inline || !dateEndpoints(toPlainText(inline.dates))) return null;
+  return { title: toPlainText(inline.title), dates: toPlainText(inline.dates) };
+}
+
 // Association checks compare bounded records, never the joined source bag.
 // Unsupported source conventions warn; explicit contradictions in recognized
 // records block. Titles and lexical metric context remain advisory.
@@ -1679,16 +1687,21 @@ function sourceExperience(text) {
       const company = headingTextWithoutLinks(block[0], 3).split(/\s+[-–—]+\s+/)[0];
       const body = block.slice(1).filter(line => line.trim());
       // Keep the first record even for an incomplete employer header. Later
-      // bold headings only start a new role when followed by employment dates.
+      // bold headings only start a new role when followed by employment dates,
+      // and so does a `**Title** (dates)` line (#6792).
       const roleStarts = [0];
-      for (let line = 1; line + 1 < body.length; line++) {
+      for (let line = 1; line < body.length; line++) {
         const title = boldLineText(body[line]);
-        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1]))) {
+        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1] ?? ''))) {
+          roleStarts.push(line);
+        } else if (inlineRoleDates(body[line])) {
           roleStarts.push(line);
         }
       }
       return roleStarts.map((from, index) => {
         const lines = body.slice(from, roleStarts[index + 1]);
+        const inline = inlineRoleDates(lines[0]);
+        if (inline) return { company, title: inline.title, dates: inline.dates, body: lines.join('\n') };
         const title = boldLineText(lines[0]) || '';
         return { company, title, dates: title ? toPlainText(lines[1]) : '', body: lines.join('\n') };
       });
@@ -1755,8 +1768,10 @@ function spellFrDates(value) {
       ?? (FR_PRESENT_WORDS.has(frFold(word)) ? 'present' : word));
 }
 
-function dateEndpoints(value) {
-  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value))))
+export function dateEndpoints(value) {
+  // "(2019 – 2022)" on its own line is the same dates (#6792).
+  const bare = stripMarkup(value).trim().replace(/^[（(]\s*(.*?)\s*[)）]$/, '$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(bare)))
     .replace(/\s*--\s*/g, ' - ')
     .replace(/^(\d{4}-\d{2})\s*\/\s*(\d{4}-\d{2})$/, '$1 - $2')
     // In 01/2021-10/2023, the 10 starts the second date. Keep the range separator.
@@ -1783,7 +1798,7 @@ function datesSupported(target, source) {
 }
 
 /** Source-bound contradictions and explicit coverage gaps in default HTML CV records. */
-export function structuredAssociationClaims(targetText, sourceTexts, config = {}) {
+export function structuredAssociationClaims(targetText, sourceTexts, config = {}, { strictSource = false } = {}) {
   const blocked = [], advisory = [], gaps = new Set();
   const norm = value => normalizeFact(stripMarkup(value));
   const field = (html, cls) => extractStructuredFieldInners(html, cls).map(inner => stripMarkup(inner)).join(' ').trim();
@@ -1815,7 +1830,11 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
     // must never turn the intentionally advisory title check into a block.
     const candidates = matches;
     const byDate = dates ? candidates.filter(entry => datesSupported(dates, entry.dates) === true) : candidates;
-    jobContexts.push({ html: job, sources: (byDate.length ? byDate : byRole.length ? byRole : candidates).map(entry => entry.body) });
+    const dated = byDate.length ? byDate : byRole.length ? byRole : candidates;
+    // A variant run binds a bullet to its role, so the title tells concurrent roles apart (#6792).
+    const named = strictSource ? dated.filter(entry => byRole.includes(entry)) : [];
+    if (strictSource && dated.length > 1 && !named.length) gaps.add('Bullets could not be tied to one role: the source has several roles at this employer on these dates and none has this title.');
+    jobContexts.push({ html: job, sources: (named.length ? named : dated).map(entry => entry.body) });
     if (dates && !byDate.length) {
       const results = candidates.map(entry => datesSupported(dates, entry.dates));
       if (results.every(result => result === false)) add(blocked, 'employment-dates', `${company}: ${dates}`);
@@ -1847,13 +1866,16 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const stop = new Set(['with', 'from', 'into', 'over', 'have', 'that', 'were', 'while', 'about', 'their', 'there', 'which', 'through', 'across', 'within', 'after', 'before', 'during', 'being', 'been', 'each', 'every', 'other', 'than', 'then', 'them', 'they', 'when', 'where', 'what', 'more', 'most', 'some', 'such', 'only', 'also', 'just', 'like', 'very', 'used', 'using']);
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
-  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line, metricOptions) })));
-  const allSourceLines = linesWithMetrics(sourceTexts);
+  // Likewise a trailing euro ("50,000 €") is read on the strict path only.
+  const readMetrics = strictSource ? sourceMetricClaims : metricClaims;
+  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: readMetrics(line, metricOptions) })));
+  // A wrapped figure is one line on the strict path only: joined, it would add a warning to a plain run.
+  const allSourceLines = linesWithMetrics(strictSource ? sourceTexts.map(joinSoftWraps) : sourceTexts);
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
       .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
-    sources: context.sources,
+    sources: context.sources.map(joinSoftWraps), // a wrapped bullet is one line, as on the prose path
   }));
   // Cover prose has no job classes. Reuse the employer reader rather than
   // treating the addressed company or a future plan as employment evidence.
@@ -1895,7 +1917,8 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
         if (!allSourceLines.some(entry => entry.metrics.has(metric))) continue;
         const targetWords = words(line);
         if (!sources.some(entry => [...words(entry.line)].filter(word => targetWords.has(word)).length >= 2)) {
-          add(advisory, 'metric-context', `${metric}: ${line}`);
+          // --strict-source (a variant run): a figure its own entry lacks and another employer holds moved there, so it fails.
+          add(strictSource && !sources.length ? blocked : advisory, 'metric-context', `${metric}: ${line}`);
         }
       }
     }
@@ -3216,11 +3239,16 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
 }
 
 /** Remediation text for a drift finding, shared by assertFacts and the CLI. */
-export function driftClaimAdvice({ added = [], sourceLine = '', language = 'en' }) {
+export function driftClaimAdvice({ added = [], sourceLine = '', language = 'en' }, { strictSource = false } = {}) {
   // The source bullet's own verb, not its first content word: a labelled
   // source ("Billing: Used Kafka ...") would otherwise suggest a swap on a noun.
   const anchorWord = DRIFT_LANGUAGES[language].predicates(sourceLine)[0]?.word ?? 'source word';
   const swap = `"${anchorWord} -> ${added[0] ?? 'cv word'}"`;
+  // --strict-source ignores allow_swaps, so only a source edit can clear the claim.
+  if (strictSource) {
+    return `the CV opens a clause with ${added.map(word => `"${word}"`).join(', ')}, which its source bullet does not use. ` +
+      'Keep the source\'s verb, or, if the new word is true for this work, add it to the selected source';
+  }
   return `the CV opens a clause with ${added.map(word => `"${word}"`).join(', ')}, which its source bullet does not use. ` +
     'Keep the source\'s verb, or, if the new word is true for this work, add it to cv.md ' +
     `or declare the swap in allow_swaps in config/cv-facts.json (e.g. ${swap})`;
@@ -4297,7 +4325,7 @@ function countShapedSpans(text) {
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
  */
-export function diagnoseCoverage(targetText) {
+export function diagnoseCoverage(targetText, { strictSource = false } = {}) {
   const spans = countShapedSpans(targetText);
   if (spans.length < 2) return null;
   // RAW matches on purpose. This asks "could the extractor read any count here?",
@@ -4319,9 +4347,11 @@ export function diagnoseCoverage(targetText) {
       `${spans.length} count-like claims are present but none matched the metric extractor, so no ` +
       'count in this document was checked against your sources. The noun tables in cv-lexicons.mjs ' +
       'cover English plus every language with a mode set under modes/; this document appears to use ' +
-      'nouns outside them. Percentages, currency and multipliers were still checked. Verify the ' +
-      'counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
-      'config/cv-facts.json once confirmed.',
+      'nouns outside them. Percentages, currency and multipliers were still checked. ' +
+      (strictSource
+        ? 'Compare the counts with the selected source by hand.'
+        : 'Verify the counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
+          'config/cv-facts.json once confirmed.'),
     spans,
   };
 }
@@ -5324,8 +5354,8 @@ function withheldNames(title, employment = false) {
 /** Why a hidden or ask-first claim blocked, and what to do about it. */
 export function withheldClaimAdvice({ kind, id }) {
   return kind === 'hidden'
-    ? 'cv.md marks this entry hidden: it never goes in a generated document'
-    : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
+    ? 'your source files mark this entry hidden: it never goes in a generated document'
+    : `your source files mark this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
 }
 
 const require = createRequire(import.meta.url);
@@ -5364,7 +5394,7 @@ function withoutRenderedHtmlComments(text) {
 }
 
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
-function maskMarkdownComments(text) {
+export function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
   // Scan in source order: an open comment owns its contents, as do fenced
   // blocks and matched inline code spans. An unmatched backtick owns nothing.
@@ -5431,6 +5461,7 @@ export function verifyFacts(targetText, {
   evidence = false,
   allowAsk = [],
   targetIsHtml = false,
+  strictSource = false,
 } = {}) {
   // Only callers that know the format can distinguish HTML comments from
   // identical text rendered literally in Markdown code or TeX. Both the text
@@ -5441,6 +5472,13 @@ export function verifyFacts(targetText, {
   // exactly one ask-first entry and nothing hidden; any other id throws.
   const allowedAsk = [];
   const withheld = [];
+  // strictSource narrows what counts as evidence, never what the candidate withheld:
+  // the article-digest.md beside a source is read for its visibility markers alone (#6792).
+  if (strictSource) {
+    const sources = sourcePaths.map(path => resolve(cwd, path));
+    const digests = new Set(sources.map(path => join(dirname(path), 'article-digest.md')));
+    for (const path of digests) if (!sources.includes(path)) withheld.push(...withheldEntries(readIfExists(path)));
+  }
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
@@ -5465,7 +5503,10 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
-  const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
+  const { missing: configMissing, config: loaded } = loadFactConfig(resolveInputPath(configPath, cwd));
+  // strictSource: the sources alone support a claim, so no config allowance clears one.
+  // The phrase lists stay, so forbidden and advisory checks still run.
+  const config = strictSource ? { ...loaded, allow_metrics: [], allow_facts: [], allow_swaps: [] } : loaded;
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
   const targetClaims = metricClaims(targetText, metricOptions);
@@ -5481,7 +5522,7 @@ export function verifyFacts(targetText, {
   const scopeTargetLanguage = scopeLanguage(languageText(targetText));
   // The count gap this document would be flagged with, read here because it
   // decides whether the lexicon-free count claims below are read at all.
-  const countGap = diagnoseCoverage(targetText);
+  const countGap = diagnoseCoverage(targetText, { strictSource });
   // Counts whose noun cv-lexicons.mjs does not name produced no claim, and a
   // document holding one recognised count silenced the coverage warning for
   // the rest (#9641: "33 plugins" passed against a cv.md saying 25). Read those
@@ -5553,7 +5594,7 @@ export function verifyFacts(targetText, {
   const allowedFacts = new Set(config.allow_facts.map(normalizeFact));
   const unsourced = ({ value }) => !sourceContainsFact(sourceLookup, value) && !allowedFacts.has(value);
   const fieldClaims = structuredFieldClaims(targetText).filter(unsourced);
-  const associations = structuredAssociationClaims(targetText, sourceTexts, config);
+  const associations = structuredAssociationClaims(targetText, sourceTexts, config, { strictSource });
   const skillClaims = skillToolClaims(targetText);
   const namedCandidates = [
     ...factClaims(targetText, sourceLookup),
@@ -5889,7 +5930,10 @@ function plannedClaims(targetText, planTexts, options = {}) {
 }
 
 /** Say which sources the gate read, so nobody looks for evidence it never checked. */
-export function factSourceAdvice({ letterAnswers = false } = {}) {
+export function factSourceAdvice({ letterAnswers = false, strictSource = false } = {}) {
+  if (strictSource) {
+    return 'Remove the unsupported claims or correct the selected source (cv.md). --strict-source accepts no config exceptions.';
+  }
   if (!letterAnswers) {
     return 'cv.md and article-digest.md do not contain these claims. Add career evidence to one of them. A verified exception belongs in config/cv-facts.json.';
   }
@@ -5907,7 +5951,8 @@ export function factSourceAdvice({ letterAnswers = false } = {}) {
  *
  * The value is the exact string `allow_facts` matches, so the user can copy it.
  */
-export function scopeClaimAdvice({ value }) {
+export function scopeClaimAdvice({ value }, { strictSource = false } = {}) {
+  if (strictSource) return 'the source gives this work a weaker verb than the CV. Use the source\'s verb, or correct the selected source if the CV is right';
   return `the source gives this work a weaker verb than the CV. If the CV is right, add "${value}" to allow_facts in config/cv-facts.json`;
 }
 
@@ -5919,13 +5964,13 @@ export function assertFacts(targetText, options = {}) {
     if (result.invented.length) details.push(`metric-like claims absent from sources: ${result.invented.join(', ')}`);
     if (result.unsupportedFacts.length) details.push(`non-metric facts absent from sources: ${result.unsupportedFacts.map((claim) => {
       const { kind, value, sourceLine } = claim;
-      if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim)})`;
-      if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim)})`;
+      if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim, options)})`;
+      if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim, options)})`;
       if (kind === 'hidden' || kind === 'ask-first') return `${kind}=${value} (${withheldClaimAdvice(claim)})`;
       return sourceLine ? `${kind}=${value} (source says: ${sourceLine})` : `${kind}=${value}`;
     }).join(', ')}`);
     if (result.forbidden.length) details.push(`forbidden phrases found: ${result.forbidden.join(', ')}`);
-    throw new Error(`Fact check failed${options.label ? ` for ${options.label}` : ''}: ${details.join('; ')}. ${factSourceAdvice({ letterAnswers: Array.isArray(options.planTexts) })}`);
+    throw new Error(`Fact check failed${options.label ? ` for ${options.label}` : ''}: ${details.join('; ')}. ${factSourceAdvice({ letterAnswers: Array.isArray(options.planTexts), strictSource: options.strictSource })}`);
   }
   return result;
 }
@@ -5938,6 +5983,7 @@ function parseCliArgs(args) {
   let json = false;
   let help = false;
   const allowAsk = [];
+  let strictSource = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg.startsWith('--allow-ask=')) {
@@ -5955,6 +6001,8 @@ function parseCliArgs(args) {
       help = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--strict-source') {
+      strictSource = true;
     } else if (arg.startsWith('--')) {
       throw new Error(`unknown option: ${arg}`);
     } else if (!targetArg) {
@@ -5963,12 +6011,15 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help, allowAsk };
+  return { targetArg, sourcePaths, configPath, json, strictSource, help, allowAsk };
 }
+
+/** Whether HTML built by build-cv-html.mjs from a strict_source payload asks for the --strict-source check (#6792). */
+export const namesStrictSource = (html) => /<meta\s[^>]*name="career-ops-fact-policy"[^>]*content="strict-source"/i.test(html);
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--allow-ask=<id>[,<id>]] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--strict-source] [--allow-ask=<id>[,<id>]] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -5984,7 +6035,12 @@ A cv.md entry whose first line under its heading is <!-- visibility: hidden --> 
 evidence, and a document that names it is blocked. <!-- visibility: ask --> works the same
 until the run names it: --allow-ask=<id>, the heading as a slug (lowercase, dashes),
 after the candidate agreed for this application. An id that names no ask-first entry,
-a hidden one, or more than one stops the check with an error.`;
+a hidden one, or more than one stops the check with an error.
+
+--strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
+support a claim; forbidden_phrases and warn_phrases still apply. Hidden and ask-first entries in
+the article-digest.md beside a source still apply; it is evidence only if it is a source itself. An HTML target must be built
+from a payload with "strict_source": true, so later renders keep the same check.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -6646,14 +6702,14 @@ function runSelfTest(missingConfigPath) {
 }
 
 /** Print advisory facts (unsourced adoption claims, possible verb drift) for a human to confirm. */
-export function printAdvisoryFacts(facts = [], print = console.warn) {
+export function printAdvisoryFacts(facts = [], print = console.warn, adviceOptions = {}) {
   for (const claim of facts) {
     const { kind, value, line, sourceLine } = claim;
     if (kind === 'drift') {
       print(`  - possible verb drift: ${value}`);
       if (line && line !== value) print(`      CV:     ${line}`);
       if (sourceLine) print(`      source: ${sourceLine}`);
-      const advice = driftClaimAdvice(claim);
+      const advice = driftClaimAdvice(claim, adviceOptions);
       print(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
       continue;
     }
@@ -6674,9 +6730,9 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: {message: string, spans: string[]}|null}} result
  * @param {(line: string) => void} [print]
  */
-export function printFactWarnings(result, print = console.warn) {
+export function printFactWarnings(result, print = console.warn, adviceOptions = {}) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
-  printAdvisoryFacts(result.advisoryFacts, print);
+  printAdvisoryFacts(result.advisoryFacts, print, adviceOptions);
   for (const claim of result.unverifiableCounts ?? []) {
     const noun = countedNounWord(countPhraseWords(claim)) ?? claim.trim().split(/\s+/).pop();
     print(`  - count not checked: this CV states "${claim}"; no source counts ${noun}`);
@@ -6752,13 +6808,18 @@ export function runCli(args = process.argv.slice(2)) {
     return 1;
   }
   try {
-    const result = verifyFacts(readFileSync(targetPath, 'utf-8'), {
+    const target = readFileSync(targetPath, 'utf-8');
+    if (parsed.strictSource && /\.html?$/i.test(targetPath) && !namesStrictSource(target)) {
+      throw new Error(`${basename(targetPath)} does not name its fact policy, so a later render would check it against article-digest.md too. Set "strict_source": true in the CV payload and rebuild the HTML with build-cv-html.mjs.`);
+    }
+    const result = verifyFacts(target, {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
       cwd: process.cwd(),
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
       targetIsHtml: /\.html?$/i.test(targetPath),
+      strictSource: parsed.strictSource,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -6776,7 +6837,7 @@ export function runCli(args = process.argv.slice(2)) {
     }
     if (result.verdict === 'warn') {
       console.error(`CV fact check warning: ${basename(targetPath)}`);
-      printFactWarnings(result, console.error);
+      printFactWarnings(result, console.error, parsed);
       return 0;
     }
     console.error(`CV fact check failed: ${basename(targetPath)}`);
@@ -6792,7 +6853,7 @@ export function runCli(args = process.argv.slice(2)) {
         if (line && line !== value) console.error(`      CV:     ${line}`);
         if (sourceLine) console.error(`      source: ${sourceLine}`);
         if (kind === 'scope' || kind === 'drift') {
-          const advice = kind === 'scope' ? scopeClaimAdvice(claim) : driftClaimAdvice(claim);
+          const advice = kind === 'scope' ? scopeClaimAdvice(claim, parsed) : driftClaimAdvice(claim, parsed);
           console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
         }
         if (kind === 'hidden' || kind === 'ask-first') {
@@ -6805,7 +6866,7 @@ export function runCli(args = process.argv.slice(2)) {
       console.error('\nForbidden phrases found:');
       for (const phrase of result.forbidden) console.error(`  - ${phrase}`);
     }
-    console.error(`\n${factSourceAdvice()}`);
+    console.error(`\n${factSourceAdvice(parsed)}`);
     return 1;
   } catch (err) {
     if (parsed.json) {

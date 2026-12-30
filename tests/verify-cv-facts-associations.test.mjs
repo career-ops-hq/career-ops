@@ -73,7 +73,7 @@ const ROWS = [
 
 const tmp = mkdtempSync(join(tmpdir(), 'cv-associations-'));
 process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
-function check(change = {}, sourceText = CV, config = {}) {
+function check(change = {}, sourceText = CV, config = {}, strictSource = false) {
   const source = join(tmp, 'cv.md'), input = join(tmp, 'input.json'), output = join(tmp, 'cv.html');
   const configPath = join(tmp, 'policy.json');
   writeFileSync(source, sourceText);
@@ -86,7 +86,7 @@ function check(change = {}, sourceText = CV, config = {}) {
     env: { ...process.env, CAREER_OPS_ROOT: tmp, CAREER_OPS_PROFILE: '', CAREER_OPS_TRACKER: '' },
   });
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  return verifyFacts(readFileSync(output, 'utf8'), { sourcePaths: [source], configPath });
+  return verifyFacts(readFileSync(output, 'utf8'), { sourcePaths: [source], configPath, strictSource });
 }
 const EXPECTED = {
   1: ['block', 'employer'], 2: ['block', 'employer-association'],
@@ -148,6 +148,74 @@ test('the same metric in another job does not silently support this role', () =>
   assert.equal(result.verdict, 'warn');
   assert.ok(result.advisoryFacts.some(f => f.kind === 'metric-context'));
 });
+test('--strict-source blocks a metric that moved to another employer; a plain run only warns (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '')
+    .replace('## Education', '### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n- Cut cloud spend 30% across the platform.\n\n## Education');
+  const change = { bullets: ['Cut cloud spend 30% across the platform.'] };
+  const strict = check(change, source, {}, true);
+  assert.equal(strict.verdict, 'block', JSON.stringify(strict));
+  assert.ok(strict.unsupportedFacts.some(f => f.kind === 'metric-context'));
+  assert.equal(check(change, source).verdict, 'warn');
+});
+test('--strict-source reads a soft-wrapped source bullet as one line, so its own figure is not blocked (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('- Cut onboarding time 30% for new hires.', '- Managed 4\n  engineers.')
+    .replace('## Education', '### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n- Managed 4 engineers.\n\n## Education');
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+});
+const GLOBEX = (bullet) => `### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n${bullet}\n\n## Education`;
+test('--strict-source reads a trailing euro in job evidence as the global check does (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Cut costs by 50,000 €')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const result = check({ bullets: ['Cut costs by EUR 50,000'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+  // Only Globex supports the figure: it still blocks.
+  const moved = CV.replace('- Cut onboarding time 30% for new hires.', '')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const blocked = check({ bullets: ['Cut costs by EUR 50,000'] }, moved, {}, true);
+  assert.ok(blocked.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(blocked));
+});
+test('--strict-source finds a figure a wrapped source bullet holds elsewhere, so a moved figure blocks (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('## Education', GLOBEX('- Managed 4\n  engineers.'));
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.ok(result.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(result));
+});
+test('a plain run reads the same wrapped bullet as main does, so it adds no metric-context (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('## Education', GLOBEX('- Managed 4\n  engineers.'));
+  const plain = check({ bullets: ['Managed 4 engineers.'] }, source);
+  const context = [...plain.unsupportedFacts, ...plain.advisoryFacts].filter(f => f.kind === 'metric-context');
+  assert.deepEqual(context, [], JSON.stringify(plain));
+});
+test('an unchanged bullet cv.md soft-wraps raises no metric-context, with or without --strict-source (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Cut onboarding\n  time 30%.');
+  for (const strict of [false, true]) {
+    const result = check({ bullets: ['Cut onboarding time 30%.'] }, source, {}, strict);
+    assert.equal([...result.unsupportedFacts, ...result.advisoryFacts].some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+  }
+});
+test('a later role with bracketed dates on their own line keeps its own dates (#6792)', () => {
+  const source = CV.replace('## Education', '**Engineer**\n(2010 – 2012)\n- Built tools.\n\n## Education');
+  assert.equal(check({ role: 'Engineer', dates: '2010 – 2012', bullets: ['Built tools.'] }, source).unsupportedFacts.some(f => f.kind === 'employment-dates'), false);
+  assert.equal(check({ role: 'Engineer', dates: '2011 – 2012', bullets: ['Built tools.'] }, source).unsupportedFacts.some(f => f.kind === 'employment-dates'), true);
+});
+test('a plain run reads a trailing euro as main does; --strict-source reads it as the global check (#6792)', () => {
+  const source = CV.replace('## Education', GLOBEX('- Cut costs by 50,000 €'));
+  const kinds = (strict) => { const r = check({ bullets: ['Cut costs by EUR 50,000'] }, source, {}, strict); return [...r.unsupportedFacts, ...r.advisoryFacts].map(f => f.kind); };
+  assert.equal(kinds(false).includes('metric-context'), false);
+  assert.equal(kinds(true).includes('metric-context'), true);
+});
+test('--strict-source keeps concurrent roles at one employer apart by title (#6792)', () => {
+  const period = CV.match(/\*\*\n([^\n]+)\n/)[1];
+  const source = CV.replace('- Led a team of 4 engineers.\n', '').replace('## Education', `**Support Engineer**\n${period}\n- Led a team of 4 engineers.\n\n## Education`);
+  const run = (change, strict) => check({ bullets: ['Led a team of 4 engineers.'], ...change }, source, {}, strict);
+  assert.ok(run({}, true).unsupportedFacts.some(f => f.kind === 'metric-context'));
+  assert.equal(run({ role: 'Support Engineer' }, true).unsupportedFacts.some(f => f.kind === 'metric-context'), false);
+  assert.ok(run({ role: 'Reframed Title' }, true).coverage?.message.includes('could not be tied to one role'));
+  assert.equal([...run({}, false).unsupportedFacts, ...run({}, false).advisoryFacts].some(f => f.kind === 'metric-context'), false);
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
@@ -189,4 +257,25 @@ test('comma-delimited education details cannot turn a truthful pair into a block
   assert.equal(result.verdict, 'warn', JSON.stringify(result));
   assert.equal(result.unsupportedFacts.some(f => f.kind === 'education-association'), false);
   assert.ok(result.coverage?.message.includes('Education'));
+});
+
+// A later role written inline on its title line, `**Engineer** (2019 – 2022)`,
+// under the same employer heading as a first role dated on its own line (#6792).
+test('a kept inline-dated role under the same employer passes (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (2019 – 2022)\n\n## Education');
+  const result = check({ role: 'Engineer', dates: '2019 – 2022', bullets: [] }, source);
+  assert.equal(result.verdict, 'pass', JSON.stringify(result));
+});
+test('dates contradicting every role, inline or not, still block (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (2019 – 2022)\n\n## Education');
+  const result = check({ role: 'Engineer', dates: '2016 – 2019', bullets: [] }, source);
+  assert.ok(result.unsupportedFacts.some(f => f.kind === 'employment-dates'), JSON.stringify(result));
+});
+test('a bracket that is not dates does not start a role (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (Contract)\n\n## Education');
+  const result = check({ role: 'Senior Software Engineer', dates: '2022 – Present', bullets: [] }, source);
+  assert.equal(result.verdict, 'pass', JSON.stringify(result));
 });
