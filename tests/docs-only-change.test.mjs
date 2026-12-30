@@ -273,8 +273,14 @@ test('the three required checks are each reported by exactly one job', () => {
 });
 
 test('a failed or skipped classifier cannot stop a required check', () => {
-  for (const id of ['test', 'test-macos', 'test-windows', 'suite-ubuntu']) {
+  for (const id of ['test', 'suite-ubuntu']) {
     assert.match(jobs[id].if, /^\$\{\{ !cancelled\(\) \}\}$/, id);
+  }
+  // Off on a pull request only, where their shards never run: GitHub counts a
+  // job skipped by its if: as a passed required check. A docs_only condition
+  // here would let a queue run go green without the gate.
+  for (const id of ['test-macos', 'test-windows']) {
+    assert.equal(jobs[id].if, "${{ !cancelled() && github.event_name != 'pull_request' }}", id);
   }
   assert.equal(jobs['suite-ubuntu'].needs, 'changes');
   assert.deepEqual(jobs.test.needs, ['changes', 'suite-ubuntu']);
@@ -334,12 +340,12 @@ test('a gate passes on every shard passing, or on a skip that was meant, and on 
     assert.deepEqual(job.needs, ['changes', suite]);
     const [step] = job.steps;
     assert.equal(step.env.RESULT, `\${{ needs.${suite}.result }}`);
-    assert.equal(step.env.MAY_SKIP, "${{ github.event_name == 'pull_request' || needs.changes.outputs.docs_only == 'true' }}");
+    assert.equal(step.env.MAY_SKIP, "${{ needs.changes.outputs.docs_only == 'true' }}");
     // The script, run for every outcome GitHub reports.
     const outcome = (RESULT, MAY_SKIP) => spawnSync('bash', ['-c', step.run], { env: { ...process.env, RESULT, MAY_SKIP }, encoding: 'utf8' }).status;
     if (process.platform === 'win32') continue; // bash semantics checked where bash is native
     assert.equal(outcome('success', 'false'), 0);
-    assert.equal(outcome('skipped', 'true'), 0, 'a PR or docs-only change');
+    assert.equal(outcome('skipped', 'true'), 0, 'a docs-only change');
     assert.equal(outcome('skipped', 'false'), 1, 'skipped in a merge queue run of code: never green');
     for (const r of ['failure', 'cancelled', '']) assert.equal(outcome(r, 'true'), 1, `"${r}"`);
   }
