@@ -111,7 +111,7 @@ export function sameAnswers(a, b) {
 }
 
 /**
- * Whether a save (or a draft, which ends in a save) may run.
+ * Whether a save may run, including an explicit removal of the loaded list.
  *
  * A save replaces the stored section with the list on screen, so the saved
  * answers are the base the save is written against. Until they have loaded -
@@ -122,9 +122,17 @@ export function sameAnswers(a, b) {
  * the button's disabled state is one answer, not three conditions that can
  * drift apart.
  *
- * @param {{loaded: boolean, busy: unknown, count: number}} opts
+ * @param {{loaded: boolean, busy: unknown, count: number, clear?: boolean, base?: string}} opts
  * @returns {boolean}
  */
-export function canSaveAnswers({ loaded, busy, count }) {
+export function canSaveAnswers({ loaded, busy, count, clear = false, base }) {
+  return loaded === true && busy === null &&
+    (count > 0 || (count === 0 && clear === true && typeof base === "string" && base.length > 0));
+}
+
+/** Drafting must always have questions; an empty save is never a draft.
+ * @param {{loaded: boolean, busy: unknown, count: number}} opts
+ */
+export function canDraftAnswers({ loaded, busy, count }) {
   return loaded === true && busy === null && count > 0;
 }

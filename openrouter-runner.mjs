@@ -1108,9 +1108,9 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (skipped) console.log(`Skipped: ${skipped}`);
   if (admitted.length === 0) return 0;
 
-  await appendToPipeline(admitted);
+  const added = await appendToPipeline(admitted);
   await appendToScanHistory(admitted, localToday());
-  return admitted.length;
+  return added;
 }
 
 // ---------------------------------------------------------------------------
@@ -1462,7 +1462,12 @@ if (invokedDirectly && ['evaluate', 'eval', 'pipeline', 'apply', 'models'].inclu
 // a success.
 if (invokedDirectly) switch (command) {
   case 'scan':
-    await cmdScan();
+    try {
+      await cmdScan();
+    } catch (e) {
+      console.error(`ERROR: ${e.message}`);
+      process.exitCode = 1;
+    }
     break;
 
   case 'evaluate':

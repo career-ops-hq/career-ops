@@ -24,18 +24,16 @@ import {
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
-  MAX_ATTEMPTS,
   MAX_RUNS,
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
   writeJobPortals,
-  SCAN_TIMEOUT_MS,
-  scanTimeoutMs,
   touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
+import { MAX_ATTEMPTS, SCAN_TIMEOUT_MS, scanTimeoutMs } from "../../src/lib/scheduled-scan-timeout.mjs";
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -454,12 +452,12 @@ test("lock creation cleans directories when owner metadata writes fail", async (
 // This store used to classify that answer by platform: contention on win32, an
 // immediate throw elsewhere, with a `platform` option so both halves ran on
 // every runner. The shared protocol classifies by error code alone
-// (isMkdirContention), on every platform, and these tests follow it. POSIX
-// never answers mkdir with EPERM for contention, so the cost there is only
-// this: a genuine permissions failure waits out the lock budget instead of
-// throwing at once, and then surfaces as a timeout that names the EPERM (the
-// "persistent" test below). The core took that trade for #2777 because the
-// alternative on Windows was a writer killed mid-contention and its item lost.
+// (isMkdirContention), on every platform, and these tests follow it: a refusal
+// that lasts waits out the lock budget and then surfaces as a timeout that names
+// the EPERM (the "persistent" test below). The core took that trade for #2777
+// because the alternative on Windows was a writer killed mid-contention and its
+// item lost. The exception, off Windows, is a folder that cannot be written to:
+// that throws at once (tests/dir-lock.test.mjs). The folder here can be.
 function injectMkdirFailures(target, code, failures = Number.POSITIVE_INFINITY) {
   const state = { attempts: 0 };
   state.restore = patchFs("mkdirSync", (original) => (dir, ...args) => {
@@ -836,6 +834,26 @@ test("a job or the environment sets the scan time limit, bounded to 5-600 minute
     });
     assert.equal(timeout, 90 * 60_000);
     assert.equal(result.message, "Scanner timed out after 90 minutes.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a manual timeout snapshot overrides an edited job for every worker attempt", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-manual-snapshot-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    const timeouts = [];
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 25 }, {
+      scanTimeoutMinutes: 5,
+      env: { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" },
+      spawnFn: (_command, _args, options) => {
+        timeouts.push(options.timeout);
+        return { status: 1, stdout: "", stderr: "Synthetic failure" };
+      },
+    });
+    assert.deepEqual(timeouts, [300_000, 300_000, 300_000]);
+    assert.equal(result.state, "failed");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

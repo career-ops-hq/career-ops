@@ -40,7 +40,7 @@ function alreadyClosed(row, today) {
  * not.
  *
  * `scoreOf` is injected rather than imported: the one parser for a score cell
- * lives in lib/format.ts (`scoreNum`) and this module must not grow a second
+ * lives in lib/report-sections.mjs (`scoreNum`) and this module must not grow a second
  * definition of what "4.1/5" means.
  *
  * Generic in the row type so the caller keeps its own (`Application`) rather

@@ -212,8 +212,8 @@ function cleanup(sandbox) {
   const content = readFileSync(sb.followups, 'utf-8');
   const overrides = parseNextOverrides(content);
   const pinLines = content.split('\n').filter(l => l.trim().startsWith('- next #1 '));
-  if (pinLines.length === 2) pass('3. two pin lines now present for #1');
-  else fail(`3. two pin lines now present for #1 — got ${pinLines.length}`);
+  if (pinLines.length === 1) pass('3. forced seed replaces prior pins for #1');
+  else fail(`3. forced seed replaces prior pins for #1 — got ${pinLines.length}`);
   // parseNextOverrides keeps the LAST pin per app.
   const lastPin = pinLines[pinLines.length - 1];
   const lastDateMatch = lastPin.match(/#1\s+(\d{4}-\d{2}-\d{2})/);
