@@ -26,8 +26,8 @@
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { join } from 'node:path';
+import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 import {
   applyAtsComp as applyAtsCompToReport, compFromAts, compFromReport, writeCompFields,
 } from './lib/comp-fields.mjs';
@@ -100,12 +100,12 @@ function main() {
       console.error('usage: node backfill-comp.mjs [--apply] --file REPORT --ats "<salary text>"');
       process.exit(2);
     }
-    const r = applyAtsComp(resolve(file), flagValue(args, '--ats') ?? '', { apply });
+    const r = applyAtsComp(resolveUserPath(file, getCareerOpsRoot()), flagValue(args, '--ats') ?? '', { apply });
     console.log(`ats-comp ${r.status} ${file}${r.fields ? '  ' + fmt(r.fields) : ''}`);
     return;
   }
   const reportsDir = flagValue(args, '--reports');
-  const dir = reportsDir ? resolve(reportsDir) : join(getCareerOpsRoot(), 'reports');
+  const dir = reportsDir ? resolveUserPath(reportsDir, getCareerOpsRoot()) : join(getCareerOpsRoot(), 'reports');
   const { counts, rows } = backfillReports(dir, { apply });
 
   if (args.includes('--json')) {

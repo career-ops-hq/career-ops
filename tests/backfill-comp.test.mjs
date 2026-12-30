@@ -118,6 +118,21 @@ test('--apply --file=REPORT --ats=TEXT writes that report and no other', () => {
   });
 });
 
+test('relative --file and --reports resolve from the data root', () => {
+  withDir((root) => {
+    mkdirSync(join(root, 'reports'));
+    writeFileSync(join(root, 'reports', '001-northwind.md'), POSTED);
+    const script = fileURLToPath(new URL('../backfill-comp.mjs', import.meta.url));
+    const run = (...args) => spawnSync(process.execPath, [script, ...args],
+      { cwd: tmpdir(), env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+    const all = run('--reports=reports', '--json');
+    assert.equal(all.status, 0, all.stderr);
+    assert.equal(JSON.parse(all.stdout).counts.total, 1);
+    const one = run('--file=reports/001-northwind.md', '--ats=90000-100000 USD');
+    assert.equal(one.status, 0, one.stderr);
+  });
+});
+
 test('an ATS figure is held back when Block D has an unattributed range', () => {
   withDir((dir) => {
     const path = join(dir, '003-unclear.md');
