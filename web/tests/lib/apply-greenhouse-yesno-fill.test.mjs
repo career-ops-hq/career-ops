@@ -41,7 +41,7 @@ function recordingSession() {
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [] }),
   };
   const page = {
-    screenshot: async () => Buffer.from("fixture"),
+    on() {}, off() {}, screenshot: async () => Buffer.from("fixture"),
     frames: () => [frame],
     waitForTimeout: async () => {},
     keyboard: { insertText: async () => {}, press: async () => {} },
