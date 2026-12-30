@@ -331,13 +331,18 @@ function loadActiveInterviewsWithLines(interviewsFile) {
 }
 
 // --- git blame timestamp (Tier 2 tiebreak) ---
-// Variables that tell git where a repository is. With one of them inherited
-// (a git hook sets GIT_DIR), the working directory would stop deciding which
-// repository is asked about the file.
+// Variables that tell git where a repository is or rewrite its history. With
+// one of them inherited (a git hook sets GIT_DIR), the working directory would
+// stop deciding which repository is asked about the file, or a line would get
+// another commit's date. The list is `git rev-parse --local-env-vars` without
+// its three config names, plus GIT_CEILING_DIRECTORIES: the blame starts in the
+// file's folder, below the repository root, and a ceiling at that root would
+// keep git from finding the repository.
 const GIT_LOCATION_ENV = [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR',
   'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_PREFIX',
+  'GIT_GRAFT_FILE', 'GIT_SHALLOW_FILE', 'GIT_NO_REPLACE_OBJECTS',
+  'GIT_REPLACE_REF_BASE', 'GIT_PREFIX', 'GIT_CEILING_DIRECTORIES',
 ];
 
 /**
