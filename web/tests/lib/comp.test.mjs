@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   HOURS_PER_YEAR,
   annualize,
@@ -320,4 +321,9 @@ test("withLocations ignores a number whose company and role differ from the inde
     [{ n: "5", company: "Acme", role: "Engineer", location: "Oslo" }],
   );
   assert.equal(same.location, "Oslo");
+});
+
+test("readCompRows passes the web's resolved profile path to the tracker query", () => {
+  const src = readFileSync(new URL("../../src/lib/comp-server.ts", import.meta.url), "utf8");
+  assert.match(src, /env: coreProfileEnv\(careerOpsRoot\(\)\)/);
 });

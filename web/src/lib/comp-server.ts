@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { coreProfileEnv, getProfilePath } from "@/lib/core/profile-path.mjs";
 import { profileComp, readCompensation, withLocations } from "@/lib/comp.mjs";
 
 export type CompFields = {
@@ -58,7 +58,7 @@ export function readCompRows(): Promise<CompRow[]> {
     execFile(
       process.execPath,
       [rootScript("tracker"), "query", "--json"],
-      { cwd: resolveCodeRoot(process.cwd(), process.env), windowsHide: true, timeout: QUERY_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
+      { cwd: resolveCodeRoot(process.cwd(), process.env), env: coreProfileEnv(careerOpsRoot()), windowsHide: true, timeout: QUERY_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
       (err, stdout) => {
         if (err) return resolve([]);
         try {
