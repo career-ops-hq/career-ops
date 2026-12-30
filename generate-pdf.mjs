@@ -82,7 +82,7 @@
  */
 
 import { resolve, dirname, relative, sep, isAbsolute, basename, join } from 'path';
-import { readFile } from 'fs/promises';
+import { open, readFile } from 'fs/promises';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
@@ -1827,6 +1827,19 @@ function readSourceMtime(filePath) {
   }
 }
 
+async function readHtmlWithSourceMtime(filePath) {
+  let handle;
+  try {
+    handle = await open(filePath, 'r');
+    const st = await handle.stat();
+    const html = await handle.readFile('utf-8');
+    const mtimeMs = Number.isFinite(st.mtimeMs) && st.mtimeMs > 0 ? st.mtimeMs : undefined;
+    return { html, sourceMtime: mtimeMs };
+  } finally {
+    await handle?.close();
+  }
+}
+
 /**
  * Record a generated PDF in data/pdf-index.tsv so tools can map a tracker
  * report number to the exact PDF (and its source HTML for regeneration).
@@ -2279,7 +2292,7 @@ async function generatePDF() {
   const budgetSource = budget.fromProfile.length > 0 ? ` — ${budget.fromProfile.join(' and ')} from config/profile.yml` : '';
   console.log(`📐 Page budget: ${budget.maxPages}${budget.strictPages ? ' (strict)' : ' (warning only)'}${budgetSource}`);
 
-  let html = await readFile(inputPath, 'utf-8');
+  let { html, sourceMtime: inputSourceMtime } = await readHtmlWithSourceMtime(inputPath);
   let cvMarkdown = '';
   try {
     cvMarkdown = await readFile(resolve(workspaceRoot, 'cv.md'), 'utf-8');
@@ -2324,7 +2337,7 @@ async function generatePDF() {
 
   const effectiveSourceMtime = Number.isFinite(sourceMtime) && sourceMtime > 0
     ? sourceMtime
-    : readSourceMtime(inputPath);
+    : inputSourceMtime;
 
   const result = await renderHtmlToPdf(html, outputPath, {
     format,
@@ -2522,7 +2535,7 @@ async function runBatchFromManifest(manifestPath, globals) {
         throw new Error(`output escapes the tracker workspace: ${entryOutput}`);
       }
 
-      let html = await readFile(entryInput, 'utf-8');
+      let { html, sourceMtime: inputSourceMtime } = await readHtmlWithSourceMtime(entryInput);
       // Same order as the single render: strip the bare-header sections, then
       // reorder, so the guard judges the document that will actually be
       // printed. Without this the batch path rendered N CVs with cv.sections
@@ -2543,7 +2556,7 @@ async function runBatchFromManifest(manifestPath, globals) {
 
       const entrySourceMtime = Number.isFinite(Number(spec.sourceMtime)) && Number(spec.sourceMtime) > 0
         ? Number(spec.sourceMtime)
-        : readSourceMtime(entryInput);
+        : inputSourceMtime;
 
       entries.push({
         _idx: i,

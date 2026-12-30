@@ -424,6 +424,12 @@ export async function renderEditedPdf(load: Extract<StudioLoad, { ok: true }>, e
     return { ok: false, error: undeliveredRenderError(render, editedPdf) };
   }
   const warnings = render.stderr.split("\n").map((l: string) => l.trim()).filter(Boolean);
+  // If source arbitration kept a newer render's manifest row, surface this as
+  // the changed-CV outcome rather than reporting delivery success with
+  // indexed: false.
+  if (warnings.some((w) => w.startsWith("⚠️  Manifest not updated:") && w.includes("already recorded another PDF"))) {
+    return { ok: false, error: "changed" };
+  }
   const mark = await markTrackerReady({ spawnFn: spawn, execPath: process.execPath, coreRoot: resolveCodeRoot(process.cwd(), process.env), dataRoot: root, reportNum: load.reportNum });
   if (!mark.ok) warnings.push(`PDF rendered, but the tracker's PDF column was not updated${mark.data?.error ? `: ${mark.data.error}` : "."}`);
   const index = await pdfPathStatusForReport(load.reportNum);

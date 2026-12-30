@@ -315,7 +315,9 @@ export function keepTailoredHtml(pdfPaths, warnings) {
     fs.rmSync(published, { force: true });
     stagingDir = fs.mkdtempSync(path.join(path.dirname(published), ".cv-html-"));
     const staged = path.join(stagingDir, "tailored.html");
+    const { atime, mtime } = fs.statSync(pdfPaths.html);
     fs.copyFileSync(pdfPaths.html, staged);
+    fs.utimesSync(staged, atime, mtime);
     fs.renameSync(staged, published);
   } catch (err) {
     warnings.push(`PDF rendered, but its HTML was not kept for the CV Studio: ${err.message}`);
