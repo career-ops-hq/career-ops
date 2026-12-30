@@ -48,14 +48,14 @@ export const SENSITIVE_PATTERNS = [
     // now or in the future require sponsorship for employment".
     category: "visa",
     pattern:
-      /\b(visas?|sponsorship|sponsor|immigration|work permits?|h-?1-?b|tn visa|green card|citizenship|citizen of|nationality|residency status|permanent resident)\b/i,
+      /\b(visas?|visum|visado|parrainage de visa|sponsorship|sponsor|immigration|work permits?|h-?1-?b|tn visa|green card|citizenship|citizen of|nationality|residency status|permanent resident|aufenthaltstitel|niederlassungserlaubnis|titre de s[eé]jour|permis de travail|verblijfsvergunning|permesso di soggiorno|visto de trabalho|zezwolenie na pobyt|uppeh[aå]llstillst[aå]nd|arbeitsvisum|visum)(?![\p{L}\p{N}])/iu,
   },
   {
     // Right to work. Written as prefixes rather than whole words because the
     // forms spell it a dozen ways ("authorised", "authorization", "authorized").
     category: "work-authorization",
     pattern:
-      /(\bwork authoris|\bwork authoriz|\bemployment authoris|\bemployment authoriz|\bauthoris(?:ed|ation) to work|\bauthoriz(?:ed|ation) to work|\blegally (?:able|entitled|authoris|authoriz)|\bright to work\b|\beligib(?:le|ility) to work)/i,
+      /(\bwork authoris|\bwork authoriz|\bemployment authoris|\bemployment authoriz|\bauthoris(?:ed|ation) to work|\bauthoriz(?:ed|ation) to work|\blegally (?:able|entitled|authoris|authoriz)|\bright to work\b|\beligib(?:le|ility) to work|\barbeitserlaubnis|\barbeitsberechtigung|\bberechtigt\b[^?.\n]{0,40}?\bzu\s+arbeiten|\bzur\s+arbeit\s+berechtigt|\bautoris[eé]e?\s+(?:à|a)\s+travailler|\bautorisation de travail|\bdroit de travailler|\bwerkvergunning|\brecht om te werken|\b(?:het\s+recht|gemachtigd|gerechtigd)\b[^?.\n]{0,50}?\bte\s+werken|\bautorizad[oa]\s+(?:para|a)\s+trabajar|\bautorizaci[oó]n (?:para trabajar|de trabajo)|\bautorizzat[oa]\s+a\s+lavorare|\bautorizzazione al lavoro|\bpermesso di lavoro|\bautorizad[oa]\s+(?:para|a)\s+trabalhar|\bautoriza[cç][aã]o (?:de trabalho|para trabalhar)|\bpozwolenie na prac[eę]|\bzezwolenie na prac[eę]|\bprawo do pracy|\barbetstillst[aå]nd|\br[aä]tt att arbeta|\bpermiso de trabajo)/i,
   },
   {
     // Pay. "compensation" is included knowing it also catches a question about
@@ -68,14 +68,14 @@ export const SENSITIVE_PATTERNS = [
     // expectations" only ever matched by accident of the bare `salary`.
     category: "salary",
     pattern:
-      /\b(salary|salaries|compensation|remuneration|current pay|expected pay|desired pay|salary expectations?|pay expectations?|pay range|expected rate|desired rate|rate expectations?|hourly rate|day rate|equity expectations?|bonus expectations?)\b/i,
+      /\b(?:(salary|salaries|compensation|remuneration|current pay|expected pay|desired pay|salary expectations?|pay expectations?|pay range|expected rate|desired rate|rate expectations?|hourly rate|day rate|equity expectations?|bonus expectations?)\b|(gehaltsvorstellung(?:en)?|gehaltswunsch|gehaltserwartung(?:en)?|gehalt|geh[aä]lter|verg[uü]tung|pr[eé]tentions? salariales?|salaire(?:s)?|r[eé]mun[eé]ration|salarisverwachting(?:en)?|salariswens(?:en)?|salaris|beloning|expectativas? salarial(?:es)?|pretensi[oó]n(?:es)? salarial(?:es)?|salario esperado|salarios?|remuneraci[oó]n|retribuzione attesa|aspettative salariali|retribuzione|stipendio|pretens(?:[aã]o|[oõ]es) salaria(?:l|is)|sal[aá]rio desejado|sal[aá]rios?|oczekiwania (?:finansowe|p[lł]acowe)|wynagrodzeni(?:e|a)|l[oö]nef[oö]rv[aä]nt(?:an|ning(?:ar)?)|l[oö]neanspr[aå]k(?:en)?|l[oö]n)(?![\p{L}\p{N}]))/iu,
   },
   {
     // Protected characteristics, plus the self-identification blocks that carry
     // them. Accommodation and medical questions sit here for the same reason.
     category: "demographic",
     pattern:
-      /\b(gender|sex|race|racial|ethnicity|ethnic|disabilit(?:y|ies)|veterans?|sexual orientation|pronouns|marital status|religion|religious|date of birth|birth ?date|your age|age range|age group|how old are you|eeoc?|equal (?:employment )?opportunity|protected (?:veteran|class)|self-?identif|reasonable accommodation|medical condition|pregnan)/i,
+      /\b(?:(gender|sex|race|racial|ethnicity|ethnic|disabilit(?:y|ies)|veterans?|sexual orientation|pronouns|marital status|religion|religious|date of birth|birth ?date|your age|age range|age group|how old are you|eeoc?|equal (?:employment )?opportunity|protected (?:veteran|class)|self-?identif|reasonable accommodation|medical condition|pregnan)|(nationalit[aä]t|nationalitet|staatsangeh[oö]rigkeit|geschlecht|geburtsdatum|familienstand|nationalit[eé]|situation de famille|date de naissance|nationaliteit|geslacht|geboortedatum|burgerlijke staat|nacionalidad|g[eé]nero|fecha de nacimiento|estado civil|cittadinanza|nazionalit[aà]|identit[aà]\s+di\s+genere|genere(?!\s+(?:di|del|dello|della|dei|degli|delle)\b(?!\s+(?:appartenenza|identit[aà]|riferimento)))|data di nascita|nacionalidade|g[eê]nero|data de nascimento|obywatelstwo|narodowo[sś][cć]|p[lł]e[cć]|data urodzenia|medborgarskap|kön|f[oö]delsedatum)(?![\p{L}\p{N}]))/iu,
   },
   {
     // Background and legal history.
@@ -106,7 +106,10 @@ export const SENSITIVE_PATTERNS = [
  * @returns {SensitiveCategory | null} The category, or null when nothing matches.
  */
 export function sensitiveCategory(text) {
-  const s = String(text ?? "");
+  // Normalize to NFC first: an accented label typed with a combining character
+  // ("Lo\u0308n") is the same visible word as "Lön", and the patterns carry the
+  // precomposed forms only.
+  const s = String(text ?? "").normalize("NFC");
   if (!s.trim()) return null;
   for (const { category, pattern } of SENSITIVE_PATTERNS) {
     if (pattern.test(s)) return category;
