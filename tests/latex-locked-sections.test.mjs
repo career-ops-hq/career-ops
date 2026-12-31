@@ -275,6 +275,19 @@ test('a bold project name ends the heading, whatever punctuation it holds', asyn
   }
 });
 
+test('a linked, italic or code project name may hold a separator', async (t) => {
+  for (const name of ['[Ledger: Pro](https://example.com/ledger)', '[**Ledger: Pro**](https://example.com/ledger)',
+    '**[Ledger: Pro](https://example.com/ledger)**', '[`Ledger: Pro`](https://example.com/ledger)', '*Ledger: Pro*', '`Ledger: Pro`']) {
+    const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line',
+      `- ${name} -- Keeps books from the command line`);
+    const root = workspace(t, { cv, locked: ['Projects'] });
+    const project = (title, bullet) => build(root, (p) => { p.projects = [{ name: title, dates: '', bullets: [bullet] }]; });
+    assert.equal(await runLatexLockedSections(project('Ledger: Pro', 'Keeps books from the command line'), { root }), null, name);
+    assert.match(await runLatexLockedSections(project('Ledger: Pro Keeps books', 'from the command line'), { root }), /split, merged/, name);
+    assert.match(await runLatexLockedSections(project('Ledger', 'Pro Keeps books from the command line'), { root }), /split, merged/, name);
+  }
+});
+
 test('a separator inside the description does not move the end of the heading', async (t) => {
   for (const [head, name] of [['**Ledger CLI:**', 'Ledger CLI:'], ['**Ledger CLI**:', 'Ledger CLI'],
     ['**Ledger CLI** --', 'Ledger CLI'], ['Ledger CLI:', 'Ledger CLI'], ['**Ledger CLI**', 'Ledger CLI']]) {
