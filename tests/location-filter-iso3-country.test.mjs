@@ -77,3 +77,12 @@ test('a trailing USA matches a list that names the United States', () => {
   }
   assert.equal(allow('Usa, Oita, JP'), false);
 });
+
+test('a foreign address in parentheses outranks a trailing USA', () => {
+  const allow = buildLocationFilter({ allow: ['United States'] });
+  const block = buildLocationFilter({ block: ['United States'] });
+  assert.equal(allow('Remote, USA (Oita, JP)'), false);
+  assert.equal(block('Remote, USA (Oita, JP)'), true);
+  assert.equal(allow('Austin, TX, USA (Hybrid)'), true);
+  assert.equal(block('Austin, TX, USA (Hybrid)'), false);
+});

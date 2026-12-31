@@ -1029,7 +1029,11 @@ export function buildLocationFilter(locationFilter) {
     // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
     // "St Louis, MO, USA" names the US as "..., US" does. trailingCountryCodes
     // leaves USA to text matching, which misses a list that says "United States".
-    const countryCodes = TRAILING_USA.test(original)
+    // "Remote, USA (Oita, JP)" is the Japanese city, so an address in
+    // parentheses that names another country wins over the trailing USA.
+    const foreignAddress = [...original.matchAll(/\(([^()]*)\)/g)]
+      .some(([, inner]) => placeCountryCodes(inner.trim()).some((code) => code !== 'US'));
+    const countryCodes = TRAILING_USA.test(original) && !foreignAddress
       ? [...placeCountryCodes(original), 'US']
       : placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
