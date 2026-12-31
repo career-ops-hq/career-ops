@@ -95,6 +95,18 @@ test('two spellings that each keep a hyphen are audited once, and the first is k
   );
 });
 
+test('a title only the reported spelling matches is counted under the kept one', () => {
+  // A match on a written hyphen may start mid-word ("Ecommerce"), so here only
+  // the second spelling matches.
+  const r = audit(
+    { positive: ['commerce-platform engineering', 'commerce platform-engineering'] },
+    [{ url: 'https://x.example/1', title: 'Ecommerce Platform-Engineering Lead' }],
+    new Map(),
+  );
+  assert.equal(r.unmatchedRows, 0);
+  assert.deepEqual(r.rows.map((x) => [x.keyword, x.hits, x.unique]), [['commerce-platform engineering', 1, 1]]);
+});
+
 test('spellings that match different titles stay separate keywords', () => {
   for (const positive of [['e-commerce', 'e commerce'], ['full stack', 'word:full-stack'], ['full stack', 'fullstack']]) {
     const r = audit({ positive }, [{ url: 'https://x.example/1', title: 'Office Manager' }], new Map());

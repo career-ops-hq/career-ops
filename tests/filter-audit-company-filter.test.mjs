@@ -160,3 +160,20 @@ test('conflicting CJK entities may spell one keyword differently', () => {
   assert.equal(r.unmatchedRows, 0);
   assert.deepEqual(r.companyRows.map((x) => [x.keyword, x.hits, x.unique]), [['Full Stack', 2, 2]]);
 });
+
+test('a CJK entity is not credited with a title only the other one\'s spelling matches', () => {
+  // "commerce platform" matches "Ecommerce Platform", "commerce-platform" does not.
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [
+      { name: '株式会社アカネ', title_filter: { positive: ['commerce-platform'] } },
+      { name: '合同会社アカネ', title_filter: { positive: ['commerce platform'] } },
+    ],
+  };
+  const r = audit(cfg.title_filter, [
+    row(1, 'Ecommerce Platform Engineer', '株式会社アカネ'),
+    row(2, 'Ecommerce Platform Engineer', '合同会社アカネ'),
+  ], new Map(), companyTitleFilters(cfg));
+  assert.equal(r.unmatchedRows, 1);
+  assert.deepEqual(r.companyRows.map((x) => [x.keyword, x.hits]), [['commerce platform', 1]]);
+});

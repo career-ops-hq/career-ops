@@ -138,22 +138,23 @@ export function readScoresByUrl(reports) {
 // spacing, or a hyphen the title filter also reads as a space.
 const keywordKey = (keyword) => spacedSpelling(foldTitle(keyword).trim());
 
+const usableKeywords = (list) => (Array.isArray(list) ? list : [])
+  .filter((k) => typeof k === 'string' && k.trim());
+
 // matchedTitleKeywords returns one hit per entry, so a duplicate ("AI" twice, or
 // "AI" and "ai") gave one title two hits, zeroed `unique` for both and called a
 // load-bearing keyword redundant. The first spelling is kept; the rest are
 // reported. A fully spaced spelling replaces a hyphenated one kept before it:
 // it matches everything the hyphenated one does, but not the other way round
 // ("commerce platform" matches "Ecommerce Platform", "commerce-platform" does
-// not), so deleting the reported one loses no job (#10586). Two spellings that
-// each keep a hyphen ("go-to market", "go to-market") are one keyword too, or
-// each would take the other's unique hits. The kept one may not cover the
-// reported one when a match starts mid-word, so there deleting the reported one
-// can lose a title.
+// not), so deleting the reported one loses no job (#10586). Of two spellings
+// that each keep a hyphen ("go-to market", "go to-market"), either may match a
+// title the other misses when the match starts mid-word. So every spelling is
+// replayed, and `keptByKey` names the one its hits count under.
 function dedupePositives(list) {
   const byKey = new Map();
   const duplicates = [];
-  for (const k of Array.isArray(list) ? list : []) {
-    if (typeof k !== 'string' || !k.trim()) continue;
+  for (const k of usableKeywords(list)) {
     const key = keywordKey(k);
     const isSpaced = (keyword) => foldTitle(keyword).trim() === key;
     const kept = byKey.get(key);
@@ -163,7 +164,7 @@ function dedupePositives(list) {
       byKey.set(key, k);
     } else duplicates.push(k);
   }
-  return { positives: [...byKey.values()], duplicates };
+  return { positives: [...byKey.values()], duplicates, keptByKey: byKey };
 }
 
 const newStat = (keyword) => ({ keyword, hits: 0, unique: 0, scored: 0, scoreSum: 0, examples: [] });
@@ -184,7 +185,7 @@ export function companyTitleFilters(cfg) {
   for (const entry of entries) {
     const own = entry?.title_filter;
     if (!own || typeof own !== 'object' || Array.isArray(own)) continue;
-    const { positives } = dedupePositives(own.positive);
+    const positives = usableKeywords(own.positive);
     const key = normalizeCompanyName(entry.name);
     if (!positives.length || !key) continue;
     const prior = byCompany.get(key);
@@ -203,28 +204,22 @@ export function companyTitleFilters(cfg) {
 }
 
 export function audit(titleFilter, history, scoresByUrl, companyFilters = new Map(), { titleRejected = 0 } = {}) {
-  const { positives, duplicates } = dedupePositives(titleFilter?.positive);
-  const filter = { ...titleFilter, positive: positives };
+  const { positives, duplicates, keptByKey } = dedupePositives(titleFilter?.positive);
+  const filter = { ...titleFilter, positive: usableKeywords(titleFilter?.positive) };
 
   const stats = new Map(positives.map((k) => [k, newStat(k)]));
   // A company's own filter replaces the global one: its rows are replayed against it.
   const scopes = new Map();
   for (const [key, { company, names, positive, contribs }] of companyFilters) {
-    const own = dedupePositives(positive).positives;
+    const own = dedupePositives(positive);
     // Keyword provenance is kept per contributing entry: the pooled key
     // merges a KK with a GK, and a row must only ever be replayed against
     // the entries whose explicit form does not conflict with it.
-    // Each entry uses the pooled spelling of its keywords, which is the one
-    // `stats` counts under.
-    const pooledSpelling = new Map(own.map((k) => [keywordKey(k), k]));
-    const kept = contribs ?? [{ name: names?.[0] ?? company, positive }];
     scopes.set(key, {
-      filter: { positive: own },
-      contribs: kept.map((c) => ({
-        name: c.name,
-        positive: dedupePositives(c.positive).positives.map((k) => pooledSpelling.get(keywordKey(k))),
-      })),
-      stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
+      filter: { positive },
+      contribs: contribs ?? [{ name: names?.[0] ?? company, positive }],
+      keptByKey: own.keptByKey,
+      stats: new Map(own.positives.map((k) => [k, { company, ...newStat(k) }])),
     });
   }
   const companyKeys = new Map();
@@ -247,7 +242,8 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
     const rowFilter = !scope ? filter
       : compatible.length === scope.contribs.length ? scope.filter
       : { positive: [...new Set(compatible.flatMap((c) => c.positive))] };
-    const hit = matchedTitleKeywords(row.title, rowFilter);
+    const kept = scope ? scope.keptByKey : keptByKey;
+    const hit = [...new Set(matchedTitleKeywords(row.title, rowFilter).map((k) => kept.get(keywordKey(k))))];
     if (hit.length === 0) {
       // Present in history but matched nothing: the filter changed since this
       // row was recorded. Worth surfacing rather than silently dropping.
