@@ -16,6 +16,7 @@ import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
+import { statusLogAppliedDate as statusLogAppliedDateFromText } from "@/lib/application-dates.mjs";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import {
@@ -312,12 +313,35 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
   return additions;
 }
 
+async function statusLogAppliedDate(root: string, rowNum: number): Promise<string | null> {
+  const appsPath = resolveTrackerPath(root);
+  const logPath = path.join(path.dirname(appsPath), "status-log.tsv");
+  let content = "";
+  try {
+    content = fs.readFileSync(logPath, "utf8");
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") throw err;
+    return null;
+  }
+  const core = await import(/* webpackIgnore: true */ pathToFileURL(rootScript("followup-cadence")).href);
+  return statusLogAppliedDateFromText(content, rowNum, core);
+}
+
 /**
  * The day a kit that is not saved yet was first marked applied, as its additions
  * tell it, or null. A save that finishes an earlier one is not a new application.
  */
-function firstSaveDay(additions: { date: string }[], today: string) {
-  return additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= today).sort()[0] ?? null;
+function firstSaveDay(
+  additions: { date: string }[],
+  today: string,
+  statusLogDay?: string | null,
+  finishing?: boolean,
+) {
+  const additionsDate = additions
+    .map(({ date }) => date)
+    .filter((date) => isRealISODate(date) && date <= today)
+    .sort()[0] ?? null;
+  return additionsDate ?? statusLogDay ?? (finishing ? today : null);
 }
 
 /**
@@ -336,6 +360,25 @@ async function evaluatedAfter(root: string, company: string, role: string, day: 
     && (normalizeCompany(row.company) === normalizeCompany(company)
       || companiesMatchIgnoringCorporateForm(row.company, company))
     && roleFuzzyMatch(role, row.role));
+}
+
+export class PartialSaveError extends Error {}
+
+/**
+ * set-status exits 0 once the status is written, even when the status-log line
+ * or the follow-up could not be. Storing the kit as applied then would leave
+ * that part missing with no way to retry (#10526). Throw so the kit stays
+ * unsaved; the status that was written stays, and saving again repairs the rest.
+ */
+export function assertStatusComplete(rowNum: number, stdout: string, repairing = false) {
+  const out: any = extractJson(stdout);
+  if (!out || typeof out !== "object") return;
+  const failed = new Set<string>();
+  if (out.followupSeeded?.reason === "error" || (repairing && out.followupMissing)) failed.add("the follow-up");
+  if (out.statusLogged === false || out.statusLogRepair?.error || (repairing && out.statusLogMissing)) failed.add("the status log");
+  if (failed.size) {
+    throw new PartialSaveError(`The status of row #${rowNum} was saved, but ${[...failed].join(" and ")} could not be written. Save again to finish.`);
+  }
 }
 
 export async function syncKitToTracker(kit: any, kitFile?: string) {
@@ -401,9 +444,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   // Read before the tracker, so an addition another merge takes in between is
-  // seen in one of the two. An addition that cannot be read stops only a kit with
-  // no row: saving it as new could repeat one that is waiting, and merge-tracker
-  // fails on a file it cannot read.
+  // seen in one of the two. Without a row, an unreadable addition could repeat
+  // a waiting save. A marked unsaved row also needs additions to recover its
+  // first-click date; an unreadable one may be earlier than its ledger date.
   const additionsDir = path.join(root, "batch", "tracker-additions");
   let waiting: ReturnType<typeof kitAdditions> = [];
   let additionsError: unknown;
@@ -413,11 +456,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     additionsError = err;
   }
   let selected = await findRow();
-  if (!selected && additionsError) throw additionsError;
   // An unsaved kit whose marker is already on the row: an earlier save was cut
   // off. Without the marker the user may have set Applied, and may have removed
   // the follow-up, so nothing is added there.
   const finishing = !kit.appliedAt && !!selected && hasKitMarker(selected.notes, kit.id);
+  if ((!selected || finishing) && additionsError) throw additionsError;
   if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses
@@ -433,13 +476,24 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     selected = marked.length === 1 ? marked[0] : await findRow();
   }
 
-  if (!kit.appliedAt) {
+  let appliedAt = kit.appliedAt;
+  if (!appliedAt) {
     // Also the merged ones: the earlier save may have stopped after the merge.
-    // What cannot be read is skipped, since only the date is at stake.
-    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: true });
-    const first = firstSaveDay([...waiting, ...read(additionsDir), ...read(path.join(additionsDir, "merged"))], day);
+    // A tracked kit with no partial-save marker does not need additions to
+    // repair history. Preserve its best-effort recovery of any readable dates.
+    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: !!selected && !finishing });
+    const additions = [
+      ...waiting,
+      ...read(additionsDir),
+      ...read(path.join(additionsDir, "merged")),
+    ];
+    const additionsDate = additions.map(({ date }) => date).filter((date) => isRealISODate(date) && date <= day).sort()[0] ?? null;
+    const statusLogDay = !additionsDate && finishing && selected
+      ? await statusLogAppliedDate(root, selected.number)
+      : null;
+    const first = firstSaveDay(additions, day, statusLogDay, finishing);
     // Midday, so that the page shows the same day in this time zone.
-    kit.appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
+    appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
     day = first ?? day;
   }
 
@@ -457,6 +511,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       throw new Error(`Status update failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
 
+    assertStatusComplete(rowNum, statusRes.stdout, finishing);
+
+    kit.appliedAt = appliedAt;
     kit.trackerNum = rowNum;
     kit.reportLink = reportLink;
     if (kitFile) {
@@ -525,7 +582,10 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
 
+    assertStatusComplete(trackerRowNum, statusRes.stdout);
+
     // Saved last: the page offers no retry for a kit that is saved as applied.
+    kit.appliedAt = appliedAt;
     kit.trackerNum = trackerRowNum;
     kit.reportLink = reportLink;
     if (kitFile) {
@@ -795,7 +855,7 @@ export async function PATCH(req: Request) {
       trackerInfo = await syncKitToTracker(kit, file);
     } catch (err: any) {
       console.error("Failed to sync application kit to tracker:", err?.message || err);
-      return Response.json({ error: "The tracker update failed. Check data/applications.md before you retry." }, { status: 500 });
+      return Response.json({ error: err instanceof PartialSaveError ? err.message : "The tracker update failed. Check data/applications.md before you retry." }, { status: 500 });
     }
     return Response.json({ kit, trackerInfo });
   });
