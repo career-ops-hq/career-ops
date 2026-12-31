@@ -113,6 +113,15 @@ location:
   # For remote roles outside your country:
   # onsite_availability: "1 week/month in any city"
 
+# Optional. Periods when you cannot start a job or attend an interview. An
+# evaluation adds a one-line warning when a posting states a start date or
+# interview dates inside one of them. It never changes the score. Both days are
+# included, written as YYYY-MM-DD. No reason is needed, so none is stored.
+#
+# unavailable:
+#   - from: 2027-02-01
+#     to: 2027-03-15
+
 # Optional. Only read by the Singapore market mode (modes/sg/): your work
 # status there. One of: citizen | pr | pass-holder | foreign. Omit → the mode
 # treats you as foreign (Employment Pass sponsorship required) and says so.

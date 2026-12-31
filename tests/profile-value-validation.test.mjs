@@ -172,3 +172,32 @@ test('doctor names a CAREER_OPS_PROFILE outside the root in the warning summary'
   assert.ok(summary.includes(`${elsewhere}: 1 issue`), summary);
   assert.doesNotMatch(summary, /config\/profile\.yml/);
 });
+
+test('valid unavailable periods, and an absent or empty list, pass', () => {
+  for (const ok of [
+    'spend_tier: standard\n',
+    'unavailable:\n',
+    'unavailable: []\n',
+    'unavailable:\n  - from: 2027-02-01\n    to: 2027-03-15\n',
+    'unavailable:\n  - from: "2027-05-10"\n    to: "2027-05-10"\n',
+  ]) {
+    assert.deepEqual(validateProfile(ok, EXAMPLE, 'config/profile.yml').findings, [], ok);
+  }
+});
+
+test('a period the evaluation cannot compare is reported', () => {
+  assert.deepEqual(errorKeys('unavailable: 2027-02-01\n'), ['unavailable']);
+  const bad = [
+    'unavailable:',
+    '  - from: 2027-02-01',
+    '  - from: 2027-02-30',
+    '    to: 2027-03-15',
+    '  - from: 2027-03-15',
+    '    to: 2027-02-01',
+    '  - next spring',
+    '  - from: 2027-06-01',
+    '    to: 2027-06-30',
+    '',
+  ].join('\n');
+  assert.deepEqual(errorKeys(bad), ['unavailable[0]', 'unavailable[1]', 'unavailable[2]', 'unavailable[3]']);
+});

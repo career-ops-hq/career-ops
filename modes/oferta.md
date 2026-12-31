@@ -177,6 +177,19 @@ On a ⛔ determination, add exactly one flag line at the top of Block B in the r
 
 The flag is additive only; ✅ / ➖ / ⚠️ emit no flag line.
 
+### Unavailable-dates check
+
+Opt-in: run it only when `config/profile.yml` → `unavailable` lists periods (`from` / `to`, both days included). Skip an entry whose dates are not both valid `YYYY-MM-DD` or whose `to` is before its `from`.
+
+Compare those periods only with a **start date** or **interview date(s)** the posting itself states. When a stated day, or any part of a stated date range, falls inside a period, add exactly one flag line at the top of Block B, quoting the posting **verbatim** (translate the label into `language.output`, never the quote):
+
+`🗓️ **Unavailable dates:** posting states "{verbatim JD line}", which falls in your unavailable period {from} to {to}`
+
+- No guessing: "ASAP", "immediately", an application deadline, a posting date or a contract end date is not a stated start date. A date with no year, an ambiguous numeric date (`03/04/2027`) or a vague one ("spring", "Q1") emits nothing. A month with no day counts only when the whole month is inside the period.
+- Warn only: it changes no score, adds no `hard_stop` and blocks nothing.
+- The periods are private: never put them in a CV, cover letter, form answer or outreach draft.
+- No `unavailable` field, no stated date or no overlap: emit nothing.
+
 ### PcD-quota check (Brazil-market)
 
 Opt-in, gated on the candidate's own profile — most evaluations skip this entirely. Run it only when **both** are true: `config/profile.yml` → `disability.br_pcd_quota_eligible` is `true`, **and** the role's own posting location is Brazil (not just the candidate's home country — the international/USD track never triggers this check).
@@ -192,7 +205,7 @@ When gated in, scan the JD body (case-insensitive) for a statement, within one s
 
 One table, one row per significant JD requirement, mapped to exact evidence in the primary files (`cv.md` first, then `article-digest.md`, `config/profile.yml`, `modes/_profile.md`). Block B **is** the requirement→evidence mapping for the whole report: never emit a second matrix that re-enumerates the same requirements, because nothing keeps two lists in sync and the first disagreement between them contradicts the report in a way no test can catch.
 
-Any flag lines from Block A's geo-mismatch and work-authorization checks sit above the table, unchanged.
+Any flag lines from Block A's geo-mismatch, work-authorization and unavailable-dates checks sit above the table, unchanged.
 
 ### Two-pass rule (generation order is the mechanism)
 
