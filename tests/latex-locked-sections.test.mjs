@@ -275,6 +275,21 @@ test('a bold project name ends the heading, whatever punctuation it holds', asyn
   }
 });
 
+test('a separator inside the description does not move the end of the heading', async (t) => {
+  for (const [head, name] of [['**Ledger CLI:**', 'Ledger CLI:'], ['**Ledger CLI**:', 'Ledger CLI'],
+    ['**Ledger CLI** --', 'Ledger CLI'], ['Ledger CLI:', 'Ledger CLI'], ['**Ledger CLI**', 'Ledger CLI']]) {
+    const cv = CV.replace('### [Ledger CLI](https://example.com/ledger)\n\n- Keeps books from the command line',
+      `- ${head} Keeps books -- from the command line`);
+    const root = workspace(t, { cv, locked: ['Projects'] });
+    const project = (title, bullet) => build(root, (p) => { p.projects = [{ name: title, dates: '', bullets: [bullet] }]; });
+    assert.equal(await runLatexLockedSections(project(name, 'Keeps books -- from the command line'), { root }), null, head);
+    assert.match(await runLatexLockedSections(project(`${name} Keeps`, 'books -- from the command line'), { root }), /split, merged/, head);
+    // With no separator after the name, "Keeps books" could be its context.
+    if (head === '**Ledger CLI**') continue;
+    assert.match(await runLatexLockedSections(project(`${name} Keeps books`, 'from the command line'), { root }), /split, merged/, head);
+  }
+});
+
 test('a code span inside a link keeps the link target hidden', async (t) => {
   const cv = CV.replace('- Keeps books from the command line', '- Keeps books with [`ledger`](docs/ledger.md)');
   const root = workspace(t, { cv, locked: ['Projects'] });
