@@ -6,12 +6,29 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { getCareerOpsRoot } from '../../../path-resolver.mjs';
 
-// Anchored to the repo root, not process.cwd(): running the CLI from another
-// directory must reuse the one cache tree instead of creating a stray one and
-// re-burning the 30/hr anonymous budget. cache.mjs lives at
-// plugins/h1b-sponsor/lib/, so three levels up is the repo root.
-const DEFAULT_DIR = fileURLToPath(new URL('../../../data/cache/h1b', import.meta.url));
+// Under the data root every other writer uses (CAREER_OPS_ROOT, the
+// .career-ops-data marker, the plugin-install default), so a split install
+// keeps its cache with the rest of the user layer instead of in the code tree —
+// which a plugin update replaces.
+//
+// Never process.cwd(): running the CLI from another directory must reuse the
+// one cache tree rather than create a stray one and re-burn the 30/hr anonymous
+// budget. A broken marker must not break a lookup either, so the anchored
+// checkout path (three levels up from plugins/h1b-sponsor/lib/) stays the
+// fallback — which is what a default layout resolves to anyway.
+export function defaultCacheDir() {
+  try {
+    return path.join(getCareerOpsRoot(), 'data', 'cache', 'h1b');
+  } catch (err) {
+    // A refused override names a folder on purpose: the checkout fallback is
+    // exactly where the resolver said not to write. Only a root that could not
+    // be resolved at all falls back.
+    if (err?.code === 'CAREER_OPS_UNSAFE_DATA_ROOT') throw err;
+    return fileURLToPath(new URL('../../../data/cache/h1b', import.meta.url));
+  }
+}
 const DEFAULT_TTL_DAYS = 90;
 const DEFAULT_NEG_TTL_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -31,7 +48,7 @@ function entryPath(cacheDir, name) {
 }
 
 export async function readCache(name, opts = {}) {
-  const cacheDir = opts.cacheDir ?? DEFAULT_DIR;
+  const cacheDir = opts.cacheDir ?? defaultCacheDir();
   const ttlDays = Number.isFinite(opts.ttlDays) ? opts.ttlDays : DEFAULT_TTL_DAYS;
   const negTtlDays = Number.isFinite(opts.negativeTtlDays) ? opts.negativeTtlDays : DEFAULT_NEG_TTL_DAYS;
 
@@ -67,7 +84,7 @@ export async function readCache(name, opts = {}) {
 }
 
 export async function writeCache(name, data, opts = {}) {
-  const cacheDir = opts.cacheDir ?? DEFAULT_DIR;
+  const cacheDir = opts.cacheDir ?? defaultCacheDir();
   const negative = opts.negative === true;
 
   await mkdir(cacheDir, { recursive: true });

@@ -108,9 +108,11 @@
  *                               `department` is.
  * @property {number} [postedAt] Epoch ms when the posting was published.
  *                               Omitted when the source doesn't expose a
- *                               usable date. scan.mjs ignores it; consumers
- *                               like scan-ats-full.mjs use it for recency
- *                               filtering.
+ *                               usable date. The scanners store its UTC day and
+ *                               use it for recency filtering, so where the
+ *                               source gives a day and no time, it has to fall
+ *                               on that day in UTC (`postedDateMs` in
+ *                               `_posted-date.mjs`).
  * @property {number} [minAgeDays] A lower bound on the posting's age in days,
  *                               set only when postedAt is absent but the
  *                               source states one (Workday "Posted 30+ Days
@@ -313,6 +315,11 @@
  * @property {(url: string, opts?: FetchOptions) => Promise<string>}  fetchText
  * @property {(url: string, opts?: FetchOptions) => Promise<unknown>} fetchJson
  * @property {(url: string, opts?: FetchOptions) => Promise<Response>} fetchResponse  Raw Response (timeout + non-2xx guard applied); for providers needing response headers.
+ * @property {((url: string, opts?: FetchOptions, onText: (text: string) => Promise<void> | void) => Promise<{bytes: number, complete: boolean}>)} [fetchStream]
+ *                              Optional streaming text reader for a provider that reads one
+ *                              large document (level.mjs): present only when the caller
+ *                              supplies it (tests); otherwise the provider uses the shared
+ *                              fetchTextStream from _http.mjs. One request either way.
  * @property {number} [maxPages] Optional pagination hint. When set (verify-portals.mjs's
  *                              health probe passes 1), a paginating provider SHOULD stop
  *                              after this many pages — the probe only needs the first page
@@ -354,6 +361,11 @@
  *                              in scan.mjs and scan-ats-full.mjs runs, absent elsewhere
  *                              (verify-portals, tests), so a provider must work without it.
  *                              Values are stored as JSON.
+ * @property {(message: string) => void} [info] Where a provider's informational lines go
+ *                              (providerInfo() in _http.mjs): notes about one board that
+ *                              are not failures. scan-ats-full.mjs passes one that prints
+ *                              only under --verbose. Absent, the line goes to stderr.
+ *                              Warnings and failures never go through it.
  */
 
 /**

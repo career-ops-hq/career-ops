@@ -202,3 +202,11 @@ test('CLI preferred technical heading proceeds at the requested threshold', () =
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test('a label colon does not turn a pay revision into funding', () => {
+  assert.equal(compScore('Salary: raised to ₹18 LPA.', 'INR', '1500000').score, 5);
+});
+
+test('a pay modifier stays valid after a label colon', () => {
+  assert.equal(compScore('Salary: after tax raised to ₹18 LPA.', 'INR', '1500000').score, 5);
+});

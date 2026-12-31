@@ -50,7 +50,7 @@ before(() => {
   // no portals.yml; the stand-in verifier never reads it.
   writeFileSync(join(dataRoot, "portals.yml"), "tracked_companies: []\n");
   childProcess.execFile = function recordingExecFile(file, args, options, callback) {
-    launches.push({ file, script: args?.[0], options });
+    launches.push({ file, script: args?.[0], args, options });
     return realExecFile.call(this, file, args, options, callback);
   };
   syncBuiltinESMExports();
@@ -155,11 +155,11 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // fails here until it is driven there too. version execFiles git rather than a
 // core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
-  "answers",
   "company-history",
   "doctor",
   "followups",
   "followups/cadence",
+  "inbox",
   "keyword-match",
   "patterns",
   "portals/verify",
@@ -188,14 +188,64 @@ test("answers saves through the section writer with process.execPath and windows
   const req = new Request("http://localhost/api/answers", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ n: "1", questions: [{ question: "Why us?", answer: "fit" }] }),
+    body: JSON.stringify({ n: "1", base: "", questions: [{ question: "Why us?", answer: "fit" }] }),
   });
   const { body, launches: made } = await call(POST, req);
   assert.ok(body.ok, `answers: the save answered ok (${JSON.stringify(body)})`);
   assert.equal(made.length, 1, "answers: one launch");
   assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
   assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
+  // This writer has no applicationAnswersSectionIdentity, like an older checkout's
+  assert.ok(!made[0].args.includes("--expect-section"), "answers: an older writer gets no option it would reject");
   assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
+});
+
+test("answers hands a full list to the writer whole", async () => {
+  // Given a writer that keeps what it was sent
+  const received = join(dataRoot, "received.json");
+  standIn("application-answers", `import { readFileSync, writeFileSync } from "node:fs";
+    export function parseApplicationAnswersSection() { return null; }
+    if (process.argv.includes("--report")) writeFileSync(${JSON.stringify(received)}, readFileSync(0));`);
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n");
+  const questions = Array.from({ length: 40 }, (_, i) => ({ question: `Pourquoi nous, ${i} ?`, answer: "Été 漢字 🙂 ".repeat(1_500) }));
+  const { POST } = await route("answers");
+  const { body } = await call(POST, new Request("http://localhost/api/answers", { method: "POST", body: JSON.stringify({ n: "1", questions }) }));
+  assert.ok(body.ok, JSON.stringify(body).slice(0, 200));
+  assert.deepEqual(JSON.parse(readFileSync(received, "utf8")).freeText, questions);
+});
+
+test("answers reports why the writer failed, also when it never read them", async () => {
+  // More than a pipe holds, so the route is still sending when the writer is gone
+  const questions = [{ question: "Why us?", answer: "fit ".repeat(5_000) }, ...Array.from({ length: 30 }, (_, i) => ({ question: `Q${i}`, answer: "fit ".repeat(5_000) }))];
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n");
+  const { POST } = await route("answers");
+  for (const [script, error] of [
+    ['console.error("report is busy"); process.exit(1);', "could not save: report is busy"],
+    ["process.exit(1);", "could not save: the save script failed"],
+  ]) {
+    standIn("application-answers", `export function parseApplicationAnswersSection() { return null; }
+      if (process.argv.includes("--report")) { ${script} }`);
+    const { body } = await call(POST, new Request("http://localhost/api/answers", { method: "POST", body: JSON.stringify({ n: "1", questions }) }));
+    assert.deepEqual(body, { error });
+  }
+});
+
+test("inbox runs the queue CLI with process.execPath and windowsHide", async () => {
+  standIn("agent-inbox", "");
+  const { POST } = await route("inbox");
+  const req = new Request("http://localhost/api/inbox", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "add", request: "evaluate Acme" }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.ok(body.ok, `inbox: add answered ok (${JSON.stringify(body)})`);
+  assert.equal(made.length, 1, "inbox: one launch");
+  assert.equal(made[0].file, process.execPath, "inbox: launched with the very Node serving the page");
+  assert.match(String(made[0].script), /agent-inbox/, "inbox: ran the inbox script");
+  assert.equal(made[0].options?.windowsHide, true, "inbox: launched with windowsHide");
 });
 
 test("census: the routes driven above are every route that calls execFile", () => {
@@ -424,4 +474,45 @@ test("portals/verify still parses a completed sweep", async () => {
       ["Globex", "broken"],
     ],
   );
+});
+
+test("portals/verify sizes the child timeout to the portals it will check (#8631)", async () => {
+  // Given a portals.yml far past the old fixed 110 s limit (2,700 entries took
+  // 2 min 18 s from the CLI), with one disabled entry the core never probes
+  const portals = join(dataRoot, "portals.yml");
+  const rows = Array.from({ length: 2000 }, (_, i) => `  - name: Co${i}\n    careers_url: https://example.com/${i}`);
+  writeFileSync(portals, `tracked_companies:\n${rows.join("\n")}\n  - name: Off\n    enabled: false\njob_boards:\n  - name: Board\n`);
+  standIn("verify-portals", 'console.log("  ✅ Acme — greenhouse/acme (3 live)");');
+  try {
+    const { GET } = await route("portals/verify");
+    const { body, launches: made } = await call(GET);
+    // Then the run completes, with a budget for 2,001 entries rather than 110 s
+    assert.equal(body.available, true);
+    assert.equal(made[0].options?.timeout, 2001 * 250);
+  } finally {
+    writeFileSync(portals, "tracked_companies: []\n");
+  }
+});
+
+test("portals/verify timeout reports the limit and portal count and points to the CLI", async () => {
+  // Given a verifier that never finishes inside the floor budget: shrink it by
+  // wrapping execFile so the test does not wait 110 s
+  standIn("verify-portals", "setTimeout(() => {}, 60_000);");
+  const wrapped = childProcess.execFile;
+  childProcess.execFile = function shortTimeout(file, args, options, callback) {
+    return wrapped.call(this, file, args, { ...options, timeout: 200 }, callback);
+  };
+  syncBuiltinESMExports();
+  try {
+    const { GET } = await route("portals/verify");
+    const { body } = await call(GET);
+    assert.equal(body.available, false);
+    assert.equal(
+      body.error,
+      "timed out after 110s checking 0 portals; run node verify-portals.mjs to check them all",
+    );
+  } finally {
+    childProcess.execFile = wrapped;
+    syncBuiltinESMExports();
+  }
 });

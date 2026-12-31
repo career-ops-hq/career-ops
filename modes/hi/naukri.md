@@ -144,7 +144,7 @@ Signals (details `modes/oferta.md` → Block G में):
 - **Signals table:** हर signal उसकी finding और weight के साथ (Positive / Neutral / Concerning)
 - **Context notes:** caveats (niche role, government job, evergreen hiring आदि)
 
-**Prior-contact FYI (score पर असर नहीं):** `node company-history.mjs --company "<company>"` चलाएँ और `modes/oferta.md` में बताए अनुसार `responsiveness.label` के हिसाब से चलें। Score और Assessment दोनों नहीं बदलते।
+**Prior-contact FYI (score पर असर नहीं):** company का नाम कभी command line में न लिखें, quotes के अंदर भी नहीं (उसमें `$`, backtick, quotes या `;` हो सकते हैं): अपने file tool से `{"company": "…"}` एक JSON file में लिखें, `node company-history.mjs --input {json-file}` चलाएँ और `modes/oferta.md` में बताए अनुसार `responsiveness.label` के हिसाब से चलें। Score और Assessment दोनों नहीं बदलते।
 
 **Edge cases:** government, PSU और academic postings (60-90 days normal है), evergreen / continuous hiring, niche और leadership roles, अस्पष्ट scope वाले startups। Date न हो और कोई दूसरा warning signal न हो: `Proceed with Caution`, limited data का note देकर — evidence के बिना कभी `Suspicious` नहीं।
 

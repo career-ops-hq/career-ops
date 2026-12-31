@@ -60,3 +60,19 @@ test("a readable scan history still attaches the close day", async () => {
     fixture.restore();
   }
 });
+
+// The close-date index is cached per scan-history version. A rescan that
+// rewrites the file has to show on the next read.
+test("an edited scan history is read again", async () => {
+  const fixture = useRoot();
+  try {
+    mkdirSync(join(fixture.root, "data"));
+    const file = join(fixture.root, "data", "scan-history.tsv");
+    writeFileSync(file, `https://jobs.example.com/role${"\t".repeat(15)}2026-10-03\n`);
+    assert.equal((await withCloseDates(apps))[0].closesAt, "2026-10-03");
+    writeFileSync(file, `https://jobs.example.com/other\n` + `https://jobs.example.com/role${"\t".repeat(15)}2026-10-09\n`);
+    assert.equal((await withCloseDates(apps))[0].closesAt, "2026-10-09");
+  } finally {
+    fixture.restore();
+  }
+});

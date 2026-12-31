@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { linkNodeModules } from './helpers.mjs';
+import { describeSpawn, linkNodeModules } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHIPPED_FILES = spawnSync('git', ['ls-files', '-z', '--', '.', ':!tests', ':!web', ':!docs'], { cwd: ROOT, encoding: 'utf-8' })
@@ -44,8 +44,14 @@ function doctorCheckout({ packageJson, nodeModules }) {
 function runDoctor(dir, args) {
   const run = spawnSync(process.execPath, [join(dir, 'doctor.mjs'), ...args], {
     cwd: dir, encoding: 'utf-8', timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', NODE_PATH: '' },
+    // This suite checks the dependency report, not the browser. A human run
+    // prints its checks only after launching up to two browsers (the installed
+    // Chrome among them), and on a busy Windows runner that outlasted the timeout.
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', NODE_PATH: '', CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' },
   });
+  // A run killed at the timeout has printed only doctor's header: name the
+  // kill here instead of failing on a line the output never reached.
+  assert.equal(run.error, undefined, describeSpawn(run, ['doctor', ...args].join(' ')));
   return { ...run, output: run.stdout + run.stderr };
 }
 
@@ -78,4 +84,9 @@ test('doctor reports a missing package.json as a failed check when packages are 
   const run = runDoctor(doctorCheckout({ packageJson: null, nodeModules: true }), []);
   assert.doesNotMatch(run.output, /^Error: ENOENT/m);
   assert.match(run.output, /Dependencies could not be checked: package.json unreadable/);
+});
+
+test('the human doctor runs in this file launch no browser', () => {
+  const run = runDoctor(doctorCheckout({ packageJson: realPackageJson, nodeModules: true }), []);
+  assert.match(run.output, /Playwright chromium: skipped/);
 });

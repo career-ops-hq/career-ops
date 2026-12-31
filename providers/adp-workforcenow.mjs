@@ -219,16 +219,17 @@ export function extractPostedAt(job) {
 // csod.mjs / successfactors.mjs.
 /** @param {any} job */
 export function extractLocation(job) {
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
   const list = Array.isArray(job?.requisitionLocations) ? job.requisitionLocations : [];
   const out = [];
   for (const loc of list) {
     const nameCode = loc?.nameCode;
-    let label = (nameCode?.shortName || nameCode?.longName || '').trim();
+    let label = str(nameCode?.shortName) || str(nameCode?.longName);
     if (!label) {
       const addr = loc?.address;
-      const city = (addr?.cityName || '').trim();
-      const region = (addr?.countrySubdivisionLevel1?.codeValue || '').trim();
-      const country = (addr?.country?.codeValue || '').trim();
+      const city = str(addr?.cityName);
+      const region = str(addr?.countrySubdivisionLevel1?.codeValue);
+      const country = str(addr?.country?.codeValue);
       label = [city, region, country].filter(Boolean).join(', ');
     }
     if (label && !out.includes(label)) out.push(label);

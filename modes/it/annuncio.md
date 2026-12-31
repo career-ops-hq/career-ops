@@ -140,7 +140,7 @@ Segnali (dettagli in `modes/oferta.md` -> Block G):
 - **Tabella dei segnali:** ogni segnale con esito e peso (Positive / Neutral / Concerning)
 - **Contesto:** riserve (ruolo di nicchia, pubblica amministrazione, selezione continua, ecc.)
 
-**Prior-contact FYI (non incide sul punteggio):** eseguire `node company-history.mjs --company "<azienda>"` e seguire `responsiveness.label` come descritto in `modes/oferta.md`. Non cambia né il punteggio né l'Assessment.
+**Prior-contact FYI (non incide sul punteggio):** non scrivere mai il nome dell'azienda in una riga di comando, nemmeno tra virgolette (può contenere `$`, backtick, virgolette o `;`): scriverlo come `{"company": "…"}` in un file JSON con lo strumento per i file, eseguire `node company-history.mjs --input {json-file}` e seguire `responsiveness.label` come descritto in `modes/oferta.md`. Non cambia né il punteggio né l'Assessment.
 
 **Casi particolari:** pubblica amministrazione e università (60-90 giorni sono normali), selezioni continue, ruoli di nicchia e dirigenziali, startup con perimetro vago. Senza data e senza altri segnali di allarme: `Proceed with Caution` con una nota sui dati limitati -- mai `Suspicious` senza evidenze.
 

@@ -27,7 +27,7 @@ globalThis.fetch = async (input) => {
   const url = String(input?.url ?? input);
   if (url.includes('hn.algolia.com/api/v1/search_by_date')) return json({ hits: [{ objectID: '424242', title: 'Ask HN: Who is hiring? (September 2026)' }] });
   if (url.includes('hn.algolia.com/api/v1/items/424242')) return json({ children: [{ text: 'Stripe | Software Engineer | Remote | https://stripe.com/jobs/1' }] });
-  return new Response('<html><body><h1>No jobs</h1></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  return new Response('<script>window.SEEK_REDUX_DATA = {"jobs":[{"id":71,"title":"Data Analyst","advertiser":{"description":"Acme"},"location":"Auckland"}]};</script>', { status: 200, headers: { 'content-type': 'text/html' } });
 };
 process.on('exit', () => { if (requests === 0) writeSync(2, 'no request was made\\n'); });
 `;
@@ -76,12 +76,10 @@ function run(script, setup, preloads) {
 
 test('scan-seek: a failure after the SEEK requests exits 1 with its message, without calling process.exit', () => {
   const r = run('scan-seek.mjs', (dir) => {
-    writeFileSync(join(dir, 'portals.yml'), 'seek_searches:\n  - keyword: "data analyst"\n');
-    // The run log is written last; a directory in its place fails that write.
-    mkdirSync(join(dir, 'data', 'scan-runs.tsv'));
-  }, [['exit-and-fetch.cjs', EXIT_AND_FETCH]]);
+    writeFileSync(join(dir, 'portals.yml'), 'seek_searches:\n  - keyword: "data analyst"\n    max_pages: 1\n');
+  }, [['pipeline-write-fails.cjs', PIPELINE_WRITE_FAILS], ['exit-and-fetch.cjs', EXIT_AND_FETCH]]);
   assert.equal(r.status, 1, describeSpawn(r));
-  assert.match(r.stderr, /^Fatal: /m);
+  assert.match(r.stderr, /^Fatal: EACCES/m);
   assert.doesNotMatch(r.stderr, /process\.exit called|no request was made/, describeSpawn(r));
 });
 

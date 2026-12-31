@@ -44,6 +44,7 @@ try {
   const harness = join(work, 'result.sh');
   writeFileSync(harness, `set -euo pipefail
 cd "$(dirname "$0")"
+PROJECT_DIR=${JSON.stringify(ROOT)}
 REPORTS_DIR="$PWD/reports"
 TRACKER_DIR="$PWD/tracker-additions"
 LOGS_DIR="$PWD/logs"
@@ -58,8 +59,10 @@ append_recovery_record() { [[ -z "\${FAIL_STATE:-}" ]] || return 1; printf '%s\\
 sleep() { :; }
 ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
+${functionCode('tracker_addition_problem')}
 ${functionCode('log_discard')}
 release_report_num() { printf '%s' "$1" > released; }
+apply_ats_comp() { :; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 handle_result() {
   local id=1 url=${URL} started_at=start completed_at=end report_num=042 retries=0
@@ -180,7 +183,7 @@ handle_result
   });
 
   check('normal completed reports are unchanged', () => {
-    const { fields } = handle({ status: 'completed', id: '1', score: 4.2, error: null }, { report: true });
+    const { fields } = handle({ status: 'completed', id: '1', score: 4.2, error: null }, { report: true, tsv: skipRow({ status: 'Evaluated', score: '4.2/5', notes: 'Fictional evaluation' }) });
     assert.equal(fields[2], 'completed');
     assert.deepEqual(fields.slice(5), ['042', '4.2', '-', '0']);
   });
@@ -190,16 +193,24 @@ handle_result
     writeFileSync(state, 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
       + `1\t${URL}\tskipped\ts\te\t042\t-\tdealbreaker: "${RULE}"\t0\n`
       + '2\thttps://jobs.example.test/2\tcompleted\ts\te\t043\t4.1\t-\t0\n'
-      + '3\thttps://jobs.example.test/3\tskipped\ts\te\t044\t2.0\tbelow-min-score\t0\n');
+      + '3\thttps://jobs.example.test/3\tskipped\ts\te\t044\t2.0\tbelow-min-score\t0\n'
+      // Merged by an earlier run, so its number may be someone else's by now.
+      + `4\thttps://jobs.example.test/4\tskipped\ts\te\t041\t-\tdealbreaker: "${RULE}"\t0\n`);
     const project = join(work, 'project');
+    const additions = join(work, 'merge-additions');
     mkdirSync(project, { recursive: true });
-    for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) {
+    mkdirSync(additions, { recursive: true });
+    for (const id of [1, 2, 3]) writeFileSync(join(additions, `${id}.tsv`), skipRow());
+    for (const name of ['reconcile-pipeline', 'verify-pipeline']) {
       writeFileSync(join(project, `${name}.mjs`), `console.log('RAN ${name}');\n`);
     }
+    writeFileSync(join(project, 'merge-tracker.mjs'),
+      `import { rmSync } from 'node:fs';\nrmSync(${JSON.stringify(additions)}, { recursive: true });\nconsole.log('RAN merge-tracker');\n`);
     const script = join(work, 'merge.sh');
     writeFileSync(script, `set -euo pipefail
 STATE_FILE="${state}"
 PROJECT_DIR="${project}"
+TRACKER_DIR="${additions}"
 release_report_num() { echo "RELEASED:$1"; }
 ${functionCode('merge_tracker')}
 merge_tracker
@@ -207,6 +218,51 @@ merge_tracker
     const output = execFileSync(getBash(), [script], { encoding: 'utf8', timeout: 30000 });
     assert.deepEqual(output.match(/RELEASED:\d+/g), ['RELEASED:042']);
     assert.ok(output.indexOf('RAN merge-tracker') < output.indexOf('RELEASED:042'), 'release waits for the merge');
+
+    // A merge that fails on one row can have taken the others already.
+    mkdirSync(additions);
+    for (const id of [1, 4]) writeFileSync(join(additions, `${id}.tsv`), skipRow());
+    writeFileSync(join(project, 'merge-tracker.mjs'),
+      `import { rmSync } from 'node:fs';\nrmSync(${JSON.stringify(join(additions, '1.tsv'))});\nprocess.exit(3);\n`);
+    const failed = spawnSync(getBash(), [script], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(failed.status, 3, describeSpawn(failed));
+    assert.deepEqual(failed.stdout.match(/RELEASED:\d+/g), ['RELEASED:042'], 'the waiting row keeps its number');
+    assert.doesNotMatch(failed.stdout, /RAN reconcile-pipeline/);
+  });
+
+  check('a SKIP row the merge refuses keeps its number', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'co-batch-dealbreaker-refused-'));
+    try {
+      const additions = join(dir, 'batch', 'tracker-additions');
+      mkdirSync(join(dir, 'data'));
+      mkdirSync(additions, { recursive: true });
+      writeFileSync(join(dir, 'data', 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n');
+      // The runner accepts a header that labels a column twice. The merge does not.
+      const [head, row] = skipRow().trimEnd().split('\n');
+      const refused = `${head}\tnotes\n${row}\tsecond\n`;
+      assert.equal(handle(skipPayload(), { tsv: refused }).fields[2], 'skipped');
+      writeFileSync(join(additions, '1.tsv'), refused);
+      writeFileSync(join(additions, '2.tsv'), skipRow({ num: '043', company: 'Litware', url: 'https://jobs.example.test/2' }));
+      writeFileSync(join(dir, 'state.tsv'), 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+        + `1\t${URL}\tskipped\ts\te\t042\t-\tdealbreaker: "${RULE}"\t0\n`
+        + `2\thttps://jobs.example.test/2\tskipped\ts\te\t043\t-\tdealbreaker: "${RULE}"\t0\n`);
+      writeFileSync(join(dir, 'merge.sh'), `set -euo pipefail
+STATE_FILE="${join(dir, 'state.tsv')}"
+PROJECT_DIR="${ROOT}"
+TRACKER_DIR="${additions}"
+release_report_num() { echo "RELEASED:$1"; }
+${functionCode('merge_tracker')}
+merge_tracker
+`);
+      const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_ADDITIONS: additions };
+      for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER']) delete env[k];
+      const res = spawnSync(getBash(), [join(dir, 'merge.sh')], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
+      assert.equal(res.status, 0, describeSpawn(res));
+      assert.ok(existsSync(join(additions, '1.tsv')), 'the refused row is still waiting');
+      assert.deepEqual(res.stdout.match(/RELEASED:\d+/g), ['RELEASED:043'], res.stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   check('the summary counts dealbreaker skips and lists each with its rule', () => {
@@ -262,7 +318,7 @@ print_summary
         .replace('{role}', 'Product Designer').replace('{rule}', RULE).replace('{jd_line}', JD_LINE)
         .replaceAll('{{URL}}', URL).replaceAll('\\t', '\t');
       writeFileSync(join(dir, 'batch', 'tracker-additions', '1.tsv'), row);
-      const env = { ...process.env, CAREER_OPS_ROOT: dir };
+      const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_ADDITIONS: join(dir, 'batch', 'tracker-additions') };
       for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER']) delete env[k];
       const res = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: dir, encoding: 'utf8', env });
       assert.equal(res.status, 0, describeSpawn(res));

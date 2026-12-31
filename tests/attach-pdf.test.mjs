@@ -147,6 +147,41 @@ test('an empty --date= is refused, not replaced by the row date', () => {
   }
 });
 
+test('two roles at one company on one day get two files, and attaching again still refuses', () => {
+  const fx = makeRoot();
+  try {
+    writeFileSync(join(fx.root, 'data', 'applications.md'), TRACKER.replace(
+      '| imported |\n',
+      '| imported |\n| 3 | 2026-05-12 | Larkspur Analytics | Data Engineer | N/A | Applied | ❌ | — | imported |\n',
+    ));
+    const second = join(fx.root, 'second-cv.pdf');
+    writeFileSync(second, '%PDF-1.4\n% another fictional test file\n');
+    assert.equal(run(fx.root, ['2', fx.pdf]).status, 0);
+    const res = run(fx.root, ['3', second]);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(readdirSync(join(fx.root, 'output')).sort(), [
+      'larkspur-analytics-cv-jane-doe-2026-05-12.pdf',
+      'larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf',
+    ]);
+    const map = parsePdfIndex(index(fx.root));
+    assert.equal(map.get('tracker:2'), 'output/larkspur-analytics-cv-jane-doe-2026-05-12.pdf');
+    assert.equal(map.get('tracker:3'), 'output/larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf');
+    assert.equal(readFileSync(join(fx.root, 'output', 'larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf'), 'utf-8'),
+      readFileSync(second, 'utf-8'));
+
+    const again = run(fx.root, ['2', fx.pdf]);
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /already exists/);
+    assert.doesNotMatch(again.stderr, /--date/);
+    const third = run(fx.root, ['3', second]);
+    assert.equal(third.status, 1);
+    assert.match(third.stderr, /already exists/);
+    assert.equal(readdirSync(join(fx.root, 'output')).length, 2);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('--dry-run writes nothing', () => {
   const fx = makeRoot();
   try {
@@ -194,6 +229,53 @@ test('an index that cannot be written leaves no copy behind', () => {
     assert.equal(done.status, 1, done.stdout);
     assert.match(done.stderr, /Nothing was attached/);
     assert.deepEqual(readdirSync(join(fx.root, 'output')), []);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('--missing counts only a CV that is still on disk', () => {
+  // data/pdf-index.tsv records that a PDF was generated, not that it is still
+  // there (#4777). sync-pdf-flags and merge-tracker decide presence from the
+  // file, and --missing is the command a user walks an import with, so it has
+  // to decide it the same way: after output/ is cleared, every row needs a CV.
+  const fx = makeRoot();
+  const indexed = '001-northwind-grocers-cv-jane-doe-2026-06-01.pdf';
+  try {
+    writeFileSync(join(fx.root, 'data', 'pdf-index.tsv'), [
+      '# report\tpdf\thtml\tformat\tdate\tkind',
+      `1\toutput/${indexed}\t\t\t2026-06-01\tcv`,
+      '',
+    ].join('\n'));
+
+    const gone = run(fx.root, ['--missing']);
+    assert.equal(gone.status, 0, gone.stderr);
+    assert.match(gone.stdout, /#1 /, 'a row whose indexed PDF is gone still needs one');
+    assert.match(gone.stdout, /#2 /);
+
+    writeFileSync(join(fx.root, 'output', indexed), '%PDF-1.4\n');
+    const present = run(fx.root, ['--missing']);
+    assert.equal(present.status, 0, present.stderr);
+    assert.doesNotMatch(present.stdout, /#1 /, 'the row with a CV on disk is not missing');
+    assert.match(present.stdout, /#2 /);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('--missing warns about an indexed path outside the workspace, and lists the row', () => {
+  const fx = makeRoot();
+  try {
+    writeFileSync(join(fx.root, 'data', 'pdf-index.tsv'), [
+      '# report\tpdf\thtml\tformat\tdate\tkind',
+      '1\t../elsewhere/001-northwind-grocers-cv.pdf\t\t\t2026-06-01\tcv',
+      '',
+    ].join('\n'));
+
+    const done = run(fx.root, ['--missing']);
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(done.stderr, /outside the workspace/);
+    assert.match(done.stdout, /#1 /);
   } finally {
     fx.cleanup();
   }

@@ -74,7 +74,9 @@ for (const boardFirst of [false, true]) {
 for (const control of ['ownFails', 'ownMissing']) {
   test(`a board copy keeps its own location if the employer ${control === 'ownFails' ? 'fetch fails' : 'does not publish its URL'}`, () => {
     const result = scan({ boardFirst: true, [control]: true });
-    assert.deepEqual(result.pipelineUrls, [POSTING_URL + '?utm_source=portfolio']);
+    // The pipeline row drops the board's utm_source, so its location shows which copy was written.
+    assert.deepEqual(result.pipelineUrls, [POSTING_URL]);
+    assert.match(result.pipeline, /Berlin, MD, USA/);
     assert.equal(result.receipt.added, 1);
   });
 }
@@ -88,12 +90,16 @@ test('dry run rejects the board copy without writing history or pipeline', () =>
 
 test('an unscanned employer leaves the board location decision unchanged', () => {
   const result = scan({ unscanned: true });
-  assert.deepEqual(result.pipelineUrls, [POSTING_URL + '?utm_source=portfolio']);
+  // The pipeline row drops the board's utm_source, so its location shows which copy was written.
+  assert.deepEqual(result.pipelineUrls, [POSTING_URL]);
+  assert.match(result.pipeline, /Berlin, MD, USA/);
   assert.equal(result.receipt.added, 1);
 });
 test('employer title rejection does not block the board copy', () => {
   const result = scan({ boardFirst: true, ownTitle: 'Accountant' });
-  assert.deepEqual(result.pipelineUrls, [POSTING_URL + '?utm_source=portfolio']);
+  // The pipeline row drops the board's utm_source, so its location shows which copy was written.
+  assert.deepEqual(result.pipelineUrls, [POSTING_URL]);
+  assert.match(result.pipeline, /Berlin, MD, USA/);
   assert.equal(result.receipt.added, 1);
 });
 
@@ -106,6 +112,8 @@ test('an accepted employer location wins over a rejected variant of its URL', ()
 });
 test('employer age rejection does not block the board copy', () => {
   const result = scan({ boardFirst: true, ownLocation: 'United States', ownOld: true });
-  assert.deepEqual(result.pipelineUrls, [POSTING_URL + '?utm_source=portfolio']);
+  // The pipeline row drops the board's utm_source, so its location shows which copy was written.
+  assert.deepEqual(result.pipelineUrls, [POSTING_URL]);
+  assert.match(result.pipeline, /Berlin, MD, USA/);
   assert.equal(result.receipt.added, 1);
 });

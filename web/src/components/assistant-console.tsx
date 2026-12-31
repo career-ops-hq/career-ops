@@ -17,13 +17,18 @@ import { Modal } from "@/components/ui/modal";
 import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
 import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { scoreNum } from "@/lib/format";
+import { canOpenFollowups } from "@/lib/nav-destinations.mjs";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cleanMessages } from "@/lib/assistant-history.mjs";
+import { readAssistantStream } from "@/lib/assistant-stream.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
 import { StatusWriteError, writeAssistantStatus } from "@/lib/assistant-status-write.mjs";
 import { postAssistantWrite } from "@/lib/assistant-file-write.mjs";
 import { cn } from "@/lib/cn";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
+import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
+import type { T } from "@/lib/i18n";
 
 // ── message model: messages are PART arrays so a live worker card can render
 // inline next to text, both fed by the single JobsProvider store ──────────────
@@ -32,7 +37,7 @@ type Part =
   | { type: "note"; text: string }
   | { type: "card"; jobId: string }
   | { type: "batch"; batchId: string; jobIds: string[] }
-  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
+  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; saved?: true; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
 type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
@@ -58,13 +63,19 @@ const PANEL_CLASS: Record<PanelSize, string> = {
 // The composer grows with its content (a pasted CV, a long answer) up to a cap
 // that scales with the panel, instead of staying a one-line box that scrolls.
 const INPUT_MAX_PX: Record<PanelSize, number> = { compact: 128, wide: 240, full: 360 };
-const SIZE_LABEL: Record<PanelSize, string> = { compact: "Wider", wide: "Full screen", full: "Compact" };
+function sizeLabel(t: T, size: PanelSize): string {
+  switch (size) {
+    case "compact":
+      return t("Wider");
+    case "wide":
+      return t("Full screen");
+    case "full":
+      return t("Compact");
+  }
+}
 // back-compat shims — the old directives still work, mapped onto the registry
 const NAV_RE = /<<\s*go:\s*(\/[a-z0-9/_-]*)\s*>>/gi;
 const REMEMBER_RE = /<<\s*remember:\s*([^>]+?)\s*>>/gi;
-
-const GREETING =
-  "Hi — I'm your career-ops assistant. I can walk you through onboarding, answer questions about your pipeline, or take you where you need to go. What would you like to do?";
 
 // ── envelope parsing: act ONLY on complete <<act:ID {json}>> envelopes ────────
 function codeRanges(s: string): [number, number][] {
@@ -144,6 +155,10 @@ function msgText(m: Msg): string {
 }
 
 export function AssistantConsole() {
+  const t = useT();
+  const greeting = t(
+    "Hi — I'm your career-ops assistant. I can walk you through onboarding, answer questions about your pipeline, or take you where you need to go. What would you like to do?",
+  );
   const [open, setOpen] = useState(false);
   const [cliId, setCliId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -181,10 +196,12 @@ export function AssistantConsole() {
   const latestReplyIndex = messages.findLastIndex((m) => m.role === "assistant");
   const latestReply = messages[latestReplyIndex];
   const pendingConfirmations = messages.reduce((count, m) => count + (m.role === "assistant" ? m.parts.filter((p) => p.type === "confirm" && p.state === "pending").length : 0), 0);
-  const confirmationText = pendingConfirmations ? ` ${pendingConfirmations} ${pendingConfirmations === 1 ? "action needs" : "actions need"} confirmation.` : "";
-  const feedbackText = requestFeedback?.phase === "working" ? `Processing your request.${confirmationText}`
-    : requestFeedback?.phase === "error" ? "Request failed. Review the error."
-    : requestFeedback?.phase === "ready" ? `Reply ready.${confirmationText}` : "";
+  const confirmationText = pendingConfirmations
+    ? ` ${t.n(pendingConfirmations, "{n} action needs confirmation.", "{n} actions need confirmation.")}`
+    : "";
+  const feedbackText = requestFeedback?.phase === "working" ? `${t("Processing your request.")}${confirmationText}`
+    : requestFeedback?.phase === "error" ? t("Request failed. Review the error.")
+    : requestFeedback?.phase === "ready" ? `${t("Reply ready.")}${confirmationText}` : "";
 
   // Only request transitions notify. Tokens, card decisions and history mounts
   // do not. Mark closed-panel events consumed so reopening never replays them.
@@ -328,7 +345,7 @@ export function AssistantConsole() {
   async function chatRequest(url: string, init?: RequestInit) {
     const response = await fetch(url, init);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Conversation request failed");
+    if (!response.ok) throw new Error(data.error || t("Conversation request failed"));
     return data;
   }
   async function refreshChats() {
@@ -341,7 +358,7 @@ export function AssistantConsole() {
     let snapshot: Msg[];
     try { snapshot = cleanMessages(messagesRef.current) as Msg[]; }
     catch (e) {
-      const error = e instanceof Error ? e : new Error("Conversation could not be saved");
+      const error = e instanceof Error ? e : new Error(t("Conversation could not be saved"));
       setSaveError(error.message);
       return Promise.reject(error);
     }
@@ -361,10 +378,10 @@ export function AssistantConsole() {
         try {
           await refreshChats();
         } catch (e) {
-          throw new ChatHistoryRefreshError(e instanceof Error ? e.message : "Conversation history could not be refreshed");
+          throw new ChatHistoryRefreshError(e instanceof Error ? e.message : t("Conversation history could not be refreshed"));
         }
       } catch (e) {
-        setSaveError(e instanceof Error ? e.message : "Conversation was not saved");
+        setSaveError(e instanceof Error ? e.message : t("Conversation was not saved"));
         throw e;
       }
     });
@@ -408,7 +425,7 @@ export function AssistantConsole() {
         setMessages(next);
         await refreshChats();
         setChatReady(true);
-      } catch (e) { if (!cancelled) setSaveError(e instanceof Error ? e.message : "Could not load conversations"); }
+      } catch (e) { if (!cancelled) setSaveError(e instanceof Error ? e.message : t("Could not load conversations")); }
     }
     void restore();
     return () => { cancelled = true; };
@@ -453,7 +470,7 @@ export function AssistantConsole() {
       statusRuns.current.clear();
       setRequestFeedback(null);
       setAnnouncement("");
-    } catch (e) { setSaveError(e instanceof Error ? e.message : "Could not switch conversations"); }
+    } catch (e) { setSaveError(e instanceof Error ? e.message : t("Could not switch conversations")); }
     finally { finishConversationAction(() => setChatPending(false)); }
   }
   function exportChat() {
@@ -468,7 +485,7 @@ export function AssistantConsole() {
   }
   async function discardAndStartChat() {
     if (busy || chatPending || !chatReady) return;
-    if (!window.confirm("Discard unsaved changes and start a new conversation? Saved conversations stay on disk. Export this conversation first if you want to keep the unsaved text.")) return;
+    if (!window.confirm(t("Discard unsaved changes and start a new conversation? Saved conversations stay on disk. Export this conversation first if you want to keep the unsaved text."))) return;
     setChatPending(true);
     try {
       // Let writes already in flight finish before changing the active id.
@@ -547,13 +564,13 @@ export function AssistantConsole() {
       setRequestFeedback(null);
       setAnnouncement("");
       await refreshChats();
-    } catch (e) { setSaveError(e instanceof Error ? e.message : "Could not delete conversation"); }
-    finally { finishConversationAction(() => setChatPending(false), '[aria-label="New chat"]'); }
+    } catch (e) { setSaveError(e instanceof Error ? e.message : t("Could not delete conversation")); }
+    finally { finishConversationAction(() => setChatPending(false), `[aria-label="${t("New chat")}"]`); }
   }
 
   useEffect(() => {
-    if (open && messages.length === 0) setMessages([{ role: "assistant", parts: [{ type: "text", text: GREETING }] }]);
-  }, [open, messages.length]);
+    if (open && messages.length === 0) setMessages([{ role: "assistant", parts: [{ type: "text", text: greeting }] }]);
+  }, [open, messages.length, greeting]);
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages]);
@@ -569,11 +586,13 @@ export function AssistantConsole() {
     }
     return copy;
   }
-  const setStreamText = (text: string) =>
+  const setStreamText = (update: string | ((previous: string) => string)) =>
     setMessages((ms) =>
       patchLastAssistant(ms, (m) => {
         const parts = [...m.parts];
         const idx = parts.findIndex((p) => p.type === "text");
+        const previous = idx < 0 ? undefined : parts[idx];
+        const text = typeof update === "function" ? update(previous?.type === "text" ? previous.text : "") : update;
         if (idx === -1) parts.unshift({ type: "text", text });
         else parts[idx] = { type: "text", text };
         return { ...m, parts };
@@ -591,8 +610,10 @@ export function AssistantConsole() {
     if (parts.length) appendParts(parts);
   }
 
-  function buildCtx(): ActionCtx {
+  function buildCtx(followupsEnabled: boolean, setApplyField: ActionCtx["setApplyField"]): ActionCtx {
     return {
+      followupsEnabled,
+      t,
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
       startJob,
@@ -602,19 +623,16 @@ export function AssistantConsole() {
         return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
-      rememberFact: (fact) => {
-        fetch("/api/memory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fact }),
-        }).catch(() => {});
-      },
+      rememberFact: (fact) =>
+        postAssistantWrite("/api/memory", { fact }).then((failure) =>
+          failure ? t("This was NOT saved to your profile: {failure}.", { failure }) : null,
+        ),
       writeStatus: async (n, status) => {
         await writeAssistantStatus(n, status);
         router.refresh();
         pipelineRef.current.refetch();
       },
-      setApplyField: (idOrLabel, value) => applyRef.current.setAnswer(idOrLabel, value),
+      setApplyField,
       startApply: (u) => {
         router.push("/apply");
         setTimeout(() => applyRef.current.open(u), 60);
@@ -625,15 +643,15 @@ export function AssistantConsole() {
       writeProfile: (patch) =>
         postAssistantWrite("/api/profile", patch).then((failure) => {
           if (!failure) router.refresh();
-          return failure ? `Your profile was NOT saved: ${failure}.` : null;
+          return failure ? t("Your profile was NOT saved: {failure}.", { failure }) : null;
         }),
       writePortals: (roles, location) =>
         postAssistantWrite("/api/portals", { roles, location }).then((failure) =>
-          failure ? `Your scan targets were NOT saved: ${failure}.` : null,
+          failure ? t("Your scan targets were NOT saved: {failure}.", { failure }) : null,
         ),
       writePersonalization: (patch) =>
         postAssistantWrite("/api/personalization", patch).then((failure) => {
-          if (failure) return `Your personalization was NOT saved: ${failure}`;
+          if (failure) return t("Your personalization was NOT saved: {failure}", { failure });
           router.refresh();
           // The onboarding panel listens for this to refetch section state.
           window.dispatchEvent(new CustomEvent("co-onboarding-changed"));
@@ -642,8 +660,9 @@ export function AssistantConsole() {
     };
   }
 
-  function runDispatch(id: string, args: Record<string, unknown>) {
-    const res = dispatch(id, args, buildCtx());
+  async function runDispatch(id: string, args: Record<string, unknown>, setApplyField: ActionCtx["setApplyField"]) {
+    const followupsEnabled = id === "navigate" && await canOpenFollowups(args?.path);
+    const res = dispatch(id, args, buildCtx(followupsEnabled, setApplyField));
     if (res.status === "done") appendCards(res);
     else if (res.status === "ignored") {
       if (res.note) appendParts([{ type: "note", text: res.note }]);
@@ -685,7 +704,7 @@ export function AssistantConsole() {
       entry.settled = !retryable;
       if (!retryable) entry.run = undefined;
       update({ state: known && !error.unconfirmed ? "failed" : "unconfirmed", retryable,
-        message: known ? error.message : "The status change could not be confirmed. Check the current tracker status before trying again." });
+        message: known ? error.message : t("The status change could not be confirmed. Check the current tracker status before trying again.") });
     } finally {
       entry.pending = false;
     }
@@ -702,12 +721,12 @@ export function AssistantConsole() {
     // that settles after the user switched chats updates only the card that
     // started it, never the chat now on screen.
     void info?.failure
-      ?.catch(() => "The write could not be confirmed.")
+      ?.catch(() => t("The write could not be confirmed."))
       .then((message) => {
         setMessages((ms) => ms.map((m) => {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: "✓ saved" }) : p);
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
           if (!message && info.note) parts.push({ type: "note", text: info.note });
           return { ...m, parts };
         }));
@@ -757,7 +776,7 @@ export function AssistantConsole() {
     const text = (forced ?? input).trim();
     if (!text || busy || !cliId || !chatReady || chatPending) return;
     if (forced === undefined) setInput("");
-    const history = messages.filter((m) => msgText(m) && msgText(m) !== GREETING).map((m) => ({ role: m.role, content: msgText(m) }));
+    const history = messages.filter((m) => msgText(m) && msgText(m) !== greeting).map((m) => ({ role: m.role, content: msgText(m) }));
     const next: Msg[] = [...messages, { role: "user", parts: [{ type: "text", text }] }, { role: "assistant", parts: [{ type: "text", text: "" }] }];
     messagesRef.current = next;
     setMessages(next);
@@ -769,28 +788,34 @@ export function AssistantConsole() {
     handledRef.current = new Set();
     const shimsDone = new Set<string>();
     try {
+      // Capture the form and its editor together, before saving or streaming can yield.
+      const form = applyContext();
+      const setApplyField = form ? applyRef.current.bindAnswerEditor() : () => false;
       await flushChat();
       reachedAssistant = true;
       const res = await fetch("/api/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + applyContext() }),
+        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + form }),
       });
       if (!res.ok || !res.body) {
         failed = true;
         const err = await res.json().catch(() => ({}));
-        setStreamText(`⚠️ ${err.error || "Assistant unavailable."}`);
+        setStreamText(`⚠️ ${err.error || t("Assistant unavailable.")}`);
         return;
       }
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
       let acc = "";
       let display = "";
       let hasActionOutput = false;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, { stream: true });
+      let notices = "";
+      for await (const event of readAssistantStream(res.body)) {
+        if (event.type !== "text") {
+          notices += event.text;
+          failed = failed || event.failed === true;
+          setStreamText((display + notices).trimStart());
+          continue;
+        }
+        acc += event.text;
 
         const { complete, hidePartialFrom } = parseEnvelopes(acc);
         const cuts: [number, number][] = complete.map((e) => [e.start, e.end]);
@@ -808,7 +833,7 @@ export function AssistantConsole() {
           shimRems.push(String(f).trim());
           return "";
         });
-        setStreamText(display.trimStart());
+        setStreamText((display + notices).trimStart());
 
         for (const e of complete) {
           const key = `${e.start}|${e.id}|${e.argsJson}`;
@@ -820,32 +845,34 @@ export function AssistantConsole() {
           } catch {
             continue;
           }
-          hasActionOutput = runDispatch(e.id, args) || hasActionOutput;
+          hasActionOutput = await runDispatch(e.id, args, setApplyField) || hasActionOutput;
         }
         for (const p of shimNavs) {
           const k = `go:${p}`;
           if (!shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("navigate", { path: p }) || hasActionOutput;
+            hasActionOutput = await runDispatch("navigate", { path: p }, setApplyField) || hasActionOutput;
           }
         }
         for (const f of shimRems) {
           const k = `rem:${f}`;
           if (f && !shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("remember", { fact: f }) || hasActionOutput;
+            hasActionOutput = await runDispatch("remember", { fact: f }, setApplyField) || hasActionOutput;
           }
         }
       }
       // Hidden/truncated envelopes are wire data, not a usable reply. A valid
       // action-only response still counts, without approving its confirmation.
-      if (!display.trim() && !hasActionOutput) {
+      if (!display.trim() && !hasActionOutput && !failed) {
         failed = true;
-        setStreamText("_(no output — is the CLI authenticated?)_");
+        setStreamText(t("_(no output — is the CLI authenticated?)_"));
       }
     } catch (error) {
       failed = true;
-      setStreamText(reachedAssistant ? "⚠️ Connection error." : `⚠️ Request not sent: ${error instanceof Error ? error.message : "conversation could not be saved"}`);
+      setStreamText(previous => reachedAssistant ? `${previous}\n\n${t("⚠️ Connection error.")}` : t("⚠️ Request not sent: {error}", {
+        error: error instanceof Error ? error.message : t("conversation could not be saved"),
+      }));
     } finally {
       // flushChat already exposes save failures via its existing alert.
       setRequestFeedback({ id: requestId, phase: failed ? "error" : "ready", announce: reachedAssistant });
@@ -874,34 +901,34 @@ export function AssistantConsole() {
     const chips: { label: string; send: string }[] = [];
     const rep = pathname.match(/^\/pipeline\/(.+)$/);
     if (rep) {
-      chips.push({ label: "Why this score?", send: "Walk me through why this offer scored the way it did — strengths and red flags." });
-      chips.push({ label: "Should I apply?", send: "Given my profile, should I apply to this one? Be honest." });
-      chips.push({ label: "Draft a cover letter", send: "Draft a short, sharp cover letter for this role." });
+      chips.push({ label: t("Why this score?"), send: "Walk me through why this offer scored the way it did — strengths and red flags." });
+      chips.push({ label: t("Should I apply?"), send: "Given my profile, should I apply to this one? Be honest." });
+      chips.push({ label: t("Draft a cover letter"), send: "Draft a short, sharp cover letter for this role." });
       return chips;
     }
     const pending = pipeline.inbox.filter((j) => !j.done);
     if (!pipeline.applications.length && !pending.length) {
       return [
-        { label: "Help me get set up", send: "Help me get started with career-ops — what do you need from me?" },
-        { label: "Improve my CV", send: "Look at my CV and suggest the highest-impact improvements." },
+        { label: t("Help me get set up"), send: "Help me get started with career-ops — what do you need from me?" },
+        { label: t("Improve my CV"), send: "Look at my CV and suggest the highest-impact improvements." },
       ];
     }
     if (pending.length) {
       const counts = new Map<string, number>();
       for (const j of pending) counts.set(j.company, (counts.get(j.company) ?? 0) + 1);
       const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (top && top[1] > 1) chips.push({ label: `Evaluate all ${top[0]} (${top[1]})`, send: `Evaluate all the pending ${top[0]} postings in my inbox.` });
-      chips.push({ label: `Triage inbox (${pending.length})`, send: `I have ${pending.length} postings in my inbox — which should I evaluate first, and why?` });
+      if (top && top[1] > 1) chips.push({ label: t("Evaluate all {company} ({count})", { company: top[0], count: top[1] }), send: `Evaluate all the pending ${top[0]} postings in my inbox.` });
+      chips.push({ label: t("Triage inbox ({count})", { count: pending.length }), send: `I have ${pending.length} postings in my inbox — which should I evaluate first, and why?` });
     }
     const strong = pipeline.applications.filter((a) => scoreNum(a.score) >= 4.5).length;
-    if (strong) chips.push({ label: "Strong matches to act on", send: "Show me my strongest matches (4.5+) I haven't applied to yet, and tell me which to prioritise." });
-    chips.push({ label: "What should I do today?", send: "Look at my pipeline and tell me the 3 highest-leverage things I should do today." });
+    if (strong) chips.push({ label: t("Strong matches to act on"), send: "Show me my strongest matches (4.5+) I haven't applied to yet, and tell me which to prioritise." });
+    chips.push({ label: t("What should I do today?"), send: "Look at my pipeline and tell me the 3 highest-leverage things I should do today." });
     return chips.slice(0, 4);
-  }, [pathname, pipeline.inbox, pipeline.applications]);
+  }, [pathname, pipeline.inbox, pipeline.applications, t]);
 
   return (
     <>
-      <div role="status" aria-label="Assistant request status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</div>
+      <div role="status" aria-label={t("Assistant request status")} aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</div>
       {!open && (
         <button
           ref={openerRef}
@@ -911,7 +938,7 @@ export function AssistantConsole() {
           className="fixed bottom-5 right-5 z-50 flex items-center justify-center gap-2 rounded-full border border-border bg-surface/90 py-1.5 pl-1.5 pr-4 shadow-lg backdrop-blur transition-colors hover:bg-surface-hover max-sm:min-h-[44px] md-tall:bottom-24 md-tall:left-3 md-tall:right-auto md-tall:max-w-[13.5rem]"
         >
           <CoMark size={26} />
-          <span className="text-sm font-medium">Ask<span className="sr-only"> the assistant</span></span>
+          <span className="text-sm font-medium">{rich(t("Ask<b> the assistant</b>"), { b: (c) => <span className="sr-only">{c}</span> })}</span>
         </button>
       )}
 
@@ -938,16 +965,16 @@ export function AssistantConsole() {
           <header className="flex items-center gap-2.5 border-b border-border px-4 py-3">
             <CoMark size={26} />
             <div className="flex-1">
-              <div id={panelTitleId} className="text-sm font-semibold tracking-tight">Assistant</div>
-              <div className="text-xs text-faint">{cliId ? `via ${cliId}` : "no CLI configured"}</div>
+              <div id={panelTitleId} className="text-sm font-semibold tracking-tight">{t("Assistant")}</div>
+              <div className="text-xs text-faint">{cliId ? t("via {cliId}", { cliId }) : t("no CLI configured")}</div>
             </div>
-            <Button variant="ghost" size="icon" onClick={cycleSize} className="text-muted" aria-label={SIZE_LABEL[size]} title={SIZE_LABEL[size]}>
+            <Button variant="ghost" size="icon" onClick={cycleSize} className="text-muted" aria-label={sizeLabel(t, size)} title={sizeLabel(t, size)}>
               {size === "full" ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => void selectChat()} disabled={busy || chatPending || !chatReady} className="text-muted" aria-label="New chat" title="New chat">
+            <Button variant="ghost" size="icon" onClick={() => void selectChat()} disabled={busy || chatPending || !chatReady} className="text-muted" aria-label={t("New chat")} title={t("New chat")}>
               <RotateCcw className="size-4" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={closeAssistant} className="text-muted" aria-label="Close assistant">
+            <Button variant="ghost" size="icon" onClick={closeAssistant} className="text-muted" aria-label={t("Close assistant")}>
               <X className="size-4" />
             </Button>
           </header>
@@ -976,15 +1003,15 @@ export function AssistantConsole() {
                     }
                   }}
                   className="min-w-0 flex-1 rounded-md border border-brand/50 bg-surface px-2.5 py-1 text-sm text-foreground focus:outline-none"
-                  placeholder="Conversation name"
-                  aria-label="Conversation name"
+                  placeholder={t("Conversation name")}
+                  aria-label={t("Conversation name")}
                 />
                 <button
                   type="button"
                   onClick={() => commitRename(titleDraft, true)}
                   className="inline-flex size-7 shrink-0 items-center justify-center rounded text-muted transition-colors hover:text-foreground"
-                  aria-label="Save name"
-                  title="Save name"
+                  aria-label={t("Save name")}
+                  title={t("Save name")}
                 >
                   <Check className="size-3.5" />
                 </button>
@@ -992,8 +1019,8 @@ export function AssistantConsole() {
                   type="button"
                   onClick={cancelRename}
                   className="inline-flex size-7 shrink-0 items-center justify-center rounded text-muted transition-colors hover:text-foreground"
-                  aria-label="Cancel"
-                  title="Cancel"
+                  aria-label={t("Cancel")}
+                  title={t("Cancel")}
                 >
                   <X className="size-3.5" />
                 </button>
@@ -1004,7 +1031,7 @@ export function AssistantConsole() {
                   <button
                     type="button"
                     role="combobox"
-                    aria-label="Conversation history"
+                    aria-label={t("Conversation history")}
                     aria-expanded={historyOpen}
                     aria-haspopup="listbox"
                     aria-controls={historyOpen ? historyListId : undefined}
@@ -1027,7 +1054,7 @@ export function AssistantConsole() {
                     }}
                     className="flex w-full items-center justify-between gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-left text-sm text-foreground transition-colors hover:border-brand/40 focus:border-brand/50 focus:outline-none disabled:opacity-40"
                   >
-                    <span className="truncate">{chats.find(c => c.id === (chats.some(x => x.id === activeChat.current.id) ? activeChat.current.id : ""))?.title || "New chat"}</span>
+                    <span className="truncate">{chats.find(c => c.id === (chats.some(x => x.id === activeChat.current.id) ? activeChat.current.id : ""))?.title || t("New chat")}</span>
                     <ChevronDown className={cn("size-3.5 shrink-0 text-muted transition-transform", historyOpen && "rotate-180")} />
                   </button>
                   {historyOpen && (
@@ -1070,7 +1097,7 @@ export function AssistantConsole() {
                           !chats.some(c => c.id === activeChat.current.id) ? "bg-surface-hover/60 font-medium text-brand-text" : "text-foreground"
                         )}
                       >
-                        New chat
+                        {t("New chat")}
                       </button>
                       {chats.map(c => {
                         const isSelected = c.id === activeChat.current.id;
@@ -1096,19 +1123,19 @@ export function AssistantConsole() {
                     </div>
                   )}
                 </div>
-                <button className="text-xs text-muted transition-colors hover:text-foreground disabled:opacity-40" disabled={busy || chatPending || !activeChat.current.revision} onClick={startRename}>Rename</button>
-                <button className="text-xs text-muted transition-colors hover:text-foreground disabled:opacity-40" disabled={busy || chatPending || !activeChat.current.revision} onClick={() => void removeChat()}>Delete</button>
+                <button className="text-xs text-muted transition-colors hover:text-foreground disabled:opacity-40" disabled={busy || chatPending || !activeChat.current.revision} onClick={startRename}>{t("Rename")}</button>
+                <button className="text-xs text-muted transition-colors hover:text-foreground disabled:opacity-40" disabled={busy || chatPending || !activeChat.current.revision} onClick={() => void removeChat()}>{t("Delete")}</button>
               </>
             )}
           </div>
-          {chatWarnings.map(warning => <div key={warning.id} role="alert" className="px-4 py-2 text-sm text-amber-800 dark:text-amber-400">{warning.error}. Other conversations are still available.</div>)}
+          {chatWarnings.map(warning => <div key={warning.id} role="alert" className="px-4 py-2 text-sm text-amber-800 dark:text-amber-400">{t("{error}. Other conversations are still available.", { error: warning.error })}</div>)}
           {saveError && <div role="alert" className="space-y-2 px-4 py-2 text-sm text-amber-800 dark:text-amber-400">
             <p>{saveError}</p>
             {chatReady ? <div className="flex flex-wrap gap-3">
-              <button className="underline" disabled={busy || chatPending} onClick={() => void flushChat().catch(() => {})}>Retry save</button>
-              <button className="underline" disabled={busy || chatPending} onClick={exportChat}>Export conversation</button>
-              <button className="underline" disabled={busy || chatPending} onClick={() => void discardAndStartChat()}>Discard unsaved changes and start new chat</button>
-            </div> : <button className="underline" onClick={() => window.location.reload()}>Reload</button>}
+              <button className="underline" disabled={busy || chatPending} onClick={() => void flushChat().catch(() => {})}>{t("Retry save")}</button>
+              <button className="underline" disabled={busy || chatPending} onClick={exportChat}>{t("Export conversation")}</button>
+              <button className="underline" disabled={busy || chatPending} onClick={() => void discardAndStartChat()}>{t("Discard unsaved changes and start new chat")}</button>
+            </div> : <button className="underline" onClick={() => window.location.reload()}>{t("Reload")}</button>}
           </div>}
           <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
             {messages.map((m, i) => {
@@ -1119,7 +1146,7 @@ export function AssistantConsole() {
                   key={i}
                   ref={i === latestReplyIndex ? latestReplyRef : undefined}
                   role={m.role === "assistant" ? "group" : undefined}
-                  aria-label={m.role === "assistant" ? (i === latestReplyIndex ? "Latest assistant reply" : "Assistant reply") : undefined}
+                  aria-label={m.role === "assistant" ? (i === latestReplyIndex ? t("Latest assistant reply") : t("Assistant reply")) : undefined}
                   tabIndex={m.role === "assistant" ? -1 : undefined}
                   className={cn("flex rounded focus-visible:outline-2 focus-visible:outline-brand", m.role === "user" ? "justify-end" : "justify-start")}
                 >
@@ -1168,13 +1195,13 @@ export function AssistantConsole() {
               onClick={() => setOpen(false)}
               className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
             >
-              <Settings className="size-3.5" /> Pick a CLI in Config to enable the assistant →
+              <Settings className="size-3.5" /> {t("Pick a CLI in Config or see how to install one on the server →")}
             </Link>
           )}
 
           <div className="border-t border-border p-3">
-            <label htmlFor={inputId} className="sr-only">Message to assistant</label>
-            <p id={inputHelpId} className="sr-only">Enter sends your message. Shift+Enter adds a new line.</p>
+            <label htmlFor={inputId} className="sr-only">{t("Message to assistant")}</label>
+            <p id={inputHelpId} className="sr-only">{t("Enter sends your message. Shift+Enter adds a new line.")}</p>
             <div className="flex items-end gap-2">
               <textarea
                 id={inputId}
@@ -1188,7 +1215,7 @@ export function AssistantConsole() {
                     send();
                   }
                 }}
-                placeholder={cliId ? "Ask anything…" : "Configure a CLI first"}
+                placeholder={cliId ? t("Ask anything…") : t("Configure a CLI first")}
                 rows={1}
                 disabled={!cliId}
                 style={{ maxHeight: INPUT_MAX_PX[size] }}
@@ -1201,7 +1228,7 @@ export function AssistantConsole() {
                 }}
                 disabled={busy || chatPending || !chatReady || !input.trim() || !cliId}
                 className="rounded-xl bg-brand p-2 text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-40"
-                aria-label="Send"
+                aria-label={t("Send")}
               >
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
               </button>
@@ -1214,12 +1241,12 @@ export function AssistantConsole() {
                     latestReplyRef.current?.focus({ preventScroll: true });
                     latestReplyRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
                   }} className="text-brand-text underline">
-                    {requestFeedback?.phase === "error" ? "Review error" : "Read latest reply"}
+                    {requestFeedback?.phase === "error" ? t("Review error") : t("Read latest reply")}
                   </button>
                 )}
                 {pendingConfirmations > 0 && (
                   <button type="button" onClick={() => scrollRef.current?.querySelector<HTMLElement>('[data-assistant-confirmation="pending"]')?.focus()} className="text-brand-text underline">
-                    Review pending actions
+                    {t("Review pending actions")}
                   </button>
                 )}
               </div>
@@ -1239,11 +1266,18 @@ export function AssistantConsole() {
           <div className="flex items-center gap-2 text-red-500 dark:text-red-400">
             <Trash2 className="size-4 shrink-0" />
             <h3 id="delete-chat-title" className="text-sm font-semibold text-foreground">
-              Delete conversation?
+              {t("Delete conversation?")}
             </h3>
           </div>
-          <p className="text-xs text-muted">
-            This will permanently remove <span className="font-medium text-foreground">&ldquo;{activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || "this conversation"}&rdquo;</span> from disk. This cannot be undone.
+          <p className="break-words text-xs text-muted">
+            {rich(t("This will permanently remove <b>“</b>{title}<b>”</b> from disk. This cannot be undone."), {
+              title: (
+                <span className="font-medium text-foreground">
+                  {activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || t("this conversation")}
+                </span>
+              ),
+              b: (c) => <span className="font-medium text-foreground">{c}</span>,
+            })}
           </p>
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
@@ -1251,7 +1285,7 @@ export function AssistantConsole() {
               onClick={() => setDeleteModalOpen(false)}
               className="rounded-md border border-border px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
             >
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="button"
@@ -1259,7 +1293,7 @@ export function AssistantConsole() {
               disabled={chatPending}
               className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
             >
-              <Trash2 className="size-3.5" /> Delete
+              <Trash2 className="size-3.5" /> {t("Delete")}
             </button>
           </div>
         </div>
@@ -1279,6 +1313,7 @@ function PartView({
   onConfirm: (cid: string, accept: boolean) => void;
   onOpen: () => void;
 }) {
+  const t = useT();
   if (part.type === "text") {
     if (!part.text.trim()) return null;
     return (
@@ -1297,7 +1332,7 @@ function PartView({
     if (!job)
       return (
         <Link href={`/jobs/${part.jobId}`} className="block rounded-xl border border-border bg-surface/40 p-2.5 text-xs text-faint hover:text-foreground">
-          Worker finished earlier — open log →
+          {t("Worker finished earlier — open log →")}
         </Link>
       );
     return (
@@ -1318,7 +1353,7 @@ function PartView({
       <div className="rounded-xl border border-border bg-surface/40 p-2.5">
         <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium">
           <Sparkles className="size-3.5 text-brand-text" />
-          {part.jobIds.length} evaluations
+          {t("{n} evaluations", { n: part.jobIds.length })}
           <span className="ml-auto tabular-nums text-faint">
             {workerBatchSummary(children, part.jobIds.length)}
           </span>
@@ -1351,11 +1386,14 @@ function ConfirmationCard({ part, onConfirm }: {
   part: Extract<Part, { type: "confirm"; statusChange?: undefined }>;
   onConfirm: (cid: string, accept: boolean) => void;
 }) {
+  const t = useT();
   const id = useId();
   const summaryId = `${id}-summary`;
   const resultId = `${id}-result`;
   const resultRef = useRef<HTMLDivElement>(null);
   const decisionRef = useRef<HTMLButtonElement | null>(null);
+  const previousState = useRef(part.state);
+  const [announcement, setAnnouncement] = useState("");
 
   // Only continue focus from the decision control being removed. Arrival,
   // history restoration and unrelated focus must never pull the user here.
@@ -1368,38 +1406,50 @@ function ConfirmationCard({ part, onConfirm }: {
     }
   }, [part.state]);
 
+  // Focus reads "saving…"; a save that finishes later is announced with its
+  // summary, since several can be pending. Only on that change, so a language
+  // switch or a reopened panel does not repeat it. A failure is an alert.
+  useLayoutEffect(() => {
+    if (previousState.current === part.state) return;
+    previousState.current = part.state;
+    setAnnouncement(part.saved ? `${part.summary} ${t("✓ saved")}` : "");
+  }, [part.state, part.saved, part.summary, t]);
+
   function decide(button: HTMLButtonElement, accept: boolean) {
     decisionRef.current = document.activeElement === button ? button : null;
     onConfirm(part.cid, accept);
   }
 
   return (
-    <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
-      <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
-      {part.state === "pending" ? (
-        <div className="mt-2 flex gap-2">
-          <button
-            aria-label={`Confirm: ${part.summary}`}
-            onClick={(e) => decide(e.currentTarget, true)}
-            className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
-          >
-            Confirm
-          </button>
-          <button
-            aria-label={`Cancel: ${part.summary}`}
-            onClick={(e) => decide(e.currentTarget, false)}
-            className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
-          <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
-            {part.message ?? ({ done: "✓ started", saving: "saving…", failed: "Save failed.", "not-started": "Not started", cancelled: "cancelled" })[part.state]}
-          </span>
-        </div>
-      )}
-    </div>
+    <>
+      <div role="group" aria-labelledby={summaryId} data-assistant-confirmation={part.state} tabIndex={-1} className="rounded-xl border border-brand/40 bg-brand-soft p-2.5 focus-visible:outline-2 focus-visible:outline-brand">
+        <div id={summaryId} className="text-xs font-medium text-foreground">{part.summary}</div>
+        {part.state === "pending" ? (
+          <div className="mt-2 flex gap-2">
+            <button
+              aria-label={t("Confirm: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, true)}
+              className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
+            >
+              {t("Confirm")}
+            </button>
+            <button
+              aria-label={t("Cancel: {summary}", { summary: part.summary })}
+              onClick={(e) => decide(e.currentTarget, false)}
+              className="rounded-full border border-border px-3 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        ) : (
+          <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
+            <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
+              {part.message ?? ({ done: part.saved ? t("✓ saved") : t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
+            </span>
+          </div>
+        )}
+      </div>
+      <span role="status" className="sr-only">{announcement}</span>
+    </>
   );
 }

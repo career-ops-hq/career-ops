@@ -15,8 +15,11 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { validateProfile, loadValidatedProfile } from './lib/career-profile.mjs';
 import { prepareCvSelection, verifyCvSelection } from './lib/profile-cv-selection.mjs';
+import { generateProfileCv } from './lib/profile-cv-generation.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { headingText, normalizePandocLine, unwrapPandocLine } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 
 const root = getCareerOpsRoot();
 const profilePath = join(root, 'data', 'career-profile.yml');
@@ -36,6 +39,14 @@ const HELP = `Master Career Profile
     Recheck against the current profile and original inputs. Both commands
     accept --profile profile.yml; all paths resolve from the Data Root.
     Neither command renders a CV or replaces the existing CV fact gates.
+
+  node career-profile.mjs generate-cv --payload base.json --selection selection.json --prepared prepared.json --html output/cv-v1.html --pdf output/cv-v1.pdf
+    Verify, run title/structure checks, rebuild HTML, and generate a fact-checked
+    PDF. Requires non-empty cv.md and new output paths inside the Data Root's
+    tracker workspace. Optional: --profile profile.yml, --template template.html,
+    --report 123, --allow-ask=<id> (repeatable or comma-separated; approves an
+    ask-first cv.md entry for this CV). Page format/country come from the
+    prepared payload.
 `;
 
 function normalizeKey(value) {
@@ -59,20 +70,94 @@ function entityEvidenceKey(entry) {
 }
 
 function classifyHeading(heading) {
+  // A trailing colon ("## Experience:") is punctuation, not part of the name,
+  // as lib/cv-markdown.mjs's isExperienceHeading() reads it.
+  heading = heading.trim().replace(/\s*[:\uFF1A]$/, '');
   const text = heading.toLowerCase();
-  if (/^(experience|work experience|employment|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
+  if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
   if (/^(education|academic background|pendidikan)$/.test(text)) return 'education';
   if (/^(skills?|technical skills|core competencies|keahlian|keterampilan)$/.test(text)) return 'skills';
   if (/^(certifications?|certificates?|licenses?|sertifikasi|sertifikat)$/.test(text)) return 'certifications';
   if (/^(summary|profile|about|professional summary|ringkasan|profil)$/.test(text)) return 'summary';
-  return null;
+  // Any other name the section table reads (`Berufserfahrung`, `Kenntnisse`),
+  // as the PDF build and the cv.md checks do. Its keys with no collection here
+  // (competencies, awards, interests) stay unrecognized.
+  const key = aliasSectionKey(heading);
+  if (key === 'experience') return 'experiences';
+  return ['projects', 'education', 'skills', 'certifications', 'summary'].includes(key) ? key : null;
+}
+
+// Splits a skills line on `,` `;` and `|`, except inside (), [] or {}.
+function splitSkills(value) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of value) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && ',;|'.includes(ch)) { parts.push(current); current = ''; } else current += ch;
+  }
+  parts.push(current);
+  return parts.map((s) => s.trim()).filter(Boolean);
+}
+
+// `**C++**: expert` names a skill and states a level; `**Languages:** BASIC,
+// Python` is a category over two skills. The label is read as a skill only when
+// it is not a category word and the value is a level word followed by nothing
+// but level details (years, experience, other level words).
+const SKILL_LEVELS = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)\b/i;
+// A duration: a number (digits, a decimal or a word), an optional range, an
+// optional "+", then a unit. "over", "~" and the like may lead, and anything may
+// follow ("1 yr 6 mo", "3 years experience", "5+ yrs of experience").
+const DURATION_NUM = '(?:\\d+(?:\\.\\d+)?|\\.\\d+|a couple of|a few|half a|several|many|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)';
+const DURATION_RE = new RegExp(`^(?:(?:over|under|about|around|approx\\.?|nearly|almost|more than|less than|~|<|>)\\s*)?${DURATION_NUM}(?:\\s*(?:-|\u2013|to)\\s*${DURATION_NUM})?\\+?\\s*(?:years?|yrs?|y|months?|mos?)\\b`, 'i');
+const LEVEL_WORD_RE = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$/i;
+const LEVEL_DETAIL = { test: (p) => DURATION_RE.test(p) || LEVEL_WORD_RE.test(p) };
+const CATEGORY_LABEL = /^(?:languages?|programming languages?|tools?|frameworks?|libraries|technologies|technical|platforms?|databases?|cloud|devops|skills?|other|misc(?:ellaneous)?|soft skills|methodologies|testing|data|frontend|backend|os|operating systems|infrastructure|software|hardware|concepts|areas|domains?|certifications?)$/i;
+
+function levelLabelledSkill(label, payload) {
+  const name = label.replace(/\*\*(.+?)\*\*/g, '$1').trim();
+  if (!name || CATEGORY_LABEL.test(name)) return null;
+  const value = payload.trim();
+  const parts = splitSkills(value);
+  if (parts.length === 0 || !SKILL_LEVELS.test(parts[0])) return null;
+  if (!parts.slice(1).every((p) => LEVEL_DETAIL.test(p))) return null;
+  return `${name} (${value})`;
+}
+
+// A skill list follows a plain label when no item is a duration, a level word,
+// a first-person clause (`I use Python`) or a `Name: value` pair of its own. A
+// single item counts only under a category word (`Cloud: AWS`), so `Rust: 3
+// Jahre` keeps its skill name. Each item is a short name (at most four words
+// outside brackets), except in a list under a category word.
+const FIRST_PERSON = /^(?:i|i'm|i've|my|we|our)\b/i;
+function isSkillList(label, payload) {
+  const parts = splitSkills(payload);
+  const category = CATEGORY_LABEL.test(label.trim());
+  if (parts.length === 0 || (parts.length === 1 && !category)) return false;
+  return parts.every((p) => {
+    if (LEVEL_DETAIL.test(p) || FIRST_PERSON.test(p)) return false;
+    let depth = 0;
+    let outside = '';
+    for (const ch of p) {
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      else if (depth === 0) outside += ch;
+    }
+    if (/:\s/.test(outside)) return false;
+    return (category && parts.length > 1) || outside.trim().split(/\s+/).length <= 4;
+  });
 }
 
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
   let section = null;
+  // Depth of the heading that opened the current section (`##` is 2), so an
+  // unrecognized heading at that depth or higher closes it instead of being
+  // read as an entry of the section before it (#6782).
+  let sectionDepth = 0;
   let entity = null;
   // How the current entry was opened: 'heading' (a ### line), 'line' (a
   // non-bullet line with no heading above it) or 'bullet' (a leading bullet).
@@ -92,15 +177,29 @@ function parseCv(text, source) {
     }
   };
 
+  // Indentation in columns, with a tab advancing to the next 4-column stop
+  // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
+  const columns = (raw) => [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+  const BULLET = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
+
   lines.forEach((raw, index) => {
     const lineNo = index + 1;
-    const line = raw.trim();
+    // Pandoc's hard break (a trailing `\`) and `[text]{.class}` spans come off,
+    // so `**Title**\` reads as a title. Its `--` stays as written: a plain cv.md
+    // uses it too, and the ids built from that text must not change.
+    let line = unwrapPandocLine(raw).trim();
     if (!line) return;
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    // The `#` prefix is read from the line as written, so a body span that
+    // wraps it (`[## Honors]{.smallcaps}`) stays text.
+    const heading = /^#{1,6}\s/.test(raw.trim()) ? line.match(/^(#{1,6})\s+(.+?)\s*#*$/) : null;
     if (heading) {
       const title = heading[2].trim();
-      const found = classifyHeading(title);
-      if (found) { section = found; entity = null; entityOrigin = null; return; }
+      // A section is named by the heading's plain text, as the other cv.md
+      // readers see it (lib/cv-markdown.mjs): `## **[Experience]{.smallcaps}**`
+      // and `## Skills {#skills}` open Experience and Skills.
+      const found = classifyHeading(headingText(normalizePandocLine(line), heading[1].length) ?? title);
+      if (found) { section = found; sectionDepth = heading[1].length; entity = null; entityOrigin = null; return; }
+      if (section && heading[1].length <= sectionDepth) { section = null; entity = null; entityOrigin = null; return; }
       if (section && ['experiences', 'projects', 'education'].includes(section)) {
         entity = { id: stableId(section, title, source), label: title,
           evidence: { source, line: lineNo, quote: raw.trim() }, facts: [] };
@@ -110,22 +209,51 @@ function parseCv(text, source) {
       return;
     }
     if (!section) return;
+    if (['experiences', 'projects', 'education'].includes(section) && BULLET.test(raw)) {
+      // A bullet soft-wrapped onto indented lines is one item: each line under
+      // it that sits deeper and opens no bullet or heading joins it with a
+      // space, and is then skipped as a line of its own.
+      const bulletIndent = columns(raw);
+      for (let next = index + 1; next < lines.length; next++) {
+        const cont = lines[next];
+        if (!cont.trim() || columns(cont) <= bulletIndent || BULLET.test(cont) || /^#{1,6}\s/.test(cont.trim())) break;
+        line = `${line} ${unwrapPandocLine(cont).trim()}`.trim();
+        raw = `${lines[index].trimEnd()} ${cont.trim()}`;
+        lines[index] = raw;
+        lines[next] = '';
+      }
+    }
     const unbulleted = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '');
     // A line that is one bold span from end to end (`**Senior ML Engineer**`) is
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
     // line with a second bold span (`**Team**: **Data**`) is not one span.
     const wholeBold = unbulleted.match(/^\*\*((?:(?!\*\*).)+)\*\*$/);
-    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?)\*\*:?\s*/, '$1: ')).trim();
+    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?):?\*\*:?\s*/, '$1: ')).trim();
     if (!value) return;
     if (section === 'summary') addFact(section, value, lineNo);
     else if (section === 'skills') {
-      for (const skill of value.split(/[,;|]/).map((s) => s.trim()).filter(Boolean)) addFact(section, skill, lineNo);
+      // `**Category:** a, b` lists skills under a label. Each skill is its own
+      // fact, so the label is dropped rather than glued to the first one, and a
+      // separator inside brackets belongs to its skill: `Measurement (a, b)`.
+      // A plain `Category: a, b` label is a label too: a label holds no
+      // separator or bracket, and a colon with no space after it (`C++:20`,
+      // a URL) is not one. A plain label counts only when a skill list follows
+      // it: a level (`Rust: advanced`) or a skill list (isSkillList), so `Rust:
+      // 3 years` and a sentence (`Tools: I use Python`) keep their words.
+      const plain = unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      const plainPayload = plain?.[2].replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
+      const plainLabelled = plain && (levelLabelledSkill(plain[1], plainPayload) || isSkillList(plain[1], plainPayload)) ? plain : null;
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/) ?? plainLabelled;
+      // Bold markers come off the chosen payload, labelled or not, before it is
+      // split, and so does a period that ends the line (`AWS, GCP.`).
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
+      const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
+      if (levelled) addFact(section, levelled, lineNo);
+      else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
-      const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
-      // Indentation in columns, with a tab advancing to the next 4-column stop
-      // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
-      const indent = [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+      const isBullet = BULLET.test(raw);
+      const indent = columns(raw);
       // An entry opened by a heading owns every line under it: the title and
       // dates lines become its facts, not entries of their own (#6782). A
       // bullet never adopts the bullets after it, so a section with no entry
@@ -341,21 +469,49 @@ function doValidate(args) {
   else process.stdout.write(`Valid Master Career Profile: ${file}\n`);
 }
 
-function doCvSelection(command, args) {
-  const flags = ['--payload', '--selection', '--profile', ...(command === 'verify-cv' ? ['--prepared'] : [])];
+/**
+ * Run prepare-cv, verify-cv or generate-cv. generate-cv also accepts
+ * --allow-ask=<id> (repeatable or comma-separated) for approved ask-first
+ * cv.md entries and forwards the ids to generate-pdf.mjs; every other fact-gate
+ * override stays refused.
+ */
+async function doCvSelection(command, args) {
+  const flags = ['--payload', '--selection', '--profile', ...(command !== 'prepare-cv' ? ['--prepared'] : []),
+    ...(command === 'generate-cv' ? ['--html', '--pdf', '--template', '--report', '--allow-ask'] : [])];
   validateFlags(args, [...flags, '--help', '-h'], HELP, { valueFlags: flags, requireOperand: true });
-  // Refuse ambiguous duplicate flags or stray positional arguments.
+  // Refuse ambiguous duplicate flags or stray positional arguments. --allow-ask
+  // is the one repeatable flag, matching generate-pdf.mjs: each occurrence
+  // names another approved ask-first cv.md entry.
   const seen = new Set();
+  const allowAsk = [];
   for (let i = 0; i < args.length; i++) {
     const flag = args[i].split('=')[0];
-    if (!flags.includes(flag) || seen.has(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
+    if (!flags.includes(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
+    if (flag === '--allow-ask') {
+      if (args[i] === '--allow-ask') throw new Error('--allow-ask takes its id after "=": --allow-ask=<id>.');
+      const ids = args[i].slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean);
+      if (!ids.length) throw new Error('Invalid --allow-ask "". Name the entry, e.g. --allow-ask=pantry-jar.');
+      allowAsk.push(...ids);
+      continue;
+    }
+    if (seen.has(flag)) throw new Error(`Unexpected or repeated argument: ${args[i]}`);
     seen.add(flag);
     if (!args[i].includes('=')) i++;
   }
-  const required = ['--payload', '--selection', ...(command === 'verify-cv' ? ['--prepared'] : [])];
+  const required = ['--payload', '--selection', ...(command !== 'prepare-cv' ? ['--prepared'] : []),
+    ...(command === 'generate-cv' ? ['--html', '--pdf'] : [])];
   for (const flag of required) if (!seen.has(flag)) throw new Error(`${flag} is required`);
   const fileFor = flag => resolve(root, flagValue(args, flag));
   const readJson = flag => JSON.parse(readFileSync(fileFor(flag), 'utf8'));
+  if (command === 'generate-cv') {
+    await generateProfileCv({ dataRoot: root, basePayload: readJson('--payload'), selection: readJson('--selection'),
+      prepared: readJson('--prepared'), htmlPath: fileFor('--html'), pdfPath: fileFor('--pdf'),
+      ...(seen.has('--profile') ? { profileFile: fileFor('--profile') } : {}),
+      ...(seen.has('--template') ? { templatePath: fileFor('--template') } : {}),
+      ...(seen.has('--report') ? { reportNum: flagValue(args, '--report') } : {}),
+      ...(allowAsk.length ? { allowAsk } : {}) });
+    return;
+  }
   const profile = loadValidatedProfile({ dataRoot: root, ...(seen.has('--profile') ? { file: fileFor('--profile') } : {}) });
   const inputs = { profile, basePayload: readJson('--payload'), selection: readJson('--selection') };
   if (command === 'prepare-cv') process.stdout.write(`${JSON.stringify(prepareCvSelection(inputs), null, 2)}\n`);
@@ -370,7 +526,7 @@ try {
   if (!command || command === '--help' || command === '-h') process.stdout.write(HELP);
   else if (command === 'import') await doImport(args);
   else if (command === 'validate') doValidate(args);
-  else if (command === 'prepare-cv' || command === 'verify-cv') doCvSelection(command, args);
+  else if (['prepare-cv', 'verify-cv', 'generate-cv'].includes(command)) await doCvSelection(command, args);
   else throw new Error(`Unknown command: ${command}\n\n${HELP}`);
 } catch (error) {
   const context = ['profile_entry_id', 'fact_id', 'experience_index']

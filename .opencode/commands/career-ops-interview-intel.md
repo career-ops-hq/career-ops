@@ -1,6 +1,6 @@
 ---
 name: career-ops-interview-intel
-description: Show the saved interview prep report for a company
+description: "Show the saved interview prep report — pass the company, e.g. /career-ops-interview-intel Acme"
 ---
 
 # Show Saved Interview Prep

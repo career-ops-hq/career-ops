@@ -31,7 +31,9 @@ test('an unusable --top stops before printing an unfiltered discard report', (t)
   for (const args of [['--top', ''], ['--top=-1'], ['--top', '0'], ['--top=2.5'], ['--top=0x10'], ['--top=9007199254740993']]) {
     const result = run(log, ...args);
     assert.equal(result.status, 1, describeSpawn(result, args.join(' ')));
-    assert.match(result.stderr, /--top requires a positive integer/);
+    // An empty value is refused by the shared flag guard, before the script's
+    // own check, with its own message (lib/cli-flags.mjs).
+    assert.match(result.stderr, args[1] === '' ? /--top requires a value/ : /--top requires a positive integer/);
     assert.equal(result.stdout, '');
   }
 });

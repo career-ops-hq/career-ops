@@ -20,7 +20,7 @@ on:
 # propio para que un "yes" nunca desplace de la cola al run de una firma.
 jobs:
   sign-discussion:
-    if: github.event_name == 'discussion' && github.event.discussion.category.slug == 'signatures'
+    if: github.repository == 'career-ops-hq/career-ops' && github.event_name == 'discussion' && github.event.discussion.category.slug == 'signatures'
     runs-on: ubuntu-latest
     concurrency:
       group: ledger
@@ -176,6 +176,7 @@ jobs:
   # por signature-ci; la línea canónica se construye desde METADATOS del PR.
   sign-pr:
     if: >
+      github.repository == 'career-ops-hq/career-ops' &&
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
       github.event.comment.body == '/approve'
@@ -274,6 +275,7 @@ jobs:
   # SIEMPRE estado confirmado por el firmante, nunca especulacion del detector.
   confirm-first:
     if: >
+      github.repository == 'career-ops-hq/career-ops' &&
       github.event_name == 'discussion_comment' &&
       github.event.discussion.category.slug == 'signatures' &&
       github.event.comment.user.login == github.event.discussion.user.login

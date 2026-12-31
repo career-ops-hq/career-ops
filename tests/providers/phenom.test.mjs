@@ -78,6 +78,22 @@ try {
   if (phSawFacet && phSawFacet.country?.[0] === 'Germany') pass('phenom.fetch() forwards selected_fields facet filters');
   else fail(`phenom.fetch() dropped the facet: ${JSON.stringify(phSawFacet)}`);
 
+  // A posting id identifies the Phenom URL, not the employer's requisition.
+  const postings = [
+    { ...mkJob(1), reqId: ' R-123456 ' },
+    { ...mkJob(2), reqId: 789 },
+    mkJob(3),
+    { ...mkJob(4), reqId: ' ' },
+    { ...mkJob(5), reqId: { id: 5 } },
+  ];
+  const openings = await phenom.fetch({ name: 'ExampleCo', api: 'https://careers.exampleco.com' }, {
+    fetchJson: async () => ({ refineSearch: { status: 200, totalHits: postings.length, data: { jobs: postings } } }),
+  });
+  if (openings[0]?.requisitionId === 'R-123456' && openings[1]?.requisitionId === '789' && openings[0].url.endsWith('/job/1/Job-1')) pass('phenom.fetch() carries reqId across boards but keeps jobId in the URL');
+  else fail(`phenom.fetch() lost the requisition or posting id: ${JSON.stringify(openings.slice(0, 2))}`);
+  if (openings.length === postings.length && openings.slice(2).every(job => !('requisitionId' in job))) pass('phenom.fetch() omits missing or malformed reqId without falling back to jobId');
+  else fail(`phenom.fetch() unexpected requisitions: ${JSON.stringify(openings.slice(2))}`);
+
   // fetch — a mid-scan failure preserves jobs already collected, never
   // discards earlier pages. Also must NOT fire the "raise max_pages"
   // truncation warning — this is a fetch failure, not a cap hit.

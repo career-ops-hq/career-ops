@@ -47,10 +47,31 @@ export function inProviderFetch() {
   return providerFetchContext.getStore() !== undefined;
 }
 
+const normalizeHost = (host) => String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+
 /** Only the explicitly trusted proxy's own socket may resolve privately. */
 export function isTrustedProxyLookup(hostname) {
   const context = providerFetchContext.getStore();
-  return Boolean(context?.proxyHost && hostname === context.proxyHost && hostname !== context.targetHost);
+  if (!context?.proxyHost) return false;
+  const host = normalizeHost(hostname);
+  const proxyHost = normalizeHost(context.proxyHost);
+  const targetHost = normalizeHost(context.targetHost);
+  return Boolean(host && proxyHost && host === proxyHost && host !== targetHost);
+}
+
+const FAKE_IP_V4_NET = 0xC6120000;
+const FAKE_IP_V4_BITS = 15;
+
+/**
+ * Env var name that opts into allowing the RFC 2544 benchmarking range
+ * (198.18.0.0/15) used by Fake-IP TUN proxies (Clash, Mihomo, sing-box).
+ * Strictly off by default; only the exact value `'1'` enables it.
+ */
+export const FAKE_IP_ENV = 'CAREER_OPS_ALLOW_FAKE_IP';
+
+/** Is Fake-IP TUN opt-in enabled via `CAREER_OPS_ALLOW_FAKE_IP=1`? */
+export function isFakeIpAllowed() {
+  return process.env[FAKE_IP_ENV] === '1';
 }
 
 /**
@@ -71,7 +92,7 @@ const V4_BLOCKED = [
   [0xAC100000, 12],  // 172.16.0.0/12  RFC1918
   [0xC0000000, 24],  // 192.0.0.0/24   IETF protocol assignments
   [0xC0A80000, 16],  // 192.168.0.0/16 RFC1918
-  [0xC6120000, 15],  // 198.18.0.0/15  benchmarking
+  [FAKE_IP_V4_NET, FAKE_IP_V4_BITS],  // 198.18.0.0/15  benchmarking / Fake-IP TUN
   [0xE0000000, 4],   // 224.0.0.0/4    multicast
   [0xF0000000, 4],   // 240.0.0.0/4    reserved (includes 255.255.255.255)
 ];
@@ -170,7 +191,9 @@ export function isBlockedAddress(address) {
 
   const asV4 = v4ToInt(addr);
   if (asV4 !== null) {
+    const allowFakeIp = isFakeIpAllowed();
     return V4_BLOCKED.some(([net, bits]) => {
+      if (allowFakeIp && net === FAKE_IP_V4_NET && bits === FAKE_IP_V4_BITS) return false;
       const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
       return (asV4 & mask) >>> 0 === net;
     });
@@ -228,17 +251,35 @@ export function isBlockedAddress(address) {
       && groups[4] === 0xffff && groups[5] === 0) {
       return isBlockedAddress(v4At(6, 7));
     }
+    // ISATAP (RFC 5214): *::0:5efe:a.b.c.d or *::200:5efe:a.b.c.d embeds IPv4 in groups 6..7.
+    // Only short-circuit when the embedded IPv4 is blocked so private IPv6 prefixes still apply.
+    if ((groups[4] === 0x0000 || groups[4] === 0x0200) && groups[5] === 0x5efe
+      && isBlockedAddress(v4At(6, 7))) {
+      return true;
+    }
+    // Teredo (RFC 4380, 2001:0::/32) carries the server IPv4 in groups 2..3
+    // and the bitwise-inverted client IPv4 in groups 6..7.
+    if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+      const invV4At = (high, low) => v4At(high, low)
+        .split('.')
+        .map((n) => 255 - Number(n))
+        .join('.');
+      if (isBlockedAddress(v4At(2, 3)) || isBlockedAddress(invV4At(6, 7))) {
+        return true;
+      }
+    }
   }
 
-  // The unspecified address and loopback. Judged from the groups, because `::`,
-  // `::0:0`, `::0.0.0.0` and `0:0:0:0:0:0:0.0.0.0` are one address written four
-  // ways: comparing the string with '::' let the other three through, and
-  // `lib/egress-proxy.mjs` hands a raw CONNECT authority here without URL
-  // parsing, so the spelling is the caller's to choose.
-  if (groups.every((group) => group === 0) || normalized === '::1') return true;
-  if (/^f[cd]/.test(normalized)) return true;                    // fc00::/7 unique local
-  if (/^fe[89ab]/.test(normalized)) return true;                 // fe80::/10 link-local
-  if (/^ff/.test(normalized)) return true;                       // ff00::/8 multicast
+  // Judge IPv6 special-purpose prefixes directly from the parsed 16-bit groups
+  // rather than compressed-string regexes (so e.g. `fc::1` vs `fc00::/7` never misclassifies).
+  if (groups.every((group) => group === 0)) return true; // ::/128 unspecified
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true; // ::1/128 loopback
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true; // 100::/64 discard (RFC 6666)
+  if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0) return true; // 2001:2::/48 benchmarking (RFC 5180)
+  if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((groups[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local (RFC 3879)
+  if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -250,6 +291,41 @@ export function isBlockedAddress(address) {
 // private addresses are these is a filter at work, not a host resolving into
 // private space.
 export const SINKHOLE_ADDRESSES = new Set(['0.0.0.0', '::']);
+
+/**
+ * Is this address a DNS filter's answer for a blocked name?
+ *
+ * SINKHOLE_ADDRESSES, plus 192.0.0.0/24, the IETF protocol assignments block
+ * (RFC 6890). Some filters answer from it instead: NordVPN's Threat Protection
+ * answered 192.0.0.88 for blocked trackers (2026-12-04), so every posting that
+ * loads one read blocked_host behind it. The block is reserved for protocol
+ * use and is never assigned to a host, on the internet or on a LAN, so like
+ * 0.0.0.0 it says nothing about the name except that something refused it.
+ * The address is still refused either way; this only names why.
+ *
+ * @param {string} address
+ * @returns {boolean}
+ */
+export function isSinkholeAddress(address) {
+  const a = String(address ?? '').trim().split('%')[0].toLowerCase();
+  if (SINKHOLE_ADDRESSES.has(a)) return true;
+  if (v4ToInt(a) !== null) return a === '0.0.0.0' || /^192\.0\.0\.\d{1,3}$/.test(a);
+  // The same answer carried in an IPv6 address, as isBlockedAddress unwraps
+  // it: IPv4-mapped (::ffff:a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d) and
+  // the well-known NAT64 prefix (64:ff9b::a.b.c.d) that DNS64 synthesizes. A
+  // filter's 192.0.0.88 next to its DNS64 form is still only the filter.
+  const normalized = a.includes(':') ? normalizeDottedTail(a) : null;
+  const groups = normalized === null ? null : expandV6(normalized);
+  if (!groups) return false;
+  if (groups.every((group) => group === 0)) return true;
+  const zero = (...at) => at.every((i) => groups[i] === 0);
+  const carries = (zero(0, 1, 2, 3, 4) && groups[5] === 0xffff)
+    || (zero(0, 1, 2, 3, 5) && groups[4] === 0xffff)
+    || (groups[0] === 0x0064 && groups[1] === 0xff9b && zero(2, 3, 4, 5));
+  if (!carries) return false;
+  const v4 = `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+  return isSinkholeAddress(v4);
+}
 
 /**
  * The error a blocked lookup fails with.
@@ -276,7 +352,7 @@ export function blockedAddressError(hostname, address, addresses = [address]) {
   // a URL is not a filter's answer, so only a name gets the hint.
   const blocked = addresses.filter((a) => isBlockedAddress(a));
   const sinkholed = hostname !== address && blocked.length > 0
-    && blocked.every((a) => SINKHOLE_ADDRESSES.has(String(a).toLowerCase()));
+    && blocked.every((a) => isSinkholeAddress(a));
   const hint = sinkholed
     ? ' (likely a DNS filter or sandbox blocking this host; see docs/SCRIPTS.md#liveness)'
     : '';

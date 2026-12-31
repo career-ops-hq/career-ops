@@ -12,8 +12,8 @@ const section = (text, start, end) => {
   return text.slice(from, to);
 };
 const guardName = 'LinkedIn JD loading guard (#4121)';
-const agents = read('AGENTS.md');
-const guard = section(agents, `### ${guardName}`, '### Aggregator Listings');
+const verificationRules = read('modes/_offer-verification.md');
+const guard = section(verificationRules, `### ${guardName}`, '### Aggregator Listings');
 const auto = read('modes/auto-pipeline.md');
 const oferta = read('modes/oferta.md');
 const pipeline = read('modes/pipeline.md');
@@ -45,7 +45,7 @@ test('the retry budget includes authenticated skeletons and survives tools and m
 });
 
 test('unreadable content cannot become closure, hidden-employer evidence, or an unsafe fetch fallback', () => {
-  const verification = section(agents, '## Offer Verification', '### Aggregator Listings');
+  const verification = section(verificationRules, '## Offer Verification', '### Aggregator Listings');
   assert.doesNotMatch(verification, /Only footer\/navbar without JD = closed/);
   assert.match(guard, /unconfirmed[^\n]*never evidence that the job is closed or the employer is hidden/);
   assert.match(guard, /Explicit closure evidence still takes precedence/);

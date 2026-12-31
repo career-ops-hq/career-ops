@@ -12,6 +12,10 @@ A dashboard PDF run asks the model for the JSON Input Schema inside a `<<cv-json
 
 **Locked Sections:** If `cv.locked_sections` is defined in `profile.yml`, NEVER remove, shorten, or paraphrase those sections during CV generation or tailoring. They must appear verbatim.
 
+For a user-requested CV built from explicitly selected Master Career Profile
+facts, use **Selected Profile generation (opt-in)** below for the rendering
+branch. The sourcing, JD review and user decisions in this pipeline still apply.
+
 ## Application-scoped artifacts
 
 When a CV is reused or lightly tailored for an existing application, initialize a bundle with `npm run application:init -- --report {report-number} --company "{company}" --role "{role}" --version 1`. Keep the current JD at `jd/current.md`, the comparison JD at `jd/previous.md`, the source CV at `cv/source/original.html`, the tailored CV at `cv/tailored/v001/cv.html`, the PDF at `cv/tailored/v001/cv.pdf`, the change notes at `cv/tailored/v001/changes.md`, and the reuse decision at `decision/reuse.json` under the printed bundle root. Resolve the application/report first with `node find.mjs {report-or-tracker-number}` so the bundle uses the report number, not an ambiguous tracker row.
@@ -108,6 +112,9 @@ Run `npm run jd:similarity -- {bundle-root}/jd/current.md {bundle-root}/jd/previ
     - If it fails, stop and fix the generated HTML by removing invented metrics or adding verified evidence to `cv.md`, `article-digest.md`, or `config/cv-facts.json`.
     - A `drift` finding means a bullet kept its source bullet's keywords but opens a clause with a verb that source bullet does not use ("Used Kafka …" rendered as "Led a Kafka migration …"). Restore the source bullet's verb. A verb swap is declared only by the user: ask before adding a `"source verb -> CV verb"` entry to `allow_swaps` in `config/cv-facts.json`, and never add one to get past the gate.
     - A `hidden` finding means the CV names a `cv.md` entry marked `<!-- visibility: hidden -->`: remove it; it never goes in a CV. An `ask-first` finding means the entry is marked `<!-- visibility: ask -->`: ask the user whether to use it for this application. Only after a yes, re-run with `--allow-ask=<id>` (the id is printed with the finding) and pass the same flag to `generate-pdf.mjs`. Never add the flag without asking, and never remove or edit a marker to get past the gate. In a batch (`--batch`) the flag covers every document in the manifest, so use it there only when the user agreed for each of those applications; otherwise render the approved one on its own. If the gate stops because an `--allow-ask` id names no ask-first entry, a hidden one, or more than one, fix the id or the heading, never the marker.
+    - Counts are checked in the CV's own language — `15 Jahren`, `45名の従業員`, `٢٢ موظفا` all resolve to the same canonical claim as their English wording, so a CV and a `cv.md` in different languages still compare correctly (`cv-lexicons.mjs`). Chinese-script text is the exception: it keeps Chinese keys (e.g., `45人`) and is compared Chinese to Chinese, Simplified and Traditional alike. Read the text after a `not checked:` warning rather than assuming every non-English check skipped:
+      - If it says `"...count-like claims are present but none matched the metric extractor, so no count in this document was checked against your sources"`, those nouns fall outside `cv-lexicons.mjs`: verify those counts by hand, and add the nouns to `cv-lexicons.mjs` so the next CV in that language is gated properly.
+      - If it says `"the scope-verb, bullet-drift and adoption checks did not run"` (either because the document/sources are not in English or Simplified Chinese, or because they are in different languages), counts and structured fields were still checked; verify ownership verbs (`scope-verb`), `bullet-drift`, and `adoption` claims by hand.
 20. **Hiring-manager audit — off by default, opt-in only.** Run `modes/pdf/hm-audit.md` if and only if one of these is true; otherwise skip straight to Step 21 without prompting.
     - The invocation carried `--hm-audit` (`/career-ops pdf --hm-audit`, or the same flag on a natural-language request).
     - `modes/_custom.md` turns it on as a house rule.
@@ -116,6 +123,19 @@ Run `npm run jd:similarity -- {bundle-root}/jd/current.md {bundle-root}/jd/previ
 
     The audit recommends; the user decides. If they take any rewrite, return to Step 17, rebuild the payload and the HTML, and re-run the fact gate before rendering. The audit is persisted only once that decision is known, and records which rewrites were applied — so the `## HM Audit` section never describes a CV the rendered PDF no longer matches. Do not re-run the audit against the rebuilt CV: a second dispatch doubles the cost for a verdict the user has already acted on.
 21. Execute: `node generate-pdf.mjs {html-path} {pdf-path} --format={letter|a4} --report={report number}`. When `page_format` is `auto`, drop `--format` and pass `--country={code}` with the same code the payload carries, since an explicit `--format` outranks `auto`. Here `{pdf-path}` is the active bundle's `cv/tailored/vNNN/cv.pdf` or `output/{cv-stem}.pdf` for a one-off CV. `{report number}` is the NNN from the report filename/link (e.g. `008` for `reports/008-acme-….md`), not the tracker `#` column. Pass it whenever the application has (or will have) a report; it records the PDF↔report linkage in `data/pdf-index.tsv` so the dashboard can open and regenerate the exact nested or flat HTML/PDF pair. Omit it only for one-off CVs with no tracker entry.
+    - When Poppler is installed and `CAREER_OPS_PDF_VERIFY` is not `off`, every render is read back before it is written and indexed (#1926). `🔎 Verified with Poppler` means the file parses, is not encrypted, embeds its fonts with Unicode maps and carries selectable text. `PDF verification failed` lists what is wrong; nothing was written to `{pdf-path}` or `data/pdf-index.tsv`. Fix the HTML (text drawn as an image or SVG, a font that did not load) and re-render; never pass the PDF through another tool to get past the check. `⚠️  PDF not verified` means Poppler is missing and the default `auto` mode published the PDF unchecked, so tell the user and point them to `docs/SETUP.md` → "Checking generated PDFs". `⚠️  PDF verification skipped` means `CAREER_OPS_PDF_VERIFY=off`: the PDF was published unchecked on purpose. If the user copies or renames the PDF before uploading it, check that exact file. Its name is the user's, so never type it into a command line, not even quoted (`modes/oferta.md`, **Command arguments**): write `{"pdf": "…"}` to a JSON file with your file tool, then run the command below with that file's path in place of `{json-file}`. Exit `2` means Poppler is missing, so the file was not checked.
+
+      ```bash
+      node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { spawnSync } from "node:child_process";
+      const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+      const fail = msg => { console.error("verify-pdf: " + msg); process.exit(1); };
+      if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+      if (typeof p.pdf !== "string" || p.pdf === "" || p.pdf.startsWith("-")) fail("pdf must be a file path");
+      process.exit(spawnSync(process.execPath, ["verify-pdf.mjs", p.pdf], { stdio: "inherit" }).status ?? 1);
+      ' {json-file}
+      ```
     - The rendered PDF has a two-page warning threshold by default. `--max-pages=N` accepts a positive integer; pass `--max-pages=1` when the user or market prefers a one-page CV.
     - A one-page CV also prints `📐 Page fill: N%`, the share of the page's text area its content uses, and warns below 90%. A third of a page left blank reads as "not much to say": add the next most relevant item from `cv.md` (a project, a bullet from Step 12's ranking), never invented content, and re-render; or leave it and say why in Step 23. Cover letters and longer CVs are not measured. When no `📐 Page fill` line is printed for a one-page CV, the measurement could not run: report "page fill unavailable" and do not guess a value.
     - With no flag, the budget comes from `config/profile.yml` → `cv.max_pages` and `cv.strict_pages` when set (#6325), and the `📐 Page budget` line ends with `from config/profile.yml`. Do not repeat those values as flags. A flag passed for one render still wins. A value that is set but unusable stops the CV render with `Invalid page budget in config/profile.yml: …`: tell the user which key to fix rather than retrying with a flag. When the user says they always want one page, set `cv.max_pages: 1` there, so every CV render path picks it up, batch workers and the web UI included. Cover letters (`--kind=cover`) keep their flag-or-default budget, since the `cv.*` keys do not apply to them.
@@ -147,6 +167,115 @@ Run `npm run jd:similarity -- {bundle-root}/jd/current.md {bundle-root}/jd/previ
     ' {json-file}
     ```
 23. Report: PDF path (and the upload copy's path when the `📎 Upload copy:` line printed one, as the file to attach by hand), number of pages, page fill for a one-page CV ("page fill unavailable" when no value was printed, and why, when it stayed under 90%), keyword coverage % and whether its keywords came from the report or the archived JD (when Step 22 ran), the ATS variant's HTML path and any lint findings the user left open (when Step 21a ran), and any skill gaps from Step 4 still unaddressed
+
+## Selected Profile generation (opt-in)
+
+Use this branch only when the user requests selected Profile facts. Follow
+`modes/master-profile.md` to keep the original HTML payload, obtain explicit
+experience bindings and ordered fact IDs, and create the `selection.json` and
+`prepared.json` bundle. Never choose a binding by a company/role label alone.
+Selected bullets are verbatim `fact.text`; do not inject keywords, translate
+or rewrite them after selection. The Profile remains a reviewed selection
+index, not an additional primary source, and the mapping covers only selected
+bullets.
+
+Before final generation, review `prepared.payload` under Steps 17a/17b, using
+a temporary JSON copy for those CLIs, and handle warnings by the policy above.
+Both checks remain warning-only; their successful exit does not resolve a
+title mismatch or an `UNVERIFIED` result on the user's behalf. If the user
+chooses a change, change the original source-backed payload or selection and
+prepare again; original-payload edits require new selection anchors. Do not
+edit `prepared.payload`, its mapping or the rendered HTML directly.
+
+Resolve the template as usual, then run:
+
+```bash
+node career-profile.mjs generate-cv --payload base.json --selection selection.json --prepared prepared.json --html output/cv-v1.html --pdf output/cv-v1.pdf --template /absolute/path/to/resolved-template.html --report 123
+```
+
+All CLI paths resolve from the Data Root; absolute paths work too. Omit
+`--report` only when no report exists, and use the resolved report number
+otherwise. The default Profile is `data/career-profile.yml`; `--profile`
+selects another reviewed Profile file. The resolved template must contain
+`{{EXPERIENCE}}` outside comments, and its sibling `sections/experience.html`
+partial, if any, must contain `{{BULLETS}}` directly in its `ENTRY` block.
+These token checks do not prove rendered visibility or factual truth. Omit
+`--template` to use the configured `cv.template` or its base-template fallback.
+
+This command owns Steps 17a, 17b, 18, 19 and 21 for the final artifact: it
+re-reads the current Profile, verifies the entire payload and mapping against
+the originals, then passes a private snapshot to the existing checks and HTML
+builder before invoking the existing PDF generator. It requires a non-empty
+`cv.md` and aligned Data Root/tracker workspaces. The HTML and PDF destinations
+must be new `.html`/`.pdf` paths inside that workspace; existing files,
+directories and symlinks are rejected. Use a new versioned pair for retries.
+Both subprocesses use `--no-clobber` and inherit the validated workspace's open
+directory descriptor. A Python 3 standard-library helper walks output directories
+relative to that descriptor with `O_DIRECTORY | O_NOFOLLOW`, creates temporary
+files exclusively, and publishes HTML/PDF with a descriptor-relative atomic
+hard link that refuses an existing destination. After the workspace descriptor
+opens, replacing an ancestor with a symlink cannot redirect these writes.
+Ancestors above the workspace remain trusted during the initial path checks
+and descriptor open. Symlinks below the workspace root are
+rejected, including links to other directories inside it; root aliases work.
+Renderer scratch HTML uses a private OS temporary directory, with relative
+resources still resolved from the input HTML's directory.
+PDF index updates also use the workspace descriptor and the existing manifest
+lock convention. A symlinked index directory or an external `CAREER_OPS_PDF_INDEX`
+is refused. `generate-cv` then fails with the PDF-index error, which appears in the
+child's stderr, and does not write the delivery marker. The generated PDF stays in place.
+The protected writer waits for existing locks and never reclaims a stale lock.
+
+`generate-cv` and standalone `--no-clobber` require `python3` on PATH and POSIX
+descriptor-relative filesystem APIs (Linux/macOS; WSL on Windows). They stop if
+these are unavailable, without falling back to pathname writes. The default
+PDF workflow keeps its existing runtime requirements and overwrite policy.
+The command resolves the payload's page format/country once for the PDF sheet
+to match the HTML body; do not add separate format flags. It exposes no
+fact-check skip or reordering override. Existing title/structure warnings,
+section and experience order checks, locked sections and fact checking retain
+their policies. The fact check's existing language coverage is unchanged.
+Its mandatory `--require-cv-source` makes the actual fact gate require a
+readable, non-empty `cv.md`; that requirement and claim extraction use one
+read rather than trusting only the earlier preflight. The flag conflicts with
+`--skip-fact-check` and is supported only for single-file PDF generation.
+
+If a fact gate fails, return to the source-backed inputs and prepare again.
+Never add Profile text or its evidence metadata as a new primary source to
+force a pass. A retained HTML draft after a failure is not a successful PDF.
+If the renderer reports `Manifest update failed`, surface the warning and keep
+the generated files, but do not mark the tracker PDF ready. Resolve the underlying
+index/lock/path problem without bypassing workspace protections, repair the index
+entry to point to the newly generated HTML/PDF, and verify that the dashboard
+linkage resolves to the new CV. Once registration succeeds, continue with Steps
+22/23 and the normal post-generation flow. That `Manifest update failed` warning
+applies to plain runs only: a protected `generate-cv` run reports the failure and
+stops instead.
+
+Optional passes must preserve this preparation boundary:
+
+- **Hiring-manager audit:** before final generation, verify the bundle and
+  build an audit preview from a temporary JSON copy of `prepared.payload` using
+  the resolved template. Run Step 19's fact gate on that preview before the
+  audit, and supply that JSON explicitly as the tailored artifact. Any accepted
+  edit returns to the original payload/selection and preparation. The final
+  PDF still comes from `generate-cv`, which verifies and builds fresh HTML;
+  the preview, including any edited copy, is never its input.
+- **ATS copy:** apply Step 21a's payload transform to a separate original-base
+  copy, then create matching selection anchors and prepare a separate bundle.
+  Keep the user's selected fact IDs/order. For HTML-only output, verify that
+  bundle immediately before building its `prepared.payload` with the ATS
+  template, then run the fact gate as in Step 21a. If a PDF is requested, use
+  `generate-cv` with the ATS template and new paths, without `--report`, to
+  preserve the styled pair's report linkage. Keep an `ats` token in both new
+  file names (`{cv-stem}-ats.html`, `{cv-stem}.ats.pdf`): without `--report`
+  the CLI infers a report number from a `-NNN-` run in the names, and only an
+  `ats` name is exempt, so any other name would replace the styled CV's index
+  row. Never patch either HTML file or reuse the styled bundle's mapping for a
+  transformed payload.
+
+Without this opt-in request, use the normal pipeline above; its default
+generation behavior and source files are unchanged.
 
 ## ATS Rules (clean parsing)
 
@@ -308,8 +437,8 @@ Write a JSON file with this structure, then run `node build-cv-html.mjs <input.j
 | `experience[]` | object | `company`, `role`, `location` (optional), `context` (optional), `dates`, `bullets` (reordered, keyword-injected; `**…**` emphasis supported). `context` is an un-bulleted italic line rendered directly under the role, for one line of background about the company (stage, size, an acquisition), not an achievement. Use only facts already in `cv.md`: when it states none for that role, omit `context` rather than write one. Keep it short; keep achievements in `bullets`. Optional section — omit the key or pass `[]` and the whole block is dropped, header included. Only for candidates with no professional history to list (students, new graduates, career changers); never drop it to hide a gap. |
 | `projects[]` | object | `name`, `url` (optional project/repo link), `badge` (optional), `tech` (optional), `description` (a `bullets` array is also accepted and joined into the description line). |
 | `education[]` | object | `title` (degree), `org` (institution), `location` (optional, city/state), `year`, `description` (optional). |
-| `certifications[]` | object | `title`, `org`, `year`. |
-| `awards[]` | object | `title` (award name), `org` (issuing body, optional), `year` (optional). Optional section — omit the key or pass `[]` and the whole block is dropped, header included. Use it for competitive or academic distinctions (olympiad medals, hackathon wins, dean's list) that carry more signal than a thin experience section. |
+| `certifications[]` | object | `title`, `org`, `year`, `url` (optional credential or verification link; the title becomes a link, as with `projects[]`). |
+| `awards[]` | object | `title` (award name), `org` (issuing body, optional), `year` (optional), `url` (optional award page link; the title becomes a link). Optional section — omit the key or pass `[]` and the whole block is dropped, header included. Use it for competitive or academic distinctions (olympiad medals, hackathon wins, dean's list) that carry more signal than a thin experience section. |
 | `skills[]` | object | `items` (**required**): a non-blank comma-separated string, or a non-empty array of non-blank strings — every element must be text, since the builder joins the whole array. `category` (optional): omitted, the line renders without its prefix. |
 | `consent` | string | Opt-in GDPR/RODO consent footer text. Empty/absent emits **no visible footer** (the `.cv-consent:empty { display: none }` CSS rule hides the empty div and its border-top), so existing CVs are unchanged. Mirrors the `{{PHOTO}}` opt-in slot pattern (#264). |
 

@@ -54,7 +54,7 @@
 
 import fs from 'node:fs';
 import { isMainModule } from '../lib/is-main-module.mjs';
-import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount } from '../lib/jd-parse.mjs';
+import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount, floorWordCount } from '../lib/jd-parse.mjs';
 import { pageClosureEvidence, inspectPage, sameDocument } from '../lib/jd-page-fetch.mjs';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -77,16 +77,18 @@ export async function fromKnownApi(url, fetchJd) {
   try {
     fetchJd ??= (await import('../browser-extract.mjs')).fetchJdViaKnownApi;
     const result = await fetchJd(url, 20_000, 15_000);
-    if (!result?.text) return null;
     // A delisted/closed posting is not a JD to rescue: report closure so the chain
     // stops and the runner skips the offer instead of scoring other text from the page.
-    if (result.closed) return { closed: true, evidence: result.evidence };
+    // Checked before the text: closedPosting() carries none.
+    if (result?.closed) return { closed: true, evidence: result.evidence };
+    if (!result?.text) return null;
     // compactText marks a cut with one trailing ellipsis past the cap. That text
     // is not the whole posting, and accepting it would beat the page's own full
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, method: `ats-api:${result.ats}` };
+    // The floor counts the description and title, not the header lines above it.
+    return { text, bodyWords: wordCount(text) - wordCount(result.header ?? ''), locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
@@ -109,8 +111,10 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     try { candidate = await run(); } catch { continue; }
     if (!candidate) continue;
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
-    const w = wordCount(candidate.text);
-    if (w < minWords) { thinFound ??= candidate; continue; }
+    const w = floorWordCount(candidate);
+    // Only the floor leaves an ATS header out. Against the page, whose count keeps
+    // everything, the whole API text is compared, or page chrome could win.
+    if ((candidate.bodyWords ?? w) < minWords) { thinFound ??= candidate; continue; }
     // Never replace a page that already had more JD than the rescue found.
     if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
     found = candidate;
@@ -141,11 +145,38 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   const pageUsable = !offDocument && !ambiguous;
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
+  let ld = null;
+  const fromPage = () => {
+    ld = pageUsable ? fromLdJson(html) : null;
+    return ld;
+  };
   const chain = await runRescueChain(
-    [() => (pageUsable ? fromLdJson(html) : null), () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
+    [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  return { ...chain, pageUnusable: !pageUsable };
+  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]) };
+}
+
+/**
+ * Every `Location:` line a structured source carries in its header block (the ATS API's
+ * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, in source order. Only the
+ * header (the text before the first blank line) counts: a `Location:` line in the description
+ * body is prose, not the posting's location.
+ * @param {Array<{ text?: string, locationSource?: string } | null | undefined>} candidates
+ * @returns {string[]}
+ */
+export function structuredLocationLines(candidates) {
+  const lines = [];
+  for (const c of candidates) {
+    // A titled API result prepends the title block to its text; its own header is the untitled text.
+    const source = typeof c?.locationSource === 'string' ? c.locationSource : c?.text;
+    if (typeof source !== 'string') continue;
+    const header = source.split(/\r?\n[ \t]*\r?\n/, 1)[0];
+    const m = /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(header);
+    const line = m ? `Location: ${m[1].trim()}` : null;
+    if (line && !lines.includes(line)) lines.push(line);
+  }
+  return lines;
 }
 
 async function main() {
@@ -191,17 +222,45 @@ Options:
     process.exit(4);
   }
 
+  if (!found && !thin && chain.locationLines.length) {
+    // The page's own text is kept, but a server-rendered page can hold its address only in
+    // attributes or structured data the strip drops (SmartRecruiters' header). Put the
+    // structured Location line on top so the worker can check the commute.
+    let kept = '';
+    try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
+    // The first source whose place the kept text does not already show, preferring the one
+    // that spells out the others (a street address over its city).
+    const place = (line) => line.slice('Location: '.length);
+    const shown = (line) => new RegExp(`(?<![\\p{L}\\p{N}])${place(line).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
+    const eligible = chain.locationLines.filter((line) => !shown(line));
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
+    if (kept.trim() && locationLine) {
+      const text = `${locationLine}\n\n${kept}`;
+      const tmp = `${outFile}.rescue-${process.pid}`;
+      try {
+        fs.writeFileSync(tmp, text);
+        renameSyncWithRetry(tmp, outFile);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+        throw err;
+      }
+      // The count is the page's own: the line added above must not lift it over a floor.
+      process.stdout.write(`${wordCount(kept)}\tlocation\n`);
+      return;
+    }
+  }
+
   if (!found) {
     // A rescue that yields another thin page is not a rescue. Reporting it as
     // one would put the worker back in exactly the position this module exists
     // to avoid, so it is a failure and the caller routes the offer to Playwright.
-    if (notBetter) process.stdout.write(`${wordCount(notBetter.text)}\t${notBetter.method}:not-better\n`);
-    else if (thinFound) process.stdout.write(`${wordCount(thinFound.text)}\t${thinFound.method}:thin\n`);
+    if (notBetter) process.stdout.write(`${floorWordCount(notBetter)}\t${notBetter.method}:not-better\n`);
+    else if (thinFound) process.stdout.write(`${floorWordCount(thinFound)}\t${thinFound.method}:thin\n`);
     else process.stdout.write('0\tnone\n');
     process.exit(1);
   }
 
-  const words = wordCount(found.text);
+  const words = floorWordCount(found);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;

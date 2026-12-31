@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { progressModel } from "@/lib/analytics/view-model.mjs";
+import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
 
 // The cumulative funnel and its conversion rates, straight from stats.mjs via
 // /api/stats. A client island rather than server-read because stats.mjs is
@@ -12,6 +14,7 @@ import { progressModel } from "@/lib/analytics/view-model.mjs";
 // a number may be shown at all, and that decision lives in
 // lib/analytics/view-model.mjs where it is unit-tested.
 export function FunnelRates() {
+  const t = useT();
   const [state, setState] = useState<"loading" | "ready" | "unavailable">("loading");
   const [model, setModel] = useState<ReturnType<typeof progressModel> | null>(null);
 
@@ -34,7 +37,7 @@ export function FunnelRates() {
   if (state === "loading") {
     return (
       <section className="mt-10">
-        <h2 className="font-display text-lg text-landing">Conversion</h2>
+        <h2 className="font-display text-lg text-landing">{t("Conversion")}</h2>
         <div className="mt-4 grid gap-3" aria-hidden>
           {/* Inline rather than a shared Skeleton primitive: this branch is
               independent of the route-loading work, so it carries no dependency
@@ -61,10 +64,9 @@ export function FunnelRates() {
   if (state === "unavailable") {
     return (
       <section className="mt-10">
-        <h2 className="font-display text-lg text-landing">Conversion</h2>
+        <h2 className="font-display text-lg text-landing">{t("Conversion")}</h2>
         <p className="mt-3 rounded-2xl border border-dashed border-border bg-surface/30 px-5 py-6 text-sm text-muted">
-          Nothing to convert yet — these rates come from applications you have
-          sent. Apply to a role and the funnel fills in here.
+          {t("Nothing to convert yet — these rates come from applications you have sent. Apply to a role and the funnel fills in here.")}
         </p>
       </section>
     );
@@ -76,10 +78,11 @@ export function FunnelRates() {
   return (
     <section className="mt-10">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="font-display text-lg text-landing">Conversion</h2>
+        <h2 className="font-display text-lg text-landing">{t("Conversion")}</h2>
         <p className="text-xs text-faint">
-          Cumulative — reaching a stage counts every stage before it, matching{" "}
-          <code className="text-muted">stats.mjs</code>
+          {rich(t("Cumulative — reaching a stage counts every stage before it, matching <code>stats.mjs</code>"), {
+            code: (c) => <code className="text-muted">{c}</code>,
+          })}
         </p>
       </div>
 
@@ -87,7 +90,7 @@ export function FunnelRates() {
         // stats.mjs's own smallSample flag. Said plainly, because three
         // percentages off a handful of applications look like a finding.
         <p className="mt-2 text-xs text-muted">
-          Small sample so far — these rates will move a lot with each new outcome.
+          {t("Small sample so far — these rates will move a lot with each new outcome.")}
         </p>
       )}
 

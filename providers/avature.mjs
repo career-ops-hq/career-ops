@@ -32,6 +32,16 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // So a new branded tenant needs no configuration. An entry can still pin the key
 // explicitly via `offset_param` (disables the auto-switch) as an escape hatch.
 //
+// Some branded tenants (e.g. careers.bain.com) name the posting page
+// `FolderDetail` in place of `JobDetail`, page by `folderOffset` and can serve
+// more than 6 rows. On such a board the same retry tries `folderOffset` first,
+// and the walk steps by the first page's row count.
+//
+// Others (e.g. maximus.avature.net, seen 2026-12-21) name it `Job-Description`
+// (`/careers/Job-Description/<slug>/<id>`) and page by `offset` or
+// `folderOffset`, never `jobOffset`. On such a board the retry tries `offset`,
+// then `folderOffset`.
+//
 // Location isn't rendered in every tenant's list (the subtitle is Job ID /
 // hire-type / posted-date); we extract it when a marker is present and leave it
 // empty otherwise. postedAt comes from the "Posted DD-Mon-YYYY" subtitle.
@@ -40,7 +50,7 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // the tenant's search UI — country, field of work, experience level, …); they
 // are preserved on every paginated request, not just the first, narrowing a
 // huge global board to a cheap-to-walk one. A first page with posting-shaped
-// `JobDetail/` links but zero parsed articles throws (a markup change), never
+// `JobDetail/`, `FolderDetail/` or `Job-Description/` links but zero parsed articles throws (a markup change), never
 // silently reads as an empty board — see `assertParsedSomething`.
 //
 // A page with no posting rows is read as an empty board or as the end of the
@@ -67,24 +77,48 @@ const INTER_PAGE_DELAY_MS = 250;
 const PRIMARY_OFFSET_PARAM = 'jobOffset';
 // The bare key we self-heal to when the primary proves inert.
 const FALLBACK_OFFSET_PARAM = 'offset';
+// The key FolderDetail tenants page by.
+const FOLDER_OFFSET_PARAM = 'folderOffset';
+const FOLDER_LINK = /\/FolderDetail[/?]/i;
+const JOB_DESCRIPTION_LINK = /\/Job-Description[/?]/i;
+// The posting page's name in a link: `JobDetail`, `FolderDetail` or `Job-Description`.
+const DETAIL_PAGE = String.raw`(?:(?:Job|Folder)Detail|Job-Description)`;
+// A posting link's path, `/<detail page>/` or `/<detail page>?`, as an href attribute value.
+const DETAIL_HREF = String.raw`[^"]*\/${DETAIL_PAGE}[/?][^"]+`;
+const DETAIL_PATH_SLUG_ID = new RegExp(String.raw`\/${DETAIL_PAGE}\/[^/]*\/(\d+)`);
+const DETAIL_PATH_ID = new RegExp(String.raw`\/${DETAIL_PAGE}\/(\d+)\/?$`);
+const DETAIL_PATH_END = new RegExp(String.raw`\/${DETAIL_PAGE}\/?$`);
+const DETAIL_LINK_IN_HTML = new RegExp(String.raw`\/${DETAIL_PAGE}[/?][^"'\s]+`, 'i');
+const TITLE_LINK = [
+  new RegExp(String.raw`article__header__text__title[^>]*>\s*<a[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+  new RegExp(String.raw`<a[^>]*class="link"[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+  new RegExp(String.raw`<a[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+];
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
 // Reserved keys the provider itself controls per page request. Stripped out
 // of any facet query string on the entry so a stray same-named facet can
 // never collide with (or be silently overwritten by) our own pagination key.
-const RESERVED_PAGINATION_KEYS = new Set([PRIMARY_OFFSET_PARAM.toLowerCase(), FALLBACK_OFFSET_PARAM.toLowerCase()]);
+const RESERVED_PAGINATION_KEYS = new Set(
+  [PRIMARY_OFFSET_PARAM, FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM].map((key) => key.toLowerCase()),
+);
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = entry.api || entry.careers_url || '';
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+  const host = u.hostname.replace(/\.$/, '').toLowerCase();
+  if (!host) return null;
+  const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
   // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
   // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
   // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
@@ -101,7 +135,7 @@ function resolveConfig(entry) {
   for (const key of [...extraParams.keys()]) {
     if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
   }
-  return { searchUrl: `${u.origin}${searchPath}`, origin: u.origin, extraParams };
+  return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
 }
 
 // The result-list toolbar (`<div class="list-controls ...">`, sort and pagination),
@@ -135,8 +169,8 @@ function parsePosted(block) {
 }
 
 /**
- * Posting id of an absolute JobDetail URL: `/JobDetail/<slug>/<id>` or
- * `/JobDetail/<id>` read from the path only, `?jobId=<id>` from the query only,
+ * Posting id of an absolute JobDetail, FolderDetail or Job-Description URL: `/JobDetail/<slug>/<id>`
+ * or `/JobDetail/<id>` read from the path only, `?jobId=<id>` / `?folderId=<id>` from the query only,
  * so an id inside another parameter (`returnUrl=/JobDetail/123`) is never taken.
  * @param {string} url
  * @returns {string|null}
@@ -148,10 +182,10 @@ function postingId(url) {
   } catch {
     return null;
   }
-  const pathM = u.pathname.match(/\/JobDetail\/[^/]*\/(\d+)/) || u.pathname.match(/\/JobDetail\/(\d+)\/?$/);
+  const pathM = u.pathname.match(DETAIL_PATH_SLUG_ID) || u.pathname.match(DETAIL_PATH_ID);
   if (pathM) return pathM[1];
-  const q = u.searchParams.get('jobId');
-  return /\/JobDetail\/?$/.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
+  const q = u.searchParams.get('jobId') ?? u.searchParams.get('folderId');
+  return DETAIL_PATH_END.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
 }
 
 // Best-effort location: some tenants tag it with a list-item-location span or a
@@ -164,7 +198,12 @@ function parseLocation(block) {
     block.match(/class="[^"]*\blocation\b[^"]*"[^>]*>([\s\S]*?)<\/(?:span|div|li)>/i) ||
     block.match(/glyphicon-map-marker[\s\S]{0,80}?>([^<]{2,60})</i) ||
     block.match(/icon-address[^>]*><\/span>([^<]{2,80})</i);
-  return m ? clean(m[1]) : '';
+  if (m) return clean(m[1]);
+  // FolderDetail tenants put the cities in a bare span under the title. Scoped to
+  // those cards: elsewhere the same subtitle holds job ids and dates.
+  if (!FOLDER_LINK.test(block)) return '';
+  const sub = block.match(/article__header__text__subtitle[^>]*>\s*<span>([^<]*)<\/span>/);
+  return sub ? clean(sub[1]) : '';
 }
 
 /**
@@ -173,7 +212,7 @@ function parseLocation(block) {
  * selector — those must not look the same to a caller (the whole risk of
  * scraping is a silent-zero failure reading as "no jobs" instead of "the
  * parser broke"). Throws when the raw HTML still carries posting-shaped
- * `JobDetail/` links (the page has rows; the selector just isn't finding
+ * `JobDetail/`, `FolderDetail/` or `Job-Description/` links (the page has rows; the selector just isn't finding
  * them); returns silently for a page carrying neither — a genuinely empty
  * board. Mirrors `providers/itviec.mjs`'s `assertParsedSomething`; called on
  * the first page only (a later empty/short page is just the end of a real
@@ -182,9 +221,9 @@ function parseLocation(block) {
  * @param {string} url
  */
 export function assertParsedSomething(html, url) {
-  if (!/\/JobDetail[/?][^"'\s]+/i.test(String(html ?? ''))) return;
+  if (!DETAIL_LINK_IN_HTML.test(String(html ?? ''))) return;
   throw new Error(
-    `avature: ${url} still contains JobDetail links but no article could be parsed — the listing markup changed`,
+    `avature: ${url} still contains posting links but no article could be parsed — the listing markup changed`,
   );
 }
 
@@ -230,7 +269,7 @@ function splitCards(htmlText) {
 
 /**
  * Number of result cards on a page, before `parseArticles` drops any (no
- * JobDetail link, empty title). The short-page stop compares this count, not
+ * posting link, empty title). The short-page stop compares this count, not
  * the parsed one. Shares `ARTICLE_PATTERN` with `parseArticles`.
  * @param {string} htmlText
  */
@@ -238,40 +277,47 @@ export function countArticles(htmlText) {
   return splitCards(htmlText).length;
 }
 
-/** @param {string} htmlText @param {string} origin */
-export function parseArticles(htmlText, origin) {
+/**
+ * Like parseArticles, and also counts the cards whose posting link was
+ * rejected (credentials, other scheme, unparseable), which are bad rows and not
+ * a sign that the selector stopped matching.
+ * @param {string} htmlText @param {string} origin
+ */
+export function parseArticlesDetailed(htmlText, origin) {
   const out = [];
+  let rejected = 0;
+  /** Raw link of every rejected card: its identity for repeat detection. An accepted card is identified by its posting id instead. */
+  const rejectedKeys = [];
   for (const block of splitCards(htmlText)) {
-    // JobDetail path may or may not sit under /careers/ (branded tenants vary),
-    // so anchor on JobDetail itself rather than a fixed prefix. Prefer the
+    // The posting path may or may not sit under /careers/ (branded tenants vary),
+    // so anchor on JobDetail / FolderDetail itself rather than a fixed prefix. Prefer the
     // `class="link"` title anchor (most tenants); fall back to any JobDetail
     // anchor for tenants (e.g. Rohde & Schwarz) whose title link carries no
     // class. Links are path-style `/JobDetail/<slug>/<id>` or query-style
     // `/JobDetail?jobId=<id>` (e.g. Macquarie). Share/mailto buttons url-encode
     // the path (%2FJobDetail%2F / %3F) so they never match and can't be
     // mistaken for the title. An `article--jobs` card's class="link" anchor is a
-    // "View more" button, so its h3 header title anchor is tried first.
-    const urlM =
-      block.match(/article__header__text__title[^>]*>\s*<a[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*class="link"[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    // "View more" button, so its h3 header title anchor is tried first. The same
+    // holds for a `Job-Description` page in place of `JobDetail`.
+    const urlM = TITLE_LINK.reduce((m, re) => m || block.match(re), /** @type {RegExpMatchArray | null} */ (null));
     if (!urlM) continue;
     const title = clean(urlM[2]);
     if (!title) continue;
     let url = decodeEntities(urlM[1]);
-    if (!/^https?:\/\//i.test(url)) {
-      // new URL resolves root-relative, path-relative and protocol-relative
-      // (//host/...) hrefs the way a browser would; string concatenation would
-      // turn the protocol-relative form into origin + "//host/...". A href it
-      // cannot resolve is dropped rather than emitted as a broken URL.
-      try {
-        url = new URL(url, origin).href;
-      } catch {
+    // Always validate and resolve through new URL so malformed https:// links
+    // and non-HTTP(S) / credential-bearing links are dropped cleanly.
+    try {
+      const parsed = new URL(url, origin);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        rejected++;
+        rejectedKeys.push(url);
         continue;
       }
-      // A href with its own scheme (javascript:, data:, mailto:) is absolute,
-      // so new URL keeps it as it is: only http(s) is a job link.
-      if (!/^https?:\/\//i.test(url)) continue;
+      url = parsed.href;
+    } catch {
+      rejected++;
+      rejectedKeys.push(url);
+      continue;
     }
     const id = postingId(url);
     out.push({
@@ -282,7 +328,12 @@ export function parseArticles(htmlText, origin) {
       postedAt: parsePosted(block),
     });
   }
-  return out;
+  return { articles: out, rejected, rejectedKeys };
+}
+
+/** @param {string} htmlText @param {string} origin */
+export function parseArticles(htmlText, origin) {
+  return parseArticlesDetailed(htmlText, origin).articles;
 }
 
 /** @type {Provider} */
@@ -290,10 +341,13 @@ export default {
   id: 'avature',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     try {
-      const host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
       if (host === 'avature.net' || host.endsWith('.avature.net')) return { url };
     } catch {
       /* not absolute */
@@ -338,23 +392,29 @@ export default {
       return true;
     };
 
+    // Rows per page: 6, or what a FolderDetail board's first page holds.
+    let pageSize = PAGE_SIZE;
+    // Read from the first page: a later page fetched with an inert key can be empty.
+    let folderBoard = false;
+    let jobDescriptionBoard = false;
+
     const getPage = async (param, page) => {
       const usp = new URLSearchParams(cfg.extraParams);
-      usp.set(param, String(page * PAGE_SIZE));
+      usp.set(param, String(page * pageSize));
       const url = `${cfg.searchUrl}?${usp.toString()}`;
       const htmlText = await fetchTextWithRetry(ctx, url, {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const articles = parseArticles(htmlText, cfg.origin);
-      // Rows prove a listing page; without any, the page must still be one.
-      if (articles.length === 0 && !isListingPage(htmlText)) {
+      const { articles, rejected, rejectedKeys } = parseArticlesDetailed(htmlText, cfg.origin);
+      // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
+      if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
           new Error(`avature: ${url} does not look like an Avature listing page (a challenge, login or error page?)`),
           { notListingPage: true },
         );
       }
-      return { url, html: htmlText, articles, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, rejectedKeys, cards: countArticles(htmlText) };
     };
     // Absorb a page's articles, returning how many were not already seen.
     const absorb = (articles) => {
@@ -374,10 +434,29 @@ export default {
       return fresh;
     };
 
-    // A page is stalled when it has no cards (empty) or every parsed article
-    // was already seen (the offset repeated a page). Zero fresh jobs alone is
-    // not enough: a page of cards that parseArticles dropped is still progress.
-    const stalled = (result, fresh) => result.cards === 0 || (fresh === 0 && result.articles.length > 0);
+    // Rejected cards seen so far by their raw link, so a page of rejected cards
+    // that the offset repeats is still seen as a repeat. Accepted cards are not
+    // keyed by raw link: the same posting can come back as a relative and then an
+    // absolute href, so only the posting id (via absorb) can tell it is a repeat.
+    const seenRejected = new Set();
+    const absorbRejected = (result) => {
+      let freshRejected = 0;
+      for (const key of result.rejectedKeys) {
+        if (seenRejected.has(key)) continue;
+        seenRejected.add(key);
+        freshRejected++;
+      }
+      result.freshRejected = freshRejected;
+      return freshRejected;
+    };
+
+    // A page is stalled when it has no cards (empty) or nothing on it is new:
+    // every parsed article was already seen and every rejected card link was
+    // already seen on an earlier page (the offset repeated a page). A page with a
+    // fresh rejected card is still progress, even when its only accepted article
+    // is a repeat.
+    const stalled = (result, fresh) => result.cards === 0
+      || (fresh === 0 && result.freshRejected === 0 && (result.articles.length > 0 || result.rejected > 0));
 
     let capped = false;
     for (let page = 0; page < maxPages; page++) {
@@ -390,41 +469,60 @@ export default {
         break;
       }
       let fresh = absorb(result.articles);
+      absorbRejected(result);
+      if (page === 0 && FOLDER_LINK.test(result.html)) {
+        folderBoard = true;
+        pageSize = Math.max(PAGE_SIZE, result.cards);
+      }
+      if (page === 0) jobDescriptionBoard = JOB_DESCRIPTION_LINK.test(result.html);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (all-dup) or came back empty because the primary key is inert
       // (some tenants echo page 0 for an unknown param, others return nothing).
-      // Retry this page once with the fallback key; if it advances, adopt it for
+      // Retry this page with each fallback key; if one advances, adopt it for
       // the remainder. Only on page 1 — inert pagination manifests immediately,
       // so a later non-advancing page is a genuine end-of-board, not a mismatch.
       // NOTE: the stall check must run before the empty-page break below,
       // or an inert key that returns an empty page 1 would exit without healing.
       if (stalled(result, fresh) && canHeal && page === 1) {
         canHeal = false;
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let altResult;
-        try {
-          altResult = await getPage(FALLBACK_OFFSET_PARAM, page);
-        } catch (err) {
-          if (!tolerates(err, page)) throw err;
-          break;
+        const fallbacks = folderBoard
+          ? [FOLDER_OFFSET_PARAM, FALLBACK_OFFSET_PARAM]
+          : jobDescriptionBoard
+            ? [FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM]
+            : [FALLBACK_OFFSET_PARAM];
+        for (const fallback of fallbacks) {
+          await sleep(INTER_PAGE_DELAY_MS, ctx);
+          let altResult;
+          try {
+            altResult = await getPage(fallback, page);
+          } catch (err) {
+            // A transient failure on one key still leaves the next key to try.
+            if (!tolerates(err, page)) throw err;
+            continue;
+          }
+          const altFresh = absorb(altResult.articles);
+          absorbRejected(altResult);
+          if (altFresh > 0 || altResult.freshRejected > 0) {
+            offsetParam = fallback;
+            result = altResult;
+            fresh = altFresh;
+            fetchError = null; // a later key advanced, so the walk is not partial
+            break;
+          }
         }
-        const altFresh = absorb(altResult.articles);
-        if (altFresh > 0) {
-          offsetParam = FALLBACK_OFFSET_PARAM;
-          result = altResult;
-          fresh = altFresh;
-        }
+        if (fetchError) break;
       }
 
       // Empty vs broken, first page only (see assertParsedSomething doc
       // comment) — a later empty/short page is just the end of a real board.
-      if (page === 0 && result.articles.length === 0) assertParsedSomething(result.html, result.url);
+      // Cards whose link was rejected are bad rows, not a broken selector.
+      if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
 
       // Stop only on an empty or repeated page. A full page whose links were all
       // dropped (non-http scheme, no title) still advanced, so the walk goes on.
       if (stalled(result, fresh)) break; // empty page / looped / offset ignored / last page
-      if (result.cards < PAGE_SIZE) break; // last page (raw card count, not the parsed one)
+      if (result.cards < pageSize) break; // last page (raw card count, not the parsed one)
       if (page === maxPages - 1) capped = true; // a full page, and the budget is spent
     }
     if (fetchError) {

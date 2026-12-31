@@ -142,7 +142,7 @@ Importance가 `critical` 또는 `high`인 `❌ Missing` / `⚠️ Partial` 행�
 - **신호 표:** 각 신호의 발견 사항과 가중치 (Positive / Neutral / Concerning)
 - **맥락:** 주의 사항(니치 역할, 공공기관, 상시 채용 등)
 
-**Prior-contact FYI (score에 영향 없음):** `node company-history.mjs --company "<회사>"`를 실행하고 `modes/oferta.md`에 설명된 대로 `responsiveness.label`에 따라 처리합니다. score와 Assessment 모두 바꾸지 않습니다.
+**Prior-contact FYI (score에 영향 없음):** 회사 이름을 명령줄에 절대 직접 쓰지 마세요. 따옴표 안이라도 안 됩니다(`$`, 백틱, 따옴표, `;`가 들어 있을 수 있음). 파일 도구로 `{"company": "…"}`를 JSON 파일에 쓰고 `node company-history.mjs --input {json-file}`를 실행한 뒤 `modes/oferta.md`에 설명된 대로 `responsiveness.label`에 따라 처리합니다. score와 Assessment 모두 바꾸지 않습니다.
 
 **특수한 경우:** 공공기관과 대학(60-90일은 정상), 상시 채용, 니치/임원 역할, 범위가 아직 정해지지 않은 스타트업. 날짜가 없고 다른 경고 신호도 없으면: 데이터가 부족하다는 메모와 함께 `Proceed with Caution` -- 근거 없이 `Suspicious`로 판단하지 않습니다.
 

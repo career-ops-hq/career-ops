@@ -26,6 +26,7 @@ import {
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { pass, fail, linkRepoPackage, ownRootEnv, ROOT, NODE, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { withPdfWorkspace } from './helpers/pdf-instance.mjs';
 
 // Under the suite's own data root, not the checkout's output/: that directory
 // is the developer's, and an interrupted run left this fixture in it (#5113).
@@ -67,7 +68,10 @@ copyFileSync(join(ROOT, 'lib', 'is-main-module.mjs'), join(sandbox, 'lib', 'is-m
 copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(sandbox, 'lib', 'page-format.mjs'));
 // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
 copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', 'cv-section-aliases.mjs'));
+// lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
+copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
 copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
+copyFileSync(join(ROOT, 'lib', 'pdf-verify.mjs'), join(sandbox, 'lib', 'pdf-verify.mjs'));
 // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
 copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
 // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
@@ -78,6 +82,8 @@ copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(sandbox, 'lib', 'lock-path
 copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(sandbox, 'lib', 'yaml-document.mjs'));
 // generate-pdf.mjs dates its PDF index row with lib/local-today.mjs.
 copyFileSync(join(ROOT, 'lib', 'local-today.mjs'), join(sandbox, 'lib', 'local-today.mjs'));
+// generate-pdf.mjs shares its shipped-font pattern with lib/template-manifest.mjs.
+copyFileSync(join(ROOT, 'lib', 'template-manifest.mjs'), join(sandbox, 'lib', 'template-manifest.mjs'));
 
 // theme-style.mjs and tracker-utils.mjs both `import * as yaml from 'js-yaml'`,
 // which resolves by walking up into the repo's node_modules -- from the
@@ -235,6 +241,8 @@ try {
   const singleManifest = join(sandbox, 'single-batch.json');
   writeFileSync(singleManifest, JSON.stringify([
     { input: 'single.html', output: 'out/single-batch.pdf' },
+    { input: 'a.html', output: 'out/ok-a.pdf' },
+    { input: 'c.html', output: 'out/ok-c.pdf' },
   ]), 'utf-8');
   const singleBatch = run([`--batch=${singleManifest}`]);
   const singleBatchPdf = join(sandbox, 'out', 'single-batch.pdf');
@@ -286,50 +294,48 @@ try {
 
   // Imported callers, including cover-letter generation, share the fallback.
   // An explicit token map still wins, and {} deliberately disables the theme.
-  const directRunner = join(sandbox, 'render-themed.mjs');
-  writeFileSync(directRunner, `
-import { renderHtmlToPdf } from './generate-pdf.mjs';
-const [outputPath, root, tokens] = process.argv.slice(2);
-await renderHtmlToPdf(${JSON.stringify(htmlDoc('Solo CV'))}, outputPath, {
-  workspaceRoot: root,
-  ...(tokens === undefined ? {} : { styleTokens: JSON.parse(tokens) }),
-});
-`);
+  const { renderHtmlToPdf } = await withPdfWorkspace(sandbox, (pdf) => pdf, script);
+  const { log } = console;
+  const startCwd = process.cwd();
   for (const [label, tokens, accepts] of [
     ['default', undefined, expectedTheme],
     ['explicit', { '--accent-color': '#654321' }, (html) => html.includes('--accent-color: #654321;') && !html.includes('#123456')],
     ['disabled', {}, (html) => !html.includes('career-ops-dynamic-theme')],
   ]) {
     const outputName = `themed-direct-${label}.pdf`;
-    const result = spawnSync(NODE, [directRunner, join(sandbox, 'out', outputName), sandbox,
-      ...(tokens === undefined ? [] : [JSON.stringify(tokens)])], {
-      cwd: otherCwd, encoding: 'utf-8', timeout: 30_000,
-      env: ownRootEnv(themedEnv),
-    });
-    if (result.status === 0 && accepts(renderedHtml(outputName))) {
+    let error = null;
+    // The stub browser writes its counters to the working directory too.
+    process.chdir(otherCwd);
+    console.log = () => {};
+    try {
+      await renderHtmlToPdf(htmlDoc('Solo CV'), join(sandbox, 'out', outputName), {
+        workspaceRoot: sandbox,
+        ...(tokens === undefined ? {} : { styleTokens: tokens }),
+      });
+    } catch (err) {
+      error = err;
+    } finally {
+      console.log = log;
+      process.chdir(startCwd);
+    }
+    if (!error && accepts(renderedHtml(outputName))) {
       pass(`imported PDF rendering honors ${label} theme selection from a different working directory`);
     } else {
-      fail(`imported ${label} theme failed: status=${result.status}\n${result.stdout}\n${result.stderr}`);
+      fail(`imported ${label} theme failed: ${error?.stack ?? renderedHtml(outputName)}`);
     }
   }
   rmSync(workspaceConfig, { recursive: true, force: true });
 
-  // --- Test 3: an all-success batch exits 0 ---
-  const okManifest = join(sandbox, 'ok-batch.json');
-  writeFileSync(okManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/ok-a.pdf' },
-    { input: 'c.html', output: 'out/ok-c.pdf' },
-  ]), 'utf-8');
-  const okBatch = run([`--batch=${okManifest}`]);
+  // --- Test 3: an all-success batch exits 0 (the batch Test 2 rendered) ---
   if (
-    okBatch.status === 0 &&
+    singleBatch.status === 0 &&
     existsSync(join(sandbox, 'out', 'ok-a.pdf')) &&
     existsSync(join(sandbox, 'out', 'ok-c.pdf')) &&
-    okBatch.output.includes('2 ok, 0 failed')
+    singleBatch.output.includes('3 ok, 0 failed')
   ) {
     pass('generate-pdf --batch exits 0 when every document renders');
   } else {
-    fail(`all-success batch did not exit clean: status=${okBatch.status}\n${okBatch.output.trim()}`);
+    fail(`all-success batch did not exit clean: status=${singleBatch.status}\n${singleBatch.output.trim()}`);
   }
 
   // --- Test 3b (#6325): cv.max_pages / cv.strict_pages reach batch CV entries,
@@ -430,28 +436,40 @@ await renderHtmlToPdf(${JSON.stringify(htmlDoc('Solo CV'))}, outputPath, {
     fail(`launch-failure batch mishandled: status=${launchFail.status} results=${JSON.stringify(lfResults)}\n${launchFail.output.trim()}`);
   }
 
-  // --- Test 5: input/output paths escaping the project are rejected per-entry,
-  // while a valid sibling entry still renders ---
-  const escapeManifest = join(sandbox, 'escape.json');
-  writeFileSync(escapeManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/esc-ok.pdf' },
-    { input: '../a.html', output: 'out/esc-badin.pdf' },
-    { input: 'a.html', output: '../esc-badout.pdf' },
+  // --- Test 5: each entry is checked on its own. Paths escaping the project
+  // are rejected, and so is a kind or reportNum that is present but empty: the
+  // key was supplied, so inferring a value for it would file the render under
+  // something the manifest never said. The first entry omits both keys and
+  // still renders, so the rejections are not passing by refusing everything. ---
+  const mixedManifest = join(sandbox, 'mixed.json');
+  writeFileSync(mixedManifest, JSON.stringify([
+    { input: 'a.html', output: 'out/mixed-ok.pdf' },
+    { input: '../a.html', output: 'out/mixed-badin.pdf' },
+    { input: 'a.html', output: '../mixed-badout.pdf' },
+    { input: 'a.html', output: 'out/mixed-kind.pdf', kind: '' },
+    { input: 'a.html', output: 'out/mixed-report.pdf', reportNum: '' },
   ]), 'utf-8');
-  const escape = run([`--batch=${escapeManifest}`]);
-  let escResults = null;
-  try { escResults = JSON.parse(readFileSync(`${escapeManifest}.results.json`, 'utf-8')); } catch { /* asserted below */ }
-  if (
-    escape.status === 1 &&
-    Array.isArray(escResults) && escResults.length === 3 &&
-    escResults[0].ok === true &&
-    escResults[1].ok === false && /input escapes/i.test(escResults[1].error || '') &&
-    escResults[2].ok === false && /output escapes/i.test(escResults[2].error || '') &&
-    existsSync(join(sandbox, 'out', 'esc-ok.pdf'))
-  ) {
-    pass('generate-pdf --batch rejects input/output paths that escape the tracker workspace');
+  const mixed = run([`--batch=${mixedManifest}`]);
+  let mixedResults = [];
+  try { mixedResults = JSON.parse(readFileSync(`${mixedManifest}.results.json`, 'utf-8')); } catch { /* asserted below */ }
+  const mixedDetail = `status=${mixed.status} results=${JSON.stringify(mixedResults)}\n${mixed.output.trim()}`;
+  if (mixed.status === 1 && mixedResults.length === 5 && mixedResults[0].ok === true
+      && existsSync(join(sandbox, 'out', 'mixed-ok.pdf')) && mixed.output.includes('1 ok, 4 failed')) {
+    pass('generate-pdf --batch renders an entry that omits kind and reportNum beside four rejected ones');
   } else {
-    fail(`containment guard regressed: status=${escape.status} results=${JSON.stringify(escResults)}\n${escape.output.trim()}`);
+    fail(`mixed batch did not render its good entry: ${mixedDetail}`);
+  }
+  for (const [index, pattern, label] of [
+    [1, /input escapes/i, 'an input path that escapes the tracker workspace'],
+    [2, /output escapes/i, 'an output path that escapes the tracker workspace'],
+    [3, /invalid kind ""/, 'a kind that is explicitly empty'],
+    [4, /invalid reportNum ""/, 'a reportNum that is explicitly empty'],
+  ]) {
+    if (mixedResults[index]?.ok === false && pattern.test(mixedResults[index].error || '') && !existsSync(mixedResults[index].outputPath)) {
+      pass(`generate-pdf --batch rejects an entry with ${label}`);
+    } else {
+      fail(`entry ${index} was not rejected for ${label}: ${mixedDetail}`);
+    }
   }
 
   // --- Test 6: manifest-supplied paths resolve relative to the manifest's own
@@ -657,65 +675,11 @@ await renderHtmlToPdf(${JSON.stringify(htmlDoc('Solo CV'))}, outputPath, {
     fail(`bare --kind was swallowed: status=${bareKind.status}\n${bareKind.output.trim()}`);
   }
 
-  // The same empty-versus-absent hole on the per-entry path. `"kind": ""` is a
-  // supplied key, but the validation reads the VALUE, so it skips and inference
-  // takes over. Fixing the global flag without this one fixes an instance rather
-  // than the class.
-  const emptyEntryManifest = join(sandbox, 'empty-entry-kind.json');
-  writeFileSync(emptyEntryManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/empty-entry.pdf', kind: '' },
-  ]), 'utf-8');
-  const emptyEntry = run([`--batch=${emptyEntryManifest}`]);
-  if (emptyEntry.status === 1 && /kind/i.test(emptyEntry.output)) {
-    pass('generate-pdf rejects a manifest entry whose kind is explicitly empty');
-  } else {
-    fail(`empty entry kind was accepted: status=${emptyEntry.status}\n${emptyEntry.output.trim()}`);
-  }
-
-  // Control: an entry that OMITS kind entirely must still render by inference,
-  // so the two rejections above cannot be passing by refusing every manifest.
-  const omittedEntryManifest = join(sandbox, 'omitted-entry-kind.json');
-  writeFileSync(omittedEntryManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/omitted-entry.pdf' },
-  ]), 'utf-8');
-  const omittedEntry = run([`--batch=${omittedEntryManifest}`]);
-  if (omittedEntry.status === 0) {
-    pass('control: an entry that omits kind still renders by inference');
-  } else {
-    fail(`control failed: omitting kind broke the batch: status=${omittedEntry.status}\n${omittedEntry.output.trim()}`);
-  }
-
-  // The two siblings the same sweep found. reportNum keys the manifest row, so an
-  // empty one is the same silent-inference hazard as kind, and a bare --report is
-  // swallowed exactly as a bare --kind was.
-  const emptyReportManifest = join(sandbox, 'empty-entry-report.json');
-  writeFileSync(emptyReportManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/empty-report.pdf', reportNum: '' },
-  ]), 'utf-8');
-  const emptyReport = run([`--batch=${emptyReportManifest}`]);
-  if (emptyReport.status === 1 && /reportNum/i.test(emptyReport.output)) {
-    pass('generate-pdf rejects a manifest entry whose reportNum is explicitly empty');
-  } else {
-    fail(`empty entry reportNum was accepted: status=${emptyReport.status}\n${emptyReport.output.trim()}`);
-  }
-
   const bareReport = run(['a.html', 'out/bare-report.pdf', '--report']);
   if (bareReport.status === 1 && /--report/i.test(bareReport.output)) {
     pass('generate-pdf rejects a bare --report with no value');
   } else {
     fail(`bare --report was swallowed: status=${bareReport.status}\n${bareReport.output.trim()}`);
-  }
-
-  // Control: an entry omitting reportNum still renders, so neither rejection is
-  // passing by refusing everything.
-  const omittedReportManifest = join(sandbox, 'omitted-entry-report.json');
-  writeFileSync(omittedReportManifest, JSON.stringify([
-    { input: 'a.html', output: 'out/omitted-report.pdf' },
-  ]), 'utf-8');
-  if (run([`--batch=${omittedReportManifest}`]).status === 0) {
-    pass('control: an entry that omits reportNum still renders');
-  } else {
-    fail('control failed: omitting reportNum broke the batch');
   }
 
   // Order matters, and the bare branch only set a SUPPLIED marker. A valued flag
@@ -751,16 +715,6 @@ await renderHtmlToPdf(${JSON.stringify(htmlDoc('Solo CV'))}, outputPath, {
     } else {
       fail(`${label} was wrongly rejected: status=${r.status}\n${r.output.trim()}`);
     }
-  }
-
-  // A batch with neither global flag still runs, so the guards above reject the
-  // flag rather than the batch. Without this, both checks would pass on a build
-  // that refused every batch outright.
-  const cleanBatch = run([`--batch=${flagManifest}`]);
-  if (cleanBatch.status === 0) {
-    pass('control: the same batch without a global flag still renders');
-  } else {
-    fail(`control failed: a flagless batch did not run, so the rejections above prove nothing: status=${cleanBatch.status}\n${cleanBatch.output.trim()}`);
   }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });

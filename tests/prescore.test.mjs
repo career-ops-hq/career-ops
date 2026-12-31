@@ -608,9 +608,9 @@ const deepEq = (label, actual, expected) => {
   // GENERIC_TITLE_NOUNS: role-matcher.mjs's BASELINE_TOKENS minus the four
   // family words that are real fit signal.
   deepEq(
-    'GENERIC_TITLE_NOUNS is BASELINE_TOKENS minus backend, frontend, platform and product',
+    'GENERIC_TITLE_NOUNS is BASELINE_TOKENS minus the real-signal family words',
     [...GENERIC_TITLE_NOUNS].sort(),
-    ['analyst', 'architect', 'consultant', 'designer', 'developer', 'engineer', 'full', 'fullstack', 'manager', 'services', 'software', 'specialist', 'stack', 'systems'],
+    ['analyst', 'architect', 'consultant', 'designer', 'developer', 'engineer', 'manager', 'services', 'software', 'specialist', 'systems'],
   );
   const backend = scoreTitle('Backend Developer II', { primary: ['Senior Backend Engineer'], archetypes: [] });
   eq('"Backend Developer" shares a real family word with "Backend Engineer"', backend.score, 3);
@@ -619,6 +619,22 @@ const deepEq = (label, actual, expected) => {
   eq('"Sales Architect" vs "Solutions Architect": no overlap', scoreTitle('Sales Architect', { primary: ['Solutions Architect'], archetypes: [] }).score, 1);
   eq('"Product Designer" vs "Product Manager" shares real signal on "product"', scoreTitle('Product Designer', { primary: ['Product Manager'], archetypes: [] }).score, 3);
   eq('"SWE" does not share "software" with an unrelated software-titled role', scoreTitle('Senior SWE', { primary: ['Staff Software Architect'], archetypes: [] }).score, 1);
+
+  // QA/UX/UI match their long form, and the long form keeps its own matches.
+  for (const [a, b, score] of [
+    ['QA Engineer', 'Quality Assurance Engineer', 5],
+    ['UX Designer', 'User Experience Designer', 5],
+    ['UI Engineer', 'User Interface Engineer', 5],
+    ['Experience Designer', 'User Experience Designer', 5],
+    ['Interface Engineer', 'User Interface Engineer', 5],
+    ['Quality Engineer', 'Quality Assurance Engineer', 3],
+    ['QA Engineer', 'UX Engineer', 1],
+  ]) {
+    for (const [title, role] of [[a, b], [b, a]]) {
+      eq(`"${title}" against "${role}" scores ${score}`, scoreTitle(title, { primary: [role], archetypes: [] }).score, score);
+    }
+  }
+  eq('a folded archetype scores 4', scoreTitle('UX Designer', { primary: [], archetypes: ['User Experience Designer'] }).score, 4);
 
   const companyFirst = prescore({
     jdText: STRONG_JD.replace('Title: Senior AI Engineer, Retrieval', '## Senior AI Engineer, Retrieval'),

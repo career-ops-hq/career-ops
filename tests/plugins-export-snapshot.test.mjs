@@ -38,7 +38,7 @@ const GERMAN = [
   '',
 ].join('\n');
 
-const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER'];
+const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PIPELINE'];
 
 async function snapshotWith(env) {
   const prev = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -119,6 +119,28 @@ try {
     check(row?.score === '4.1/5' && row?.status === 'Applied',
       'localized header: score and status are read by name, not position',
       `localized header score/status: ${JSON.stringify(row)}`);
+  }
+
+  // 4. Pipeline entries: the URL wherever the row puts it, and a cached-JD
+  // row's local reference, one per entry.
+  const root4 = join(dir, 'root4');
+  mkdirSync(join(root4, 'data'), { recursive: true });
+  writeFileSync(join(root4, 'data', 'pipeline.md'), [
+    '## Pending',
+    '- [ ] https://jobs.example.com/acme/1 | Acme | Engineer',
+    '- [ ] local:jds/acme-engineer.md | Acme | Engineer',
+    '- [ ] ~~https://jobs.example.com/acme/2 | Acme | Lead~~',
+    '## Processed',
+    '- [x] #143 | https://jobs.example.com/acme/3 | Acme | Manager | 4.2/5 | PDF ✅',
+    '',
+  ].join('\n'));
+  {
+    const { snap } = await snapshotWith({ CAREER_OPS_ROOT: root4 });
+    const urls = snap.pipeline.map((e) => e.url);
+    const want = ['https://jobs.example.com/acme/1', 'local:jds/acme-engineer.md', 'https://jobs.example.com/acme/2', 'https://jobs.example.com/acme/3'];
+    check(JSON.stringify(urls) === JSON.stringify(want),
+      'pipeline snapshot: one { url } per entry, cached-JD references included',
+      `pipeline snapshot: ${JSON.stringify(urls)}`);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

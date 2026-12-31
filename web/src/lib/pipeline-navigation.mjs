@@ -2,7 +2,8 @@ import { statusToken } from "./pipeline-sankey.mjs";
 
 // Carry only the list's own filters through a report URL. Return destinations
 // remain fixed to /pipeline; no arbitrary "returnTo" URL or browser storage.
-const FILTER_KEYS = ["tab", "min", "sort", "dir", "q", "closed"];
+// The commute filter's keys are pipeline-commute.mjs COMMUTE_PARAMS.
+const FILTER_KEYS = ["tab", "min", "sort", "dir", "q", "closed", "commute", "noremote", "nounknown"];
 
 /**
  * @param {string | Record<string, string | string[] | undefined>} params
@@ -15,7 +16,8 @@ export function pipelineQuery(params, search) {
     const raw = source instanceof URLSearchParams ? source.get(key) : source[key];
     // Match useSearchParams().get(): a repeated query key uses its first value.
     const value = Array.isArray(raw) ? raw[0] : raw;
-    if (typeof value === "string" && value !== "") query.set(key, value);
+    // An explicit empty sort picks the score order; dropping it would reopen the Posted default.
+    if (typeof value === "string" && (value !== "" || key === "sort")) query.set(key, value);
   }
   if (search !== undefined) {
     if (search) query.set("q", search);
@@ -48,12 +50,17 @@ export const PIPELINE_TABS = /** @type {const} */ ([
   "OFFER",
   "HIRED",
   "REJECTED",
+  "TIMEOUT",
+  "OFFLINE",
   "DISCARDED",
   "SKIP",
   "OTHER",
+  "ARCHIVED",
 ]);
 
-const RESIDUAL_TABS = new Set(["INBOX", "ALL", "OTHER"]);
+// ARCHIVED is a view flag (data/pipeline-archive.json), not a status, so it is
+// no stage either. ALL leaves archived rows out; ARCHIVED shows only them.
+const RESIDUAL_TABS = new Set(["INBOX", "ALL", "OTHER", "ARCHIVED"]);
 
 const STAGE_TABS = new Set(PIPELINE_TABS.filter((tab) => !RESIDUAL_TABS.has(tab)));
 
@@ -67,6 +74,7 @@ const STAGE_TABS = new Set(PIPELINE_TABS.filter((tab) => !RESIDUAL_TABS.has(tab)
  */
 export function rowOnPipelineTab(status, tab) {
   const token = statusToken(status);
+  if (tab === "ARCHIVED") return false;
   if (tab === "OTHER") return !STAGE_TABS.has(token);
   return token === tab;
 }

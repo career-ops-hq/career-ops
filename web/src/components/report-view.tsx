@@ -24,10 +24,12 @@ import { ScoreLevers } from "@/components/score-levers";
 import { PrepPack } from "@/components/prep-pack";
 import { GeneratePdfButton } from "@/components/generate-pdf-button";
 import { CoverDraftButton } from "@/components/cover-draft-button";
+import { RescoreButton } from "@/components/rescore-button";
 import { ApplyButton } from "@/components/apply-button";
 import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { DeleteFromTracker } from "@/components/delete-from-tracker";
-import { ReportMarkdown } from "@/components/report-markdown";
+import { ReportMarkdown, type MatchNotes } from "@/components/report-markdown";
+import { MatchNote } from "@/components/match-note";
 import { KeywordCoverage } from "@/components/keyword-coverage";
 import { CompanyEvidence } from "@/components/company-evidence";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
@@ -37,6 +39,21 @@ import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { RoleChangeRadar } from "@/components/role-change-radar";
 import { ApplicationQuestions } from "@/components/answers/application-questions";
+import { getT } from "@/lib/i18n/server";
+import { reportShift } from "@/lib/report-shift.mjs";
+import { shiftLabel } from "@/lib/shift.mjs";
+import type { T } from "@/lib/i18n";
+
+function applyLineDisplay(t: T, line: string): string {
+  switch (line) {
+    case "Recommended":
+      return t("Recommended");
+    case "Below the apply line":
+      return t("Below the apply line");
+    default:
+      return line;
+  }
+}
 
 // Progressive disclosure of the report. Current oferta.md writes letter F as
 // Interview Plan (STAR+R), not a verdict — never promote by letter (#3416).
@@ -48,10 +65,11 @@ function isMachine(heading: string): boolean {
   return /machine summary|submitted|submit[-\s]?log/i.test(heading);
 }
 
-export function ReportView({
+export async function ReportView({
   id,
   app,
   report,
+  file = null,
   canDelete = false,
   pdfFileReady = false,
   applyPdfReady = false,
@@ -60,12 +78,13 @@ export function ReportView({
   backHref = "/pipeline",
   applyHref,
   reportNum = null,
+  matchNotes,
 }: {
   id: string;
   app: Application | null;
   report: string | null;
-  /** kept in the props contract (the page passes it) but no longer surfaced —
-   *  the raw .md filename is a dev artifact, not header content. */
+  /** Not shown: the raw .md filename is a dev artifact, not header content. It
+   *  tells apart two jobs that had the same number, for unsaved answers. */
   file?: string | null;
   canDelete?: boolean;
   /** A tailored CV file is on disk (index or a matching cv-* name). Not the tracker mark. */
@@ -80,18 +99,25 @@ export function ReportView({
   backHref?: string;
   applyHref?: string;
   reportNum?: number | null;
+  /** Saved "What I did" notes for this report's CV Match requirements. */
+  matchNotes?: MatchNotes;
 }) {
+  const t = await getT();
   const meta = report ? parseReport(report) : null;
   const field = (label: string) => meta?.fields.find((f) => f.label === label)?.value;
   const score = app?.score || field("Score");
   const date = app?.date || field("Date");
   const archetype = archetypeCaption(field("Archetype"));
   const url = field("URL");
+  const shift = report ? reportShift(report) : null;
+  const shiftText = shiftLabel(t, shift);
   const decision = field("Decision");
   const line = applyLineLabel(score ?? "", meta?.legitimacy);
   const recommended = line === "Recommended";
   const quietApply = applyCtaQuiet({ score, legitimacy: meta?.legitimacy });
   const applyUrl = applyPostingUrl(url, app?.url, app?.applyLink) || undefined;
+  // Never the separate apply link: the tracker row is matched on the posting URL.
+  const rescoreUrl = applyPostingUrl(url, app?.url);
   const disk = cvDiskState({ onDisk: pdfFileReady, trackerMarked: trackerMarkedPdf });
   const spend = reportSpendActions(Boolean(report));
   const company = app ? companyPresentation(app) : null;
@@ -102,7 +128,7 @@ export function ReportView({
       href={`/output?company=${encodeURIComponent(companySlug(companyName)?.slug ?? "")}`}
       className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
     >
-      Preparation files
+      {t("Preparation files")}
     </Link>
   );
 
@@ -112,15 +138,15 @@ export function ReportView({
         href={backHref}
         className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text print:hidden"
       >
-        <ArrowLeft className="size-4" /> Pipeline
+        <ArrowLeft className="size-4" /> {t("Pipeline")}
       </BackLink>
 
       <header className="mt-5">
         <p className="font-mono text-xs uppercase tracking-[0.18em] text-faint">#{id}</p>
         <div className="mt-2 flex items-center gap-3">
-          <CompanyLogo name={company?.logoName ?? meta?.title ?? `Report #${id}`} size={40} />
+          <CompanyLogo name={company?.logoName ?? meta?.title ?? t("Report #{id}", { id })} size={40} />
           <h1 className="font-display text-3xl tracking-tight text-landing">
-            {company?.label ?? meta?.title ?? `Report #${id}`}
+            {company?.label ?? meta?.title ?? t("Report #{id}", { id })}
           </h1>
         </div>
         {app?.role && <p className="mt-1 text-muted">{app.role}</p>}
@@ -139,10 +165,16 @@ export function ReportView({
                 rel="noreferrer"
                 className="inline-flex items-center justify-center gap-1 text-brand-text hover:underline max-sm:min-h-[44px]"
               >
-                posting <ExternalLink className="size-3" />
+                {t("posting")} <ExternalLink className="size-3" />
               </a>
             )}
           </div>
+        )}
+        {shiftText && (
+          <p className="mt-2 text-xs text-muted">
+            <span className="text-faint">{t("Shift")}</span> {shiftText}
+            {shift?.raw && <q className="ml-2 text-faint">{shift.raw}</q>}
+          </p>
         )}
       </header>
       {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}
@@ -155,6 +187,7 @@ export function ReportView({
             const rest = sections.filter((s) => s !== verdictSection);
             const machine = rest.filter((s) => isMachine(s.heading));
             const mainSections = rest.filter((s) => !isMachine(s.heading));
+            const cvMatch = mainSections.find(isLeadSection);
             const reason = verdictReason({
               report,
               intro: sections.length ? intro : "",
@@ -165,17 +198,17 @@ export function ReportView({
               : "border-border bg-surface/50";
             const callout = (
               <div className={`rounded-2xl border px-5 py-5 ${verdictClass}`}>
-                <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">Verdict</p>
+                <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">{t("Verdict")}</p>
                 <div className="mt-2 flex flex-wrap items-end gap-x-3 gap-y-1">
                   {score ? (
                     <p className="font-display text-4xl tabular-nums tracking-tight text-landing">{score}</p>
                   ) : (
-                    <p className="text-sm text-muted">No score on this report.</p>
+                    <p className="text-sm text-muted">{t("No score on this report.")}</p>
                   )}
-                  <p className="pb-1 text-xs text-muted">Apply line is {APPLY_LINE.toFixed(1)}</p>
+                  <p className="pb-1 text-xs text-muted">{t("Apply line is {line}", { line: APPLY_LINE.toFixed(1) })}</p>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {line && <Badge tone={recommended ? "good" : line === "Below the apply line" ? "muted" : "warn"}>{line}</Badge>}
+                  {line && <Badge tone={recommended ? "good" : line === "Below the apply line" ? "muted" : "warn"}>{applyLineDisplay(t, line)}</Badge>}
                   {decision && <Badge tone="info">{decision}</Badge>}
                   {meta?.legitimacy && <Badge tone={legitimacyTone(meta.legitimacy)}>{meta.legitimacy}</Badge>}
                 </div>
@@ -186,15 +219,16 @@ export function ReportView({
               <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
                 {app && <StatusSelect n={id} current={app.status} />}
                 {spend.generateCv && (
-                  <GeneratePdfButton n={id} company={app?.company || meta?.title || id} onDisk={disk.exists} />
+                  <GeneratePdfButton n={id} reportNum={reportNum} company={app?.company || meta?.title || id} onDisk={disk.exists} />
                 )}
                 {app && report && <CoverDraftButton n={id} company={companyName} />}
+                {app && report && rescoreUrl && <RescoreButton n={id} url={rescoreUrl} company={companyName} role={app.role} />}
                 {spend.checklist && applyHref && (
                   <Link
                     href={applyHref}
                     className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
                   >
-                    Apply checklist
+                    {t("Apply checklist")}
                   </Link>
                 )}
                 {prepLink}
@@ -209,7 +243,7 @@ export function ReportView({
                     rel="noreferrer"
                     className="inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-500/15 dark:text-emerald-400 max-sm:min-h-[44px]"
                   >
-                    <FileText className="size-3.5" /> View cover
+                    <FileText className="size-3.5" /> {t("View cover")}
                   </a>
                 )}
                 {disk.note && <p className="basis-full text-sm text-muted">{disk.note}</p>}
@@ -249,7 +283,12 @@ export function ReportView({
                     return (
                       <article key={i} className="report-prose mt-6">
                         <h2>{cleanHeading(s.heading)}</h2>
-                        <ReportMarkdown>{s.content}</ReportMarkdown>
+                        <ReportMarkdown notes={s === cvMatch ? matchNotes : undefined}>{s.content}</ReportMarkdown>
+                        {s === cvMatch && matchNotes && (
+                          <div className="mt-3 print:hidden">
+                            <MatchNote id={id} requirement="" revision={matchNotes.revision} saved={matchNotes.texts[""] ?? ""} unreadable={matchNotes.unreadable.includes("")} />
+                          </div>
+                        )}
                       </article>
                     );
                   }
@@ -272,7 +311,7 @@ export function ReportView({
                   <div className="print:hidden">
                     <div className="mt-6 flex items-center gap-3 text-[11px] uppercase tracking-[0.14em] text-faint">
                       <span className="h-px flex-1 bg-border" />
-                      Technical details · for developers
+                      {t("Technical details · for developers")}
                       <span className="h-px flex-1 bg-border" />
                     </div>
                     {machine.map((s, i) => (
@@ -305,7 +344,7 @@ export function ReportView({
               block, and it must work even when the apply flow cannot open the
               employer's form. */}
           <div className="print:hidden">
-            <ApplicationQuestions n={id} />
+            <ApplicationQuestions key={file ?? id} n={id} file={file ?? id} />
           </div>
           <div className="print:hidden">
             <ScoreMethodology />

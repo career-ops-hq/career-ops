@@ -36,7 +36,7 @@ test('application-answers rejects an unknown flag and does not write the report'
     const r = run(dir, ['--report', report, '--input', input, '--statee', 'submitted']);
     assert.equal(r.status, 1, r.stdout);
     assert.equal(r.stdout, '');
-    assert.match(r.stderr, /Unrecognized flag: --statee/);
+    assert.match(r.stderr, /unrecognized flag\(s\): --statee/);
     assert.equal(readFileSync(report, 'utf8'), ORIGINAL);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -49,7 +49,7 @@ test('application-answers still writes when --state is a real flag', () => {
     const r = run(dir, ['--report', report, '--input', input, '--state', 'submitted']);
     assert.equal(r.status, 0, r.stderr);
     assert.match(readFileSync(report, 'utf8'), /\*\*State:\*\* submitted/);
-    assert.doesNotMatch(r.stdout, /Unrecognized flag/);
+    assert.doesNotMatch(r.stderr, /unrecognized flag/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

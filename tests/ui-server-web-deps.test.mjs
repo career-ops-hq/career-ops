@@ -1,6 +1,6 @@
-// `npm run ui` on a checkout where web/ has no dependencies installed must say
-// so before printing a URL, and a server that dies on startup must not be
-// blamed on the port.
+// `npm run ui` on a checkout where the root or web/ has no dependencies
+// installed must say so before printing a URL, and a server that dies on
+// startup must not be blamed on the port.
 //
 // The launcher finds web/ next to its own directory, so each test copies it and
 // the modules it imports into a throwaway tree.
@@ -23,13 +23,25 @@ const COPIED = [
   'web/src/lib/origin-guard.mjs',
 ];
 
-function launcherTree() {
+function installPackage(root, name) {
+  const dir = join(root, 'node_modules', name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js' }));
+  writeFileSync(join(dir, 'index.js'), '');
+}
+
+function launcherTree({ rootPackages = ['js-yaml', 'undici'], webPackages = ['next'] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'co-ui-server-'));
   for (const rel of COPIED) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     cpSync(join(ROOT, rel), join(dir, rel));
   }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'career-ops', dependencies: { 'js-yaml': '^5.0.0', undici: '^8.0.0' } }));
   writeFileSync(join(dir, 'web', 'package.json'), JSON.stringify({ name: 'web', dependencies: { next: '^15.0.0' } }));
+  for (const name of rootPackages) installPackage(dir, name);
+  for (const name of webPackages) installPackage(join(dir, 'web'), name);
+  // Stands in for the real server: exit code 3 means the launcher got this far.
+  writeFileSync(join(dir, 'web', 'server.mjs'), 'process.exitCode = 3;\n');
   return dir;
 }
 
@@ -53,14 +65,42 @@ async function launch(dir) {
 }
 
 test('missing web dependencies are named, with the install command, before any URL', async () => {
-  const dir = launcherTree();
+  const dir = launcherTree({ webPackages: [] });
   try {
     const run = await launch(dir);
     assert.equal(run.status, 1, describeSpawn(run));
     assert.match(run.stderr, /Web UI dependencies are not installed/);
     assert.match(run.stderr, /npm --prefix web ci/);
+    assert.doesNotMatch(run.stderr, /npm install/);
     assert.doesNotMatch(run.stdout, /Web UI:/);
     assert.doesNotMatch(run.stderr, /Port may be occupied/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing root packages are named, with the install command, before any URL', async () => {
+  const dir = launcherTree({ rootPackages: ['undici'] });
+  try {
+    const run = await launch(dir);
+    assert.equal(run.status, 1, describeSpawn(run));
+    assert.match(run.stderr, /career-ops dependencies are not installed \(missing: js-yaml\)/);
+    assert.match(run.stderr, /^ {2}npm install$/m);
+    assert.doesNotMatch(run.stderr, /npm --prefix web ci/);
+    assert.doesNotMatch(run.stdout, /Web UI:/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a checkout with nothing installed gets both install commands in one run', async () => {
+  const dir = launcherTree({ rootPackages: [], webPackages: [] });
+  try {
+    const run = await launch(dir);
+    assert.equal(run.status, 1, describeSpawn(run));
+    assert.match(run.stderr, /missing: js-yaml, undici/);
+    assert.match(run.stderr, /^ {2}npm install\n {2}npm --prefix web ci$/m);
+    assert.doesNotMatch(run.stdout, /Web UI:/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -69,10 +109,6 @@ test('missing web dependencies are named, with the install command, before any U
 test('a server that exits during startup is not blamed on the port', async () => {
   const dir = launcherTree();
   try {
-    const nextDir = join(dir, 'web', 'node_modules', 'next');
-    mkdirSync(nextDir, { recursive: true });
-    writeFileSync(join(nextDir, 'package.json'), JSON.stringify({ name: 'next', version: '15.0.0', bin: { next: 'cli.js' } }));
-    writeFileSync(join(dir, 'web', 'server.mjs'), 'process.exitCode = 3;\n');
     const run = await launch(dir);
     assert.equal(run.status, 3, describeSpawn(run));
     assert.doesNotMatch(run.stderr, /Port may be occupied/);

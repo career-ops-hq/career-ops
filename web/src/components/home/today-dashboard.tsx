@@ -12,6 +12,7 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -23,6 +24,9 @@ import { companyPresentation } from "@/lib/company-presentation.mjs";
 import { ApplyNext } from "@/components/apply-next";
 import { resolveHeroState, mayClaimAllClear, showsQueue, missingSourceLabel, displayCounts } from "@/lib/home/hero-state.mjs";
 import { homeFollowupRemainder } from "@/lib/home/followups-shown.mjs";
+import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
+import { intlLocale } from "@/lib/i18n";
 
 // The retention "Today": a dual-loop action queue (the maintainer's
 // "N new matches this week · M follow-ups due"). SUPPLY loop = fresh free-scan
@@ -36,6 +40,7 @@ export function TodayDashboard({
   inbox,
   applyFacts = {},
   ages = {},
+  staleConfigError = null,
   applyDay,
 }: {
   applications: Application[];
@@ -47,6 +52,8 @@ export function TodayDashboard({
   applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string }>;
   /** Days since found and posted, and the last still-open check, per row number. */
   ages?: Record<string, AwaitingAge>;
+  /** Why portals.yml could not be read for the Stale threshold; the cards then use 60 days. */
+  staleConfigError?: string | null;
   /** Server calendar day. Apply next does not read the browser clock. */
   applyDay: string;
 }) {
@@ -61,9 +68,14 @@ export function TodayDashboard({
   const [freshLoading, setFreshLoading] = useState(true);
   const [freshError, setFreshError] = useState(false);
   const [decisionUndo, setDecisionUndo] = useState<{ n: string; label: string; busy?: boolean; error?: string } | null>(null);
+  const [savingDecisions, setSavingDecisions] = useState<string[]>([]);
   const requestGeneration = useRef(0);
   const router = useRouter();
-  const dateLabel = useMemo(() => new Date().toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" }), []);
+  const t = useT();
+  const dateLabel = useMemo(
+    () => new Date().toLocaleDateString(intlLocale(t.locale), { weekday: "long", month: "short", day: "numeric" }),
+    [t.locale],
+  );
 
   const refetch = useCallback(() => {
     const generation = ++requestGeneration.current;
@@ -128,8 +140,8 @@ export function TodayDashboard({
   // A Skip or Applied click removes its card on refresh, so the undo lives here.
   useEffect(() => {
     if (!decisionUndo || decisionUndo.busy || decisionUndo.error) return;
-    const t = setTimeout(() => setDecisionUndo((current) => (current === decisionUndo ? null : current)), 5000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setDecisionUndo((current) => (current === decisionUndo ? null : current)), 5000);
+    return () => clearTimeout(timer);
   }, [decisionUndo]);
 
   const undoDecision = async (notice: { n: string; label: string }) => {
@@ -139,7 +151,7 @@ export function TodayDashboard({
       setDecisionUndo(null);
       router.refresh();
     } catch (cause) {
-      setDecisionUndo({ ...notice, error: cause instanceof Error ? cause.message : "Could not undo. Please try again." });
+      setDecisionUndo({ ...notice, error: cause instanceof Error ? cause.message : t("Could not undo. Please try again.") });
     }
   };
 
@@ -182,6 +194,14 @@ export function TodayDashboard({
   });
   const allClear = mayClaimAllClear(heroState);
   const missingSources = missingSourceLabel({ followupsError, freshError });
+  const localizedMissingSources =
+    missingSources === "follow-ups"
+      ? t("follow-ups")
+      : missingSources === "fresh matches"
+        ? t("fresh matches")
+        : missingSources === "follow-ups and fresh matches"
+          ? t("follow-ups and fresh matches")
+          : missingSources;
   // Printed instead of the raw state: refetch() leaves the previous count in
   // place when a source fails, so `overdue` can still hold a number from before
   // the outage. See displayCounts().
@@ -202,15 +222,15 @@ export function TodayDashboard({
       <section className="dot-bg relative overflow-hidden rounded-2xl border border-border bg-surface/40 px-7 py-10 md:px-10 md:py-12">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted">
-            <span className="text-faint">//</span> today · <span className="tabular-nums">{dateLabel}</span>
+            <span className="text-faint">//</span> {t("today")} · <span className="tabular-nums">{dateLabel}</span>
           </p>
           <h1 className={`${instrumentSerif.className} mt-3 text-4xl leading-[1.05] text-landing md:text-5xl`}>
             {heroState === "loading" ? (
-              <>Your career queue is loading.</>
+              <>{t("Your career queue is loading.")}</>
             ) : heroState === "unavailable" ? (
-              <>Some updates are unavailable.</>
+              <>{t("Some updates are unavailable.")}</>
             ) : allClear ? (
-              <>You&apos;re all caught up.</>
+              <>{t("You're all caught up.")}</>
             ) : showsQueue(heroState) ? (
               <>
                 {queueLead.map((item, index) => (
@@ -218,11 +238,15 @@ export function TodayDashboard({
                     {index > 0 && <span className="text-faint"> · </span>}
                     {item.kind === "follow-up" ? (
                       <>
-                        <span className="text-brand-text tabular-nums">{item.count}</span> follow-up{item.count === 1 ? "" : "s"} due
+                        {rich(t.n(item.count, "{count} follow-up due", "{count} follow-ups due"), {
+                          count: <span className="text-brand-text tabular-nums">{item.count}</span>,
+                        })}
                       </>
                     ) : (
                       <>
-                        <span className="text-brand-text tabular-nums">{item.count}</span> new match{item.count === 1 ? "" : "es"} this week
+                        {rich(t.n(item.count, "{count} new match this week", "{count} new matches this week"), {
+                          count: <span className="text-brand-text tabular-nums">{item.count}</span>,
+                        })}
                       </>
                     )}
                   </span>
@@ -230,29 +254,29 @@ export function TodayDashboard({
                 {/* queue-partial with work known only from the server snapshot:
                     both loops are down but the pipeline still has decisions
                     waiting, so the queue is real while neither count is. */}
-                {queueLead.length === 0 && <>Your queue is waiting.</>}
+                {queueLead.length === 0 && <>{t("Your queue is waiting.")}</>}
               </>
             ) : (
-              <>Your queue is waiting.</>
+              <>{t("Your queue is waiting.")}</>
             )}
           </h1>
           <p className="mt-4 max-w-xl text-sm text-muted">
             {heroState === "unavailable"
-              ? "We couldn't load all of today's updates. Try again."
+              ? t("We couldn't load all of today's updates. Try again.")
               : heroState === "queue-partial"
-                ? `${missingSources} could not be read, so this may be missing work. What loaded is below.`
+                ? t("{sources} could not be read, so this may be missing work. What loaded is below.", { sources: localizedMissingSources ?? "" })
                 : allClear
-                  ? "I'll keep scanning the market in the background and surface anything that fits."
+                  ? t("I'll keep scanning the market in the background and surface anything that fits.")
                   : followupsEnabled
-                    ? "Your action queue for today — discovery and follow-ups, in one place."
-                    : "Your action queue for today, in one place."}
+                    ? t("Your action queue for today — discovery and follow-ups, in one place.")
+                    : t("Your action queue for today, in one place.")}
           </p>
           <div className="mt-6 flex flex-wrap gap-2.5">
             <Link href="/explore" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">
-              Find new roles <ArrowRight className="size-4" />
+              {t("Find new roles")} <ArrowRight className="size-4" />
             </Link>
             <Link href="/pipeline" className="inline-flex items-center gap-2 rounded-full border border-border px-5 py-2.5 text-sm font-medium text-foreground transition hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]">
-              Open pipeline
+              {t("Open pipeline")}
             </Link>
           </div>
           <QuickEvaluate />
@@ -261,36 +285,35 @@ export function TodayDashboard({
 
       {dataError && !dataLoading && (
         <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/40 px-5 py-4 text-sm text-muted">
-          <p>{missingSources} could not be loaded.</p>
-          <button type="button" onClick={refetch} className="font-medium text-brand-text hover:underline">Retry updates</button>
+          <p>{t("{sources} could not be loaded.", { sources: localizedMissingSources ?? "" })}</p>
+          <button type="button" onClick={refetch} className="font-medium text-brand-text hover:underline">{t("Retry updates")}</button>
         </div>
       )}
 
       {/* A. Follow-ups due (demand loop) */}
-      {followupsLoading ? (
-        <FollowupsDueSectionSkeleton />
-      ) : followupsError ? (
-        null
-      ) : dueFollowups.length > 0 ? (
-        <Section icon={Bell} title="Follow-ups due" hint="Keep your applications alive — a nudge beats silence">
+      {followupsLoading && <FollowupsDueSectionSkeleton />}
+      {/* Hidden, not removed, while the list loads or could not load: only the
+          card itself knows that its save failed. */}
+      {dueFollowups.length > 0 && (
+        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")} hidden={followupsLoading || followupsError}>
           <div className="grid gap-2.5">
-            {dueFollowups.map((f) => (
+            {dueFollowups.map((f, i) => (
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={`${f.num}-${f.company}`} followup={f} onLogged={refetch} />
+              <FollowUpCard key={rowKey(dueFollowups, i, (row) => `${row.num}-${row.company}`)} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
             <Link href="/followups" className="mt-3 inline-flex items-center text-sm text-muted transition hover:text-brand-text max-sm:min-h-[44px]">
-              See all {followupRest.total} {followupRest.total === 1 ? "follow-up" : "follow-ups"}
+              {t.n(followupRest.total, "See all {n} follow-up", "See all {n} follow-ups")}
             </Link>
           )}
         </Section>
-      ) : null}
+      )}
 
       {!followupsLoading && !followupsError && upcoming.length > 0 && (
-        <Section icon={Bell} title="Upcoming" hint="Not due yet">
+        <Section icon={Bell} title={t("Upcoming")} hint={t("Not due yet")}>
           <ul className="grid gap-2">
             {upcoming.map((item) => (
               <li key={`${item.num ?? item.company}-${item.nextFollowupDate ?? ""}`}>
@@ -310,7 +333,25 @@ export function TodayDashboard({
 
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
-        <Section icon={CircleHelp} title="Awaiting your decision" hint="Best score first, closed postings last">
+        <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          {staleConfigError && (
+            <p role="alert" data-testid="stale-config-error" className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-400">
+              {t("Stale badges use 60 days because {problem}.", { problem: staleConfigError })}{" "}
+              <Link href="/portals" className="underline">{t("Fix portals.yml")}</Link>
+            </p>
+          )}
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range.startsWith("below ") ? t("below {score}", { score: band.range.slice(6) }) : t("{score} and up", { score: band.range.replace(" and up", "") })}</span> = {t(band.label).toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . {t("Skip here marks the role Discarded. Applied records that you sent it.")}
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
@@ -324,15 +365,20 @@ export function TodayDashboard({
             <div key={label} className="mb-3">
               <h3 className="mb-2 text-xs font-medium text-faint">{label}</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
-                {group.map((a) => (
+                {group.map((a, i) => (
+                  // A number of its own is enough, and lets a failed save outlive an
+                  // edited row. A repeated one needs the role too, or its Retry could
+                  // end up on the card of the other role.
                   <DecisionCard
-                    key={a.n}
+                    key={applications.some((other) => other !== a && other.n === a.n) ? rowKey(group, i, (row) => `${row.n}-${row.company}-${row.role}`) : a.n}
                     app={a}
                     reason={reasons[a.n]}
                     age={ages[a.n]}
+                    saving={savingDecisions.includes(a.n)}
+                    onSaving={(on) => setSavingDecisions((current) => (on ? [...current, a.n] : current.filter((n) => n !== a.n)))}
                     onDecided={(status) => {
                       const company = companyPresentation(a).label;
-                      setDecisionUndo({ n: a.n, label: status === "Applied" ? `Marked ${company} applied` : `Skipped ${company}` });
+                      setDecisionUndo({ n: a.n, label: status === "Applied" ? t("Marked {company} applied", { company }) : t("Skipped {company}", { company }) });
                     }}
                   />
                 ))}
@@ -344,7 +390,7 @@ export function TodayDashboard({
 
       {/* C. Fresh matches this week (supply loop) */}
       {!freshError && fresh.length > 0 && (
-        <Section icon={Sparkles} title="Fresh matches this week" hint="Found by your free scans · 0 tokens">
+        <Section icon={Sparkles} title={t("Fresh matches this week")} hint={t("Found by your free scans · 0 tokens")}>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {fresh.slice(0, 6).map((o) => (
               <DiscoveryCard key={o.url} offer={o} inPipeline={inboxUrls.has(o.url)} />
@@ -352,7 +398,7 @@ export function TodayDashboard({
           </div>
           {fresh.length > 6 && (
             <Link href="/explore?view=fresh" className="mt-3 inline-flex items-center text-sm text-muted transition hover:text-brand-text max-sm:min-h-[44px]">
-              See all {freshCount} →
+              {t("See all {n} →", { n: freshCount })}
             </Link>
           )}
         </Section>
@@ -362,7 +408,10 @@ export function TodayDashboard({
         <div className="mt-8 rounded-2xl border border-border bg-surface/30 px-6 py-10 text-center">
           <Sparkles className="mx-auto size-6 text-brand-text" />
           <p className="mx-auto mt-3 max-w-md text-sm text-muted">
-            Nothing needs you right now. Run a <Link href="/explore" className="text-brand-text hover:underline">free scan</Link> to surface this week&apos;s roles, or check your <Link href="/pipeline" className="text-brand-text hover:underline">pipeline</Link>.
+            {rich(t("Nothing needs you right now. Run a <scan>free scan</scan> to surface this week's roles, or check your <pipe>pipeline</pipe>."), {
+              scan: (c) => <Link href="/explore" className="text-brand-text hover:underline">{c}</Link>,
+              pipe: (c) => <Link href="/pipeline" className="text-brand-text hover:underline">{c}</Link>,
+            })}
           </p>
         </div>
       )}
@@ -377,10 +426,10 @@ export function TodayDashboard({
               {decisionUndo.error && <p role="alert" className="text-red-700 dark:text-red-400">{decisionUndo.error}</p>}
             </div>
             <button type="button" onClick={() => void undoDecision(decisionUndo)} disabled={decisionUndo.busy} aria-busy={Boolean(decisionUndo.busy)} className="inline-flex shrink-0 items-center gap-1 font-medium text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
-              <Undo2 className="size-3.5" /> {decisionUndo.busy ? "Undoing…" : decisionUndo.error ? "Retry undo" : "Undo"}
+              <Undo2 className="size-3.5" /> {decisionUndo.busy ? t("Undoing…") : decisionUndo.error ? t("Retry undo") : t("Undo")}
             </button>
             {decisionUndo.error && (
-              <button type="button" onClick={() => setDecisionUndo(null)} aria-label="Dismiss" className="inline-flex shrink-0 items-center text-faint hover:text-muted max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center">
+              <button type="button" onClick={() => setDecisionUndo(null)} aria-label={t("Dismiss")} className="inline-flex shrink-0 items-center text-faint hover:text-muted max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center">
                 <X className="size-3.5" />
               </button>
             )}
@@ -391,9 +440,17 @@ export function TodayDashboard({
   );
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
+/** Cards outlive a reload, so each needs a key of its own even when the tracker
+ *  repeats a number: what `nameOf` tells rows apart by, and which one of the
+ *  rows with that name it is. */
+function rowKey<T>(rows: T[], i: number, nameOf: (row: T) => string): string {
+  const name = nameOf(rows[i]);
+  return `${name}-${rows.slice(0, i).filter((row) => nameOf(row) === name).length}`;
+}
+
+function Section({ icon: Icon, title, hint, hidden, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; hidden?: boolean; children: React.ReactNode }) {
   return (
-    <section className="mt-10">
+    <section className="mt-10" hidden={hidden}>
       <div className="mb-3 flex items-center gap-2">
         <Icon className="size-4 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>

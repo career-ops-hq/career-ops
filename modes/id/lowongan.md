@@ -140,7 +140,7 @@ Sinyal (rincian di `modes/oferta.md` -> Block G):
 - **Tabel sinyal:** setiap sinyal dengan temuan dan bobot (Positive / Neutral / Concerning)
 - **Konteks:** catatan (role niche, instansi pemerintah, rekrutmen berkelanjutan, dll.)
 
-**Prior-contact FYI (tidak memengaruhi score):** jalankan `node company-history.mjs --company "<perusahaan>"` dan ikuti `responsiveness.label` seperti dijelaskan di `modes/oferta.md`. Tidak mengubah score maupun Assessment.
+**Prior-contact FYI (tidak memengaruhi score):** jangan pernah mengetik nama perusahaan di baris perintah, bahkan di dalam tanda kutip (nama itu bisa berisi `$`, backtick, tanda kutip, atau `;`): tulis `{"company": "…"}` ke file JSON dengan alat file Anda, jalankan `node company-history.mjs --input {json-file}`, lalu ikuti `responsiveness.label` seperti dijelaskan di `modes/oferta.md`. Tidak mengubah score maupun Assessment.
 
 **Kasus khusus:** instansi pemerintah, BUMN, dan universitas (60-90 hari itu normal), rekrutmen berkelanjutan, role niche dan eksekutif, startup dengan cakupan yang belum jelas. Tanpa tanggal dan tanpa sinyal peringatan lain: `Proceed with Caution` dengan catatan data terbatas -- jangan pernah `Suspicious` tanpa bukti.
 

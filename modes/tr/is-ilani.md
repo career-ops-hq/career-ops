@@ -85,7 +85,7 @@ Kuralların tamamı (bantlar, kanıt kademeleri, kapı, puan tarafsızlığı) `
 
 1. **İlanda belirtilen seviye** ile **adayın bu arketip için doğal seviyesi** karşılaştırması
 2. **"Kıdemliyi dürüstçe sat" planı:** Arketipe göre uyarlanmış somut ifadeler, öne çıkarılacak başarılar, özgün geçmiş deneyimi nasıl avantaja çevireceğin
-3. **"Seviye düşürülürsem" planı:** Teklif adil ise kabul et, 6. ay incelemesi müzakere et, terfi kriterlerini netleştir
+3. **"Seviye düşürülürsem" planı:** Teklif adil ise kabul et, 6. ay incelemesini müzakere et, terfi kriterlerini netleştir
 
 ## Blok D — Maaş ve Piyasa
 
@@ -97,7 +97,7 @@ Araştırma bütçesi içinde WebSearch ile araştır:
 Ardından `modes/oferta.md` → Blok D'yi uygula: şirket türünü sınıflandır, maaş verisinin güvenilirlik kademesini belirt, ilanda bir maaş rakamı varsa İK'ya sorulacak 3-6 doğrulama sorusu yaz. Tablo olarak sun: veriler + kaynaklar. Tablonun ilk satırı her zaman ilandaki rakamdır, kelimesi kelimesine (`| Advertised (JD) | {rakam ya da "not stated"} | JD |`); aynı değer Machine Summary'deki `advertised_comp` alanına gider. Veri bulunamazsa uydurmak yerine açıkça belirt.
 
 **Türkiye'ye özgü kontrol listesi:**
-- İlan net mi brüt mu belirtiyor?
+- İlan net mi brüt mü belirtiyor?
 - Yemek kartı, özel sağlık sigortası, servis var mı?
 - Yıllık TÜFE bazlı zam garantisi sunuluyor mu?
 - Prim/bonus yapısı nedir?
@@ -142,7 +142,7 @@ Ayrıca ekle:
 
 **Etik çerçeve:** Gözlemler sun, iddialarda bulunma. Her sinyalin meşru açıklaması olabilir. Kararı kullanıcı verir.
 
-**İlan bütünlüğü:** `posting-guard.mjs` çalıştırıldıysa sonucunu bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
+**İlan bütünlüğü:** Her zaman `posting-guard.mjs` sonucunu (`modes/oferta.md` → **Integrity gate**) bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
 
 ### Analiz Edilecek Sinyaller (önem sırasıyla):
 
@@ -190,19 +190,7 @@ Ayrıca ekle:
 
 **Bağlam Notları:** İlgili uyarılar (niş rol, kamu kurumu ilanı, sürekli açık pozisyon vb.).
 
-**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `company-history.mjs`'i shell olmadan, adı tek bir argüman olarak vererek çalıştır:
-
-```bash
-node --input-type=module -e '
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
-if (p === null || typeof p !== "object" || typeof p.company !== "string" || p.company.trim() === "") { console.error("company-history: company must be a non-empty string"); process.exit(1); }
-process.exit(spawnSync(process.execPath, ["company-history.mjs", "--company", p.company], { stdio: "inherit" }).status ?? 1);
-' {json-file}
-```
-
-Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
+**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `node company-history.mjs --input {json-file}` çalıştır. Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
 
 **Role-clarity check (bilgi amaçlı, puanı etkilemez):** `modes/oferta.md` → **Role-clarity check** bölümünü uygula (`node role-clarity.mjs jds/{slug}.md`) ve sonucu Blok G içinde kısa bir alt bölüm olarak raporla.
 
@@ -229,7 +217,7 @@ Blok G'den hemen sonra, `## Risk Summary` bloğundan önce bir `## Karar (lead)`
 
 **Türetilmiş, asla özgün.** `## Machine Summary` içindeki `final_decision` tek doğruluk kaynağıdır. Bu blok aynı kararı tek bir insan cümlesiyle yeniden ifade eder ve başka bir karar ortaya atmaz. Cümle ile alan çelişirse alan doğrudur, kusur cümledir. Kalın yazılan karar o alanın değerindir: Apply, Consider, Research first veya Skip.
 
-**`(lead)` işareti işlevseldir, ve bilinçli olarak dilden bağımsızdır.** Web rapor görünümü, işareti taşıyan bloğu sayfanın giriş vurgusuna yükseltir ve onu başlık sözcüğüne ya da blok harfine göre değil işarete göre tanır. Bu yüzden her çeviri kendi adını ve aynı parantezi korur: `## Karar (lead)`, `## Verdict (lead)`. `(lead)` asla çevrilmez, bu bloğa asla harf verilmez. A–H dizisinin dışındadır.
+**`(lead)` işareti işlevseldir ve bilinçli olarak dilden bağımsızdır.** Web rapor görünümü, işareti taşıyan bloğu sayfanın giriş vurgusuna yükseltir ve onu başlık sözcüğüne ya da blok harfine göre değil işarete göre tanır. Bu yüzden her çeviri kendi adını ve aynı parantezi korur: `## Karar (lead)`, `## Verdict (lead)`. `(lead)` asla çevrilmez, bu bloğa asla harf verilmez. A–H dizisinin dışındadır.
 
 **Yeni yargı yok.** Bu blok yazıldığında tüm girdiler zaten toplanmıştır. Kararı ve raporun daha önce ortaya koyduğu tek bir gerekçeyi yazın. Yeniden puanlamayın, yeni kanıt eklemeyin.
 
@@ -238,7 +226,7 @@ Blok biçimi:
 ```markdown
 ## Karar (lead)
 
-**Apply.** Rolün temel ekseninde güçlü eşleşme, sert engel yok, ve Blok G High Confidence döndürdü.
+**Apply.** Rolün temel ekseninde güçlü eşleşme, sert engel yok ve Blok G High Confidence döndürdü.
 ```
 
 ---

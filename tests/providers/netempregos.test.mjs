@@ -227,6 +227,8 @@ try {
     else fail(`fetch() walk: ${out.length} jobs, ${calls.length} calls, truncated=${JSON.stringify(out.truncated)}`);
     if (calls.every((c) => c.opts && c.opts.redirect === 'error')) pass('fetch() passes redirect: "error" on every request');
     else fail('fetch() must pass redirect: "error" on every request');
+    if (calls.every((c) => c.opts?.headers?.cookie === 'nechk=1')) pass('fetch() sends the nechk=1 cookie on every request');
+    else fail(`fetch() cookie: ${calls.map((c) => c.opts?.headers?.cookie).join(' ')}`);
     if (calls.every((c) => c.opts && c.opts.charset === 'windows-1252')) pass('fetch() reads every page as windows-1252');
     else fail(`fetch() charset: ${calls.map((c) => c.opts?.charset).join(' ')}`);
     if (new URL(calls[2].url).searchParams.get('page') === '3' && new URL(calls[0].url).searchParams.get('categoria') === '5') {

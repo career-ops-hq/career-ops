@@ -7,8 +7,8 @@
  * recorded fixture for $0 deterministic CI, or live via openai-eval.mjs),
  * compare it to the reference label, and exit 0/1 on an aggregate threshold.
  *
- * Labels are frozen reference (Claude-tier) verdicts — the metric is
- * agreement-with-reference, not absolute correctness (see evals/README.md).
+ * Cases can carry frozen reference verdicts or hand-curated decisions
+ * (see evals/README.md).
  * ARCHETYPE agreement is the gate; SCORE is a secondary tolerance-banded signal.
  *
  * The remaining knobs are surfaced as named constants so they stay trivial to
@@ -20,7 +20,7 @@
  * Usage:
  *   node eval-golden.mjs --replay --model cheap-stub --allow-missing  # offline, deterministic ($0);
  *                                          the stub covers only the 10 v1 cases
- *   node eval-golden.mjs --live   --model gpt-4o-mini    # calls openai-eval.mjs (needs key + cv.md)
+ *   node eval-golden.mjs --live   --model gpt-6-luna     # calls openai-eval.mjs (needs key + cv.md)
  *   npm run eval:golden -- --replay --model claude-opus-5-5
  */
 
@@ -29,7 +29,10 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { DECISIONS, decisionMetrics, bootstrapKappa } from './evals/decision-metrics.mjs';
+import { bandForScore } from './lib/score-action.mjs';
+import { parseScoreSummary } from './lib/tracker-addition.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(ROOT, 'evals', 'golden');
@@ -54,11 +57,11 @@ const COST_PER_RUN_USD = {};
 // ---------------------------------------------------------------------------
 // CLI args
 // ---------------------------------------------------------------------------
-const args = process.argv.slice(2);
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`eval-golden.mjs — golden-set eval harness (#1354)
+const HELP = `eval-golden.mjs — golden-set eval harness (#1354)
 
   --replay         Replay recorded fixtures (default; offline, $0, deterministic)
+  --title-recall   Check the global title gate on hand-curated apply cases (offline)
+  --min-kappa <n>  Require hand-curated decision kappa of at least n (-1 to 1)
   --live           Call the model live via openai-eval.mjs (needs key + cv.md)
   --model <id>     Candidate model id to evaluate (default: cheap-stub)
   --golden <dir>   Golden-set directory (default: evals/golden)
@@ -66,8 +69,23 @@ if (args.includes('--help') || args.includes('-h')) {
   --allow-missing  Replay: grade only the recorded cases instead of failing on
                    cases with no fixture for --model
   --help           Show this help
-`);
-  process.exit(0);
+`;
+
+const args = process.argv.slice(2);
+// Fail fast on a mistyped flag before it can fall through to the defaults:
+// `--modle gpt-4o-mini --allow-missing` silently graded the cheap-stub
+// fixtures and could print PASS at exit 0 — a verdict on a model nobody asked
+// about. validateFlags also owns --help/-h (an unknown flag still errors even
+// when --help is present).
+validateFlags(args, ['--title-recall', '--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--min-kappa', '--help', '-h'], HELP,
+  { valueFlags: ['--model', '--golden', '--fixtures', '--min-kappa'], requireOperand: true });
+
+const threshold = argValue('--min-kappa');
+const minKappa = threshold === undefined ? null : Number(threshold);
+if (threshold !== undefined && (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(threshold) ||
+    Math.abs(minKappa) > 1 || args.filter(arg => arg.split('=')[0] === '--min-kappa').length > 1)) {
+  console.error('❌  --min-kappa requires one number between -1 and 1');
+  process.exit(1);
 }
 
 const mode  = args.includes('--live') ? 'live' : 'replay';
@@ -122,20 +140,25 @@ function fixtureModelId(m) {
  * Parse the machine-readable summary block produced by the eval scripts.
  *
  * @param {string} text - Raw model output containing a SCORE_SUMMARY block.
+ * @param {boolean} strictScore - Require a complete numeric SCORE for decision labels.
  * @returns {{score: number, archetype: string, expectFailures: string}} Parsed
  *   score/archetype; score is NaN and archetype is "unknown" when the block is
  *   missing or malformed. expectFailures is the case's failed objective checks
  *   (evals/record-claude.mjs fixtures), empty when none or not recorded.
  */
-function parseSummary(text) {
+function parseSummary(text, strictScore) {
   const block = text.match(/---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/);
   const field = (key) => {
     const m = block && block[1].match(new RegExp(`${key}:\\s*(.+)`));
     return m ? m[1].trim() : '';
   };
+  const summary = strictScore ? parseScoreSummary(text, { keepScale: true }) : null;
+  const score = summary?.score ?? field('SCORE');
   return {
-    score:     parseFloat(field('SCORE')),
-    archetype: (field('ARCHETYPE') || 'unknown').toLowerCase(),
+    score: strictScore
+      ? Number(score.match(/^(\d+(?:[.,]\d+)?)(?:\s*\/\s*5)?$/)?.[1]?.replace(',', '.'))
+      : parseFloat(score),
+    archetype: ((summary?.archetype ?? field('ARCHETYPE')) || 'unknown').toLowerCase(),
     expectFailures: field('EXPECT_FAILURES') === 'none' ? '' : field('EXPECT_FAILURES'),
   };
 }
@@ -196,6 +219,86 @@ function median(xs) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+function readCase(file) {
+  const row = JSON.parse(readFileSync(join(goldenDir, file), 'utf8'));
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    throw new Error(`invalid golden case ${file}: expected an object`);
+  }
+  const { label } = row;
+  const handCurated = label?.provenance === 'hand-curated';
+  if (handCurated && !DECISIONS.includes(label.decision)) {
+    throw new Error(`invalid golden case ${file}: label.decision must be apply, maybe or skip`);
+  }
+  return { ...row, decision: handCurated ? label.decision : undefined };
+}
+
+function reportDecisions(pairs) {
+  const { matrix, rows, columns, matches, kappa } = decisionMetrics(pairs);
+  const ratio = (hits, total) => total ? `${hits}/${total} (${(100 * hits / total).toFixed(1)}%)` : 'n/a';
+  const line = (name, counts) => console.log(`  ${name.padEnd(14)}${counts.map(n => String(n).padStart(8)).join('')}`);
+  console.log('\n  ── hand-curated decisions ──');
+  line('human vs model', [...DECISIONS, 'total']);
+  matrix.forEach((row, i) => line(DECISIONS[i], [...row, rows[i]]));
+  line('total', [...columns, pairs.length]);
+  console.log(`  raw agreement       : ${ratio(matches, pairs.length)}`);
+  console.log(`  apply precision     : ${ratio(matrix[0][0], columns[0])}`);
+  console.log(`  apply recall        : ${ratio(matrix[0][0], rows[0])}`);
+  console.log(`  linear-weighted kappa: ${kappa?.toFixed(3) ?? 'n/a'}`);
+  const ci = kappa === null ? null : bootstrapKappa(pairs);
+  console.log('  95% bootstrap CI    : ' + (ci
+    ? `[${ci.low.toFixed(3)}, ${ci.high.toFixed(3)}] (${ci.defined}/${ci.draws} defined)`
+    : 'n/a'));
+  return kappa;
+}
+
+async function reportTitleRecall(files) {
+  const conflict = ['--live', '--replay', '--model', '--fixtures', '--allow-missing', '--min-kappa'].find(flag => hasFlag(args, flag));
+  if (conflict) throw new Error(`--title-recall cannot be combined with ${conflict}`);
+
+  const titles = [];
+  let untitled = 0;
+  for (const file of files) {
+    const { decision, title } = readCase(file);
+    if (decision !== 'apply') continue;
+    if (title === undefined) {
+      untitled++;
+      continue;
+    }
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new Error(`invalid golden case ${file}: expected a non-empty title`);
+    }
+    titles.push(title);
+  }
+  if (untitled) console.error(`Skipped ${untitled} apply case(s) without a title`);
+  if (!titles.length) {
+    console.log('Title recall: n/a (no hand-curated apply cases with a title)');
+    return;
+  }
+
+  const { PORTALS_PATH, buildTitleGate, buildContentFilter } = await import('./scan.mjs');
+  const { loadYaml } = await import('./lib/yaml-document.mjs');
+  const config = loadYaml(readFileSync(PORTALS_PATH, 'utf8'));
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(`invalid portals config: ${PORTALS_PATH}`);
+  }
+  const { portalTopLevelTypos, validatePortalsConfig } = await import('./validate-portals.mjs');
+  const typo = portalTopLevelTypos(config)[0];
+  if (typo) throw new Error(`unknown ${typo.key} in ${PORTALS_PATH}, did you mean ${typo.suggestion}?`);
+  const { errors, warnings } = await validatePortalsConfig({
+    title_filter: config.title_filter, content_filter: config.content_filter,
+  });
+  const problem = errors[0] ?? warnings.find(w => w.path.startsWith('title_filter.'));
+  if (problem) throw new Error(`${problem.path}: ${problem.message}`);
+  if (config.title_filter === undefined) console.error('No global title_filter configured. All titles pass.');
+  const gate = buildTitleGate(config.title_filter, buildContentFilter(config.content_filter));
+  const missed = titles.filter(title => gate(title) === 'reject');
+  const lines = [
+    `Title recall: ${titles.length - missed.length}/${titles.length} apply cases kept`,
+    ...missed.map(title => `  Missed: ${JSON.stringify(title)}`),
+  ];
+  await new Promise(resolve => process.stdout.write(lines.join('\n') + '\n', resolve));
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
@@ -206,18 +309,30 @@ if (!existsSync(goldenDir)) {
 
 let cases;
 try {
-  cases = readdirSync(goldenDir)
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => {
-      const parsed = JSON.parse(readFileSync(join(goldenDir, f), 'utf8'));
-      if (typeof parsed?.id !== 'string' ||
-          typeof parsed?.jd !== 'string' ||
-          typeof parsed?.label?.archetype !== 'string' ||
-          typeof parsed?.label?.score !== 'number') {
-        throw new Error(`invalid golden case ${f}: need string id/jd and label.{archetype:string, score:number}`);
+  const files = readdirSync(goldenDir).filter((f) => f.endsWith('.json')).sort();
+  if (args.includes('--title-recall')) {
+    await reportTitleRecall(files);
+    process.exit(0);
+  }
+  cases = files.map(file => {
+    const row = readCase(file);
+    const { id, jd, label, decision } = row;
+    if (typeof id !== 'string' || typeof jd !== 'string' || (decision && (!id.trim() || !jd.trim()))) {
+      throw new Error(`invalid golden case ${file}: need string id/jd`);
+    }
+    const { archetype, score } = label ?? {};
+    if (decision) {
+      if (archetype !== undefined && (typeof archetype !== 'string' || !archetype.trim())) {
+        throw new Error(`invalid golden case ${file}: need a non-empty label.archetype`);
       }
-      return parsed;
-    });
+      if (score !== undefined && !bandForScore(score)) {
+        throw new Error(`invalid golden case ${file}: invalid label.score`);
+      }
+    } else if (typeof archetype !== 'string' || typeof score !== 'number') {
+      throw new Error(`invalid golden case ${file}: need string id/jd and label.{archetype:string, score:number}`);
+    }
+    return row;
+  });
 } catch (err) {
   console.error(`❌  ${err.message || err}`);
   process.exit(1);
@@ -228,9 +343,19 @@ if (cases.length === 0) {
   process.exit(1);
 }
 
-console.log(`\ngolden-set eval — model "${model}" (${mode}), ${cases.length} case(s)`);
-console.log(`(row ✅ needs both archetype + score; the gate counts archetype agreement only)\n`);
+const hasDecisions = cases.some(tc => tc.decision);
+if (minKappa !== null && !hasDecisions) {
+  console.error('❌  --min-kappa unavailable without hand-curated decisions');
+  process.exit(1);
+}
 
+console.log(`\ngolden-set eval — model "${model}" (${mode}), ${cases.length} case(s)`);
+if (hasDecisions) console.log('(row ✅ needs all supplied labels to match)\n');
+else console.log(`(row ✅ needs both archetype + score; the gate counts archetype agreement only)\n`);
+
+const pairs = [];
+const invalidPredictions = [];
+let archetypeCases = 0;
 let archetypeHits = 0;
 const deltas = [];
 const latencies = [];
@@ -251,66 +376,93 @@ for (const tc of cases) {
     unrecorded.push(tc.id);
     continue;
   }
+  const { archetype, score } = tc.label;
+  if (archetype !== undefined) archetypeCases++;
   try {
-    parsed = parseSummary(getCompletion(tc));
+    parsed = parseSummary(getCompletion(tc), Boolean(tc.decision));
   } catch (err) {
     console.log(`  ❌ ${tc.id}: ${err.message}`);
-    deltas.push(NaN);
+    if (score !== undefined) deltas.push(NaN);
+    if (tc.decision) invalidPredictions.push(tc.id);
     continue;
   }
   const latencyMs = Date.now() - t0;
   latencies.push(latencyMs);
 
-  const archetypeMatch = parsed.archetype === String(tc.label.archetype).toLowerCase();
-  const delta = Math.abs(parsed.score - tc.label.score);
-  const scoreOk = Number.isFinite(delta) && delta <= SCORE_TOLERANCE;
-  if (archetypeMatch) archetypeHits++;
-  deltas.push(delta);
+  const details = [];
+  let ok = !parsed.expectFailures;
   if (parsed.expectFailures) expectMisses.push(tc.id);
-
-  const ok = archetypeMatch && scoreOk && !parsed.expectFailures;
+  if (archetype !== undefined) {
+    const match = parsed.archetype === archetype.toLowerCase();
+    if (match) archetypeHits++;
+    else ok = false;
+    details.push(`archetype ${parsed.archetype} vs ${archetype.toLowerCase()} (${match ? 'match' : 'MISS'})`);
+  }
+  if (score !== undefined) {
+    const delta = Math.abs(parsed.score - score);
+    deltas.push(delta);
+    if (!Number.isFinite(delta) || delta > SCORE_TOLERANCE) ok = false;
+    details.push(`score ${parsed.score} vs ${score} (Δ${Number.isFinite(delta) ? delta.toFixed(2) : 'n/a'})`);
+  }
+  if (tc.decision) {
+    const band = bandForScore(parsed.score);
+    const predicted = band?.id === 'strong_apply' ? 'apply' : band?.id;
+    if (predicted) {
+      pairs.push([tc.decision, predicted]);
+      details.push(`decision ${predicted} (score ${parsed.score}) vs ${tc.decision}`);
+    } else {
+      invalidPredictions.push(tc.id);
+      details.push('missing or invalid SCORE');
+    }
+    if (predicted !== tc.decision) ok = false;
+  }
   console.log(
-    `  ${ok ? '✅' : '❌'} ${tc.id}: ` +
-    `archetype ${parsed.archetype} vs ${String(tc.label.archetype).toLowerCase()} ` +
-    `(${archetypeMatch ? 'match' : 'MISS'}); ` +
-    `score ${parsed.score} vs ${tc.label.score} (Δ${Number.isFinite(delta) ? delta.toFixed(2) : 'n/a'}); ` +
+    `  ${ok ? '✅' : '❌'} ${tc.id}: ${details.join('; ')}; ` +
     `${parsed.expectFailures ? `expect FAILED: ${parsed.expectFailures}; ` : ''}` +
     `${mode === 'live' ? `${latencyMs}ms` : 'replay'}`,
   );
 }
 
 const graded = cases.length - unrecorded.length;
-const agreement = graded ? archetypeHits / graded : 0;
+const agreement = archetypeCases ? archetypeHits / archetypeCases : 0;
 const finiteDeltas = deltas.filter(Number.isFinite);
 const meanDelta = finiteDeltas.length ? finiteDeltas.reduce((a, b) => a + b, 0) / finiteDeltas.length : NaN;
 // Cases whose SCORE was missing/malformed produce a NaN delta and drop out of
 // the mean — surface that count so a model can't hide failures behind a low mean.
-const unscored = graded - finiteDeltas.length;
+const unscored = deltas.length - finiteDeltas.length;
 const cost = COST_PER_RUN_USD[model];
 
 console.log('\n  ── summary ──');
 if (unrecorded.length) {
   console.log(`  not recorded        : ${unrecorded.length} case(s) have no fixture for "${model}" — skipped: ${unrecorded.join(', ')}`);
 }
-console.log(`  archetype agreement : ${(agreement * 100).toFixed(0)}%  over ${graded} graded  (gate ≥ ${(MIN_ARCHETYPE_AGREEMENT * 100).toFixed(0)}%)`);
-console.log(`  mean |Δscore|       : ${Number.isFinite(meanDelta) ? meanDelta.toFixed(2) : 'n/a'}  over ${finiteDeltas.length}/${graded} scored${unscored ? ` (${unscored} unscored)` : ''}  (tolerance ±${SCORE_TOLERANCE})`);
+if (archetypeCases || !hasDecisions) console.log(`  archetype agreement : ${(agreement * 100).toFixed(0)}%  over ${archetypeCases} graded  (gate ≥ ${(MIN_ARCHETYPE_AGREEMENT * 100).toFixed(0)}%)`);
+if (deltas.length || !hasDecisions) console.log(`  mean |Δscore|       : ${Number.isFinite(meanDelta) ? meanDelta.toFixed(2) : 'n/a'}  over ${finiteDeltas.length}/${deltas.length} scored${unscored ? ` (${unscored} unscored)` : ''}  (tolerance ±${SCORE_TOLERANCE})`);
 if (expectMisses.length) console.log(`  expect checks       : ${expectMisses.length} case(s) failed: ${expectMisses.join(', ')}`);
 if (mode === 'live') console.log(`  median latency      : ${median(latencies)}ms`);
 console.log(`  est. $/run          : ${cost != null ? `$${cost}` : 'n/a — TODO(#1354)'}`);
 
+const kappa = hasDecisions ? reportDecisions(pairs) : null;
+
 const reasons = [];
+if (minKappa !== null) {
+  if (kappa === null) reasons.push('kappa unavailable for --min-kappa');
+  else if (kappa < minKappa) reasons.push(`kappa ${kappa} below --min-kappa ${minKappa}`);
+}
 if (graded === 0) {
   reasons.push(`nothing recorded for "${model}" — record fixtures first`);
 } else {
   if (unrecorded.length && !allowMissing) {
     reasons.push(`${unrecorded.length} case(s) not recorded — record them, or pass --allow-missing to grade the ${graded} recorded`);
   }
-  if (agreement < MIN_ARCHETYPE_AGREEMENT) reasons.push('archetype agreement below gate');
+  if (invalidPredictions.length) reasons.push(`invalid predictions: ${invalidPredictions.join(', ')}`);
+  if (archetypeCases && agreement < MIN_ARCHETYPE_AGREEMENT) reasons.push('archetype agreement below gate');
   if (expectMisses.length) reasons.push(`${expectMisses.length} case(s) failed their expect checks`);
 }
 const passed = reasons.length === 0;
+const success = archetypeCases ? 'archetype agreement meets gate' : 'decision evaluation complete';
 const verdict = passed
-  ? `archetype agreement meets gate${unrecorded.length ? ` over the ${graded} recorded case(s)` : ''}`
+  ? `${success}${unrecorded.length ? ` over the ${graded} recorded case(s)` : ''}`
   : reasons.join('; ');
 console.log(`\n  ${passed ? '✅ PASS' : '❌ FAIL'} — ${verdict}\n`);
-process.exit(passed ? 0 : 1);
+process.exitCode = passed ? 0 : 1;

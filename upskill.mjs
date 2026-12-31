@@ -26,10 +26,15 @@ import { readFileSync, existsSync, statSync, realpathSync, writeFileSync, symlin
 import { join, dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
+import {
+  loadCanonicalStates,
+  resolveCanonicalStateId,
+  companiesMatchIgnoringCorporateForm,
+  LEGAL_SUFFIXES,
+} from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
 
 import { getCareerOpsRoot, getProfilePath, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
@@ -102,7 +107,12 @@ function readTextIfExists(path) {
 // a v1 gap list and a v2 one are not comparable — a gap "appearing" in v2 may
 // simply be a word the v1 vocabulary could not see, and a gap "closing" may be
 // an employer name that v1 mistook for a skill.
-export const SCHEMA_VERSION = 2;
+// v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
+// named only in a link target is a gap in v3 where v2 counted it as known.
+// v4 (2026-12-22): a tracker cell with a legal suffix ("Snowflake Inc.",
+// "Datadog, Inc.") now excludes the bare employer name, so an employer v3
+// listed as a gap is under excludedAsCompanyName in v4.
+export const SCHEMA_VERSION = 4;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
@@ -112,6 +122,7 @@ const LOW_FIT_SCORE = 4.0;
 // upskill, jd-skill-gap, and analyze-patterns share ONE source of truth. Re-
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
@@ -210,6 +221,10 @@ export function stripMarkdownComments(raw) {
  * aggregate and targeted paths cannot drift — the drift class #1896 exists to
  * prevent.
  *
+ * A markdown link in cv.md counts by its text, not its target, as in
+ * jd-skill-gap and keyword-match: a repo slug like `kafka-terraform-operator`
+ * in a URL is not a skill the CV shows a reader.
+ *
  * @param {string} cvRaw       raw cv.md (or cv-example.md)
  * @param {string} profileRaw  raw config/profile.yml
  * @param {(err: Error) => void} [onProfileParseFailure]  forwarded to yamlValueText
@@ -217,7 +232,7 @@ export function stripMarkdownComments(raw) {
  */
 export function knownSkillsText(cvRaw, profileRaw, onProfileParseFailure) {
   return [
-    stripMarkdownComments(cvRaw),
+    collapseMarkdownLinks(stripMarkdownComments(cvRaw)),
     yamlValueText(profileRaw, onProfileParseFailure),
   ].join('\n');
 }
@@ -266,21 +281,6 @@ export function readOptionalText(filePath) {
 }
 
 // --- Machine Summary + Gap table parsing ---
-// Mirrors analyze-patterns.mjs (duplicated by design, see header comment).
-function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
   if (value === null || value === undefined || value === '') return [];
@@ -293,13 +293,15 @@ function normalizeList(value) {
  * gapText concatenates every gap description (hard stops, soft gaps, Gap
  * table rows) — the haystack the skill tokenizer runs over.
  */
-export function parseReportGaps(content) {
+export function parseReportGaps(rawContent) {
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = String(rawContent ?? '').replace(/\r\n?/g, '\n');
   const gapDescriptions = [];
   let score = null;
   let hasMachineSummary = false;
   let requirements = [];
 
-  const summary = parseMachineSummary(content);
+  const summary = loadMachineSummary(content);
   if (summary) {
     hasMachineSummary = true;
     if (typeof summary.score === 'number' && Number.isFinite(summary.score)) score = summary.score;
@@ -337,6 +339,35 @@ export function companyKey(name) {
   return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+// Only true legal forms may differ between a tracker cell and a skill token.
+// The generic descriptors companiesMatchIgnoringCorporateForm() also accepts
+// ("Solutions", "Group", "Technologies") are often part of a distinct
+// consultancy's name ("Kafka Solutions"), and treating them as optional here
+// would hide a real skill behind an unrelated employer.
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
+
+/**
+ * True when a skill token names one of the user's tracked employers: the same
+ * key, or the same name under a legal suffix ("Snowflake" vs a tracker cell of
+ * "Snowflake Inc." or "Datadog, Inc.").
+ *
+ * @param {string} skill
+ * @param {Set<string>} companyLookup - companyKey()-normalized tracker cells
+ * @returns {boolean}
+ */
+function isTrackedCompany(skill, companyLookup) {
+  const key = companyKey(skill);
+  if (companyLookup.has(key)) return true;
+  // The cell must start with the skill spelled as the exact check spells it,
+  // so the helper's punctuation and accent folding cannot add a match that the
+  // same cell without its suffix would not make ("NET Inc" is not ".NET").
+  for (const company of companyLookup) {
+    if (company.startsWith(key)
+        && companiesMatchIgnoringCorporateForm(skill, company, LEGAL_FORM_WORDS)) return true;
+  }
+  return false;
+}
+
 /**
  * Pure aggregation over parsed reports. Exported for self-testing.
  *
@@ -344,7 +375,8 @@ export function companyKey(name) {
  * @param {Set<string>} knownSkills — canonical names already in cv/profile
  * @param {Set<string>} [companyNames] — normalized names of companies the user
  *   has evaluated (see companyKey). A skill token that IS one of them is an
- *   employer being cited, not a skill being demanded.
+ *   employer being cited, not a skill being demanded, as is the same name under
+ *   a legal suffix (see isTrackedCompany).
  */
 export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const scored = reports.filter(r => Number.isFinite(r.score));
@@ -357,6 +389,9 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
   const bySkill = new Map();
   const excludedCounts = new Map();
   const companyCounts = new Map();
+  // One verdict per distinct skill: the corporate-form match walks every
+  // tracked company, and the same skill recurs across many reports.
+  const trackedCompanyCache = new Map();
 
   for (const report of reports) {
     const skills = extractSkills(report.gapText);
@@ -377,7 +412,10 @@ export function aggregateGaps(reports, knownSkills, companyNames = new Set()) {
       // known-skills header above) is that a silent suppression is
       // indistinguishable from "never appeared", which is what made the
       // original bug expensive.
-      if (companyLookup.has(companyKey(skill))) {
+      if (!trackedCompanyCache.has(skill)) {
+        trackedCompanyCache.set(skill, isTrackedCompany(skill, companyLookup));
+      }
+      if (trackedCompanyCache.get(skill)) {
         companyCounts.set(skill, (companyCounts.get(skill) || 0) + 1);
         continue;
       }
@@ -493,10 +531,12 @@ function analyze(minReports) {
     reportsRead += 1;
     const { score, gapText, hasMachineSummary, requirements } = parseReportGaps(content);
     if (hasMachineSummary) reportsWithMachineSummary += 1;
-    const trackerScore = parseFloat(row.score);
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(row.score);
     parsedReports.push({
       num: row.num,
-      score: Number.isFinite(trackerScore) ? trackerScore : score,
+      score: trackerScore > 0 ? trackerScore : score,
       gapText,
       date: row.date,
       state: resolveCanonicalStateId(row.status, states),

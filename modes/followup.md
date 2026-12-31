@@ -63,7 +63,7 @@ Once confirmed, surface one reminder line alongside the Step 2 dashboard:
 [Render in {language.output}: "⏳ {company} — {daysSinceLastInterview} days since your last interview ({lastInterviewDate}) with no recorded response. This exceeds the {thresholdDays}-day courtesy threshold."]
 ```
 
-If the user asks what to do about a confirmed flag, show the flag's ready-made `blacklistSuggestion` row and tell them ([Render in {language.output}]) they can copy it into `data/blacklist.md` themselves — this is a suggestion only. When `language.output` is not English, compose the reminder prose — and, if the user keeps their blacklist reasons in another language, the row's Reason cell — from the flag's structured fields (`reasonCode`, `daysSinceLastInterview`, `thresholdDays`, `lastInterviewDate`) instead of relaying the English `reason` string verbatim; the table's column layout and the literal `company` scope value stay fixed (they must match `data/blacklist.md`'s file format). **Never write to `data/blacklist.md`, `data/applications.md`, or `data/active-interviews.md` from this step** (#1742 opt-in guarantee, same suggestion-only bridge as `modes/interview-redflag.md`).
+If the user asks what to do about a confirmed flag, show the flag's ready-made `blacklistSuggestion` row and tell them ([Render in {language.output}]) they can copy it themselves into the file the blacklist gate reads (`CAREER_OPS_BLOCKLIST` when it is set, which wins over `CAREER_OPS_BLACKLIST` when both are set, otherwise `CAREER_OPS_BLACKLIST` when that is set, otherwise `data/blocklist.md` when that file is there and `data/blacklist.md` otherwise) — this is a suggestion only. When `language.output` is not English, compose the reminder prose — and, if the user keeps their blacklist reasons in another language, the row's Reason cell — from the flag's structured fields (`reasonCode`, `daysSinceLastInterview`, `thresholdDays`, `lastInterviewDate`) instead of relaying the English `reason` string verbatim; the table's column layout and the literal `company` scope value stay fixed (they must match `data/blacklist.md`'s file format). **Never write to the do-not-apply list (`data/blocklist.md` or `data/blacklist.md`), `data/applications.md`, or `data/active-interviews.md` from this step** (#1742 opt-in guarantee, same suggestion-only bridge as `modes/interview-redflag.md`).
 
 ## Step 2 — Display Dashboard
 
@@ -156,7 +156,7 @@ For a cold row, do NOT generate another follow-up. Instead suggest:
 
 ### Company history context (optional)
 
-Before drafting, check the company's card. Skip this lookup entirely when the tracker's company field is `?` (the unknown-employer marker — there is no meaningful card to fetch). Otherwise run `node company-history.mjs --company <company>`, passing the company name as its own single, quoted argument — never splice it into a longer shell string, since company names can legitimately contain quotes, `$`, backticks, or `;`. If `responsiveness.label` is `silent-on-you`, set expectations rather than discouraging the follow-up: many processes are genuinely just slow, so mention this plainly and suggest capping further time investment in this company if it stays silent after this attempt. The decision to send — and how many more times — stays the user's; never skip or downgrade a follow-up because of this label. Follow-up compliance is never punished.
+Before drafting, check the company's card. Skip this lookup entirely when the tracker's company field is `?` (the unknown-employer marker — there is no meaningful card to fetch). Otherwise never type the company name into a command line, not even inside quotes: it comes from the posting and can contain quotes, `$`, backticks or `;`. Write `{"company": "…"}` to a JSON file with your file tool and run `node company-history.mjs --input {json-file}`. If `responsiveness.label` is `silent-on-you`, set expectations rather than discouraging the follow-up: many processes are genuinely just slow, so mention this plainly and suggest capping further time investment in this company if it stays silent after this attempt. The decision to send — and how many more times — stays the user's; never skip or downgrade a follow-up because of this label. Follow-up compliance is never punished.
 
 ## Step 4 — Present Drafts
 
@@ -214,7 +214,9 @@ schedule for a single application:
 `#42` is the application number, the first date is the pinned NEXT follow-up
 date, and `(set …)` is the day the pin was made. Pins take precedence over
 the computed schedule until a follow-up is logged on or after the set-date;
-the latest pin per application wins; deleting the line clears the pin.
+the latest pin per application wins; deleting the line clears the pin. The pin
+seeded at apply time stops counting once `status-log.tsv` shows the application
+moved on to Responded, Assessment or Interview.
 
 Pins may be seeded AUTOMATICALLY when an application turns Applied —
 `node followup-seed.mjs <num>` (run by the `apply` mode's Step 9) appends a
@@ -244,5 +246,7 @@ After showing all drafts, summarize:
 | Responded | 1 day (urgent reply) | Every 3 days | No limit |
 | Assessment | 1 day (assessment invite/submission) | Every 3 days | No limit |
 | Interview | 1 day after (thank-you) | Every 3 days | No limit |
+
+For Responded, Assessment and Interview, the first follow-up counts from the day `status-log.tsv` says the row entered that status, or from the application date when the log does not say.
 
 These defaults can be overridden via `node followup-cadence.mjs --applied-days N`.
