@@ -7460,9 +7460,9 @@ async function main() {
     const others = targets.filter((t) => !t._index);
     const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
       && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
-    // A dry run leaves the saved rotation unchanged. If a write failed,
-    // another scan may have saved a different position in the meantime.
-    const reportedStart = dryRun ? indexState.rotationStartAt : indexRotationSaved
+    // If this scan did not save, another scan may have advanced the
+    // rotation while we were searching, even during a dry run.
+    const reportedStart = indexRotationSaved
       ? indexNextStartAt(indexPlan, indexOutcome?.answered)
       : readIndexState(DATA_ROOT).rotationStartAt;
     const unsearched = indexUnsearchedLine(config, { othersUseAll, startAt: indexState.rotationStartAt, saves: !dryRun, answered: indexOutcome?.answered, nextStartAt: reportedStart });

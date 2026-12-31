@@ -123,6 +123,7 @@ const PRELOAD = [
   "  appendFileSync(log, `${(init.method || 'GET').toUpperCase()} ${url} ${init.body ?? ''}\\n`);",
   "  const json = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'application/json' } });",
   "  if (url.startsWith('https://mcp.career-ops.org/')) {",
+  "    if (process.env.FAKE_STATE_DURING_FETCH) fs.writeFileSync('data/.career-ops-index.json', process.env.FAKE_STATE_DURING_FETCH);",
   "    if (process.env.FAKE_INDEX_DOWN) return new Response('down', { status: 503 });",
   "    if (process.env.FAKE_INDEX_429_AFTER && ++indexCalls > Number(process.env.FAKE_INDEX_429_AFTER)) return new Response('slow down', { status: 429, headers: { 'retry-after': '45' } });",
   "    if (process.env.FAKE_CLOCK_JUMP_MS) { const now = Date.now; Date.now = () => now() + Number(process.env.FAKE_CLOCK_JUMP_MS); }",
@@ -1089,4 +1090,17 @@ test('index: a scan that saves after another one keeps its searches and does not
   assert.ok(savedState.searches['[["query","Role0* Lead*"]]'], 'this scan saved its own search too');
   assert.equal(savedState.rotation_start_at, 12, 'a position another scan moved is newer than this one\'s');
   assert.equal(savedState.rotation_generation, 3, 'and its generation stands too');
+});
+
+test('index: a dry run reports the rotation another scan saved during the search', () => {
+  const keywords = Array.from({ length: 30 }, (_, i) => `Role${i} Lead`);
+  const theirs = { rotation_start_at: 1, rotation_generation: 3, searches: {} };
+  const { result, savedState } = runScan({
+    index: 'on', keywords, args: ['--dry-run'],
+    extraEnv: { FAKE_STATE_DURING_FETCH: JSON.stringify(theirs), FAKE_INDEX_429_AFTER: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(savedState, theirs);
+  assert.match(result.stdout, /The next window would cover 24 more keywords/);
+  assert.match(result.stdout, /the next scan would start at "Role1 Lead"/);
 });
