@@ -947,6 +947,8 @@ export function AssistantConsole() {
           ref={panelRef}
           role="region"
           aria-labelledby={panelTitleId}
+          // The panel stays open over the page: the shortcut keys of the list behind it stop here.
+          data-own-keys=""
           onKeyDown={(e) => {
             if (e.key === "Escape" && historyOpen) {
               e.preventDefault();

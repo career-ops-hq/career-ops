@@ -11,7 +11,7 @@ import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, eligibilityFromLocation, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { orderInbox } from "@/lib/core/inbox-rank.mjs";
-import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
+import { cursorAfterRemoval, inboxCommand, moveCursor, OWN_KEYS_SELECTOR, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
 import { FacetChips } from "./facet-chips";
 import { TriageRow, type RowScore } from "./triage-row";
@@ -375,7 +375,7 @@ export function InboxTriage({
         tagName: target.tagName,
         type: target instanceof HTMLInputElement ? target.type : undefined,
         isContentEditable: target instanceof HTMLElement && target.isContentEditable,
-        closestDialog: Boolean(target.closest("dialog, [role='dialog']")),
+        ownKeys: Boolean(target.closest(OWN_KEYS_SELECTOR)),
       } : null);
       const current = keyActions.current;
       const command = inboxCommand({
