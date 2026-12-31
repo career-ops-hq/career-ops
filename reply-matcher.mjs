@@ -2,7 +2,7 @@
  * reply-matcher.mjs — deterministic matcher that maps email reply candidates to application tracker entries.
  */
 
-import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { inviteEvidence, refusedInviteSpans, undecidedInvites } from './lib/invite-evidence.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -1082,6 +1082,23 @@ const liveFrenchInvite = (ctx) => {
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Where each keyword stands in `text`, matched case-insensitively.
+const keywordHits = (text, keywords) => keywords.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
+  .map((m) => ({ start: m.index, end: m.index + m[0].length })));
+
+// `text` with the spans blanked to spaces, offsets kept.
+function blankSpans(text, spans) {
+  let out = '';
+  let at = 0;
+  for (const { start, end } of [...spans].sort((a, b) => a.start - b.start)) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    out += text.slice(at, from) + ' '.repeat(end - from);
+    at = end;
+  }
+  return out + text.slice(at);
+}
+
 /**
  * `text` with every refused invitation blanked to spaces, offsets kept.
  *
@@ -1107,23 +1124,13 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * @returns {string}
  */
 function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords, options = {}) {
-  const find = (kws) => kws.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
-    .map((m) => ({ start: m.index, end: m.index + m[0].length })));
+  const find = (kws) => keywordHits(text, kws);
   const refused = refusedInviteSpans(text, find(keywords), options);
   if (!refused.length) return text;
   const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
   const refusedInvitation = refused.some((r) => !inSubject(r))
     && refusedInviteSpans(text, find(subjectKeywords), options).some((r) => !inSubject(r));
-  const blank = refusedInvitation ? [...refused, subject] : refused;
-  let out = '';
-  let at = 0;
-  for (const { start, end } of blank.sort((a, b) => a.start - b.start)) {
-    if (end <= at) continue;
-    const from = Math.max(start, at);
-    out += text.slice(at, from) + ' '.repeat(end - from);
-    at = end;
-  }
-  return out + text.slice(at);
+  return blankSpans(text, refusedInvitation ? [...refused, subject] : refused);
 }
 
 export function classifyReply(cand) {
@@ -1341,7 +1348,11 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasInterviewKeywords = check(interviewKeywords, liveLower)
+  // "If selected, a recruiter will contact you to schedule an interview" says
+  // what may happen later, as FRENCH_CONDITIONAL does for French. A promise to
+  // "reach out" under the same condition is no answer yet either.
+  const decided = (reading, keywords) => blankSpans(reading, undecidedInvites(reading, keywordHits(reading, keywords))).toLowerCase();
+  const hasInterviewKeywords = check(interviewKeywords, decided(live, interviewKeywords))
     || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
     || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
@@ -1354,7 +1365,7 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasRespondedKeywords = check(respondedKeywords);
+  const hasRespondedKeywords = check(respondedKeywords, decided(replyText, respondedKeywords));
   const isResponded = signal === 'update' || hasRespondedKeywords;
   if (isResponded) {
     if (signal === 'update' && !evidence.includes('update')) evidence.push('update');

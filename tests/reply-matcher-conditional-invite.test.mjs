@@ -1,0 +1,87 @@
+/**
+ * tests/reply-matcher-conditional-invite.test.mjs: a receipt that says what
+ * happens later ("If selected, a recruiter will contact you to schedule an
+ * interview") is not an interview invitation (#10584). classifyReply() found
+ * "schedule an interview" inside that sentence, so reply-watch proposed moving
+ * the application to Interview. The French patterns already skipped such a
+ * condition. A condition about the time, or one in another sentence, leaves an
+ * invitation alone.
+ *
+ * Run: node test-all.mjs --only reply-matcher-conditional-invite
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyReply } from '../reply-matcher.mjs';
+import { inviteEvidence } from '../lib/invite-evidence.mjs';
+
+// A named sender counts towards an invitation, so each text is read from both.
+const SENDERS = ['careers@acme.example', 'Jane Doe <jane.doe@acme.example>'];
+const classify = (from, body, subject = 'We got your application') => classifyReply({ from, subject, body_snippet: body });
+
+const LATER = [
+  'Thank you for your interest. If selected, a recruiter will contact you to schedule an interview.',
+  'If your background is a match, we will reach out to schedule an interview.',
+  'Only shortlisted candidates will be contacted to schedule an interview.',
+  'If you are shortlisted, you will receive an interview invitation by email.',
+  'If you\u2019re selected to move forward, you will be invited to a video interview.',
+  'Should your profile match our needs, we will contact you to schedule an interview.',
+  'If we feel you are a good fit, the next step is a phone screen with our recruiter.',
+  'If there is a fit, someone from our team will be in touch about a phone screen.',
+  'We will schedule an interview if your experience matches the role.',
+  'We will schedule an interview with you, if your experience matches the role.',
+  'Once your application is reviewed, successful applicants will be invited to a video interview.',
+];
+
+const INVITED = [
+  'We would like to schedule an interview with you.',
+  'If Tuesday works, let\u2019s schedule an interview.',
+  'If you are still interested, we would like to schedule an interview.',
+  'If your schedule allows, we would like to set up a phone screen this week.',
+  'Your background is a match and we would like to schedule an interview.',
+  'We would like to schedule an interview with you and, if successful, a second one with our CTO.',
+  'We would like to schedule an interview with you. If selected, you would start in May.',
+  'If selected you would start in May; first we would like to schedule an interview.',
+  'We wondered if your experience matches the senior role, but we would like to schedule an interview for the other one.',
+];
+
+for (const from of SENDERS) {
+  for (const body of LATER) {
+    test(`${from}: not an invitation: ${body}`, () => {
+      const r = classify(from, body);
+      assert.equal(r.suggestedTrackerUpdate, 'Needs Review', JSON.stringify(r));
+    });
+  }
+  for (const body of INVITED) {
+    test(`${from}: an invitation: ${body}`, () => {
+      const r = classify(from, body);
+      assert.equal(r.suggestedTrackerUpdate, 'Interview', JSON.stringify(r));
+    });
+  }
+}
+
+test('a condition in the receipt does not hide the invitation after it', () => {
+  const body = `${LATER[0]} Good news: we would like to schedule an interview with you.`;
+  for (const from of SENDERS) assert.equal(classify(from, body).type, 'Interview');
+});
+
+test('an invitation in the subject outranks a condition in the body', () => {
+  const r = classify(SENDERS[0], 'If selected after this call, you will be invited to an onsite interview.', 'Interview invitation: Data Analyst');
+  assert.equal(r.type, 'Interview', JSON.stringify(r));
+});
+
+test('a caller\u2019s interview signal still decides', () => {
+  const r = classifyReply({ from: SENDERS[0], subject: 'Your application', body_snippet: LATER[0], signal: 'interview_invite' });
+  assert.equal(r.type, 'Interview');
+});
+
+test('the evidence pass does not count it as a direct invitation', () => {
+  assert.equal(inviteEvidence({ subject: 'Your application', text: LATER[0], from: SENDERS[1] }).direct, false);
+  assert.equal(inviteEvidence({ subject: 'Your application', text: INVITED[0], from: SENDERS[1] }).direct, true);
+});
+
+test('a long reply full of conditions stays fast', () => {
+  const started = Date.now();
+  classify(SENDERS[0], `${LATER[0]} `.repeat(2000));
+  assert.ok(Date.now() - started < 3000);
+});
