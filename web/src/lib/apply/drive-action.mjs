@@ -549,13 +549,17 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
  *  `replaced` means a new document came, or the frame or its page went away. `moved`
  *  means that, or another path in the same document: the application may have been
  *  sent then. In the same document, a change of the query or the fragment alone is no
- *  move.
+ *  move. Set `pressed` from the AI's press of a link or button until its next action on
+ *  a control: where that press leads is the next page of the form, so it does not count
+ *  as moved.
  *
- *  @typedef {{ replaced: boolean, moved: boolean, stop: () => void }} FrameWatch
+ *  @typedef {{ replaced: boolean, moved: boolean, pressed: boolean, stop: () => void }} FrameWatch
  *  @param {import("playwright-core").Page} page
  *  @param {import("playwright-core").Frame} frame
+ *  @param {() => boolean} [closedHere] whether career-ops closed the page itself, as it
+ *    does when it refuses a site: the page did not go anywhere then
  *  @returns {FrameWatch} */
-export function watchFrame(page, frame) {
+export function watchFrame(page, frame, closedHere) {
   const placeNow = () => {
     try {
       const { protocol, host, pathname, href } = new URL(frame.url());
@@ -567,15 +571,17 @@ export function watchFrame(page, frame) {
   let place = placeNow();
   /** The latest request for a new document, until that comes or the request fails. The
    *  old document can still change its own address meanwhile.
-   *  @type {import("playwright-core").Request | null} */
+   *  @type {{ request: import("playwright-core").Request, pressed: boolean } | null} */
   let loading = null;
   const onRequest = (/** @type {import("playwright-core").Request} */ request) => {
     if (!request.isNavigationRequest() || request.frame() !== frame) return;
-    loading = request;
+    // A redirect belongs to the request that it answers.
+    const redirected = loading && request.redirectedFrom() === loading.request;
+    loading = { request, pressed: redirected && loading ? loading.pressed : watch.pressed };
   };
   // Cancelled, or answered with a download: the document stays.
   const onFailed = (/** @type {import("playwright-core").Request} */ request) => {
-    if (loading === request) loading = null;
+    if (loading?.request === request) loading = null;
   };
   const onNavigated = (/** @type {import("playwright-core").Frame} */ navigated) => {
     if (navigated !== frame) return;
@@ -584,11 +590,11 @@ export function watchFrame(page, frame) {
     // one has no answer, but no document can give itself another site. A blank frame,
     // or one with its form in `srcdoc`, is filled anew at the same address. If its page
     // only calls history.replaceState() there, that looks the same and counts too.
-    const answered = loading?.existingResponse();
+    const answered = loading?.request.existingResponse() ? loading : null;
     const again = next.site === "about://" && next.href === place.href;
     const arrived = !!answered || next.site !== place.site || again;
     if (arrived) watch.replaced = true;
-    if (arrived || next.path !== place.path) watch.moved = true;
+    if ((arrived || next.path !== place.path) && !(answered ?? watch).pressed) watch.moved = true;
     place = next;
     if (arrived) loading = null;
   };
@@ -596,11 +602,13 @@ export function watchFrame(page, frame) {
     if (detached === frame) onGone();
   };
   const onGone = () => {
+    if (closedHere?.()) return;
     watch.replaced = watch.moved = true;
   };
   const watch = {
     replaced: false,
     moved: false,
+    pressed: false,
     stop() {
       page.off("request", onRequest);
       page.off("requestfailed", onFailed);

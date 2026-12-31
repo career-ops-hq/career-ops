@@ -583,18 +583,142 @@ test("a form that submits itself during a fill is not sent, and the human can st
       await form.close();
     });
 
-    add("the AI presses Next and fills the page that comes, and the human can still send it", async () => {
-      const form = await open(`${NAME}<div id="two" hidden>${CITY}</div><button type="button" onclick="location.href = '/form?page=2'">Next</button><script>
-        if (location.search) {
-          document.querySelector("button[type=button]").remove();
-          document.getElementById("two").hidden = false;
-        }
-      </script>`);
+    for (const [how, more, expected] of [
+      ["", "", ["page-moved"]],
+      [" and then keeps trying to submit", `<script>if (sessionStorage.moved) setInterval(() => { if (document.forms[0].city.value) document.forms[0].requestSubmit(); }, 300)</script>`, ["page-moved", "submit-held"]],
+    ]) {
+      add(`a page that moves by itself during an AI fill${how} may have been sent, and the result says so`, async () => {
+        const form = await open(`${NAME}${CITY}<script>document.forms[0].name.addEventListener("input", () => {
+          if (sessionStorage.moved) return;
+          sessionStorage.moved = 1;
+          setTimeout(() => location.reload(), 200);
+        })</script>${more}`);
+        const { done } = await form.aiFills();
+        assert.equal(done.filled, false);
+        // The first answer went with the old page.
+        assert.deepEqual(codes({ issues: done.gaps }).filter((code) => !["ai-navigated", "fill-mismatch"].includes(code)), expected, JSON.stringify(done));
+        // Later fills repeat it.
+        assert.ok(codes(await form.fill()).includes("page-moved"));
+        await form.close();
+      });
+    }
+
+    for (const [how, onward] of [
+      ["loads", "location.href = '/form?page=2'"],
+      // Once the press is over: a form often saves before it goes on.
+      ["loads a moment later", "setTimeout(() => { location.href = '/form?page=2' }, 500)"],
+      ["shows", "history.pushState(null, '', '/form/2'); document.getElementById('two').hidden = false; this.remove()"],
+    ]) {
+      add(`an AI that presses Next is not warned about the page that Next ${how}`, async () => {
+        const second = `<div id="two">${CITY}</div>`;
+        const form = await open(`${NAME}${second}<button type="button" onclick="${onward}">Next</button><script>
+          if (location.search) document.querySelector("button[type=button]").remove();
+          else document.getElementById("two").hidden = true;
+        </script>`);
+        const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
+        assert.equal(await form.frame.inputValue("[name=city]"), "Springfield", JSON.stringify(steps.map((step) => step.detail)));
+        assert.ok(steps.some((step) => step.action === "click"));
+        assert.equal(done.filled, true, JSON.stringify(done));
+        await form.humanSubmits();
+        await form.close();
+      });
+    }
+
+    add("a page that moves by itself after the AI's press was held back may have been sent, and the result says so", async () => {
+      const form = await open(`${NAME}<button type="button">Next</button>`);
+      const find = form.frame.$.bind(form.frame);
+      let held = false;
+      form.frame.$ = async (selector) => {
+        // The button gets another label while the AI is thinking.
+        held ||= await form.frame.evaluate(() => {
+          if (!document.forms[0].name.value) return false;
+          document.querySelector("button[type=button]").textContent = "Continue";
+          setTimeout(() => { location.href = "/form?page=2"; }, 1500);
+          return true;
+        });
+        return find(selector);
+      };
       const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
-      assert.equal(await form.frame.inputValue("[name=city]"), "Springfield", JSON.stringify(steps.map((step) => step.detail)));
-      assert.ok(steps.some((step) => step.action === "click"));
-      assert.equal(done.filled, true, JSON.stringify(done));
-      await form.humanSubmits();
+      assert.ok(steps.some((step) => /label changed/.test(step.detail)), JSON.stringify(steps.map((step) => step.detail)));
+      assert.ok(codes({ issues: done.gaps }).includes("page-moved"), JSON.stringify(done));
+      assert.equal(done.filled, false);
+      await form.close();
+    });
+
+    for (const [how, more, reason] of [
+      ["and the AI says it is done", "", "agent-done"],
+      // One answer more than the page that comes has a field for.
+      ["and the AI is stuck on the page that comes", [{ label: "Team", value: "Platform" }], "stuck"],
+    ]) {
+      add(`a form that sends itself with its own request during an AI fill ${how} may have been sent, and the result says so`, async () => {
+        // Given a form that sends its answers itself once they are in, and then shows a thank-you page
+        const form = await open(`${NAME}${CITY}<script>setInterval(() => {
+          const form = document.forms[0];
+          if (window.sent || !form.name.value || !form.city.value) return;
+          window.sent = true;
+          fetch("/sent", { method: "POST" }).then(() => { location.href = "/thanks"; });
+        }, 100)</script>`);
+        await form.page.route("**/thanks", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Thank you</title><p>We received your application.</p>" }));
+        let shown = 0;
+        form.page.bringToFront = async () => { shown++; };
+
+        const { done } = await form.aiFills(more || []);
+
+        assert.equal(form.seen.posts, 1, "the page sent it itself: nothing can stop that");
+        assert.equal(done.reason, reason, JSON.stringify(done));
+        assert.equal(done.filled, false);
+        assert.ok(codes({ issues: done.gaps ?? [] }).includes("page-moved"), JSON.stringify(done));
+        assert.equal(shown, 1, "the page is shown, so the human can see what became of it");
+        await form.close();
+      });
+    }
+
+    add("a form that sends itself during an AI fill and moves to a refused site is not opened, and may have been sent", async () => {
+      const site = "https://acme.wd5.myworkdayjobs.com/en-US/jobs/job/1";
+      const form = await open(`${NAME}${CITY}<script>setInterval(() => {
+        const form = document.forms[0];
+        if (window.sent || !form.name.value || !form.city.value) return;
+        window.sent = true;
+        fetch("/sent", { method: "POST" }).then(() => { location.href = "${site}"; });
+      }, 100)</script>`);
+      await form.page.route(site, (route) => route.fulfill({ contentType: "text/html", body: "Loading" }));
+      let shown = 0;
+      form.page.bringToFront = async () => { shown++; };
+
+      const { done } = await form.aiFills();
+
+      assert.equal(done.t, "unsupported", JSON.stringify(done));
+      assert.equal(done.postingUrl, site);
+      assert.match(done.message, /may already have been sent.*This posting is on Workday/);
+      assert.equal(shown, 0);
+      assert.equal(form.page.isClosed(), true);
+      await form.close();
+    });
+
+    add("a refused site that the AI's own press of Next leads to is refused with no word about a sent application", async () => {
+      const site = "https://acme.wd5.myworkdayjobs.com/en-US/jobs/job/1";
+      const form = await open(`${NAME}<button type="button" onclick="location.href = '${site}'">Next</button>`);
+      await form.page.route(site, (route) => route.fulfill({ contentType: "text/html", body: "Loading" }));
+
+      const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
+
+      assert.ok(steps.some((step) => step.action === "click"), JSON.stringify(steps.map((step) => step.detail)));
+      assert.equal(done.t, "unsupported", JSON.stringify(done));
+      // The refusal closes the window itself. That is not the page going away.
+      assert.doesNotMatch(done.message, /may already have been sent/);
+      assert.equal(form.page.isClosed(), true);
+      await form.close();
+    });
+
+    add("a page that closes during an AI fill may have sent the application, and the result says so", async () => {
+      const form = await open(NAME + CITY);
+      const filling = form.aiFills();
+      await form.started;
+      await form.page.close();
+      const { done } = await filling;
+      // The drive fails on a page that is gone, and still says what matters.
+      assert.equal(done.t, "error", JSON.stringify(done));
+      assert.match(done.message, /may already have been sent/);
       await form.close();
     });
 
