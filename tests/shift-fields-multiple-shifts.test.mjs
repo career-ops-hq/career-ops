@@ -24,3 +24,20 @@ test('a split shift inside the working day keeps its day class', () => {
   assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '07:00', '11:00']);
   assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear');
 });
+
+test('operating-hour ranges are not counted as employee shifts (#10706)', () => {
+  const r = parseShiftFields('Work hours: 7am-3pm. Store hours: 11am-11pm.');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '07:00', '15:00']);
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear');
+});
+
+test('a choice between listed shifts leaves the class unset (#10706)', () => {
+  for (const text of [
+    'Choose your shift: either 7am-3pm, or 3pm-11pm',
+    'Shifts: 7am-3pm, 3pm-11pm or 11pm-7am',
+  ]) {
+    const r = parseShiftFields(text);
+    assert.equal(r.shift_class, 'not stated', text);
+    assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'not_stated', text);
+  }
+});
