@@ -16,7 +16,7 @@ import { CoverageMeter } from "./coverage-meter";
 
 export type StudioReference = { jd: ReactNode; report: ReactNode };
 
-type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
+type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; unmatched?: string[]; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
@@ -354,7 +354,15 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
         </div>
       </header>
 
-      {data.stale && <Notice tone="warn">This CV was regenerated since your last visit, so earlier edits were cleared.</Notice>}
+      {data.stale && (
+        <Notice tone="warn">
+          {data.unmatched === undefined
+            ? "This CV was regenerated since your last visit, so earlier edits were cleared."
+            : data.unmatched.length
+              ? `This CV was regenerated since your last visit. Edits that still matched were kept; these could not be matched: ${data.unmatched.join("; ")}`
+              : "This CV was regenerated since your last visit. Earlier edits were carried over where they still match."}
+        </Notice>
+      )}
       {!data.hasBase && <Notice tone="warn">No cv.md found, so changes cannot be compared with your base CV.</Notice>}
       {save.kind === "saved" && (
         <Notice tone={save.indexed ? "ok" : "warn"}>
