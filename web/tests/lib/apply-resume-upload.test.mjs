@@ -356,6 +356,28 @@ test("a CV that the form copied into another field is not forgotten when the cop
   }
 });
 
+// The form can be on the page twice, once per frame, and its questions keep their ids.
+test("a CV sent to a second copy of the form does not forget the first copy's", async () => {
+  const [first, second] = [liveResume(), liveResume()];
+  const page = { ...first.page, frames: () => [first.frame, second.frame] };
+  await withSession(first.frame, page, async (id) => {
+    const goTo = (copy) => { globalThis.__coApplySessions.get(id).frame = copy.frame; };
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+    goTo(second);
+    second.live.files = [{ name: "chosen-by-the-user.pdf", size: 9, lastModified: 2 }];
+    await fillSession(id, {}, [resume], "/fixture/other-cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(first.live), namesOn(second.live)], [["cv.pdf"], []]);
+    // The user's own copy of that CV is not the one sent to the other frame.
+    second.live.files = [...first.live.files];
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
+    assert.deepEqual([namesOn(first.live), namesOn(second.live)], [["cv.pdf"], ["cv.pdf"]]);
+    goTo(first);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
+    assert.deepEqual(first.live.files, []);
+  });
+});
+
 test("a CV sent over the user's own file is the only one left to take off", async () => {
   const { live, frame, page } = liveResume();
   await withSession(frame, page, async (id) => {
@@ -503,4 +525,58 @@ test("a re-rendered resume field never receives its CV through the cover input",
   assert.equal(await page.locator("#cover").evaluate((el) => el.files.length), 0, "the CV must not land in the cover-letter field");
   assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 0);
   assert.equal(failed.steps[0].ok, false);
+});
+
+test("an earlier CV on the first copy of a form is reported once an AI fill has moved to the second", async (t) => {
+  const { chromium } = await import("playwright-core");
+  const { extractForm } = await import("../../src/lib/apply/extract.ts");
+  const { finalizeDrivenSession } = await import("../../src/lib/apply/session.ts");
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (err) {
+    if (toolRequired("browser")) throw err;
+    t.skip(`system Chrome did not launch (${err instanceof Error ? err.message : err})`);
+    return;
+  }
+  t.after(() => browser.close());
+  const root = mkdtempSync(join(tmpdir(), "apply-upload-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pdf = join(root, "cv-fixture.pdf");
+  writeFileSync(pdf, "%PDF-1.4\nfictional fixture\n");
+  const page = await browser.newPage();
+  const url = "http://127.0.0.1/apply";
+  const copy = '<form><label for="n">Full name</label><input id="n" name="n"><label for="e">Email</label><input id="e" name="e" type="email"><label for="r">Resume</label><input id="r" name="r" type="file"><button>Submit application</button></form>';
+  // Answered here, so nothing leaves the test.
+  await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: route.request().url() === url ? '<iframe src="/one"></iframe><iframe src="/two"></iframe>' : copy }));
+  await page.goto(url);
+  const [one, two] = ["/one", "/two"].map((end) => page.frames().find((frame) => frame.url().endsWith(end)));
+  const names = (frame) => frame.locator("#r").evaluate((el) => [...el.files].map((file) => file.name));
+  const form = await extractForm(one);
+  await withSession(one, page, async (id) => {
+    const session = globalThis.__coApplySessions.get(id);
+    Object.assign(session, { url, title: "Job", fields: form.fields, asked: form.asked });
+    await fillSession(id, {}, form.fields, pdf);
+    await two.locator("#r").setInputFiles({ name: "chosen-by-the-user.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nchosen by the user\n") });
+    // The second copy now asks more, so it is the one read as the form.
+    await two.evaluate(() => document.querySelector("form").insertAdjacentHTML("afterbegin", '<label for="p">Phone</label><input id="p" name="p"><label for="c">City</label><input id="c" name="c">'));
+    await finalizeDrivenSession(id);
+    assert.equal(session.frame, two);
+    const resumeId = (fields) => fields.find((field) => field.type === "file").id;
+    assert.equal(resumeId(session.fields), resumeId(form.fields), "the same question keeps its id");
+    const retry = codes(await fillSession(id, {}, session.fields)).filter((code) => code.startsWith("cv-"));
+    assert.deepEqual([await names(one), await names(two)], [["cv-fixture.pdf"], ["chosen-by-the-user.pdf"]]);
+    assert.deepEqual(retry, ["cv-may-remain"]);
+
+    // The first copy moves on to another page and the user picks a file there. Going
+    // back can bring the earlier page's file back, so that CV is not forgotten either.
+    await one.goto(url.replace("apply", "one?next"));
+    await one.locator("#r").setInputFiles({ name: "chosen-by-the-user.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nchosen by the user\n") });
+    session.frame = one;
+    const next = await extractForm(one, { known: session.asked });
+    assert.equal(resumeId(next.fields), resumeId(form.fields));
+    const moved = codes(await fillSession(id, {}, next.fields)).filter((code) => code.startsWith("cv-"));
+    assert.deepEqual(await names(one), ["chosen-by-the-user.pdf"]);
+    assert.deepEqual(moved, ["cv-may-remain"]);
+  });
 });

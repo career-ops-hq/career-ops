@@ -185,8 +185,13 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
   }
 }
 
-/** One CV upload: the field it went to and the file that field then showed. */
-type SentCv = { field: string; file: string };
+/** One CV upload: the frame, document and field it went to, and the file that field then
+ *  showed. A form can be on the page twice, in two frames, under the same field ids. A
+ *  frame can also move on to another document, and going back brings the file back. */
+type SentCv = { frame: Frame; doc: number; field: string; file: string };
+
+/** The files a file input holds, and the document it is in (when that one was opened). */
+type Held = { doc: number; files: string[] };
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
@@ -613,9 +618,9 @@ function isResumeField(f: ApplyField): boolean {
 
 /** The files a file input holds: name, size and time, so a file the user picked
  *  under the same name still reads as another one. */
-async function filesOn(input: Locator): Promise<string[]> {
+async function filesOn(input: Locator): Promise<Held> {
   return input.evaluate(
-    (el) => Array.from((el as HTMLInputElement).files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`),
+    (el) => ({ doc: performance.timeOrigin, files: Array.from((el as HTMLInputElement).files ?? [], (file) => `${file.name}|${file.size}|${file.lastModified}`) }),
     undefined,
     { timeout: 3000 },
   );
@@ -624,7 +629,7 @@ async function filesOn(input: Locator): Promise<string[]> {
 /** Empty a file input when every file it holds is one of `ours`, and return what
  *  it held. One step in the page, so a file the user picks meanwhile is never the
  *  one taken off. */
-async function clearIfOurs(input: Locator, ours: string[]): Promise<string[]> {
+async function clearIfOurs(input: Locator, ours: string[]): Promise<Held> {
   return input.evaluate(
     (node, known) => {
       const el = node as HTMLInputElement;
@@ -634,7 +639,7 @@ async function clearIfOurs(input: Locator, ours: string[]): Promise<string[]> {
         el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
       }
-      return held;
+      return { doc: performance.timeOrigin, files: held };
     },
     ours,
     { timeout: 3000 },
@@ -643,12 +648,13 @@ async function clearIfOurs(input: Locator, ours: string[]): Promise<string[]> {
 
 /** Strike off the upload that a field showed, now that it is cleared or replaced.
  *  `held` is what the field held: that upload, or a file that had taken its place.
- *  Only this field's own records count. Another field can show the same file, as a
- *  form that copies one field into the next does, and still hold it. */
-function settleUpload(sent: SentCv[], field: string, held: string[]): void {
-  if (!held.length) return;
-  const shown = sent.findLastIndex((cv) => cv.field === field && held.includes(cv.file));
-  const at = shown >= 0 ? shown : sent.findLastIndex((cv) => cv.field === field && !!cv.file);
+ *  Only this field's own records in this document count. Another field can show the same
+ *  file, as a form that copies one field into the next does, and still hold it. */
+function settleUpload(sent: SentCv[], frame: Frame, field: string, { doc, files }: Held): void {
+  if (!files.length) return;
+  const own = (cv: SentCv) => cv.frame === frame && cv.doc === doc && cv.field === field;
+  const shown = sent.findLastIndex((cv) => own(cv) && files.includes(cv.file));
+  const at = shown >= 0 ? shown : sent.findLastIndex((cv) => own(cv) && !!cv.file);
   if (at >= 0) sent.splice(at, 1);
 }
 
@@ -664,10 +670,11 @@ export function earlierCvLeft(id: string): ApplyIssue[] {
  *  still holds one. The file itself is matched, so a file the user chose stays.
  *  An employer's form can also take the upload and swap the input, or stop
  *  listing a field, so unless every upload is accounted for in the field it went
- *  to, the user is told to look. */
+ *  to, the user is told to look. That includes one in another frame, which is not
+ *  touched, and one in a page this frame has left. */
 async function removeEarlierCv(s: Session, frame: Frame, fieldsMeta: ApplyField[], mayFill: () => Promise<boolean>): Promise<ApplyIssue[]> {
   if (!s.cvFiles?.length) return [];
-  const ours = s.cvFiles.map((cv) => cv.file);
+  const ours = s.cvFiles.filter((cv) => cv.frame === frame).map((cv) => cv.file);
   let removed = false;
   for (const meta of fieldsMeta) {
     if (!isResumeField(meta)) continue;
@@ -675,12 +682,12 @@ async function removeEarlierCv(s: Session, frame: Frame, fieldsMeta: ApplyField[
     try {
       if (!(await mayFill())) break;
       const before = await clearIfOurs(input, ours);
-      if (!before.some((file) => ours.includes(file))) {
+      if (!before.files.some((file) => ours.includes(file))) {
         // Empty says nothing. A file here is the user's own, in place of ours.
-        settleUpload(s.cvFiles, meta.id, before);
-      } else if (before.every((file) => ours.includes(file)) && !(await filesOn(input)).length) {
+        settleUpload(s.cvFiles, frame, meta.id, before);
+      } else if (before.files.every((file) => ours.includes(file)) && !(await filesOn(input)).files.length) {
         // Clearing takes every file off, so a field with the user's file stays.
-        settleUpload(s.cvFiles, meta.id, before);
+        settleUpload(s.cvFiles, frame, meta.id, before);
         removed = true;
       }
     } catch {
@@ -734,7 +741,8 @@ async function fillFields(
         // Nothing on the page is this box any more (restoreTags): nothing to wait for.
         if (await box.count()) {
           const input = box.first();
-          const replaced = await filesOn(input).catch(() => []);
+          const unread: Held = { doc: 0, files: [] };
+          const replaced = await filesOn(input).catch(() => unread);
           await input.setInputFiles(cvFile);
           ok = true;
           // The label may now become this name (askedAs).
@@ -743,10 +751,11 @@ async function fillFields(
           // "" records an upload the input does not show. A file under another
           // name is not the one sent here.
           const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
-          const onForm = (await filesOn(input).catch(() => [])).filter((file) => file.startsWith(`${sent}|`));
+          const now = await filesOn(input).catch(() => unread);
+          const onForm = now.files.filter((file) => file.startsWith(`${sent}|`));
           const uploads = (s.cvFiles ??= []);
-          settleUpload(uploads, meta.id, replaced); // what the field held before is gone
-          for (const file of onForm.length ? onForm : [""]) uploads.push({ field: meta.id, file });
+          settleUpload(uploads, frame, meta.id, replaced); // what the field held before is gone
+          for (const file of onForm.length ? onForm : [""]) uploads.push({ frame, doc: now.doc, field: meta.id, file });
         }
       } catch {
         // A replaced/missing resume control does not identify another upload.
