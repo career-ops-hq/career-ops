@@ -20,7 +20,7 @@ remote client  ->  authenticated private tunnel  ->  bridge on operator's machin
 1. **The workspace and MCP server stay on the operator's machine.** Start the MCP server with `--code-root` and `--data-root` fixed at process startup, as the plugin's README describes. Those startup arguments, never tool arguments, choose the workspace, so a caller cannot select a different one.
 2. **The bridge accepts only an authenticated client over the private tunnel** and speaks MCP stdio to the server process. It should:
    - authenticate each client before any MCP request reaches the server (per-client credentials or mutual TLS, stored outside the workspace);
-   - allow only the read-only tools you intend to expose, and reject every other method or tool call;
+   - allow the lifecycle and discovery methods `initialize`, `notifications/initialized`, `ping` and `tools/list`; allow `tools/call` only for the read-only tools `workspace_summary`, `list_jobs`, `get_job` and `get_application_files`; reject every other method and tool name;
    - bind to loopback and accept connections only from the operator-managed tunnel, never directly from the public internet;
    - run as a dedicated low-privilege account with filesystem access limited to the workspace files the server needs;
    - stop the server process and refuse further requests when the client disconnects or its access is revoked.
