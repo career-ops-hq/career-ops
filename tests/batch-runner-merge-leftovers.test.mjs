@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 // next run found nothing to select and exited before the merge: the reports
 // existed, the tracker rows never did.
 // `unlisted` offers are in the state file but no longer in the input.
-function run({ states, tsvs = [1], args = [], unlisted = [] }) {
+function run({ states, tsvs = [1], args = [], unlisted = [], nums = [] }) {
   const root = mkdtempSync(join(tmpdir(), 'batch-leftovers-'));
   try {
     const batch = join(root, 'batch');
@@ -28,7 +28,7 @@ function run({ states, tsvs = [1], args = [], unlisted = [] }) {
       'id\turl\tsource\tnotes\n' + states.map((_, i) => (unlisted.includes(i + 1) ? '' : `${i + 1}\t${url(i + 1)}\ttest\t-\n`)).join(''));
     writeFileSync(join(batch, 'batch-state.tsv'),
       'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
-      + states.map((s, i) => `${i + 1}\t${url(i + 1)}\t${s}\t-\t-\t00${i + 1}\t4.2\t-\t2\n`).join(''));
+      + states.map((s, i) => `${i + 1}\t${url(i + 1)}\t${s}\t-\t-\t${nums[i] ?? `00${i + 1}`}\t4.2\t-\t2\n`).join(''));
     for (const id of tsvs) writeFileSync(join(additions, `${id}.tsv`), 'num\n1\n');
     writeFileSync(join(root, 'reserve-report-num.mjs'), "if (!process.argv.includes('--release')) console.log('009');\n");
     writeFileSync(join(root, 'merge-tracker.mjs'),
@@ -73,14 +73,26 @@ test('the merge waits, and says so, while an offer in the input is unfinished', 
   }
 });
 
-test('an unfinished offer that left the input holds the merge back only with its own result', () => {
+test('an unfinished offer that left the input does not hold the merge back', () => {
   // No run selects it again, so it must not block the others for good. A
-  // result is named after the offer or after its report number.
+  // result it left before this run started is set aside at the start, so the
+  // others merge. A result named after the offer or after its report number
+  // that its worker writes later still holds the merge back.
   const states = ['completed', 'processing'];
   assert.equal(run({ states, unlisted: [2] }).merged, true);
   for (const waiting of ['2', '002-acme']) {
     const { merged, stdout } = run({ states, unlisted: [2], tsvs: [1, waiting] });
-    assert.equal(merged, false, waiting);
-    assert.match(stdout, /no longer in .*\n.*node merge-tracker\.mjs/, waiting);
+    assert.equal(merged, true, waiting);
+    assert.match(stdout, /Set aside what 1 unfinished offer\(s\) from an earlier run left/, waiting);
+    assert.doesNotMatch(stdout, /no longer in/, waiting);
   }
+});
+
+test('a result set-aside cannot move holds the merge back and points to merge-tracker', () => {
+  // An older runner handed #003 to offers 2 and 3, so the start leaves the
+  // file named after that number; merge-tracker.mjs names the number and the
+  // status it waits on. No later run moves that file, so none is promised.
+  const { merged, stdout } = run({ states: ['completed', 'processing', 'completed'], unlisted: [2], nums: [, '003', '003'], tsvs: [1, '003-acme'] });
+  assert.equal(merged, false);
+  assert.match(stdout, /offer #2 is not finished and is no longer in .*\n.*node merge-tracker\.mjs.* holds back a row named after an unfinished offer, or linking its report/);
 });
