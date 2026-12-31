@@ -11,13 +11,21 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['data', 'batch', 'reports']) mkdirSync(join(root, dir));
   const run = () => execFileSync(process.execPath, [join(ROOT, 'stats.mjs'), '--health'], {
-    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
+    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
   });
   return { root, run, write: (file, text) => writeFileSync(join(root, file), text) };
 }
 
 test('stats --health shows scan, portals and one reason per pending posting', (t) => {
-  const { write, run } = fixture(t);
+  const { root, write, run } = fixture(t);
+  // An inherited override must not reach the child.
+  write('other-portals.yml', 'tracked_companies:\n  - name: Globex\n    enabled: true\n');
+  const inherited = process.env.CAREER_OPS_PORTALS;
+  process.env.CAREER_OPS_PORTALS = join(root, 'other-portals.yml');
+  t.after(() => {
+    if (inherited === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = inherited;
+  });
   const now = new Date().toISOString();
   write('data/scan-runs.tsv', 'timestamp\tcompanies\tnew_added\n' + now + '\t2\t3\n');
   write('data/portal-health.tsv', now + '\tAcme\tnetwork\n');
