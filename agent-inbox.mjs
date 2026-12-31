@@ -314,8 +314,7 @@ async function add() {
     // retry neither queues the item twice, nor finds a key for a request that was never
     // queued, nor loses the items it would have superseded. The key file is replaced
     // whole, after the queue write.
-    let rewritten = false;
-    let appendAt = null;
+    let written = false;
     try {
       if (supersede !== null) {
         const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
@@ -331,26 +330,30 @@ async function add() {
           if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
           lines.push(item + eol);
           writeQueue(lines);
-          rewritten = true;
+          written = true;
         }
       }
-      if (!rewritten) {
-        appendAt = statSync(real).size;
+      if (!written) {
         appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
+        written = true;
       }
       if (once !== null) writeFileAtomic(oncePath, `${[...keys, once].join('\n')}\n`);
     } catch (err) {
       // appendLedgerRows() undoes its own failed append; what is left to undo is a
-      // queue write that the key file did not follow. The new item is the file's
-      // last bytes either way, so it is cut off first: that needs no free space, and
-      // even when the queue cannot be rewritten below, a retry does not queue it twice.
-      if (appendAt !== null || rewritten) {
+      // queue write that the key file did not follow. The new item is then the file's
+      // last bytes, so it is cut off first: that needs no free space, and even when the
+      // queue cannot be rewritten below, a retry does not queue it twice. Only the
+      // item's own bytes are cut, so a line another writer added after it is kept.
+      if (written) {
         try {
-          const size = appendAt ?? statSync(real).size - Buffer.byteLength(item + eol);
-          truncateSync(real, size);
+          const tail = Buffer.from(item + eol, 'utf8');
+          const size = statSync(real).size;
+          if (size >= tail.length && readFileSync(real).subarray(size - tail.length).equals(tail)) {
+            truncateSync(real, size - tail.length);
+          }
         } catch { /* the error below says what failed */ }
       }
-      if (rewritten) {
+      if (superseded.length && written) {
         try {
           writeQueue(before.split('\n'));
         } catch {
