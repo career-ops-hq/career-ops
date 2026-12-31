@@ -39,6 +39,14 @@ const LATER = [
   'If the hiring team decides to move forward, a recruiter will contact you to schedule an interview.',
   'We will contact you to schedule an interview should your profile be selected.',
   'We will review your application to see if your experience matches the role and contact you to schedule an interview.',
+  'If your application has been selected, we will contact you to schedule an interview.',
+  'If you are one of the selected candidates, we will schedule an interview.',
+  'We will contact selected candidates to schedule an interview.',
+  'We only contact shortlisted candidates to schedule an interview.',
+  'If we determine your application meets our requirements, we will contact you to schedule an interview.',
+  'If your application is of interest to us, we will contact you to schedule an interview.',
+  'If your application moves forward, we will contact you to schedule an interview.',
+  'We will look at your CV and see if you are a good fit before we schedule an interview.',
   'If selected, a recruiter from Acme Inc. will contact you to schedule an interview.',
   'If\n selected,  a recruiter will contact you to schedule an interview.',
 ];
@@ -60,6 +68,12 @@ const INVITED = [
   'If selected, you would start in May. we would like to schedule an interview.',
   'We would like to schedule an interview with you to see if your experience matches the role.',
   'We reviewed your application to see if your experience matches the role, and we would like to schedule an interview.',
+  'You are one of the selected candidates and we would like to schedule an interview.',
+  'As one of the shortlisted candidates, we would like to schedule an interview with you.',
+  'If your application is still of interest to you, we would like to schedule an interview.',
+  'We would like to schedule an interview to decide if you are a good fit.',
+  'We would like to schedule an interview so we can see if your background is a match.',
+  'We look forward to meeting you to check if there is a mutual fit and would like to schedule an interview.',
   'To see if your background is a match, we would like to schedule an interview.',
 ];
 
