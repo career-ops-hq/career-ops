@@ -132,6 +132,22 @@ RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
 MAX_RETRIES=2
+# After this many offers in a row fail in the worker CLI, the run stops
+# starting offers. An outage, an expired login or a broken install fails every
+# offer the same way, and each failure spends one of that offer's retries.
+WORKER_FAILURE_STREAK=3
+WORKER_FAILURES_IN_A_ROW=0
+LAST_WORKER_FAILURE_ID=""
+FAILURE_STREAK_STOPPED=false
+# The offer that keeps such a run from merging its results, if one does.
+MERGE_HELD_BY=""
+# Set in a parallel run, where offers collected in one pass have no known order.
+STREAK_ORDER_NOTE=""
+# Set by process_offer when the worker CLI failed on its offer. A parallel
+# worker is a subshell, so it hands this to the scheduler as its exit status,
+# one that no command in process_offer uses.
+WORKER_CLI_FAILED=false
+WORKER_CLI_FAILED_RC=119
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -143,6 +159,7 @@ RATE_LIMIT_SLEEP=300
 WORKER_TIMEOUT=1800
 THIN_ACTION=webfetch   # webfetch | skip | browser-extract: what to do when the JD is still empty after the prefetch and the ATS API fallback
 LIVENESS_GATE=false   # --liveness-gate: run check-liveness.mjs before each worker and skip a posting it finds closed
+STALE_REQ_DAYS=180    # --stale-days: a posting dated this many days back or more is skipped; 0 turns it off
 BATCH_PAUSED=false
 EVIDENCE_FRESHNESS_JSON=""   # set once per run by check_evidence_freshness
 STATUS_ONLY=false
@@ -202,6 +219,10 @@ Options:
                        skipped ("posting closed (liveness)") and listed in the run
                        summary; a check that cannot decide (network error, blocked
                        page, no browser) lets the worker run
+  --stale-days N       A posting whose JD carries a posting date N or more days old is
+                       skipped ("stale requisition"), whatever its page still shows.
+                       Only the JD text the runner has before a worker starts is
+                       read (default: 180; 0 turns it off)
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit
@@ -297,6 +318,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --liveness-gate) LIVENESS_GATE=true; shift ;;
+    --stale-days)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: --stale-days must be a non-negative integer (days)."
+        exit 1
+      fi
+      STALE_REQ_DAYS="${2#"${2%%[!0]*}"}"
+      STALE_REQ_DAYS="${STALE_REQ_DAYS:-0}"
+      if [[ ${#STALE_REQ_DAYS} -gt 19 ]] || { [[ ${#STALE_REQ_DAYS} -eq 19 ]] && [[ "$STALE_REQ_DAYS" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --stale-days must be at most 9223372036854775807 days."
+        exit 1
+      fi
+      shift 2
+      ;;
     --worker-timeout)
       if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
         echo "ERROR: --worker-timeout must be a non-negative integer (seconds)."
@@ -876,6 +910,32 @@ get_retries() {
   echo "${retries:-0}"
 }
 
+# Whether waiting offer $1, with link $2, was taken out of the queue. The run
+# works from the queue as it was at the start. Once an offer is taken out,
+# sync-batch-input.mjs can give its id to another posting, and a state row
+# written for it would mark that one as done. An id that already has a state row
+# is never given out again, so that offer runs. The queue is read like the list
+# in main(), so an unchanged row compares equal. One that is missing, empty or
+# cannot be read to its end does not say the offer was removed. Nor does a state
+# file that cannot be read: "no row" would drop the result of a finished offer.
+taken_out() {
+  local has_row rows qid qurl lines=0
+  if [[ -e "$STATE_FILE" ]]; then
+    has_row=$(awk -F'\t' -v id="$1" '$1 == id { found = 1 } END { print found + 0 }' "$STATE_FILE" 2>/dev/null) || return 1
+    [[ "$has_row" == "0" ]] || return 1
+  fi
+  # Read it all first: `read` ends the same way on a read error as at the end of
+  # the file. The <<< needs a temp file, so it can fail and give no line as well.
+  rows=$(cat "$INPUT_FILE" 2>/dev/null) || return 1
+  [[ -n "$rows" ]] || return 1
+  while IFS=$'\t' read -r qid qurl _; do
+    # Windows line ends: a row of only id and link has the CR in its link.
+    [[ "$qid" == "$1" && "${qurl%$'\r'}" == "${2%$'\r'}" ]] && return 1
+    lines=1
+  done <<< "$rows"
+  (( lines ))
+}
+
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
 # CAREER_OPS_PROFILE names). Defaults to "standard" if the key is absent or
 # invalid.
@@ -1069,7 +1129,11 @@ log_discard() {
 liveness_gate_check() {
   local url="$1"
   local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
-  [[ -f "$script" ]] || return 0
+  local vfile="${LIVENESS_VERDICT_FILE:-}"
+  if [[ ! -f "$script" ]]; then
+    liveness_record_verdict "$vfile" "could not check (check-liveness.mjs is missing)"
+    return 0
+  fi
   local out rc=0
   if command -v timeout >/dev/null 2>&1; then
     out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
@@ -1079,15 +1143,86 @@ liveness_gate_check() {
   # An expired result exits 1 after printing the Results: summary, which comes
   # only after cleanup. Any other status (timeout 124, a signal, a fatal error
   # before the summary) is an unfinished check, so the worker runs.
-  [[ "$rc" -eq 1 ]] || return 0
-  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
-  local reason
-  reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
-  if printf '%s\n' "$out" | grep -q '^❌ expired'; then
-    printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160
+  if [[ "$rc" -eq 1 ]] && printf '%s\n' "$out" | grep -q '^Results: ' && printf '%s\n' "$out" | grep -q '^❌ expired'; then
+    local reason
+    reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
+    reason=$(printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "closed (${reason:-expired})"
+    printf '%s' "$reason"
     return 3
   fi
+  # The worker is told what was measured: live, or why the check could not say.
+  if printf '%s\n' "$out" | grep -q '^✅ active'; then
+    liveness_record_verdict "$vfile" "live"
+  elif printf '%s\n' "$out" | grep -q '^⚠️ uncertain'; then
+    local why
+    why=$(printf '%s\n' "$out" | awk '/^⚠️ uncertain/ { getline; sub(/^[[:space:]]+/, ""); print; exit }' | tr -d '\n' | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "could not check (${why:-no reason given})"
+  else
+    liveness_record_verdict "$vfile" "could not check (the check did not finish)"
+  fi
   return 0
+}
+
+# Writes the liveness verdict the worker is shown to $1 (a file, because the
+# gate runs in a command substitution). No file named: nothing to record.
+liveness_record_verdict() {
+  if [[ -n "$1" ]]; then printf '%s' "$2" > "$1" 2>/dev/null || true; fi
+  return 0
+}
+
+# Prints the liveness line the worker is shown. $1 is LIVENESS_GATE, $2 the
+# verdict file. An enabled gate with no readable verdict (the write failed, for
+# example on a full disk) could not check; only a disabled gate did not run.
+liveness_prompt_line() {
+  local verdict=""
+  if [[ -n "$2" && -s "$2" ]]; then
+    verdict=$(head -c 240 "$2" 2>/dev/null | tr -c '[:print:]' ' ') || verdict=""
+  fi
+  if [[ -n "${verdict//[[:space:]]/}" ]]; then
+    printf '%s' "$verdict"
+  elif [[ "$1" == "true" ]]; then
+    printf '%s' "could not check (verdict unavailable)"
+  else
+    printf '%s' "not run (--liveness-gate is off)"
+  fi
+}
+
+# A JD dated long ago is a requisition an aggregator or an ATS kept online, and
+# its page still reads as active. When its labelled posting date (posting-age.mjs)
+# is STALE_REQ_DAYS or more days old, prints "stale requisition (posted <date>,
+# <n> days old)" and returns 3. Every other case prints nothing and returns 0: no
+# date, a recent date, or the check off. CAREER_OPS_TODAY pins the day for tests.
+stale_requisition_reason() {
+  local jd_file="$2"
+  (( STALE_REQ_DAYS > 0 )) || return 0
+  [[ -s "$jd_file" && -f "$PROJECT_DIR/posting-age.mjs" ]] || return 0
+  # A prefetched page leaves its visible text beside the JD file: the date is
+  # read there, so one in hidden markup never counts.
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  local age posted
+  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+"--today=$CAREER_OPS_TODAY"} 2>/dev/null)
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  (( age >= STALE_REQ_DAYS )) || return 0
+  printf 'stale requisition (posted %s, %s days old)' "$posted" "$age"
+  return 3
+}
+
+# Stale decision on the JD held before the liveness check, so a stale posting
+# never waits on liveness. It reads a guarded copy: the guard strips hidden
+# text, which must not be able to fake a posting date. A guard failure returns
+# 0 and leaves the decision to the gates after liveness.
+early_stale_check() {
+  local jd_file="$2" copy rc=0 out=""
+  [[ -s "$jd_file" ]] || return 0
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
+  if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
+    out=$(stale_requisition_reason "$1" "$copy") || rc=$?
+  fi
+  rm -f "$copy" "${copy}.verdict" "${copy}.clean"
+  printf '%s' "$out"
+  return "$rc"
 }
 
 # Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
@@ -1153,6 +1288,32 @@ const { companySlug } = parseReportFilename(report);
 mkdirSync(jdsDir, { recursive: true });
 copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
 ' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
+}
+
+# What the JD states about the shift, set against the profile's shift rule: the
+# `Parsed shift:` line of batch-prompt.md Step 1.6. Prints nothing without a
+# prefetched JD or a shift rule, and never fails the offer.
+parsed_shift_note() {
+  local jd_file="$1" script="$PROJECT_DIR/lib/shift-fields.mjs"
+  [[ -s "$jd_file" && -f "$script" ]] || return 0
+  node "$script" --gate --jd "$jd_file" 2>/dev/null || true
+}
+
+# Write the shift the evaluated JD states into the offer's report. Reads the
+# same text archive_guarded_jd saves. Best effort: never fails the offer.
+fill_report_shift() {
+  local report_num="$1" jd_file="$2" script="$PROJECT_DIR/backfill-shifts.mjs" source report
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  [[ -f "$script" ]] || return 0
+  for report in "$REPORTS_DIR/${report_num}-"*.md; do
+    [[ -f "$report" && "$report" != *-RESERVED.md ]] || continue
+    node "$script" --apply --file "$report" --jd "$source" >/dev/null 2>&1 \
+      || echo "    ⚠️  could not add the shift fields to $(basename "$report")"
+  done
+  return 0
 }
 
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
@@ -1228,8 +1389,17 @@ update_state_unlocked() {
   fi
 }
 
+# The same for an offer this run works on. Status 3: it has no row yet and was
+# taken out of the queue. Nothing is written, and trying again does not help.
+# Not for a recovery record: its caller deletes it, and the hold would be lost
+# if the row is only missing for a moment (a file saved in pieces).
+update_offer_state_unlocked() {
+  if taken_out "$1" "$2"; then return 3; fi
+  update_state_unlocked "$@"
+}
+
 update_state() {
-  run_with_state_lock update_state_unlocked "$@"
+  run_with_state_lock update_offer_state_unlocked "$@"
 }
 
 # Durable last-resort records of state transitions that could NOT be written
@@ -1389,15 +1559,18 @@ reconcile_recovery_records() {
 # succeeded, so a human gate must stop and surface the persistence failure
 # (found under --parallel 5 on Git Bash/Windows: ~47 of 50 jobs silently
 # dropped in one run from exactly this before the retry+recovery-log fix).
+# Return 3 means a waiting offer was taken out of the queue: nothing to record.
 # A stop waits for it: a finished evaluation whose write failed still gets its
 # recovery record, or the next run would pay for the offer again.
 update_state_retrying() {
-  local attempt=0 status=1 held="${HOLD_STOP:-0}"
+  local attempt=0 status=1 rc held="${HOLD_STOP:-0}"
   local max_attempts=3
   HOLD_STOP=1
   while (( attempt < max_attempts )); do
-    if update_state "$@"; then
-      status=0
+    rc=0
+    update_state "$@" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      status=$rc
       break
     fi
     attempt=$((attempt + 1))
@@ -1408,7 +1581,7 @@ update_state_retrying() {
     # No time to retry once a stop is waiting: go straight to the record.
     if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
   done
-  if (( status != 0 )); then
+  if (( status == 1 )); then
     if append_recovery_record "$@"; then
       echo "    ⚠️  State update failed after $attempt attempt(s) — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
     else
@@ -1560,9 +1733,11 @@ reserve_report_num_unlocked() {
   fi
   # A worker whose number is not in the state file is not found again if the
   # run stops, so do not start one.
-  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+  local rc=0
+  update_offer_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries" || rc=$?
+  if (( rc != 0 )); then
     release_report_num "$report_num"
-    return 1
+    return "$rc"
   fi
 
   printf '%s\n' "$report_num"
@@ -1754,16 +1929,20 @@ report_in_tracker() {
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
 # `x=$(reserve_report_num ...)` under `set -e` kills the worker subshell
-# silently on a single lock-timeout; this retries and logs instead.
+# silently on a single lock-timeout; this retries and logs instead. Status 3,
+# the offer was taken out of the queue, is final.
 reserve_report_num_retrying() {
-  local attempt=0
+  local attempt=0 rc
   local max_attempts=3
   local result=""
   while (( attempt < max_attempts )); do
-    if result=$(reserve_report_num "$@"); then
+    rc=0
+    result=$(reserve_report_num "$@") || rc=$?
+    if (( rc == 0 )); then
       printf '%s\n' "$result"
       return 0
     fi
+    (( rc != 3 )) || return 3
     attempt=$((attempt + 1))
     if (( attempt < max_attempts )); then
       echo "    ⚠️  Report-number reservation failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
@@ -1827,7 +2006,14 @@ blacklist_hold_line() {
     const [, project, file, url, notes] = process.argv;
     const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
     const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
-    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    let list;
+    try {
+      list = loadBlacklist(file);
+    } catch (err) {
+      console.error(`    ❌ ${err.message}`);
+      process.exit(1);
+    }
+    const entry = findBlacklistEntry(list, companyOfNotes(notes).trim(), url);
     if (entry) {
       const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
       const since = entry.since ? ` (since ${one(entry.since)})` : "";
@@ -1837,10 +2023,43 @@ blacklist_hold_line() {
   ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
+# Print the host of a posting URL that sits on a job aggregator, or nothing.
+# The URL reaches node as argv, never as code. The list is url-key.mjs's
+# isAggregatorUrl, the one sync-batch-input.mjs drops Pending rows by.
+aggregator_host() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, url] = process.argv;
+    const { isAggregatorUrl } = await import(pathToFileURL(`${project}/url-key.mjs`).href);
+    if (isAggregatorUrl(url)) process.stdout.write(new URL(url).hostname);
+  ' "$PROJECT_DIR" "$1"
+}
+
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local report_num keep_report=false
+  report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+    report_num="none"
+  elif report_in_tracker "$report_num"; then
+    keep_report=true
+  fi
+  quarantine_attempt_artifacts "$1"
+}
+
 # Process a single offer
 process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
+  WORKER_CLI_FAILED=false
+
+  local taken_out_line="SKIP #$id: no longer in batch-input.tsv with this id and link ($url)"
+  if taken_out "$id" "$url"; then
+    echo "$taken_out_line"
+    return 0
+  fi
 
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -1853,14 +2072,15 @@ process_offer() {
   # gets. A domain rule matches the URL; a company rule matches the company in
   # the notes. The worker checks the JD's company again (batch-prompt.md Step
   # 1.4). No file means no gate; a check that cannot run leaves the offer
-  # pending.
+  # pending. loadBlacklist decides which of the two it is: `-f` is also false
+  # for a list in a folder that cannot be opened and for a broken link.
   local blacklist_hold=""
   local blacklist_file
   if ! blacklist_file=$(blacklist_path); then
     echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
-  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
+  if [[ -n "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
@@ -1868,15 +2088,43 @@ process_offer() {
     # A failed earlier attempt can leave its report and tracker addition. The
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
-    local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts blacklist-hold
+    quarantine_held_attempt blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
+    if (( blacklist_rc == 3 )); then
+      echo "$taken_out_line"
+      return 0
+    fi
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
+  # Aggregator gate: an aggregator row is held before a report number, a worker
+  # or any artifact exists, the same needs_confirmation hold the blacklist gate
+  # above uses. The row may be the user's own pick (sync-batch-input.mjs --url),
+  # so the user decides. A check that cannot run leaves the offer pending. It
+  # runs second, so a row on both lists is held with the user's own rule.
+  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
+  # fixtures).
+  local aggregator_site=""
+  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
+    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$aggregator_site" ]]; then
+    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
+    local aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the hold
+    # row replaces the failed report number that kept them unmerged.
+    quarantine_held_attempt aggregator-hold
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
+    echo "    Needs confirmation: $url — $aggregator_hold"
+    if (( aggregator_rc == 2 )); then
+      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
       return 2
     fi
     return 0
@@ -1900,9 +2148,13 @@ process_offer() {
     keep_report=false
   fi
 
-  if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
-    return 1
+  local reserve_rc=0
+  report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
+  if (( reserve_rc == 3 )); then
+    echo "$taken_out_line"
+    return 0
   fi
+  (( reserve_rc == 0 )) || return 1
   local date
   date=$(date +%Y-%m-%d)
   # Use mktemp instead of a predictable path: a fixed name like
@@ -1925,7 +2177,7 @@ process_offer() {
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
   # The worker guards a WebFetch fallback into the two files beside it (#46).
-  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" "${jd_file}.seen"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -1946,6 +2198,7 @@ process_offer() {
   local jd_rescue_closed_note=""
   local jd_raw_file=""
   local curl_status=0
+  local jd_http_status=""   # set when the site answered with an HTTP error
   if command -v curl >/dev/null 2>&1; then
     # Reject loopback, link-local, private-network and cloud-metadata
     # destinations before curl connects, on every redirect hop.
@@ -1979,6 +2232,7 @@ process_offer() {
         # page instead of the JD. Empty for every other host.
         _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
+        jd_http_status=""
         curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
           --fail --compressed \
@@ -1991,8 +2245,12 @@ process_offer() {
           ${_egress_pin:+--resolve "$_egress_pin"} \
           -- "$current_url" 2>/dev/null || curl_status=$?
         redirect_location=""
+        # LC_ALL=C: macOS awk exits 2 on a header byte that is not UTF-8.
         if [[ "$curl_status" -eq 47 ]]; then
-          redirect_location="$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")"
+          redirect_location="$(LC_ALL=C awk 'tolower($0) ~ /^location:[[:space:]]*/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value) } END { print value }' "$redirect_headers")" || redirect_location=""
+        elif [[ "$curl_status" -eq 22 ]]; then
+          # The last status line: a proxy's CONNECT reply or a 103 can come before it.
+          jd_http_status="$(LC_ALL=C awk '/^HTTP\// { value=substr($2, 1, 3) } END { print value }' "$redirect_headers")" || jd_http_status=""
         fi
         rm -f "$redirect_headers"
         if [[ "$curl_status" -eq 47 && -n "$redirect_location" ]]; then
@@ -2044,6 +2302,12 @@ process_offer() {
       # miscompare. Strip everything that is not a digit and default to 0.
       jd_prefetch_words="${jd_prefetch_words//[^0-9]/}"
       jd_prefetch_words="${jd_prefetch_words:-0}"
+      # The tag strip keeps hidden text, and only the markup says what was hidden,
+      # so the stale check reads this copy. A guard that cannot run leaves it
+      # empty: no date, no stale skip.
+      if [[ -s "$jd_raw_file" ]]; then
+        node "${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}" --html --in "$jd_raw_file" --out "${jd_file}.seen" >/dev/null 2>&1 || : > "${jd_file}.seen"
+      fi
       # Zero-token JD rescue: read the JD out of the structured data the board
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
@@ -2064,6 +2328,9 @@ process_offer() {
           IFS=$'\t' read -r _rs_words _rs_method <<< "$_rs_line"
           _rs_words="${_rs_words//[^0-9]/}"
           _rs_words="${_rs_words:-0}"
+          # Rescued text comes from structured data: the page copy is not its source.
+          # A location rescue only tops the page text, so its visible copy still applies.
+          [[ "$_rs_method" == "location" ]] || rm -f "${jd_file}.seen"
           if [[ "$_rs_words" -ge "$prefetch_min_words" ]]; then
             echo "    ℹ️  JD rescue: recovered ${_rs_words} words via ${_rs_method} (visible text had ${jd_prefetch_words})"
             jd_prefetch_words="$_rs_words"
@@ -2073,6 +2340,7 @@ process_offer() {
       rm -f "$jd_raw_file"
       if [[ "$jd_prefetch_words" -lt "$prefetch_min_words" ]]; then
         : > "$jd_file"
+        rm -f "${jd_file}.seen"
         echo "    ℹ️  JD prefetch: thin content (${jd_prefetch_words} words) — worker will WebFetch"
       else
         echo "    ℹ️  JD prefetch: ${jd_prefetch_words} words written to JD file"
@@ -2089,18 +2357,25 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
-  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
-    local _lv_reason _lv_rc=0
-    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
-    if [[ "$_lv_rc" -eq 3 ]]; then
-      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
-    fi
-  fi
   local jd_api_words=0
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
-    node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
+    # The reader writes its count of description words here, without the ATS header.
+    local jd_api_count_file
+    # Without a count file the reader writes nothing and the text is counted below.
+    jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || jd_api_count_file=""
+    if [[ -n "$jd_api_count_file" ]]; then
+      # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+      # If cygpath is missing or fails, keep the path: the text is then counted here.
+      local count_path
+      case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$jd_api_count_file" 2>/dev/null)" && jd_api_count_file="$count_path" ;;
+      esac
+      track_offer_file "$jd_api_count_file"
+    fi
+    CAREER_OPS_JD_WORDS_FILE="$jd_api_count_file" \
+      node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
       # Exit 3: the posting's own data says it is closed (validThrough in the past,
       # closure text on the page, an ATS delisting flag). Do not fall back to
@@ -2111,6 +2386,10 @@ process_offer() {
       jd_api_words=$(wc -w < "$jd_api_tmp" 2>/dev/null) || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
       jd_api_words="${jd_api_words:-0}"
+      local jd_api_body
+      jd_api_body=$(cat "$jd_api_count_file" 2>/dev/null) || jd_api_body=""
+      jd_api_body="${jd_api_body//[^0-9]/}"
+      jd_api_words="${jd_api_body:-$jd_api_words}"
       if grep -q 'Job description truncated here: the posting is longer than' "$jd_api_tmp" 2>/dev/null; then
         # fetch-jd.mjs marked this text as cut short. Scoring and archiving it
         # would treat a partial JD as the whole posting, so leave the JD file
@@ -2122,8 +2401,39 @@ process_offer() {
       fi
     fi
     rm -f "$jd_api_tmp"
+    # The count file is optional: failing to remove it must not end the offer.
+    rm -f "$jd_api_count_file" || echo "    ⚠️  Could not remove the word count file $jd_api_count_file"
   fi
 
+  local liveness_verdict_file=""
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$early_stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
+    local _lv_reason _lv_rc=0
+    liveness_verdict_file="${jd_file}.liveness"
+    track_offer_file "$liveness_verdict_file"
+    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
+    if [[ "$_lv_rc" -eq 3 ]]; then
+      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
+    fi
+  fi
   # Thin is judged on the guarded text: an invisible-only page counts as empty.
   if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
     : > "$jd_file"
@@ -2148,7 +2458,19 @@ process_offer() {
       local jd_thin_terminal=0   # a browser verdict that must not be retried
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
-      if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
+      local be_count_file
+      be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || be_count_file=""
+      if [[ -n "$be_count_file" ]]; then
+        # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+        # If cygpath is missing or fails, keep the path: the text is then counted here.
+        local count_path
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$be_count_file" 2>/dev/null)" && be_count_file="$count_path" ;;
+        esac
+        track_offer_file "$be_count_file"
+      fi
+      if CAREER_OPS_JD_WORDS_FILE="$be_count_file" \
+          node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
         node -e '
           let d = "";
           process.stdin.on("data", (c) => d += c);
@@ -2158,6 +2480,10 @@ process_offer() {
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
         be_words=$(wc -w < "$jd_file" 2>/dev/null) || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
+        local be_body
+        be_body=$(cat "$be_count_file" 2>/dev/null) || be_body=""
+        be_body="${be_body//[^0-9]/}"
+        be_words="${be_body:-$be_words}"
         # Words of invisible characters count in wc -w; the guard strips them (#46).
         if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then
           echo "    🎭 Browser extract: recovered ${be_words} words"
@@ -2197,6 +2523,7 @@ process_offer() {
         esac
       fi
       rm -f "$be_out" "$be_err"
+      rm -f "$be_count_file" || echo "    ⚠️  Could not remove the word count file $be_count_file"
     fi
     if [[ ! -s "$jd_file" ]]; then
       jd_thin_skip=1
@@ -2207,6 +2534,17 @@ process_offer() {
         6|7|28|35|52|55|56)
           [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          ;;
+      esac
+      # 429 and 5xx: the site is rate limiting or failing, which says nothing
+      # about the posting. Any other HTTP error stays terminal. A failure that
+      # browser-extract named after it (be_code) keeps its own outcome.
+      case "$jd_http_status" in
+        429|5[0-9][0-9])
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch got HTTP $jd_http_status — retryable"
+          fi
           ;;
       esac
       [[ -n "$jd_thin_note" ]] || jd_thin_note="no usable JD text (--thin-action $THIN_ACTION) — needs-playwright"
@@ -2226,7 +2564,7 @@ process_offer() {
     thin_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     update_state_retrying "$id" "$url" "$thin_state" "$started_at" "$thin_now" "-" "-" "$jd_thin_note" "$thin_retries" || true
     release_report_num "$report_num"
-    rm -f "$jd_file"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
     echo "    🚫 $jd_thin_note — no worker spawned"
     return 0
   fi
@@ -2243,7 +2581,7 @@ process_offer() {
       guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
       return 0
     fi
@@ -2252,8 +2590,31 @@ process_offer() {
     echo "    🛡️  Posting guard: $jd_guard_verdict"
   fi
 
+  # Stale requisition gate: a posting dated long ago is skipped, never scored.
+  # The report number goes back.
+  if [[ -s "$jd_file" ]]; then
+    local stale_out stale_rc=0
+    stale_out=$(stale_requisition_reason "$url" "$jd_file") || stale_rc=$?
+    if (( stale_rc == 3 )); then
+      local stale_now
+      stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
+      echo "    ⏭️  $stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+
   # Build the prompt with placeholders replaced
-  local prompt
+  local prompt shift_note
   if [[ "${MODE:-full}" == "match" ]]; then
     prompt="Process this job offer in single-pass CV match mode. Extract CV facts, score the match against the JD requirements in a single pass, output the report and tracker addition, and output final JSON. Do not generate PDF; write ❌ in the tracker PDF column and set \"pdf\": null in the final JSON."
   elif [[ "$SKIP_PDF" == "true" ]]; then
@@ -2265,9 +2626,18 @@ process_offer() {
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
   [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
+  local liveness_line
+  liveness_line=$(liveness_prompt_line "$LIVENESS_GATE" "$liveness_verdict_file")
+  prompt="$prompt Posting liveness check: $liveness_line"
+  rm -f "${jd_file}.liveness"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # Match mode has no dealbreaker gate and reads no profile (#5297).
+  if [[ "${MODE:-full}" != "match" ]]; then
+    shift_note=$(parsed_shift_note "$jd_file")
+    [[ -n "$shift_note" ]] && prompt="$prompt $shift_note"
+  fi
   # The worker gate has to read the same list the runner just checked (#8638
   # review): an override or a renamed file would otherwise leave the worker
   # looking at a file this run never opened. The path is already resolved, so
@@ -2561,8 +2931,10 @@ process_offer() {
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
+  # First the shift fields: they read the JD text deleted here.
+  fill_report_shift "$report_num" "$jd_file"
   if archive_guarded_jd "$report_num" "$jd_file"; then
-    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
     # The report may point at a capture that was never written: keep the text it evaluated.
     echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
@@ -2855,7 +3227,32 @@ process_offer() {
     error_msg=$(tail -5 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200 || echo "Unknown error (exit code $exit_code)")
     update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "$error_msg" "$retries" || true
     release_report_num "$report_num"
+    # The worker CLI itself failed. The scheduler counts these in a row.
+    WORKER_CLI_FAILED=true
     echo "    ❌ Failed (attempt $retries, exit code $exit_code)"
+  fi
+}
+
+# Called by the scheduler for each finished offer it collects while it is still
+# starting offers. $2 is true when the worker CLI failed with no usable result:
+# a closed posting, an offer the worker declined or any other outcome ends the
+# run of failures. Succeeds when the run should stop starting offers.
+note_offer_outcome() {
+  if [[ "$2" == "true" ]]; then
+    WORKER_FAILURES_IN_A_ROW=$((WORKER_FAILURES_IN_A_ROW + 1))
+    LAST_WORKER_FAILURE_ID="$1"
+  else
+    WORKER_FAILURES_IN_A_ROW=0
+  fi
+  (( WORKER_FAILURES_IN_A_ROW >= WORKER_FAILURE_STREAK ))
+}
+
+print_failure_streak_stop() {
+  FAILURE_STREAK_STOPPED=true
+  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR).$STREAK_ORDER_NOTE The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
+  # A worker can pause its offer just before the stop. A plain rerun leaves it out.
+  if [[ -f "$PAUSE_FILE" ]]; then
+    echo "=== A session or rate limit also paused at least one offer. Resume paused offers later with --resume-paused. ==="
   fi
 }
 
@@ -2911,6 +3308,47 @@ merge_leftover_results() {
     }' "$INPUT_FILE" "$STATE_FILE")
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
+}
+
+# A run that stopped early did not start the offers in "$@". Print the first one
+# that keeps its results from merging. The merge takes every waiting row, and
+# only starting an offer again moves aside what its last attempt left. So the
+# merge waits for an offer that is unfinished, for the reason given above
+# merge_leftover_results, and for one that failed with a row waiting:
+# merge-tracker.mjs refuses <id>.tsv, but not every row under another name.
+# Nothing is moved: a status can be out of date, and the next run sorts it out.
+unstarted_offer_holding_merge() {
+  local id report_num tsv
+  for id in "$@"; do
+    case "$(get_status "$id")" in
+      # The input can list an id twice, so this run may have finished it.
+      none|completed|skipped) continue ;;
+      processing|rate_limited) echo "$id"; return 0 ;;
+    esac
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "$id"
+      return 0
+    done
+  done
+}
+
+# "$@" are the offers the run did not start.
+print_merge_held() {
+  # Name options that select them: one that failed is skipped at a limit it has
+  # used up, and only --resume-paused takes a paused one.
+  local id retries limit=$MAX_RETRIES options
+  for id in "$@"; do
+    [[ "$(get_status "$id")" == "failed" ]] || continue
+    retries=$(get_retries "$id")
+    if (( retries >= limit )); then limit=$((retries + 1)); fi
+  done
+  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
+    options="with --resume-paused and without --limit, --company or --start-from"
+  fi
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, instead of the same command, run batch-runner.sh $options, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md
@@ -2993,8 +3431,14 @@ print_summary() {
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
+  local skip_rows="merged" next_merge="then run node merge-tracker.mjs"
+  if [[ -n "${MERGE_HELD_BY:-}" ]]; then
+    skip_rows="not merged yet"
+    next_merge="the next merge takes it"
+  fi
+
   if (( ${#dealbreaker_lines[@]} > 0 )); then
-    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
+    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows $skip_rows; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
@@ -3002,7 +3446,7 @@ print_summary() {
   fi
 
   if (( ${#rowless_lines[@]} > 0 )); then
-    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, $next_merge)"
     local rowless_line
     for rowless_line in "${rowless_lines[@]}"; do
       echo "  $rowless_line"
@@ -3348,11 +3792,18 @@ main() {
         echo "=== Batch paused: session/rate limit reached. Resume later with --resume-paused. ==="
         break
       fi
+      if note_offer_outcome "${pending_ids[$i]}" "$WORKER_CLI_FAILED" && (( done_jobs < pending_count )); then
+        print_failure_streak_stop
+        break
+      fi
     done
   else
     # Parallel processing with job control
     local running=0
-    local parallel_rc=0 worker_rc=0
+    local parallel_rc=0 worker_rc=0 failed_id
+    local failure_streak_stop=false
+    STREAK_ORDER_NOTE=" Offers ran in parallel, so this order is approximate."
+    local -a cli_failed_ids=()
     local -a pids=()
     local -a pid_ids=()
     trap stop_parallel_workers INT TERM HUP
@@ -3363,25 +3814,23 @@ main() {
         break
       fi
 
-      # Wait if we're at parallel limit. The throttle check opens every pass,
-      # so it also runs after the sleep below: a rate limit recorded while this
-      # loop slept drops the run to one worker before the next offer starts,
-      # not after it.
+      # Wait if we're at parallel limit. Each pass first collects every worker
+      # that has finished, even with a slot free, so a run of worker failures
+      # stops the run before the next offer starts.
       while :; do
-        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
-          PARALLEL=1
-          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
-        fi
-        if (( running < PARALLEL )); then
-          break
-        fi
-        # Wait for any child to finish
+        cli_failed_ids=()
         for j in "${!pids[@]}"; do
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
-              parallel_rc=$worker_rc
+            if (( worker_rc == WORKER_CLI_FAILED_RC )); then
+              cli_failed_ids+=("${pid_ids[$j]}")
+            else
+              # rc 2 means the state needs repair; a later rc 1 must not hide it.
+              if (( worker_rc != 0 && parallel_rc != 2 )); then
+                parallel_rc=$worker_rc
+              fi
+              note_offer_outcome "${pid_ids[$j]}" false || true
             fi
             unset 'pids[j]'
             unset 'pid_ids[j]'
@@ -3393,23 +3842,47 @@ main() {
         # Compact arrays
         pids=(${pids[@]+"${pids[@]}"})
         pid_ids=(${pid_ids[@]+"${pid_ids[@]}"})
-        if (( parallel_rc != 0 )); then
+        # Workers collected in one pass finished in an unknown order. The
+        # failures count after every other outcome, on the assumption that the
+        # CLI broke after the others finished. If it was the other way round,
+        # the stop comes early, or up to two failures late.
+        for failed_id in ${cli_failed_ids[@]+"${cli_failed_ids[@]}"}; do
+          if note_offer_outcome "$failed_id" true; then
+            failure_streak_stop=true
+            print_failure_streak_stop
+            break
+          fi
+        done
+        if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" ]]; then
           break
         fi
         if [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
           echo "=== Batch paused: session/rate limit reached. Waiting for running workers, not scheduling new offers. ==="
           break
         fi
+        # The throttle check runs on every pass, after the workers are
+        # collected and after the sleep below: a rate limit a worker recorded
+        # drops the run to one worker before the next offer starts, not after.
+        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
+          PARALLEL=1
+          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
+        fi
+        if (( running < PARALLEL )); then
+          break
+        fi
         sleep 1
       done
 
-      if (( parallel_rc != 0 )) || [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
+      if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" || "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
         break
       fi
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3419,7 +3892,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC && parallel_rc != 2 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
@@ -3434,10 +3907,25 @@ main() {
   trap - INT TERM HUP
 
   # Merge tracker additions
-  merge_tracker
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
+  fi
+  if [[ -n "$MERGE_HELD_BY" ]]; then
+    print_merge_held "${pending_ids[@]:$done_jobs}"
+  else
+    merge_tracker
+  fi
 
   # Print summary
   print_summary
+  # Repeated last: in a parallel run the first notice scrolls past the
+  # workers' output, the merge and the summary.
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    print_failure_streak_stop
+    if [[ -n "$MERGE_HELD_BY" ]]; then
+      print_merge_held "${pending_ids[@]:$done_jobs}"
+    fi
+  fi
 
   exit 0
 }

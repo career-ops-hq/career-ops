@@ -37,10 +37,11 @@ import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelin
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { canonicalLockPath } from './lib/lock-path.mjs';
+import { findReportNames } from './lib/output-names.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
-import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { fragmentRouteKey, isLossyPostingKey, normalizeUrl, stripTrackingParams } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -140,7 +141,12 @@ if (REFILTER) {
     console.error(`❌ --refilter needs portals.yml, not found at ${PORTALS_PATH}. Nothing was changed.`);
     process.exit(1);
   }
-  refilter = loadPendingRefilter(PORTALS_PATH);
+  try {
+    refilter = loadPendingRefilter(PORTALS_PATH);
+  } catch (err) {
+    console.error(`❌ --refilter cannot run: ${err.message}. Nothing was changed.`);
+    process.exit(1);
+  }
 }
 // A live --refilter logs what it drops, as every other discard does.
 const DISCARD_LOG = join(CAREER_OPS, 'data', 'discard.log');
@@ -152,8 +158,15 @@ const DONE = new Map(); // url key -> { reportNum, score }
 // sync-batch-input.mjs records new URL(raw).href, which lowercases the host and
 // adds a bare origin's trailing slash, so the state file need not spell a URL the
 // way pipeline.md does. Compare keys, or the offer stays Pending for good. A
-// local:jds/ row has no key, so it compares as written.
-const urlKey = (url) => normalizeUrl(url) || url;
+// local:jds/ row has no key, so it compares as written. Lossy keys can name
+// several postings (notably hash routes); href preserves their full identity
+// while still matching the host case and origin slash recorded by the batch.
+// Only known outer tracking params are spelling aliases; unknown fragment
+// contents and functional query params must retain their posting identity.
+// A known `#/jobs/` route has its query compared the same way (fragmentRouteKey).
+const urlKey = (url) => isLossyPostingKey(url)
+  ? fragmentRouteKey(url) || new URL(stripTrackingParams(url)).href
+  : normalizeUrl(url) || url;
 for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/) : []) {
   if (!line.trim() || line.startsWith('id\t')) continue;
   const c = line.split('\t');
@@ -161,11 +174,13 @@ for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').sp
   const [, url, status, , , reportNum, score, error] = c;
   // "completed" and "skipped" (below --min-score) both produced a report. A
   // dealbreaker skip (batch-prompt.md Step 1.6) is finished without one: its
-  // SKIP tracker row is the record.
+  // SKIP tracker row is the record. So is a posting the runner found closed. A
+  // JD nobody could read ("no usable JD text") is not finished and stays Pending.
   if (status !== 'completed' && status !== 'skipped') continue;
   if (!url || !url.trim()) continue;
-  const dealbreaker = status === 'skipped' && (error || '').startsWith('dealbreaker:');
-  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
+  const finished = status === 'skipped' && /^(dealbreaker:|posting closed \()/.exec(error || '');
+  const skip = finished ? (finished[1] === 'dealbreaker:' ? 'dealbreaker' : 'posting closed') : null;
+  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), skip });
 }
 
 if (DONE.size === 0 && !REFILTER) {
@@ -181,10 +196,7 @@ function findReportFile(reportNum) {
   if (!reportNum || reportNum === '-') return null;
   const n = parseInt(reportNum, 10);
   if (Number.isNaN(n)) return null;
-  return reportFiles.find(f => {
-    const m = f.match(/^(\d+)-/);
-    return m && parseInt(m[1], 10) === n;
-  }) || null;
+  return findReportNames(n, reportFiles)[0] || null;
 }
 
 function readReportField(reportFile, field) {
@@ -288,8 +300,10 @@ function reconcile(lockedPath = null) {
   for (const row of pendingRows(source, pending)) {
     const i = row.index;
     const [url, company = '', role = ''] = row.cells;
-    const key = urlKey(url);
-    const done = DONE.get(key);
+    // batch-state.tsv has the posting's own URL; the cell keeps scan.mjs's escapes.
+    const key = urlKey(unescapeMarkdownField(url));
+    // Rows queued before parsePending dropped the escapes are recorded with them.
+    const done = DONE.get(key) ?? DONE.get(urlKey(url));
     // With --refilter, a row batch reconcile cannot move leaves Pending when
     // today's filters reject it.
     const dropIfRefiltered = () => {
@@ -312,9 +326,9 @@ function reconcile(lockedPath = null) {
       continue;
     }
 
-    if (done.dealbreaker) {
+    if (done.skip) {
       movedProcLines.push(formatPipelineRow(['SKIP', url, company, role, 'N/A', 'PDF ❌'], { checked: true }));
-      moved.push({ url, company, role, num: '-', score: 'SKIP, dealbreaker' });
+      moved.push({ url, company, role, num: '-', score: `SKIP, ${done.skip}` });
       procUrls.add(key);
       removeIdx.add(i);
       continue;
@@ -394,19 +408,30 @@ function reconcile(lockedPath = null) {
     return;
   }
 
-  // The audit line comes first: a row is never dropped without it.
-  if (refiltered.length) {
-    const at = new Date().toISOString();
+  const appendDiscardLog = (text) => {
     try {
       mkdirSync(dirname(DISCARD_LOG), { recursive: true });
-      appendFileSync(DISCARD_LOG, refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''), 'utf-8');
+      // Windows lets an empty append to a folder succeed.
+      if (statSync(DISCARD_LOG, { throwIfNoEntry: false })?.isDirectory()) throw new Error('it is a folder');
+      appendFileSync(DISCARD_LOG, text, 'utf-8');
+      return true;
     } catch (err) {
-      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). Nothing was changed.`);
+      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). pipeline.md was not changed.`);
       process.exitCode = 1;
-      return;
+      return false;
     }
-  }
+  };
+  // Appending nothing checks that the log is writable before the backup
+  // replaces the last one.
+  if (refiltered.length && !appendDiscardLog('')) return;
+  // The backup comes before the audit line: a failed backup must not leave rows
+  // logged as removed that are still pending.
   copyFileSync(target, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The audit line comes before the rewrite: a row is never dropped without it.
+  if (refiltered.length) {
+    const at = new Date().toISOString();
+    if (!appendDiscardLog(refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''))) return;
+  }
   // The rename would otherwise give the inbox the writer's default mode, which
   // can open a private lane file to other local users.
   writeFileAtomic(target, newContent, { mode: statSync(target).mode & 0o777 });

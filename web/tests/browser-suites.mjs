@@ -74,13 +74,17 @@ const SUITES = {
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },
   "employer-preset": { url: "EXPLORE_EMPLOYER_TEST_URL", fixture: "blank" },
   "evaluation-options": { url: "EVALUATION_OPTIONS_TEST_URL", fixture: "inbox-undo" },
+  "followup-dialog-error": { url: "FOLLOWUP_DIALOG_ERROR_TEST_URL", fixture: "pipeline-status" },
   "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status" },
+  "follow-up-card-error": { url: "FOLLOW_UP_CARD_TEST_URL", root: "FOLLOW_UP_CARD_TEST_ROOT", fixture: "pipeline-status" },
   "inbox-pay": { url: "INBOX_PAY_TEST_URL", fixture: "inbox-pay" },
   "inbox-sort-pref": { url: "INBOX_SORT_PREF_TEST_URL", fixture: "inbox-undo" },
   "inbox-keys": { url: "INBOX_KEYS_TEST_URL", root: "INBOX_KEYS_TEST_ROOT", fixture: "inbox-undo" },
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
   "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
+  "match-notes": { url: "MATCH_NOTES_TEST_URL", root: "MATCH_NOTES_TEST_ROOT", fixture: "match-notes" },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
+  "page-swap": { url: "PAGE_SWAP_TEST_URL", fixture: "pipeline-status" },
   "palette-escape": { url: "PALETTE_ESCAPE_TEST_URL", fixture: "pipeline-status" },
   "paste-job": { url: "PASTE_JOB_TEST_URL", root: "PASTE_JOB_TEST_ROOT", fixture: "inbox-undo" },
   "pipeline-commute": { url: "PIPELINE_COMMUTE_TEST_URL", root: "PIPELINE_COMMUTE_TEST_ROOT", fixture: "pipeline-commute" },
@@ -90,13 +94,18 @@ const SUITES = {
   "pipeline-row-rerender": { url: "PIPELINE_ROW_RERENDER_TEST_URL", root: "PIPELINE_ROW_RERENDER_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-views": { url: "PIPELINE_VIEWS_TEST_URL", root: "PIPELINE_VIEWS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
+  "report-rescore": { url: "REPORT_RESCORE_TEST_URL", fixture: "report-print" },
   "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
+  "repeated-number-followups": { url: "FOLLOWUPS_REPEATED_TEST_URL", fixture: "pipeline-status" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
   "shortlist-score-one": { url: "SHORTLIST_SCORE_ONE_TEST_URL", fixture: "inbox-undo" },
   "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
+  "today-followups-reload": { url: "TODAY_FOLLOWUPS_TEST_URL", fixture: "pipeline-status" },
+  "today-repeated-number": { url: "TODAY_REPEATED_TEST_URL", root: "TODAY_REPEATED_TEST_ROOT", fixture: "pipeline-status" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
+  "unsaved-text-kept": { url: "UNSAVED_TEXT_TEST_URL", root: "UNSAVED_TEXT_TEST_ROOT", fixture: "pipeline-status" },
   "worker-feedback": { url: "WORKER_FEEDBACK_TEST_URL", fixture: "blank" },
   "worker-gates": { url: "WORKER_GATE_TEST_URL", fixture: "inbox-undo" },
   "worker-navigation": { url: "WORKER_NAVIGATION_TEST_URL", fixture: "inbox-undo" },
@@ -130,7 +139,7 @@ const WINDOWS = process.platform === "win32";
 // detached gives the child a console window of its own, one per suite, and
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
+  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1", CAREER_OPS_DOCUMENTS_DIR: path.join(root, "documents") };
   for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
   // Empty, not deleted: Next fills a missing key from web/.env.local, and an
   // allowlist there would let proxy-gate's foreign requests through.
@@ -296,11 +305,10 @@ async function attempt(name) {
   return problem;
 }
 
-// A failing suite gets one more run, on a new root and server, because some
-// pages intermittently render a second copy of their content (#5764), which
-// trips Playwright's strict mode in a suite that is otherwise green. A suite
-// that fails twice fails the run, and one that passes only on the second try
-// is named in the summary and, on GitHub Actions, as a warning annotation.
+// A failing suite gets one more run, on a new root and server, because a slow
+// runner can still trip a suite that is otherwise green. A suite that fails
+// twice fails the run, and one that passes only on the second try is named in
+// the summary and, on GitHub Actions, as a warning annotation.
 const failures = [];
 const flaky = [];
 for (const name of selected) {

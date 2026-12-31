@@ -32,6 +32,12 @@ import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
 import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  pruneHeadlessOfertaSections,
+  resolveCavemanMode,
+} from './lib/token-optimizer.mjs';
 const BROWSER_PROCESS_ENV = snapshotBrowserProcessEnv();
 try {
   const { config } = await import('dotenv');
@@ -259,6 +265,7 @@ function isMatchMode() {
 
 export function loadContext(mode = 'full') {
   currentEvalMode = mode;
+  const cavemanMode = resolveCavemanMode();
   if (mode === 'match' || mode === 'single-pass') {
     console.log('📂 Loading context for single-pass CV-match mode...');
     const cvContent = readFile(PATHS.cv, 'cv.md');
@@ -306,7 +313,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
-`;
+${buildCavemanOutputRule(cavemanMode)}`;
     return systemPromptTemplate;
   }
 
@@ -323,18 +330,28 @@ LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
   });
   const customSection = customRulesSection(evalContext.customContent);
 
+  let effectiveShared = evalContext.sharedContent;
+  let effectiveOferta = evalContext.evaluationContent;
+  if (cavemanMode !== 'off') {
+    effectiveShared = cavemanCompressMarkdown(effectiveShared, { mode: cavemanMode }).text;
+    effectiveOferta = cavemanCompressMarkdown(
+      pruneHeadlessOfertaSections(effectiveOferta).text,
+      { mode: cavemanMode }
+    ).text;
+  }
+
   systemPromptTemplate = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
 
 ═══════════════════════════════════════════════════════
 SYSTEM CONTEXT (_shared.md)
 ═══════════════════════════════════════════════════════
-${evalContext.sharedContent}
+${effectiveShared}
 
 ═══════════════════════════════════════════════════════
 EVALUATION MODE (oferta.md)
 ═══════════════════════════════════════════════════════
-${evalContext.evaluationContent}
+${effectiveOferta}
 
 ═══════════════════════════════════════════════════════
 CANDIDATE RESUME (cv.md)
@@ -351,7 +368,7 @@ USER ARCHETYPES & NARRATIVE (_profile.md)
 ═══════════════════════════════════════════════════════
 ${profileContent}
 
-${[customSection, evaluationRules(evalContext.languageInstruction)].filter(Boolean).join('\n\n')}`;
+${[customSection, evaluationRules(evalContext.languageInstruction), buildCavemanOutputRule(cavemanMode)].filter(Boolean).join('\n\n')}`;
   return systemPromptTemplate;
 }
 
