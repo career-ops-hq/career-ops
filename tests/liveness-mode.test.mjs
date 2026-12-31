@@ -57,6 +57,7 @@ test('liveness mode closes inbox entries under the pipeline lock and never hand-
   assert.match(MODE, /node inbox-skip\.mjs --url '<url>' --pending-only --expect-open <n> --pipeline "\{INBOX\}"/, 'the inbox write goes through the locked writer');
   assert.match(MODE, /under the pipeline lock `scan\.mjs` takes/);
   assert.match(MODE, /node check-liveness\.mjs --file <tmpfile> --throttle`, this time without `--no-record`/, 'an applied closure records skipped_expired, as the pipeline sweep does');
+  assert.match(MODE, /write the approved URLs of plan item 1 \(all of them, unless the user approved only some\) to a temp file/, 'an entry the user did not approve gets no skipped_expired record');
   assert.match(MODE, /Hand-edit `applications\.md`, or discard a row that was not in the plan/);
   assert.match(MODE, /Nothing is deleted/);
   assert.doesNotMatch(MODE, /Edit tool|move its line to "Processed"/);
