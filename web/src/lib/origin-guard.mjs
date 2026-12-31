@@ -86,9 +86,14 @@ export function normalizeHost(hostHeader) {
     return canonicalizeHostLiteral(host.slice(1, end));
   }
   // A single colon is host:port; two or more is a bare IPv6 literal (no port).
+  // Only a numeric (or empty) port is stripped — as the bracketed branch
+  // already requires. A malformed "localhost:abc" comes back as written and is
+  // not read as loopback.
   const colon = host.indexOf(":");
   if (colon === -1) return host;
   if (host.indexOf(":", colon + 1) !== -1) return canonicalizeHostLiteral(host);
+  const portPart = host.slice(colon + 1);
+  if (!/^\d*$/.test(portPart)) return host;
   return host.slice(0, colon);
 }
 
