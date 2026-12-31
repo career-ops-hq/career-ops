@@ -14,73 +14,68 @@
 // typo'd bound was silently ignored, the exact outcome the guard exists to
 // prevent.
 //
-// HERMETIC: every run pins CAREER_OPS_PORTALS at a path that does not exist, so
-// scan.mjs stops at its portals check and can never load providers, reach the
-// network, or write scan state — regardless of whether the developer running
-// the suite has a real portals.yml. Each assertion also checks the subprocess
-// actually ran (no spawn error, no signal), so a timeout cannot pass silently.
+// parseArgs() decides all of this, so the tests call it. One run of the script
+// shows main() prints the refusal and exits. It pins CAREER_OPS_PORTALS at a
+// path that does not exist, so it cannot reach the network or write scan state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { parseArgs } from '../scan.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const NO_PORTALS = join(tmpdir(), 'career-ops-no-such-portals.yml');
 
-function runScan(...args) {
-  const r = spawnSync(process.execPath, [join(ROOT, 'scan.mjs'), ...args], {
+const parse = (...args) => parseArgs(['node', 'scan.mjs', ...args]);
+
+for (const [flag, option] of [['--posted-after', 'effectiveAfter'], ['--posted-before', 'postedBefore']]) {
+  const malformed = { error: `Error: ${flag} expects YYYY-MM-DD, got "not-a-date"` };
+
+  test(`${flag}=BAD is validated, not silently ignored`, () => {
+    assert.deepEqual(parse(`${flag}=not-a-date`), malformed);
+  });
+
+  test(`${flag} BAD (space form) still validated`, () => {
+    assert.deepEqual(parse(flag, 'not-a-date'), malformed);
+  });
+
+  test(`${flag} refuses a day that does not exist`, () => {
+    assert.deepEqual(parse(flag, '2026-02-30'), { error: `Error: ${flag} expects YYYY-MM-DD, got "2026-02-30"` });
+  });
+
+  test(`${flag} VALID becomes the bound, in both forms`, () => {
+    assert.equal(parse(`${flag}=2026-07-28`)[option], '2026-07-28');
+    assert.equal(parse(flag, '2026-07-28')[option], '2026-07-28');
+  });
+
+  test(`${flag} with no operand is rejected, not treated as absent`, () => {
+    const missing = { error: `Error: ${flag} requires a value` };
+    assert.deepEqual(parse(flag), missing);
+    assert.deepEqual(parse(`${flag}=`), missing);
+  });
+}
+
+test('--company reaches the filter in both forms (regression for the = form)', () => {
+  // A bare indexOf missed this too, silently scanning every tracked company.
+  assert.equal(parse('--company=Acme').filterCompanyRaw, 'Acme');
+  assert.equal(parse('--company', 'Acme').filterCompanyRaw, 'Acme');
+});
+
+test('--company with no operand is rejected', () => {
+  assert.deepEqual(parse('--company'), { error: 'Error: --company requires a value' });
+});
+
+test('the command prints the refusal and exits 1, before it reads portals.yml', () => {
+  const r = spawnSync(process.execPath, [join(ROOT, 'scan.mjs'), '--posted-after=not-a-date'], {
     cwd: ROOT,
     encoding: 'utf-8',
     timeout: 30_000,
     env: { ...process.env, CAREER_OPS_PORTALS: NO_PORTALS },
   });
-  assert.equal(r.error, undefined, `scan.mjs failed to spawn: ${r.error?.message}`);
-  assert.equal(r.signal, null, `scan.mjs was killed by ${r.signal} (timeout?)`);
-  return { ...r, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
-}
-
-for (const flag of ['--posted-after', '--posted-before']) {
-  const expects = new RegExp(`${flag} expects YYYY-MM-DD`);
-
-  test(`${flag}=BAD is validated, not silently ignored`, () => {
-    const r = runScan(`${flag}=not-a-date`);
-    assert.match(r.all, expects, `${flag}=value must reach the date validator`);
-    assert.ok(exitedNonZero(r), describeSpawn(r, 'a malformed bound must fail the run'));
-  });
-
-  test(`${flag} BAD (space form) still validated`, () => {
-    const r = runScan(flag, 'not-a-date');
-    assert.match(r.all, expects);
-    assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
-  });
-
-  test(`${flag}=VALID reaches the validator and passes it`, () => {
-    const r = runScan(`${flag}=2026-07-28`);
-    assert.doesNotMatch(r.all, expects, 'a valid date must not be rejected');
-    // Proof it got PAST the date gate rather than never reaching it: the run
-    // stops at the pinned-missing portals file, which is checked afterwards.
-    assert.match(r.all, /portals\.yml not found|not found/i);
-  });
-
-  test(`${flag} with no operand is rejected, not treated as absent`, () => {
-    const r = runScan(flag);
-    assert.match(r.all, new RegExp(`${flag} requires a value`));
-    assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing operand must not fall back to no bound'));
-  });
-}
-
-test('--company=VALUE reaches the filter (regression for the = form)', () => {
-  // A bare indexOf missed this too, silently scanning every tracked company.
-  const r = runScan('--company=acme');
-  assert.doesNotMatch(r.all, /--company requires a value/);
-  assert.match(r.all, /portals\.yml not found|not found/i);
-});
-
-test('--company with no operand is rejected', () => {
-  const r = runScan('--company');
-  assert.match(r.all, /--company requires a value/);
-  assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
+  assert.equal(r.status, 1, describeSpawn(r, 'a malformed bound must fail the run'));
+  assert.match(r.stderr, /--posted-after expects YYYY-MM-DD, got "not-a-date"/);
+  assert.doesNotMatch(r.stderr, /portals\.yml not found/);
 });
