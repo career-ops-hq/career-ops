@@ -2288,6 +2288,20 @@ export async function mergeTracker(options = {}) {
       return false;
     }
 
+    function removeTrackerLine(oldLine) {
+      const idx = appLines.indexOf(oldLine);
+      if (idx >= 0) {
+        appLines.splice(idx, 1);
+        return true;
+      }
+      const pendingIdx = newLines.indexOf(oldLine);
+      if (pendingIdx >= 0) {
+        newLines.splice(pendingIdx, 1);
+        return true;
+      }
+      return false;
+    }
+
     for (const file of tsvFiles) {
       // NOT trimmed here: a trailing tab is the row's final empty cell, and
       // parseTsvContent needs to see it. It trims internally for the legacy path.
@@ -2547,13 +2561,15 @@ export async function mergeTracker(options = {}) {
         // are merged in, so the call follows which evaluation is newer:
         //
         // - A keyed addition (the posting URL is known) may claim a keyless
-        //   row when it is at least as new as that row's date. A keyed
-        //   evaluation older than the row it would claim stays apart.
-        // - A keyless addition never claims a keyed row newer than it or from
-        //   the same day (the Date column cannot order one day). Older than
-        //   the row, it folds in only when the row holds a scored evaluation
-        //   with its own report, so the older-evaluation branch below keeps
-        //   the newer evaluation; otherwise it stays apart.
+        //   row when it is newer than that row's date. A keyed evaluation
+        //   older than the row it would claim stays apart.
+        // - A keyless addition never claims a keyed row newer than it. Older
+        //   than the row, it folds in only when the row holds a scored
+        //   evaluation with its own report, so the older-evaluation branch
+        //   below keeps the newer evaluation; otherwise it stays apart.
+        // - Two scored evaluations from the same day stay apart whichever
+        //   arrives first, so neither evaluation's report is left unlinked; a
+        //   placeholder (no score yet) is still completed.
         // - Undated rows cannot be ordered, so the original one-way guard
         //   stands: an unkeyed addition stays out of a row whose posting is known.
         // The exact tiers above (URL, report file, report number) are unaffected.
@@ -2563,8 +2579,14 @@ export async function mergeTracker(options = {}) {
           const addDay = String(addition.date ?? '').trim();
           const rowDay = String(cand.date ?? '').trim();
           if (ISO_DAY_RE.test(addDay) && ISO_DAY_RE.test(rowDay)) {
+            if (addDay === rowDay) {
+              // The Date column cannot order one day. Two scored evaluations
+              // stay apart whichever arrives first, so neither report is
+              // orphaned; a placeholder (no score yet) is still completed.
+              return !isUnscoreable(addition.score) && !isUnscoreable(cand.score);
+            }
             if (addHasUrl) return addDay < rowDay;
-            if (addDay >= rowDay) return true;
+            if (addDay > rowDay) return true;
             const rowReportNum = extractReportNum(cand.report, cand.notes);
             return !(rowReportNum != null && !isUnscoreable(cand.score));
           }
@@ -3157,6 +3179,33 @@ export async function mergeTracker(options = {}) {
           if (refreshed) Object.assign(duplicate, refreshed);
           else duplicate.raw = updatedLine;
           updated++;
+          // A keyed row that just received a newer evaluation can now be newer
+          // than a keyless row for the same company and title that was kept
+          // apart before. Fold that keyless row in the same way the heuristic
+          // guard would have folded a keyless addition arriving now, so a
+          // sequence like K1, U2, K3 gives the same evaluation rows in any
+          // merge order. Only Evaluated rows without a URL are reconciled; a
+          // submitted row's application is never removed.
+          if (addUrl && dupReason === 'url' && COLMAP.url != null
+              && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay > rowDay) {
+            const reconciled = existingApps.filter(app => app !== duplicate
+              && !normalizeUrl(postingUrl(app))
+              && ISO_DAY_RE.test(String(app.date ?? '').trim())
+              && String(app.date).trim() < additionDay
+              && !submittedStatus(app.status)
+              && resolveCanonicalStateId(app.status, _canonicalStates) === 'evaluated'
+              && fuzzyTierMatch(app, false));
+            for (const app of reconciled) {
+              if (!removeTrackerLine(app.raw)) continue;
+              const idx = existingApps.indexOf(app);
+              if (idx >= 0) existingApps.splice(idx, 1);
+              const appReportNum = extractReportNum(app.report, app.notes);
+              console.warn(
+                `⚠️  #${app.num} ${app.company} — ${app.role} (keyless, ${String(app.date).trim()}) folded into `
+                + `#${duplicate.num} after its newer evaluation; its report${appReportNum != null ? ` ${appReportNum}` : ''} is not linked on the row`,
+              );
+            }
+          }
         } else {
           // Unreachable once `raw` is refreshed above, but never silent again: a
           // row we cannot locate means the addition was NOT applied, so say so,
