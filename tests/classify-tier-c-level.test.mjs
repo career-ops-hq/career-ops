@@ -21,7 +21,7 @@ test('a chief title written as an acronym is senior', () => {
 
 test('"Head," and "Head -" are senior like "Head of"', () => {
   expectAll('senior', [
-    'Head of Data', 'Head, Data Science', 'Global Head, Risk', 'Global Head (Risk)',
+    'Head of Data', 'Head, Data Science', 'Global Head, Risk', 'Global Head (Risk)', 'Interim Head, Risk',
     'Head - Marketing', 'Head – Marketing', 'Head: Corporate Communications',
     'Head, Internal Audit', 'Head - Analyst Relations', 'Head, Intern Programs',
     'Head, Technical Assistance for Africa',
@@ -33,18 +33,21 @@ test('a title that only mentions one keeps its own level', () => {
     'Executive Assistant to the CEO', 'Executive Assistant to CEO & CFO', 'Executive Assistant - CEO',
     'Assistant CEO', 'EA to CEO', 'EA - CEO', 'EA CEO', 'CEO/CFO Assistant', 'CEO, Executive Assistant',
     'CEO, Assistant to the CEO', 'CEO & COO Executive Assistant Remote',
+    'CEO - Executive Assistant m/w/d',
     'Assistenz CEO', 'Referent des CEO', 'Asistente ejecutiva del CEO',
     'Program Manager, Office of the CTO', 'Program Manager, CTO Office', 'Project Manager, CEO', 'Project Manager - CEO',
     'Business Analyst - CFO',
     'CFO Advisory Consultant', 'CFO & Controller Services Consultant', 'CIO/CTO Advisory Analyst',
     'Executive Assistant to the Head, Risk', 'Registered Nurse - Hilton Head, SC',
-    'Print Head - Technician', 'Head, Neck & Oral Surgery Nurse', 'Head & Neck Surgery Nurse',
+    'Print Head - Technician', 'Head, Neck & Oral Surgery Nurse', 'Head & Neck Surgery Nurse', 'Head, Face and Neck Surgery',
     'Head Nurse', 'Head Chef', 'Headhunter',
   ]);
   expectAll('intern', [
     'Intern, Office of the CTO', 'Intern - CTO', 'CTO - Intern', 'CTO - Working Student',
     'CTO - Intern 2026', 'CTO - Intern in Berlin', 'CTO - Intern: Berlin', 'CTO - Intern [Remote]',
-    'CTO - Werkstudent m/w/d', 'CTO - Internship Berlin',
+    'CTO - Werkstudent m/w/d', 'CTO - Internship Berlin', 'CEO & CTO - Internship Berlin',
+    'CTO - Co-op', 'CTO - Apprentice', 'CTO - Praktikum',
+    'Head - Internship Berlin', 'Head - Intern Berlin', 'CTO - Internship (Graduate Program)',
   ]);
   expectAll('entry', ['Junior Analyst, CFO', 'Associate, CFO Services', 'Associate to the CEO', 'Junior CFO']);
 });

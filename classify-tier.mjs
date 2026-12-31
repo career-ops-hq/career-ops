@@ -20,16 +20,13 @@ import { isMainModule } from './lib/is-main-module.mjs';
 // must open the title (#10694). "EA - CEO", "Nurse, Hilton Head, SC" and "CFO
 // Advisory Consultant" only mention them.
 const ROLE_ENDS = '(?=\\s*(?:$|[,;:|/()\\[&+\\u2013\\u2014]|-\\s|and\\b|of\\b|at\\b|in\\b))';
-const INTERN_WORD = '(?:intern|internship|trainee|working student|werkstudent(?:in)?|praktikant(?:in)?)';
 // "Assistance" is a department, "assistant" is another role.
-const NOT_FOR_ANOTHER_ROLE = `(?!.{0,80}\\b(?:assist(?!ance|ed|ing|ive|\\b)\\w*|asist\\w*|secretary|${INTERN_WORD}|analyst|consultant)\\s*(?:$|[,;:|/()\\[\\u2013\\u2014-]|(?:20\\d{2}|to|in|at|for|with|remote|hybrid|summer|winter|[mwfd]/[mwfd])\\b))`;
-// "CTO - Internship Berlin" is an internship, "COO, Intern Programs" is not.
-const NOT_AN_INTERNSHIP = `(?!\\s*[-,;:|/(\\[\\u2013\\u2014]\\s*${INTERN_WORD}\\b(?!\\s*(?:&|and\\b|programs?\\b|programmes?\\b|talent\\b)))`;
+const NOT_FOR_ANOTHER_ROLE = `(?!.{0,80}\\b(?:assist(?!ance|ed|ing|ive|\\b)\\w*|asist\\w*|secretary|analyst|consultant)\\s*(?:$|[,;:|/()\\[\\u2013\\u2014-]|(?:20\\d{2}|to|in|at|for|with|remote|hybrid|summer|winter|[mwfd]/[mwfd])\\b))`;
 // Up to three words may qualify the role ("Interim CFO", "Group CTO").
 const QUALIFIERS = '(?:(?!(?:(?:assist|asist|secretar|advis[eo]r)\\w{0,8}|office|ea|pa|to|of|for|with|by|des|du|del|dem|der)\\s)[\\p{L}\\d][\\p{L}\\d.-]{0,29}\\s{1,3}){0,3}';
 const CO_TITLE = '(?:(?:(?:co-?)?founder|president|chair(?:man|woman)?)\\s{0,3}(?:[,/(&+\\u2013\\u2014-]|and\\b)\\s{0,3}){0,2}';
 // The acronyms of C-Level in lib/title-level.mjs.
-const CHIEF_ACRONYM = new RegExp(`^(\\s*${CO_TITLE}${QUALIFIERS}(?:co-)?)c[eftio]o\\b${NOT_AN_INTERNSHIP}${ROLE_ENDS}${NOT_FOR_ANOTHER_ROLE}`, 'iu');
+const CHIEF_ACRONYM = new RegExp(`^(\\s*${CO_TITLE}${QUALIFIERS}(?:co-)?)c[eftio]o\\b${ROLE_ENDS}${NOT_FOR_ANOTHER_ROLE}`, 'iu');
 const chiefAcronymAt = (text) => text.match(CHIEF_ACRONYM)?.[1].length ?? -1;
 
 /**
@@ -81,7 +78,8 @@ export function classifyTier(title) {
     {
       pattern: { test: (t) => chiefAcronymAt(t) >= 0, levelWordIndex: chiefAcronymAt },
       tier: 'senior',
-      weight: 4
+      weight: 4,
+      yieldsToInternship: true
     },
     { pattern: /\bvp\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bvice\s+president\b/i, tier: 'senior', weight: 4 },
@@ -102,7 +100,7 @@ export function classifyTier(title) {
     { pattern: /\bsnr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
     // "Head, Data Science" is "Head of Data Science"; "Head, Neck ..." is anatomy.
-    { pattern: new RegExp(`^\\s*(?:(?:global|group|regional|deputy)\\s{1,3})?head\\s{0,3}(?:[,:(\\u2013\\u2014]|-\\s)(?!\\s*(?:and\\s+|&\\s*)?neck\\b)${NOT_FOR_ANOTHER_ROLE}`, 'i'), tier: 'senior', weight: 4 },
+    { pattern: new RegExp(`^\\s*(?:(?:global|group|regional|deputy|interim|acting)\\s{1,3})?head\\s{0,3}(?:[,:(\\u2013\\u2014]|-\\s)(?!.{0,30}\\bneck\\b)${NOT_FOR_ANOTHER_ROLE}`, 'i'), tier: 'senior', weight: 4, yieldsToInternship: true },
     { pattern: /\b[a-z]{2,}[\s-](iii|iv|v)\b/i, tier: 'senior', weight: 4 },
 
     // Mid Tier (weight 3)
@@ -175,6 +173,10 @@ export function classifyTier(title) {
     }
   ];
 
+  // "CTO - Praktikum" and "Head - Internship Berlin" are internships, whichever
+  // word the posting uses for one.
+  const namesInternship = matchers.some((m) => m.tier === 'intern' && m.pattern.test(cleanTitle));
+
   // Guard (a): "Associate <senior noun>" resolves to senior. The `associate`
   // prefix qualifies the seniority band of a senior role; it does not demote it
   // to entry-level. Checked before the position loop because `associate` always
@@ -216,7 +218,7 @@ export function classifyTier(title) {
       // without the bound "Associate Counsel, Office of the General Counsel"
       // would match `general counsel` from the department name.
       if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)
-        || (/^\s/.test(afterAssociate) && chiefAcronymAt(afterAssociate.trim()) >= 0)) {
+        || (!namesInternship && /^\s/.test(afterAssociate) && chiefAcronymAt(afterAssociate.trim()) >= 0)) {
         return 'senior';
       }
     }
@@ -305,6 +307,8 @@ export function classifyTier(title) {
     // program/scheme), so its position alone would fire on a bare "Graduate
     // Engineer" that the condition itself rejects.
     if (!matcher.pattern.test(cleanTitle)) continue;
+    // "Head, Intern Programs" runs a programme, so a bridge noun keeps it senior.
+    if (matcher.yieldsToInternship && namesInternship && (bridgeAt < 0 || earlierLevel.test(beforeBridge))) continue;
     const index = typeof matcher.pattern.levelWordIndex === 'function'
       ? matcher.pattern.levelWordIndex(cleanTitle)
       : cleanTitle.search(matcher.pattern);
