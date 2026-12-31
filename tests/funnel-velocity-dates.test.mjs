@@ -10,7 +10,8 @@
 // dates; this file pins funnel-velocity's two readers to that behaviour.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { parseISODate, daysBetween, parseStatusLog, computeWaiting } from '../funnel-velocity.mjs';
+import { daysBetween, computeWaiting } from '../funnel-velocity.mjs';
+import { parseISODate, parseStatusLog } from '../lib/status-log.mjs';
 import { parseStatusLogStages } from '../funnel-stages.mjs';
 import { computeFunnelWithHistory } from '../stats.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';

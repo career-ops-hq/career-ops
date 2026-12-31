@@ -21,7 +21,7 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, foldObservations } from './lib/status-log.mjs';
 
 // templates/states.yml is System Layer — resolved from the codebase, not from
 // the user's data root (#3500).
@@ -635,7 +635,7 @@ export function isRealCalendarDate(iso) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
-// The day each row moved to Applied, read with funnel-velocity.mjs's ledger
+// The day each row moved to Applied, read with lib/status-log.mjs's ledger
 // rules so corrections and retractions resolve the same way in both reports.
 export function statusLogAppliedDates(statusLogContent) {
   const dates = new Map();

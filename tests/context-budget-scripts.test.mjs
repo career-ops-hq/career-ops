@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DEFAULT_SAFETY_MARGIN, buildBudgetedPrompt, estimateTokens } from '../lib/context-budget.mjs';
+import { DEFAULT_SAFETY_MARGIN, buildBudgetedPrompt } from '../lib/context-budget.mjs';
+import { estimateTokens } from '../lib/estimate-tokens.mjs';
 
 // Each with its count from the tokenizer of Qwen2.5, a model family Ollama serves.
 const SAMPLES = {

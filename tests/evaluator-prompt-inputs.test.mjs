@@ -126,7 +126,8 @@ for (const engine of ['openai', 'ollama']) {
     });
   }
 }
-const { buildBudgetedPrompt, estimateTokens } = await import('../lib/context-budget.mjs');
+const { buildBudgetedPrompt } = await import('../lib/context-budget.mjs');
+const { estimateTokens } = await import('../lib/estimate-tokens.mjs');
 for (const noCompress of [true, false]) {
   try {
     const longJd = 'Synthetic requirements '.repeat(400);

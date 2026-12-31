@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openTrackerTransaction, trackerLockDirFor, canonicalizeTrackerPath } from '../tracker-utils.mjs';
-import { parseStatusLog } from '../funnel-velocity.mjs';
+import { parseStatusLog } from '../lib/status-log.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 import { daysBetween, isoMinusDays, noteTag, classifyRows } from '../close-stale.mjs';
 import { loadClosedNoResponse } from '../calibrate.mjs';

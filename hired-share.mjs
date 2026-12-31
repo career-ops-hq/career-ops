@@ -35,7 +35,7 @@ import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMark
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parsedScanHistory } from './lib/scan-history-columns.mjs';
-import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, replayObservations } from './lib/status-log.mjs';
 import { fileURLToPath } from 'url';
 
 // System-layer states.yml resolves from the codebase, not the data root (#3500).

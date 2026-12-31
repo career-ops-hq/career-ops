@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
-import { parseStatusLog, foldObservations } from '../funnel-velocity.mjs';
+import { parseStatusLog, foldObservations } from '../lib/status-log.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 
 const BLOCKED_URL = 'http://127.0.0.1:9/jobs/1';
