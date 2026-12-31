@@ -601,7 +601,7 @@ test('index: title keywords past the limit are named next to the receipt, and on
   assert.equal(run.result.status, 0, describeSpawn(run.result));
   // The Map answers once and then asks for less: the rest of this scan's own
   // window was never asked about, so it counts with the keyword left over.
-  const said = `Searched 1 of your ${total} title keywords on the Map. The next window would cover ${INDEX_MAX_SEARCHES} more keywords. Not searched on the Map: ${total - 1} of your ${total} title keywords this scan ("Role0 Lead", "Role1 Lead", "Role2 Lead" and ${total - 4} more). The Map takes ${INDEX_MAX_SEARCHES} per scan and turns through your list, so the next scan would start at "Role0 Lead" (a dry run saves nothing).`;
+  const said = `Searched 1 of your ${total} title keywords on the Map. The next window would cover ${INDEX_MAX_SEARCHES - 1} more keywords. Not searched on the Map: ${total - 1} of your ${total} title keywords this scan ("Role0 Lead", "Role1 Lead", "Role2 Lead" and ${total - 4} more). The Map takes up to ${INDEX_MAX_SEARCHES} per scan, and the next scan would start at "Engineer" (a dry run saves nothing).`;
   const lines = run.result.stdout.split('\n');
   const at = lines.findIndex((l) => l.startsWith('Sent to the Map: '));
   assert.equal(lines[at + 1], `${said} Your other sources still use all ${total}.`);

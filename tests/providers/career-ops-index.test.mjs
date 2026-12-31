@@ -1017,8 +1017,8 @@ test('the not-searched line: only keywords past the limit, in the file\'s order,
   const line = (positive, othersUseAll = true) => indexUnsearchedLine(config(positive), { othersUseAll });
   const max = INDEX_MAX_SEARCHES;
   const six = words(max + 6);
-  assert.equal(line(six), `Searched ${max} of your ${max + 6} title keywords on the Map. Run the scan again to cover 6 more keywords. Not searched on the Map: 6 of your ${max + 6} title keywords this scan ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role06 Lead". Your other sources still use all ${max + 6}.`);
-  assert.equal(line(words(max + 1)), `Searched ${max} of your ${max + 1} title keywords on the Map. Run the scan again to cover 1 more keyword. Not searched on the Map: 1 of your ${max + 1} title keywords this scan ("Role01 Lead"). The Map takes ${max} per scan and turns through your list, so the next scan starts at "Role01 Lead". Your other sources still use all ${max + 1}.`);
+  assert.equal(line(six), `Searched ${max} of your ${max + 6} title keywords on the Map. Run the scan again to cover 6 more keywords. Not searched on the Map: 6 of your ${max + 6} title keywords this scan ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes up to ${max} per scan, and the next scan starts at "Role06 Lead". Your other sources still use all ${max + 6}.`);
+  assert.equal(line(words(max + 1)), `Searched ${max} of your ${max + 1} title keywords on the Map. Run the scan again to cover 1 more keyword. Not searched on the Map: 1 of your ${max + 1} title keywords this scan ("Role01 Lead"). The Map takes up to ${max} per scan, and the next scan starts at "Role01 Lead". Your other sources still use all ${max + 1}.`);
   assert.match(line(words(max + 3)), /\("Role03 Lead", "Role02 Lead", "Role01 Lead"\)/, 'three are all named');
   assert.doesNotMatch(line(six, false), /other sources/);
   assert.equal(line(words(max)), null);
@@ -1445,7 +1445,11 @@ test('the next scan starts past the keywords this read answered, never past ones
 
 test('the not-searched line says a dry run saves nothing', () => {
   const line = indexUnsearchedLine(rotationConfig(30), { othersUseAll: true, saves: false });
-  assert.match(line, /the next scan would start at "Keyword25"/);
+  assert.match(line, /The next scan repeats the same keywords/);
+  assert.match(line, /the next scan would start at "Keyword01"/);
+  const rotated = indexUnsearchedLine(rotationConfig(30), { othersUseAll: false, saves: false, startAt: 24, answered: 1 });
+  assert.match(rotated, /would cover 23 more keywords/);
+  assert.match(rotated, /would start at "Keyword25"/);
   assert.match(line, /\(a dry run saves nothing\)/);
   assert.doesNotMatch(indexUnsearchedLine(rotationConfig(30), { othersUseAll: true }), /would start/);
 });
