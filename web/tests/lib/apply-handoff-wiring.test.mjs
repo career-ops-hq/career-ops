@@ -465,6 +465,23 @@ test("a drive that stopped before the form warns about an earlier CV, unless it 
   }
 });
 
+// A gap replaces the CV warnings the page shows, so it brings the reason for no CV
+// along. Without one the page keeps them, next to "couldn't finish".
+test("a drive that stopped before the form says why no CV was chosen, when it reports anything", async () => {
+  const stuck = { reached: false, turns: 1, reason: "stuck", steps: [] };
+  for (const [name, driveResult, over, codes] of [
+    ["an earlier CV is left", stuck, { earlierCv }, ["cv-ambiguous", "cv-may-remain"]],
+    ["still blocked", { ...stuck, held: true }, {}, ["cv-ambiguous", "submit-held"]],
+    ["nothing else to say", stuck, {}, []],
+    ["another fill has the page", { ...stuck, takenOver: () => true }, { earlierCv }, ["fill-ended"]],
+  ]) {
+    resetFixture({ driveResult, cvPath: null, ambiguous: true, ...over });
+    const done = (await postDrive({ answers: [] })).at(-1);
+    assert.equal(done.filled, false, name);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
+  }
+});
+
 test("drive read-back uses the agent's answers when no résumé is attached", async () => {
   resetFixture();
   globalThis.__applyFixture.session.fields = [

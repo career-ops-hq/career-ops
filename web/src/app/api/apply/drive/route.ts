@@ -106,7 +106,11 @@ export async function POST(req: Request) {
           // A page that is still blocked may never answer, so it is not read again. A fill
           // that has taken the page over reports an earlier CV itself.
           if (!result.reached || result.held) {
-            notFilled(result.reason, cvPath || result.takenOver?.() ? [] : earlierCvLeft(s.id));
+            const earlier = cvPath || result.takenOver?.() ? [] : earlierCvLeft(s.id);
+            // Any gap replaces the CV warnings on the page, so the reason for no CV goes
+            // along with it. With none, the page keeps them and says the AI couldn't finish.
+            const why = cvAmbiguous && !result.takenOver?.() && (earlier.length || aboutPage().length) ? [CV_ROLES_ISSUE] : [];
+            notFilled(result.reason, [...why, ...earlier]);
             return;
           }
           // Snapshot first: finalizing replaces s.fields.

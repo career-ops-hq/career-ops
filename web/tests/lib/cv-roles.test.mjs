@@ -170,9 +170,9 @@ test("an application number still never falls back to the company", async () => 
 
 test("every route that reports on the attachment passes the warning on", () => {
   assert.equal(CV_ROLES_ISSUE.level, "warn");
-  // The drive ends early when the form cannot be read back.
+  // The drive also ends early: before the form, and when it cannot be read back.
   const drive = readFileSync(join(SRC, "app", "api", "apply", "drive", "route.ts"), "utf8");
-  assert.equal(drive.match(/\? \[CV_ROLES_ISSUE\] : \[\]/g).length, 2);
+  assert.equal(drive.match(/\? \[CV_ROLES_ISSUE\] : \[\]/g).length, 3);
   for (const route of ["fill", "drive", "session"]) {
     const source = readFileSync(join(SRC, "app", "api", "apply", route, "route.ts"), "utf8");
     assert.match(source, /resolveSessionCv\(\{[^\n]*onAmbiguous:/, route);
