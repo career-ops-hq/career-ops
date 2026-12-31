@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
+import { captureExit } from './helpers/capture-exit.mjs';
+import { filterFingerprints, parseArgs, resumeRejected } from '../scan-ats-full.mjs';
 
 function childEnv(dir) {
   return {
@@ -67,46 +69,47 @@ const baseCheckpoint = {
   current: { name: 'greenhouse', resumeAt: 0, datasetLen: 1 },
 };
 
-function assertFresh(label, checkpoint, flag) {
-  const dir = mkdtempSync(join(tmpdir(), 'ats-full-soft-resume-'));
-  try {
-    const { preload, fetched } = prepare(dir);
-    writeCheckpoint(dir, checkpoint);
-    const result = run(dir, preload, [flag]);
-    const names = readFileSync(fetched, 'utf-8').split('\n').filter(Boolean);
-    const warned = /Starting a fresh sweep/.test(result.stderr || '');
-    const refused = /Error: checkpoint was written with different settings|changed since the checkpoint/.test(result.stderr || '');
-    if (result.status === 0 && warned && !refused && names.includes('sandbox-co-0')) {
-      pass(label);
-    } else {
-      fail(`${label}: status=${result.status} warned=${warned} refused=${refused} fetched=${names.join(',')}\n${(result.stderr || '').slice(-700)}`);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+// ── the decision ────────────────────────────────────────────────────
+{
+  const RUN = ['--ats', 'greenhouse', '--limit', '1', '--since', '7'];
+  const filters = filterFingerprints({ title_filter: { positive: ['director'] } });
+  const same = { ...baseCheckpoint, ats: ['greenhouse'], filters };
+  const otherAts = { ...same, ats: ['lever'], current: { name: 'lever', resumeAt: 0, datasetLen: 1 } };
+  const otherFilter = { ...same, filters: { ...filters, title_filter: 'stale-fingerprint' } };
+  const decide = (cp, freshOnMismatch) => {
+    const opts = parseArgs(['node', 'scan-ats-full.mjs', ...RUN]);
+    const { value, stderr } = captureExit(() => resumeRejected(cp, opts, filters, { freshOnMismatch }));
+    return { rejected: value, stderr };
+  };
+  for (const [label, cp, fresh, rejected, message] of [
+    ['a matching checkpoint is resumed', same, false, false, /^$/],
+    ['--resume-if-compatible starts fresh when the checkpoint lists a different ATS', otherAts, true, true, /ATS sources differ.*Starting a fresh sweep/],
+    ['--resume-if-compatible starts fresh when portals.yml filters changed', otherFilter, true, true, /portals\.yml title_filter\)\. Starting a fresh sweep/],
+    ['--resume refuses a different ATS', otherAts, false, true, /^Error: checkpoint was written with different settings/],
+    ['--resume refuses changed portals.yml filters', otherFilter, false, true, /^Error: portals\.yml title_filter changed since the checkpoint/],
+  ]) {
+    const got = decide(cp, fresh);
+    if (got.rejected === rejected && message.test(got.stderr)) pass(label);
+    else fail(`${label}: ${JSON.stringify(got)}`);
   }
 }
 
-assertFresh(
-  '--resume-if-compatible starts fresh when the checkpoint lists a different ATS',
-  { ...baseCheckpoint, ats: ['lever'], current: { name: 'lever', resumeAt: 0, datasetLen: 1 } },
-  '--resume-if-compatible',
-);
-
-assertFresh(
-  '--resume-if-compatible starts fresh when portals.yml filters changed',
-  { ...baseCheckpoint, ats: ['greenhouse'], filters: { title_filter: 'stale-fingerprint' } },
-  '--resume-if-compatible',
-);
-
-assertFresh(
-  '--resume-if-compatible starts fresh when the company list changed',
-  {
-    ...baseCheckpoint,
-    ats: ['greenhouse'],
-    current: { name: 'greenhouse', resumeAt: 0, datasetLen: 2, datasetHash: '0123456789abcdef' },
-  },
-  '--resume-if-compatible',
-);
+// ── the real sweep ──────────────────────────────────────────────────
+const freshDir = mkdtempSync(join(tmpdir(), 'ats-full-soft-resume-'));
+try {
+  const { preload, fetched } = prepare(freshDir);
+  writeCheckpoint(freshDir, { ...baseCheckpoint, ats: ['lever'], current: { name: 'lever', resumeAt: 0, datasetLen: 1 } });
+  const result = run(freshDir, preload, ['--resume-if-compatible']);
+  const names = readFileSync(fetched, 'utf-8').split('\n').filter(Boolean);
+  const warned = /Starting a fresh sweep/.test(result.stderr || '');
+  if (result.status === 0 && warned && names.includes('sandbox-co-0')) {
+    pass('--resume-if-compatible sweeps from the start instead of exiting on a mismatch');
+  } else {
+    fail(`mismatched checkpoint did not start fresh: status=${result.status} warned=${warned} fetched=${names.join(',')}\n${(result.stderr || '').slice(-700)}`);
+  }
+} finally {
+  rmSync(freshDir, { recursive: true, force: true });
+}
 
 const matchDir = mkdtempSync(join(tmpdir(), 'ats-full-soft-match-'));
 try {
@@ -147,23 +150,26 @@ try {
   rmSync(datasetStrictDir, { recursive: true, force: true });
 }
 
+// Only the filters differ, so nothing later in the run would stop it: a
+// checkpoint for another ATS also ends at its unavailable company list.
 const strictDir = mkdtempSync(join(tmpdir(), 'ats-full-strict-resume-'));
 try {
-  const { preload } = prepare(strictDir);
-  writeCheckpoint(strictDir, { ...baseCheckpoint, ats: ['lever'], current: { name: 'lever', resumeAt: 0, datasetLen: 1 } });
+  const { preload, fetched } = prepare(strictDir);
+  writeCheckpoint(strictDir, { ...baseCheckpoint, ats: ['greenhouse'], filters: { title_filter: 'stale-fingerprint' } });
   const refused = run(strictDir, preload, ['--resume']);
-  if (refused.status === 1 && /different settings/.test(refused.stderr || '')) {
-    pass('--resume still refuses a different ATS and exits 1');
+  const names = readFileSync(fetched, 'utf-8').split('\n').filter(Boolean);
+  if (refused.status === 1 && /changed since the checkpoint/.test(refused.stderr || '') && names.length === 0) {
+    pass('--resume exits 1 on a mismatch before it fetches a board');
   } else {
-    fail(`--resume did not refuse: status=${refused.status}\n${(refused.stderr || '').slice(-500)}`);
+    fail(`--resume did not refuse: status=${refused.status} fetched=${names.join(',')}\n${(refused.stderr || '').slice(-500)}`);
   }
 } finally {
   rmSync(strictDir, { recursive: true, force: true });
 }
 
-// A discarded checkpoint must not keep its own date window. --since 1 wrote
-// cutoffMs one day back. This run asks for 7. Leaving that cutoff in place
-// drops postings from three days ago.
+// A changed company list also starts fresh, and a discarded checkpoint must not
+// keep its own date window. --since 1 wrote cutoffMs one day back. This run
+// asks for 7. Leaving that cutoff in place drops postings from three days ago.
 const cutoffDir = mkdtempSync(join(tmpdir(), 'ats-full-cutoff-reset-'));
 try {
   const { preload, fetched, sinceFile } = prepare(cutoffDir);
@@ -182,7 +188,7 @@ try {
   const companyList = /greenhouse company list/.test(result.stderr || '');
   const warned = /Starting a fresh sweep/.test(result.stderr || '');
   if (result.status === 0 && companyList && warned && names.includes('sandbox-co-0') && ageDays >= 6 && ageDays <= 8) {
-    pass('--resume-if-compatible resets the date window when the company list discards the checkpoint');
+    pass('--resume-if-compatible starts fresh when the company list changed, with its own date window');
   } else {
     fail(`discarded checkpoint kept a stale cutoff: status=${result.status} companyList=${companyList} warned=${warned} fetched=${names.join(',')} ageDays=${ageDays}\n${(result.stderr || '').slice(-700)}`);
   }
