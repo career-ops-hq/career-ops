@@ -822,18 +822,22 @@ function printSummary(stats, { followupsEnabled = true, migration = null } = {})
 
 // ── CLI flags + help ────────────────────────────────────────────────
 
-const KNOWN_FLAGS = ['--summary', '--prune', '--help', '-h'];
+const KNOWN_FLAGS = ['--health', '--summary', '--prune', '--help', '-h'];
 
 const USAGE = `Usage:
   node stats.mjs             # full JSON stats to stdout
+  node stats.mjs --health    # scan and portal health, scoring reasons for pending postings
   node stats.mjs --summary   # human-readable table
   node stats.mjs --prune     # include read-only portal recommendations (also with --summary)
   node stats.mjs --help|-h   # print this usage block and exit`;
 
-if (isMainModule(import.meta.url)) {
-  const args = process.argv.slice(2);
-
+async function main(args) {
   validateFlags(args, KNOWN_FLAGS, USAGE);
+
+  if (args.includes('--health')) {
+    const { printPipelineHealth } = await import('./lib/stats-health.mjs');
+    return printPipelineHealth(DATA_ROOT, ROOT, APPS_FILE);
+  }
 
   const stats = computeAllStats({ prune: args.includes('--prune') });
   let migration = null;
@@ -845,3 +849,5 @@ if (isMainModule(import.meta.url)) {
   if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
   else console.log(JSON.stringify(stats, null, 2));
 }
+
+if (isMainModule(import.meta.url)) await main(process.argv.slice(2));
