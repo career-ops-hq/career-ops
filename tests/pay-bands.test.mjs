@@ -20,6 +20,7 @@ const show = (v) => JSON.stringify(v);
 const SPRINGFIELD = homePlace('Springfield, IL');
 const PEORIA = homePlace('Peoria, IL');
 const AUSTIN = homePlace('Austin, TX');
+check(show(homePlace('Austin, tx')) === show(AUSTIN), 'homePlace reads a lower-case state code');
 
 check(show(SPRINGFIELD) === show({ city: 'Springfield', state: 'IL' }), 'homePlace reads "City, ST"');
 check(show(homePlace('Illinois')) === show({ state: 'IL' }), 'homePlace reads a state name');
