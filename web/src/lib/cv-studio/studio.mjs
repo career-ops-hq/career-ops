@@ -25,8 +25,13 @@
  *
  * @typedef {{kind: "tailored"}|{kind: "base"}|{kind: "custom", text: string, keywords: string[]}} BulletUse
  * @typedef {{length: "full"|"one-page", tone: "tailored"|"conservative"}} Preset
+ * @typedef {{t: "section", title: string, kind: string}
+ *   | {t: "item", section: {title: string, kind: string}, kind: string, label: string}
+ *   | {t: "bullet", section: {title: string, kind: string}, item: {kind: string, label: string}, tailored: string, base: string|null}
+ *   | {t: "restored", item: {section: {title: string, kind: string}, kind: string, label: string}, text: string}} EditAnchor
  * @typedef {{v: 1, sourceHash: string, preset: Preset, use: Record<string, BulletUse>,
- *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>}} StudioEdits
+ *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>,
+ *            anchors: Record<string, EditAnchor>}} StudioEdits
  */
 
 export const DEFAULT_PRESET = Object.freeze({ length: "full", tone: "tailored" });
@@ -136,7 +141,7 @@ export function restoredId(itemId, index) {
 
 /** @param {string} sourceHash @returns {StudioEdits} */
 export function emptyEdits(sourceHash) {
-  return { v: 1, sourceHash, preset: { ...DEFAULT_PRESET }, use: {}, hidden: [], shown: [], order: {}, restored: {} };
+  return { v: 1, sourceHash, preset: { ...DEFAULT_PRESET }, use: {}, hidden: [], shown: [], order: {}, restored: {}, anchors: {} };
 }
 
 /** True when Reset would change nothing. A fresh object here would still count as a new undo step. */
@@ -150,19 +155,301 @@ function isUntouched(edits) {
     && Object.keys(edits.restored).length === 0;
 }
 
+const blockKey = (kind, text) => `${kind}\u0000${text}`;
+const oneMatch = (list) => (Array.isArray(list) && list.length === 1 ? list[0] : null);
+
+function pushTo(map, key, value) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function anchorOfSection(s) {
+  return { t: "section", title: s.title, kind: s.kind };
+}
+
+function anchorOfItem(s, it) {
+  return { t: "item", section: { title: s.title, kind: s.kind }, kind: it.kind, label: it.label };
+}
+
+function anchorOfBullet(s, it, b) {
+  return { t: "bullet", section: { title: s.title, kind: s.kind }, item: { kind: it.kind, label: it.label }, tailored: b.tailored, base: b.base };
+}
+
+function anchorOfRestored(itemAnchor, text) {
+  return { t: "restored", item: { section: itemAnchor.section, kind: itemAnchor.kind, label: itemAnchor.label }, text };
+}
+
+/** Every block id in `doc` mapped to what it is, so a later CV can find it again. */
+function anchorIndex(doc) {
+  const map = new Map();
+  for (const s of doc.sections) {
+    map.set(s.id, anchorOfSection(s));
+    for (const it of s.items) {
+      const itemAnchor = anchorOfItem(s, it);
+      map.set(it.id, itemAnchor);
+      for (const b of it.bullets) map.set(b.id, anchorOfBullet(s, it, b));
+      (it.restorable ?? []).forEach((r, i) => map.set(restoredId(it.id, i), anchorOfRestored(itemAnchor, r.text)));
+    }
+  }
+  return map;
+}
+
 /**
- * Edits saved against another version of the tailored CV are dropped rather
- * than misapplied to whatever bullets now sit at the same ids. Null when `raw`
- * is not a v1 edits object at all.
+ * Record what every edit points at in `doc`. Kept on the edits object so a
+ * regenerated CV can match edits by content instead of by position.
  *
- * @param {unknown} raw
- * @param {string} sourceHash
- * @returns {{edits: StudioEdits, stale: boolean} | null}
+ * @param {StudioEdits} edits
+ * @param {StudioDoc} doc
+ * @returns {StudioEdits}
  */
-export function parseEdits(raw, sourceHash) {
-  const r = /** @type {any} */ (raw);
-  if (!r || r.v !== 1 || typeof r.sourceHash !== "string") return null;
-  if (r.sourceHash !== sourceHash) return { edits: emptyEdits(sourceHash), stale: true };
+export function anchorEdits(edits, doc) {
+  const index = anchorIndex(doc);
+  const anchors = {};
+  const add = (id) => {
+    const anchor = index.get(id);
+    if (anchor) anchors[id] = anchor;
+  };
+  edits.hidden.forEach(add);
+  edits.shown.forEach(add);
+  for (const [parent, list] of Object.entries(edits.order)) {
+    add(parent);
+    list.forEach(add);
+  }
+  for (const id of Object.keys(edits.use)) add(id);
+  for (const [itemId, list] of Object.entries(edits.restored)) {
+    add(itemId);
+    list.forEach((i) => add(restoredId(itemId, i)));
+  }
+  return { ...edits, anchors };
+}
+
+/** Edits without their anchors, for hashing: anchors are not edits. */
+export function withoutAnchors(edits) {
+  const { anchors: _anchors, ...rest } = edits;
+  return rest;
+}
+
+function readAnchor(a) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const str = (x) => typeof x === "string";
+  const section = (v) => (v && typeof v === "object" && str(v.title) && str(v.kind) ? { title: v.title, kind: v.kind } : null);
+  const itemRef = (v) => (v && typeof v === "object" && str(v.kind) && str(v.label) ? { kind: v.kind, label: v.label } : null);
+  if (a.t === "section" && str(a.title) && str(a.kind)) return { t: "section", title: a.title, kind: a.kind };
+  if (a.t === "item") {
+    const sec = section(a.section);
+    if (sec && str(a.kind) && str(a.label)) return { t: "item", section: sec, kind: a.kind, label: a.label };
+  }
+  if (a.t === "bullet") {
+    const sec = section(a.section);
+    const item = itemRef(a.item);
+    if (sec && item && str(a.tailored) && (a.base === null || str(a.base))) {
+      return { t: "bullet", section: sec, item, tailored: a.tailored, base: a.base ?? null };
+    }
+  }
+  if (a.t === "restored" && str(a.text)) {
+    const sec = a.item ? section(a.item.section) : null;
+    const item = itemRef(a.item);
+    if (sec && item) return { t: "restored", item: { section: sec, kind: item.kind, label: item.label }, text: a.text };
+  }
+  return null;
+}
+
+/** The saved anchors, or null when the edits were stored before anchors existed. */
+function readAnchors(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out = {};
+  for (const [id, a] of Object.entries(v)) {
+    const anchor = readAnchor(a);
+    if (anchor) out[id] = anchor;
+  }
+  return out;
+}
+
+/** Sections, items and bullets of `doc` grouped by what they are, to match anchors against. */
+function matchMaps(doc) {
+  const sections = new Map();
+  const items = new Map();
+  const bullets = new Map();
+  for (const s of doc.sections) {
+    pushTo(sections, blockKey(s.kind, s.title), s);
+    const itemMap = new Map();
+    for (const it of s.items) {
+      pushTo(itemMap, blockKey(it.kind, it.label), it);
+      const tailored = new Map();
+      const base = new Map();
+      const restorable = new Map();
+      for (const b of it.bullets) {
+        pushTo(tailored, b.tailored, b.id);
+        if (b.base !== null) pushTo(base, b.base, b.id);
+      }
+      (it.restorable ?? []).forEach((r, i) => pushTo(restorable, r.text, i));
+      bullets.set(it.id, { tailored, base, restorable });
+    }
+    items.set(s.id, itemMap);
+  }
+  return { sections, items, bullets };
+}
+
+/**
+ * Find the block `anchor` names in the regenerated doc. A match that is not
+ * unique is no match: a wrong edit is worse than a lost one.
+ *
+ * @returns {{id: string, present?: boolean} | null}
+ */
+function resolveAnchor(anchor, maps) {
+  if (!anchor) return null;
+  if (anchor.t === "section") {
+    const s = oneMatch(maps.sections.get(blockKey(anchor.kind, anchor.title)));
+    return s ? { id: s.id } : null;
+  }
+  const sec = anchor.t === "restored" ? anchor.item.section : anchor.section;
+  const ref = anchor.t === "item" ? anchor : anchor.item;
+  const s = oneMatch(maps.sections.get(blockKey(sec.kind, sec.title)));
+  if (!s) return null;
+  const it = oneMatch(maps.items.get(s.id).get(blockKey(ref.kind, ref.label)));
+  if (!it) return null;
+  if (anchor.t === "item") return { id: it.id };
+  const look = maps.bullets.get(it.id);
+  if (anchor.t === "bullet") {
+    const exact = oneMatch(look.tailored.get(anchor.tailored));
+    if (exact) return { id: exact };
+    if (anchor.base !== null && anchor.base !== undefined) {
+      const byBase = oneMatch(look.base.get(anchor.base));
+      if (byBase) return { id: byBase };
+    }
+    return null;
+  }
+  const index = oneMatch(look.restorable.get(anchor.text));
+  if (index !== null) return { id: restoredId(it.id, index), restored: true };
+  // The new CV may now carry this original as a regular bullet.
+  const now = [...new Set([...(look.tailored.get(anchor.text) ?? []), ...(look.base.get(anchor.text) ?? [])])];
+  const sole = oneMatch(now);
+  return sole ? { id: sole, present: true } : null;
+}
+
+/** "Use original" needs the cv.md bullet itself to match, not just the tailored text. */
+function resolveBaseAnchor(anchor, maps) {
+  if (!anchor || anchor.t !== "bullet" || typeof anchor.base !== "string") return null;
+  const s = oneMatch(maps.sections.get(blockKey(anchor.section.kind, anchor.section.title)));
+  if (!s) return null;
+  const it = oneMatch(maps.items.get(s.id).get(blockKey(anchor.item.kind, anchor.item.label)));
+  if (!it) return null;
+  const id = oneMatch(maps.bullets.get(it.id).base.get(anchor.base));
+  return id ? { id } : null;
+}
+
+function clipText(text, max = 60) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+function describeAnchor(anchor, id) {
+  if (!anchor) return `edit on ${id}`;
+  if (anchor.t === "section") return `section "${anchor.title}"`;
+  if (anchor.t === "item") return `"${anchor.label}" in ${anchor.section.title}`;
+  if (anchor.t === "bullet") return `"${clipText(anchor.tailored)}" in ${anchor.item.label} (${anchor.section.title})`;
+  const it = anchor.item;
+  return `original "${clipText(anchor.text)}" in ${it.label} (${it.section.title})`;
+}
+
+function naturalChildren(doc, parentId, restored) {
+  const section = doc.sections.find((s) => s.id === parentId);
+  if (section) return section.items.map((i) => i.id);
+  for (const s of doc.sections) {
+    for (const it of s.items) {
+      if (it.id !== parentId) continue;
+      return [...it.bullets.map((b) => b.id), ...(restored[it.id] ?? []).map((i) => restoredId(it.id, i))];
+    }
+  }
+  return [];
+}
+
+/**
+ * Match edits saved against an older tailored CV onto `doc`: preset always,
+ * hide/show/reorder and added-back originals where their anchors still match
+ * uniquely. Whatever cannot be matched is listed in `unmatched`.
+ *
+ * @param {StudioEdits} edits
+ * @param {StudioDoc} doc
+ * @returns {{edits: StudioEdits, unmatched: string[]}}
+ */
+export function carryEdits(edits, doc) {
+  const anchors = edits.anchors ?? {};
+  const maps = matchMaps(doc);
+  const unmatched = [];
+  const resolve = (id) => (anchors[id] ? resolveAnchor(anchors[id], maps) : null);
+  const carried = { ...emptyEdits(edits.sourceHash), preset: { ...edits.preset } };
+
+  for (const [itemId, list] of Object.entries(edits.restored)) {
+    for (const oldIndex of list) {
+      const rid = restoredId(itemId, oldIndex);
+      const r = resolve(rid);
+      if (r?.present) continue;
+      const m = r && r.restored ? r.id.match(/r(\d+)$/) : null;
+      if (!m) {
+        unmatched.push(`restore ${describeAnchor(anchors[rid], rid)}`);
+        continue;
+      }
+      const target = r.id.slice(0, r.id.length - m[0].length);
+      const kept = (carried.restored[target] ??= []);
+      const index = Number(m[1]);
+      if (!kept.includes(index)) kept.push(index);
+    }
+  }
+
+  const mapIds = (ids, verb) => {
+    const out = [];
+    for (const id of ids) {
+      const r = resolve(id);
+      if (!r) {
+        unmatched.push(`${verb} ${describeAnchor(anchors[id], id)}`);
+        continue;
+      }
+      if (!out.includes(r.id)) out.push(r.id);
+    }
+    return out;
+  };
+  carried.hidden = mapIds(edits.hidden, "hide");
+  carried.shown = mapIds(edits.shown, "show");
+
+  for (const [id, choice] of Object.entries(edits.use)) {
+    if (choice.kind === "tailored") continue;
+    const anchor = anchors[id];
+    if (choice.kind === "base") {
+      const r = resolveBaseAnchor(anchor, maps);
+      if (r) carried.use[r.id] = { kind: "base" };
+      else unmatched.push(`use the original wording for ${describeAnchor(anchor, id)}`);
+      continue;
+    }
+    unmatched.push(`custom wording "${clipText(choice.text)}" for ${describeAnchor(anchor, id)}`);
+  }
+
+  for (const [parentId, list] of Object.entries(edits.order)) {
+    const parent = resolve(parentId);
+    if (!parent) {
+      unmatched.push(`reorder ${describeAnchor(anchors[parentId], parentId)}`);
+      continue;
+    }
+    const children = naturalChildren(doc, parent.id, carried.restored);
+    if (children.length < 2) continue;
+    const mapped = [];
+    for (const id of list) {
+      const r = resolve(id);
+      if (!r || !children.includes(r.id)) {
+        unmatched.push(`move ${describeAnchor(anchors[id], id)}`);
+        continue;
+      }
+      if (!mapped.includes(r.id)) mapped.push(r.id);
+    }
+    for (const child of children) if (!mapped.includes(child)) mapped.push(child);
+    if (mapped.length >= 2 && mapped.some((id, k) => id !== children[k])) carried.order[parent.id] = mapped;
+  }
+
+  return { edits: carried, unmatched };
+}
+
+function normalizeEdits(r, sourceHash, anchors) {
   const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
   const record = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
   const use = Object.fromEntries(
@@ -171,21 +458,40 @@ export function parseEdits(raw, sourceHash) {
       .map(([k, u]) => [k, u.kind === "custom" ? { kind: "custom", text: u.text, keywords: strings(u.keywords) } : { kind: u.kind }]),
   );
   return {
-    edits: {
-      v: 1,
-      sourceHash,
-      preset: {
-        length: r.preset?.length === "one-page" ? "one-page" : "full",
-        tone: r.preset?.tone === "conservative" ? "conservative" : "tailored",
-      },
-      use,
-      hidden: strings(r.hidden),
-      shown: strings(r.shown),
-      order: Object.fromEntries(Object.entries(record(r.order)).map(([k, v]) => [k, strings(v)])),
-      restored: Object.fromEntries(Object.entries(record(r.restored)).map(([k, v]) => [k, Array.isArray(v) ? v.filter(Number.isInteger) : []])),
+    v: 1,
+    sourceHash,
+    preset: {
+      length: r.preset?.length === "one-page" ? "one-page" : "full",
+      tone: r.preset?.tone === "conservative" ? "conservative" : "tailored",
     },
-    stale: false,
+    use,
+    hidden: strings(r.hidden),
+    shown: strings(r.shown),
+    order: Object.fromEntries(Object.entries(record(r.order)).map(([k, v]) => [k, strings(v)])),
+    restored: Object.fromEntries(Object.entries(record(r.restored)).map(([k, v]) => [k, Array.isArray(v) ? v.filter(Number.isInteger) : []])),
+    anchors,
   };
+}
+
+/**
+ * Edits saved against another version of the tailored CV. With the new `doc`
+ * they are matched on their anchors and carried over where they still fit;
+ * without it they are dropped. Null when `raw` is not a v1 edits object.
+ *
+ * @param {unknown} raw
+ * @param {string} sourceHash
+ * @param {StudioDoc} [doc]
+ * @returns {{edits: StudioEdits, stale: boolean, unmatched?: string[]} | null}
+ */
+export function parseEdits(raw, sourceHash, doc) {
+  const r = /** @type {any} */ (raw);
+  if (!r || r.v !== 1 || typeof r.sourceHash !== "string") return null;
+  const anchors = readAnchors(r.anchors);
+  const edits = normalizeEdits(r, sourceHash, anchors ?? {});
+  if (r.sourceHash === sourceHash) return { edits, stale: false };
+  if (!doc || anchors === null) return { edits: emptyEdits(sourceHash), stale: true };
+  const { edits: carried, unmatched } = carryEdits(edits, doc);
+  return { edits: { ...carried, sourceHash, anchors: {} }, stale: true, unmatched };
 }
 
 /**
