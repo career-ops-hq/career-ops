@@ -30,3 +30,11 @@ test('Block D keeps the period of a range that repeats its ISO code', () => {
   const other = md.replace('30 USD - 35 USD', '40 USD - 45 USD');
   assert.equal(withoutUnstatedPeriod(fields, '30 USD - 35 USD', other).comp_period, null);
 });
+
+test('Block D in another currency does not keep the stored period', () => {
+  const fields = { comp_period: 'hour', comp_min: 30, comp_max: 35, comp_currency: 'USD' };
+  const md = '## D) Comp\n\nJD salary: 30 EUR - 35 EUR per hour.\n\n## E) Next\n';
+  assert.equal(withoutUnstatedPeriod(fields, '30 USD - 35 USD', md).comp_period, null);
+  const same = md.replaceAll('EUR', 'USD');
+  assert.equal(withoutUnstatedPeriod(fields, '30 USD - 35 USD', same).comp_period, 'hour');
+});
