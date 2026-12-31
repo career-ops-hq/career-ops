@@ -303,6 +303,114 @@ test("saved moves are reported when the new list has too few children to keep an
   assert.deepEqual(parsed.unmatched, ['move "Designed fraud pipeline on Kafka & Flink" in TechFin Corp (Work Experience)']);
 });
 
+const ACME_ONE_BULLET = `<html><body><div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul><li>Built the data pipeline</li></ul></div>
+  </div></body></html>`;
+
+const ACME_MD = `# Jordan Rivera
+
+## Work Experience
+
+### Acme -- Remote
+
+- Built the data pipeline
+`;
+
+test("an anchor that does not identify one block in the saved doc is reported, not carried onto a survivor", () => {
+  const twoRoles = `<html><body><div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul><li>Role one bullet.</li></ul></div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul><li>Role two bullet.</li></ul></div>
+  </div></body></html>`;
+  const oneRole = `<html><body><div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul><li>Role one bullet.</li></ul></div>
+  </div></body></html>`;
+  const doc1 = docOf(twoRoles, "h1", "");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "toggle", id: "s0i1" }, doc1), doc1);
+  assert.equal(anchored.anchors.s0i1.ambiguous, true);
+  const doc2 = docOf(oneRole, "h2", "");
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", doc2);
+  assert.deepEqual(parsed.edits.hidden, []);
+  assert.deepEqual(parsed.unmatched, ['hide "Acme" in Work Experience']);
+});
+
+test("duplicate tailored bullets in the new CV are reported, not resolved through the base fallback", () => {
+  const doc1 = docOf(ACME_ONE_BULLET, "h1", ACME_MD);
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "toggle", id: "s0i0b0" }, doc1), doc1);
+  const twoSame = ACME_ONE_BULLET.replace("<li>Built the data pipeline</li>", "<li>Built the data pipeline</li><li>Built the data pipeline</li>");
+  const doc2 = docOf(twoSame, "h2", ACME_MD);
+  assert.equal(doc2.sections[0].items[0].bullets.length, 2);
+  assert.equal(doc2.sections[0].items[0].bullets[1].base, null);
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", doc2);
+  assert.deepEqual(parsed.edits.hidden, []);
+  assert.deepEqual(parsed.unmatched, ['hide "Built the data pipeline" in Acme (Work Experience)']);
+});
+
+const COLLIDE_OLD_HTML = `<html><body><div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul>
+      <li>Alpha ledger project</li>
+      <li>Beta ledger project</li>
+    </ul></div>
+  </div></body></html>`;
+
+const COLLIDE_MD = `# Jordan Rivera
+
+## Work Experience
+
+### Acme -- Remote
+
+- Alpha ledger project
+- Beta ledger project
+`;
+
+// The regenerated CV has one bullet: Alpha's tailored wording on Beta's original.
+function collidedDoc() {
+  const doc = docOf(COLLIDE_OLD_HTML.replace("<li>Beta ledger project</li>", ""), "h2", COLLIDE_MD);
+  const bullet = doc.sections[0].items[0].bullets[0];
+  assert.equal(bullet.tailored, "Alpha ledger project");
+  bullet.base = "Beta ledger project";
+  return doc;
+}
+
+test("two saved use choices that land on one bullet are both reported, not overwritten", () => {
+  const doc1 = docOf(COLLIDE_OLD_HTML, "h1", COLLIDE_MD);
+  let edits = studioReducer(emptyEdits("h1"), { type: "use", id: "s0i0b0", use: { kind: "tailored" } }, doc1);
+  edits = studioReducer(edits, { type: "use", id: "s0i0b1", use: { kind: "base" } }, doc1);
+  const anchored = anchorEdits(edits, doc1);
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", collidedDoc());
+  assert.deepEqual(parsed.edits.use, {});
+  assert.deepEqual(parsed.unmatched, [
+    'use the tailored wording for "Alpha ledger project" in Acme (Work Experience)',
+    'use the original wording for "Beta ledger project" in Acme (Work Experience)',
+  ]);
+});
+
+test("a show and a hide that land on one bullet are both reported, not one silently winning", () => {
+  const doc1 = docOf(COLLIDE_OLD_HTML, "h1", COLLIDE_MD);
+  const edits = { ...emptyEdits("h1"), shown: ["s0i0b0"], hidden: ["s0i0b1"] };
+  const anchored = anchorEdits(edits, doc1);
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", collidedDoc());
+  assert.deepEqual(parsed.edits.hidden, []);
+  assert.deepEqual(parsed.edits.shown, []);
+  assert.deepEqual(parsed.unmatched, [
+    'hide "Beta ledger project" in Acme (Work Experience)',
+    'show "Alpha ledger project" in Acme (Work Experience)',
+  ]);
+});
+
+test("identical choices that land on one bullet merge into one edit", () => {
+  const doc1 = docOf(COLLIDE_OLD_HTML, "h1", COLLIDE_MD);
+  let edits = studioReducer(emptyEdits("h1"), { type: "use", id: "s0i0b0", use: { kind: "tailored" } }, doc1);
+  edits = studioReducer(edits, { type: "use", id: "s0i0b1", use: { kind: "tailored" } }, doc1);
+  const anchored = anchorEdits(edits, doc1);
+  const parsed = parseEdits(JSON.parse(JSON.stringify(anchored)), "h2", collidedDoc());
+  assert.deepEqual(parsed.edits.use, { s0i0b0: { kind: "tailored" } });
+  assert.deepEqual(parsed.unmatched, []);
+});
+
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 function workspace() {

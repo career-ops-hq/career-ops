@@ -25,11 +25,11 @@
  *
  * @typedef {{kind: "tailored"}|{kind: "base"}|{kind: "custom", text: string, keywords: string[]}} BulletUse
  * @typedef {{length: "full"|"one-page", tone: "tailored"|"conservative"}} Preset
- * @typedef {{t: "section", title: string, kind: string}
- *   | {t: "item", section: {title: string, kind: string}, kind: string, label: string}
- *   | {t: "bullet", section: {title: string, kind: string}, item: {kind: string, label: string}, tailored: string, base: string|null}
- *   | {t: "restored", item: {section: {title: string, kind: string}, kind: string, label: string}, text: string}
- *   | {t: "root"}} EditAnchor
+ * @typedef {{t: "section", title: string, kind: string, ambiguous?: boolean}
+ *   | {t: "item", section: {title: string, kind: string}, kind: string, label: string, ambiguous?: boolean}
+ *   | {t: "bullet", section: {title: string, kind: string}, item: {kind: string, label: string}, tailored: string, base: string|null, ambiguous?: boolean}
+ *   | {t: "restored", item: {section: {title: string, kind: string}, kind: string, label: string}, text: string, ambiguous?: boolean}
+ *   | {t: "root", ambiguous?: boolean}} EditAnchor
  * @typedef {{v: 1, sourceHash: string, preset: Preset, use: Record<string, BulletUse>,
  *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>,
  *            anchors: Record<string, EditAnchor>}} StudioEdits
@@ -208,10 +208,15 @@ function anchorIndex(doc) {
  */
 export function anchorEdits(edits, doc) {
   const index = anchorIndex(doc);
+  const maps = matchMaps(doc);
   const anchors = {};
   const add = (id) => {
     const anchor = index.get(id);
-    if (anchor) anchors[id] = anchor;
+    if (!anchor) return;
+    // An anchor that does not name this exact block in the saved doc (two roles
+    // at one company, duplicate bullets) cannot tell blocks apart later.
+    const resolved = resolveAnchor(anchor, maps);
+    anchors[id] = resolved && resolved.id === id ? anchor : { ...anchor, ambiguous: true };
   };
   edits.hidden.forEach(add);
   edits.shown.forEach(add);
@@ -236,25 +241,26 @@ export function withoutAnchors(edits) {
 function readAnchor(a) {
   if (!a || typeof a !== "object" || Array.isArray(a)) return null;
   const str = (x) => typeof x === "string";
+  const flagged = (anchor) => (a.ambiguous === true ? { ...anchor, ambiguous: true } : anchor);
   const section = (v) => (v && typeof v === "object" && str(v.title) && str(v.kind) ? { title: v.title, kind: v.kind } : null);
   const itemRef = (v) => (v && typeof v === "object" && str(v.kind) && str(v.label) ? { kind: v.kind, label: v.label } : null);
-  if (a.t === "root") return { t: "root" };
-  if (a.t === "section" && str(a.title) && str(a.kind)) return { t: "section", title: a.title, kind: a.kind };
+  if (a.t === "root") return flagged({ t: "root" });
+  if (a.t === "section" && str(a.title) && str(a.kind)) return flagged({ t: "section", title: a.title, kind: a.kind });
   if (a.t === "item") {
     const sec = section(a.section);
-    if (sec && str(a.kind) && str(a.label)) return { t: "item", section: sec, kind: a.kind, label: a.label };
+    if (sec && str(a.kind) && str(a.label)) return flagged({ t: "item", section: sec, kind: a.kind, label: a.label });
   }
   if (a.t === "bullet") {
     const sec = section(a.section);
     const item = itemRef(a.item);
     if (sec && item && str(a.tailored) && (a.base === null || str(a.base))) {
-      return { t: "bullet", section: sec, item, tailored: a.tailored, base: a.base ?? null };
+      return flagged({ t: "bullet", section: sec, item, tailored: a.tailored, base: a.base ?? null });
     }
   }
   if (a.t === "restored" && str(a.text)) {
     const sec = a.item ? section(a.item.section) : null;
     const item = itemRef(a.item);
-    if (sec && item) return { t: "restored", item: { section: sec, kind: item.kind, label: item.label }, text: a.text };
+    if (sec && item) return flagged({ t: "restored", item: { section: sec, kind: item.kind, label: item.label }, text: a.text });
   }
   return null;
 }
@@ -302,7 +308,7 @@ function matchMaps(doc) {
  * @returns {{id: string, present?: boolean} | null}
  */
 function resolveAnchor(anchor, maps) {
-  if (!anchor) return null;
+  if (!anchor || anchor.ambiguous) return null;
   if (anchor.t === "root") return { id: "root" };
   if (anchor.t === "section") {
     const s = oneMatch(maps.sections.get(blockKey(anchor.kind, anchor.title)));
@@ -317,8 +323,11 @@ function resolveAnchor(anchor, maps) {
   if (anchor.t === "item") return { id: it.id };
   const look = maps.bullets.get(it.id);
   if (anchor.t === "bullet") {
-    const exact = oneMatch(look.tailored.get(anchor.tailored));
-    if (exact) return { id: exact };
+    const exact = look.tailored.get(anchor.tailored);
+    // Several bullets share this wording: no match, and never settle it with
+    // the base lookup, which would pick whichever one happens to own that original.
+    if (exact && exact.length > 1) return null;
+    if (exact && exact.length === 1) return { id: exact[0] };
     if (anchor.base !== null && anchor.base !== undefined) {
       const byBase = oneMatch(look.base.get(anchor.base));
       if (byBase) return { id: byBase };
@@ -336,7 +345,7 @@ function resolveAnchor(anchor, maps) {
 
 /** "Use original" needs the cv.md bullet itself to match, not just the tailored text. */
 function resolveBaseAnchor(anchor, maps) {
-  if (!anchor || anchor.t !== "bullet" || typeof anchor.base !== "string") return null;
+  if (!anchor || anchor.ambiguous || anchor.t !== "bullet" || typeof anchor.base !== "string") return null;
   const s = oneMatch(maps.sections.get(blockKey(anchor.section.kind, anchor.section.title)));
   if (!s) return null;
   const it = oneMatch(maps.items.get(s.id).get(blockKey(anchor.item.kind, anchor.item.label)));
@@ -405,36 +414,69 @@ export function carryEdits(edits, doc) {
     }
   }
 
-  const mapIds = (ids, verb) => {
-    const out = [];
-    for (const id of ids) {
-      const r = resolve(id);
-      if (!r) {
-        unmatched.push(`${verb} ${describeAnchor(anchors[id], id)}`);
-        continue;
-      }
-      if (!out.includes(r.id)) out.push(r.id);
-    }
-    return out;
+  // Every hide, show and wording choice that matched a block of the new CV,
+  // grouped by the block it lands on. Two saved blocks can resolve to one
+  // block; when they disagree on what it should be, neither edit is applied
+  // and both are reported rather than one silently replacing the other.
+  const landed = new Map();
+  const land = (target, source, value, apply, message) => {
+    const entry = { source, value, apply, message };
+    const list = landed.get(target);
+    if (list) list.push(entry);
+    else landed.set(target, [entry]);
   };
-  carried.hidden = mapIds(edits.hidden, "hide");
-  carried.shown = mapIds(edits.shown, "show");
+
+  for (const id of edits.hidden) {
+    const r = resolve(id);
+    const message = `hide ${describeAnchor(anchors[id], id)}`;
+    if (!r) {
+      unmatched.push(message);
+      continue;
+    }
+    land(r.id, id, "hidden", () => { if (!carried.hidden.includes(r.id)) carried.hidden.push(r.id); }, message);
+  }
+  for (const id of edits.shown) {
+    const r = resolve(id);
+    const message = `show ${describeAnchor(anchors[id], id)}`;
+    if (!r) {
+      unmatched.push(message);
+      continue;
+    }
+    land(r.id, id, "shown", () => { if (!carried.shown.includes(r.id)) carried.shown.push(r.id); }, message);
+  }
 
   for (const [id, choice] of Object.entries(edits.use)) {
     const anchor = anchors[id];
     if (choice.kind === "tailored") {
       const r = resolve(id);
-      if (r) carried.use[r.id] = { kind: "tailored" };
-      else unmatched.push(`use the tailored wording for ${describeAnchor(anchor, id)}`);
+      const message = `use the tailored wording for ${describeAnchor(anchor, id)}`;
+      if (!r) {
+        unmatched.push(message);
+        continue;
+      }
+      land(r.id, id, "use:tailored", () => { carried.use[r.id] = { kind: "tailored" }; }, message);
       continue;
     }
     if (choice.kind === "base") {
       const r = resolveBaseAnchor(anchor, maps);
-      if (r) carried.use[r.id] = { kind: "base" };
-      else unmatched.push(`use the original wording for ${describeAnchor(anchor, id)}`);
+      const message = `use the original wording for ${describeAnchor(anchor, id)}`;
+      if (!r) {
+        unmatched.push(message);
+        continue;
+      }
+      land(r.id, id, "use:base", () => { carried.use[r.id] = { kind: "base" }; }, message);
       continue;
     }
     unmatched.push(`custom wording "${clipText(choice.text, Infinity)}" for ${describeAnchor(anchor, id)}`);
+  }
+
+  for (const list of landed.values()) {
+    const conflict = new Set(list.map((e) => e.source)).size > 1 && new Set(list.map((e) => e.value)).size > 1;
+    if (conflict) {
+      for (const e of list) unmatched.push(e.message);
+      continue;
+    }
+    for (const e of list) e.apply();
   }
 
   for (const [parentId, list] of Object.entries(edits.order)) {
