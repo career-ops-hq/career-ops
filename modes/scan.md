@@ -461,10 +461,13 @@ How it works:
 
 ## Output Summary
 
+When the Map reports partial title coverage, include the searched count, total and how many additional keywords the next window covers. Offer another scan when it will cover more. Wait for the user to agree and respect any retry delay. For dry runs explain that no position was saved. Omit the coverage row when the scanner gives no coverage line.
+
 ```text
 Portal Scan — {YYYY-MM-DD}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 Queries executed: N
+Map coverage: N of T title keywords searched, M more in the next window (when reported)
 Offers found: N total
 Filtered by title: N relevant
 Duplicates: N (already evaluated or in pipeline)
