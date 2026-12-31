@@ -809,12 +809,17 @@ export function formatInviteNote(signals = {}) {
 // committed here is the distilled result: the guards in the self-test below pin
 // the colon- and hash-before-`id` shapes specifically, because an earlier draft
 // of this fix diverged on exactly those.
-const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*id)?[\s:#]*|job\s*id[:\s#]*)((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
+//
+// The label is also spelled "Number" or "No." ("Requisition Number: 48213"), the
+// way extractReqNumber (tracker-parse.mjs) reads it in the notes. "no" is a word
+// too, so it counts only with a `.`, `:` or `#` after it.
+// A calendar date after a label is not an id there either.
+const REQ_ID_LABELLED = /\b(?:req(?:uisition)?\.?(?:\s*(?:id|number|no(?=\s*[.:#])\.?))?[\s:#]*|job\s*(?:id|number|no(?=\s*[.:#])\.?)[:\s#]*)(?!\d{4}-\d{2}-\d{2}(?!\d))((?:[A-Z]{1,3}[-_]?)?\d{3,10}(?:-\d{3,10})*)\b(?!-\d{3})/i;
 const REQ_ID_PREFIXED = /\b([A-Z]{1,3}\d{5,10})\b/;
 
 /**
  * Best-effort extraction of a req/job-ID-looking token (e.g. "R260013984",
- * "Req 32807", "Job ID: 43683", "JR12352", "Req ID: R-12345",
+ * "Req 32807", "Requisition Number: 48213", "Job ID: 43683", "JR12352", "Req ID: R-12345",
  * "Job ID: 202606-116491") — present in a minority of
  * invites but a strong disambiguator when it is, since it can be cross-
  * checked against the tracker's notes column.
@@ -1010,7 +1015,35 @@ const REJECTION_PHRASES_STRONG = [
   'pursuing other candidates',
   'other candidates whose qualifications',
   'not able to offer you a position',
+  // The verbs alone are weak (see below). Naming the reader's own application
+  // is what makes them a rejection.
+  ...['your application', 'your candidacy'].flatMap(own => [
+    `not be moving forward with ${own}`,
+    `won't be moving forward with ${own}`,
+    `not be proceeding with ${own}`,
+    `won't be proceeding with ${own}`,
+  ]),
+  // Said by the employer: "if you decide not to proceed with your application" is no rejection.
+  ...['we have', "we've", 'we'].flatMap(we => [
+    `${we} decided to proceed with other candidates`,
+    ...['your application', 'your candidacy'].flatMap(own => [
+      `${we} decided not to proceed with ${own}`,
+      `${we} made the decision to not move forward with ${own}`,
+    ]),
+  ]),
 ];
+
+const REFUSED_APPLICATION = String.raw`(?:(?:(?:not|won't) be (?:moving forward|proceeding)|decided not to proceed|made the decision to not move forward) with your (?:application|candidacy)|decided to proceed with other candidates)`;
+const NO_REPLY = String.raw`(?!if you have(?: not|n't) (?:already |yet )?heard(?: already| yet)?,)if (?:we|you) (?:(?:do|have) not|(?:do|have)n't|can(?:not|'t))|should (?:we|you) not`;
+const clauseWithout = (stop) => String.raw`(?:(?!${stop}|\n\s*\n)[^.!?;])`;
+// "If you won't be proceeding with your application" refuses nothing yet. A later
+// "we" starts the employer's own statement: "if you wonder why we will not be ...".
+// A missing reply or document holds across that "we", and also after the refusal.
+const CONDITIONAL_REFUSAL = new RegExp([
+  String.raw`(?<=\b(?:if|in case|should you)\b(?: we\b)?${clauseWithout(String.raw`\bwe\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`(?<=\b(?:unless|${NO_REPLY})\b${clauseWithout(String.raw`\b(?:why|but|and we)\b`)}{0,300})${REFUSED_APPLICATION}`,
+  String.raw`${REFUSED_APPLICATION}(?=${clauseWithout(String.raw`(?:,|\s[-\u2013\u2014])(?!\s*(?:(?:not )?until|unless|if|should)\b)|\((?!not until\b)(?=[^()]{1,100}\buntil\b)|\b(?:and|but|as|because|since|we)\b`)}{0,100}?\b(?:until|unless|${NO_REPLY})\b)`,
+].join('|'), 'g');
 
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
@@ -1046,6 +1079,7 @@ const REJECTION_PHRASES_WEAK = [
   'regret to inform',
   'will not be proceeding',
   'unable to offer you',
+  'position has been filled',
 ];
 
 // Strong-tier interview invite phrasings: unambiguous ATS or recruiter
@@ -1125,8 +1159,9 @@ function invitePhrasesIn(text) {
  */
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
-  const lower = text.toLowerCase();
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
+  const lower = text.toLowerCase().replaceAll('\u2019', "'");
+  const stated = lower.replace(CONDITIONAL_REFUSAL, '');
+  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => stated.includes(p));
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;
