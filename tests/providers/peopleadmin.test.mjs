@@ -190,4 +190,5 @@ test('a body that is not a complete feed of postings throws', () => {
   }
   assert.throws(() => parse(feed([posting(1, { href: `https://${HOST}/openings/1` })])), /none of the 1 entries .* is a posting/);
   assert.throws(() => parse(whole.replaceAll('<entry>', '<entry xml:lang="en">').replaceAll('<title>', '<title type="text">')), /none of the 2 entries/);
+  assert.throws(() => parse(whole.replace(/<(\/?)entry>/g, '<$1atom:entry>')), /none of the 0 entries .* is a posting/);
 });

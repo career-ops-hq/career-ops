@@ -127,9 +127,9 @@ function pagePath(entry, host) {
 /**
  * Parse a PeopleAdmin Atom feed. Exported for unit tests.
  *
- * Throws when the body is not a complete Atom feed, and when it has entries but
- * none of them is a posting or the "no positions" notice. A single entry
- * without a title or a posting link is skipped.
+ * Throws when the body is not a complete Atom feed, and when it has entries or
+ * posting links but no entry is a posting or the "no positions" notice. A
+ * single entry without a title or a posting link is skipped.
  *
  * @param {unknown} xml
  * @param {{host: string, company?: string, defaultLocation?: unknown}} options
@@ -145,7 +145,8 @@ export function parsePeopleAdminFeed(xml, { host, company, defaultLocation }) {
 
   /** @type {import('./_types.js').Job[]} */
   const jobs = [];
-  let empty = entries.length === 0;
+  // Without entries, a posting link means that they are marked up in a way the split does not know.
+  let empty = entries.length === 0 && !/\/postings\/\d/.test(feed);
   for (const entry of entries) {
     const path = pagePath(entry, host);
     if (path === NO_POSTINGS_PATH) empty = true;
