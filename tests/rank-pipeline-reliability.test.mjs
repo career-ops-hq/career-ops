@@ -127,9 +127,14 @@ test('a run where no call returns usable JSON exits 1', (t) => {
 });
 
 test('rows the model skipped are named, not left silently unranked', (t) => {
-  const root = sandbox(t, `const n = (process.argv.find(a => a.includes("POSTINGS:")).match(/^\\d+\\./gm) || []).length;
+  // Count the numbered rows after the POSTINGS: marker, not in the whole
+  // prompt: numbered lines in the candidate-profile excerpt would otherwise
+  // inflate the count and break the fixture.
+  const root = sandbox(t, `const prompt = process.argv.find(a => a.includes("POSTINGS:"));
+const n = (prompt.slice(prompt.indexOf("POSTINGS:")).match(/^\\d+\\./gm) || []).length;
 const ids = n === 10 ? [0, 1, 2] : [0];
-console.log(JSON.stringify(ids.map(id => ({ id, score: 4, reason: 'Fixture match' }))));`);
+console.log(JSON.stringify(ids.map(id => ({ id, score: 4, reason: 'Fixture match' }))));
+`);
   const result = rank(root, ['--dry-run']);
   assert.equal(result.status, 0, describeSpawn(result));
   assert.match(result.stdout, /would annotate 4 of 12/);
