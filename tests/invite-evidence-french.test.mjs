@@ -148,3 +148,19 @@ test('an upkeep footer leaves the invitation alone', () => {
   assert.equal(evidence.invite, true, evidence.reasons.join('; '));
   assert.equal(evidence.when, '2026-12-16T10:00');
 });
+
+test('after an interview held, only a date that expects the reader invites', () => {
+  const read = (text) => inviteEvidence({ subject: 'Invitation à un entretien', text, date: new Date('2026-12-01T09:00:00') });
+  assert.equal(read('Merci pour votre entretien. Notre bureau sera fermé le 16 décembre 2026 à 14h.').invite, false);
+  for (const proposal of ['Merci de vous présenter le 16 décembre 2026 à 14h.', 'Nous vous attendons le 16 décembre 2026 à 14h.']) {
+    const evidence = read(`Merci pour votre entretien. ${proposal}`);
+    assert.equal(evidence.invite, true, proposal);
+    assert.equal(evidence.when, '2026-12-16T14:00', proposal);
+  }
+});
+
+test('a run of thanks stays fast', () => {
+  const started = Date.now();
+  inviteEvidence({ subject: 'Entretien', text: 'remerci'.repeat(20000), date: new Date('2026-12-01T09:00:00') });
+  assert.ok(Date.now() - started < 3000);
+});
