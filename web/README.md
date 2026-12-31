@@ -49,8 +49,14 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   are saved only when you select **Mark applied now**; reloading before
   then discards them. Marking applied adds a new tracker row through
   `merge-tracker`, or updates the existing row for that company and role
-  through `set-status`, and sets it to Applied. It never submits anything
-  for you.
+  through `set-status`, and sets it to Applied. A row already past Applied, or
+  Rejected, Timeout, Offline or Discarded, keeps its status. If a save is cut
+  off, select it again: it finishes once any tracker error it reports is
+  repaired. If one of the two saves set the row to Applied, it also adds the
+  history line, and the follow-up when follow-ups are on, if they are missing.
+  On a later day, the applied date is the day of your first try if that try
+  left a tracker addition that can be read, and otherwise that later day. It
+  never submits anything for you.
 - **Report notes** — on a report, **What I did** answers a CV Match requirement.
   Each note is a file in `documents/notes/`, which `intake` reads. Your CV changes
   only through `intake`.
