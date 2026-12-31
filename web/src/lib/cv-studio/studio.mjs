@@ -28,7 +28,8 @@
  * @typedef {{t: "section", title: string, kind: string}
  *   | {t: "item", section: {title: string, kind: string}, kind: string, label: string}
  *   | {t: "bullet", section: {title: string, kind: string}, item: {kind: string, label: string}, tailored: string, base: string|null}
- *   | {t: "restored", item: {section: {title: string, kind: string}, kind: string, label: string}, text: string}} EditAnchor
+ *   | {t: "restored", item: {section: {title: string, kind: string}, kind: string, label: string}, text: string}
+ *   | {t: "root"}} EditAnchor
  * @typedef {{v: 1, sourceHash: string, preset: Preset, use: Record<string, BulletUse>,
  *            hidden: string[], shown: string[], order: Record<string, string[]>, restored: Record<string, number[]>,
  *            anchors: Record<string, EditAnchor>}} StudioEdits
@@ -183,6 +184,8 @@ function anchorOfRestored(itemAnchor, text) {
 /** Every block id in `doc` mapped to what it is, so a later CV can find it again. */
 function anchorIndex(doc) {
   const map = new Map();
+  // Section reorder edits are stored under "root" (see section-card.tsx).
+  map.set("root", { t: "root" });
   for (const s of doc.sections) {
     map.set(s.id, anchorOfSection(s));
     for (const it of s.items) {
@@ -235,6 +238,7 @@ function readAnchor(a) {
   const str = (x) => typeof x === "string";
   const section = (v) => (v && typeof v === "object" && str(v.title) && str(v.kind) ? { title: v.title, kind: v.kind } : null);
   const itemRef = (v) => (v && typeof v === "object" && str(v.kind) && str(v.label) ? { kind: v.kind, label: v.label } : null);
+  if (a.t === "root") return { t: "root" };
   if (a.t === "section" && str(a.title) && str(a.kind)) return { t: "section", title: a.title, kind: a.kind };
   if (a.t === "item") {
     const sec = section(a.section);
@@ -299,6 +303,7 @@ function matchMaps(doc) {
  */
 function resolveAnchor(anchor, maps) {
   if (!anchor) return null;
+  if (anchor.t === "root") return { id: "root" };
   if (anchor.t === "section") {
     const s = oneMatch(maps.sections.get(blockKey(anchor.kind, anchor.title)));
     return s ? { id: s.id } : null;
@@ -322,9 +327,10 @@ function resolveAnchor(anchor, maps) {
   }
   const index = oneMatch(look.restorable.get(anchor.text));
   if (index !== null) return { id: restoredId(it.id, index), restored: true };
-  // The new CV may now carry this original as a regular bullet.
-  const now = [...new Set([...(look.tailored.get(anchor.text) ?? []), ...(look.base.get(anchor.text) ?? [])])];
-  const sole = oneMatch(now);
+  // The new CV may now carry this original as a regular bullet. Only its
+  // displayed text counts: a bullet whose base matches the original but whose
+  // tailored wording differs is not the original wording being present.
+  const sole = oneMatch(look.tailored.get(anchor.text));
   return sole ? { id: sole, present: true } : null;
 }
 
@@ -354,6 +360,7 @@ function describeAnchor(anchor, id) {
 }
 
 function naturalChildren(doc, parentId, restored) {
+  if (parentId === "root") return doc.sections.map((s) => s.id);
   const section = doc.sections.find((s) => s.id === parentId);
   if (section) return section.items.map((i) => i.id);
   for (const s of doc.sections) {
@@ -414,15 +421,20 @@ export function carryEdits(edits, doc) {
   carried.shown = mapIds(edits.shown, "show");
 
   for (const [id, choice] of Object.entries(edits.use)) {
-    if (choice.kind === "tailored") continue;
     const anchor = anchors[id];
+    if (choice.kind === "tailored") {
+      const r = resolve(id);
+      if (r) carried.use[r.id] = { kind: "tailored" };
+      else unmatched.push(`use the tailored wording for ${describeAnchor(anchor, id)}`);
+      continue;
+    }
     if (choice.kind === "base") {
       const r = resolveBaseAnchor(anchor, maps);
       if (r) carried.use[r.id] = { kind: "base" };
       else unmatched.push(`use the original wording for ${describeAnchor(anchor, id)}`);
       continue;
     }
-    unmatched.push(`custom wording "${clipText(choice.text)}" for ${describeAnchor(anchor, id)}`);
+    unmatched.push(`custom wording "${clipText(choice.text, Infinity)}" for ${describeAnchor(anchor, id)}`);
   }
 
   for (const [parentId, list] of Object.entries(edits.order)) {
@@ -432,7 +444,6 @@ export function carryEdits(edits, doc) {
       continue;
     }
     const children = naturalChildren(doc, parent.id, carried.restored);
-    if (children.length < 2) continue;
     const mapped = [];
     for (const id of list) {
       const r = resolve(id);
@@ -442,6 +453,9 @@ export function carryEdits(edits, doc) {
       }
       if (!mapped.includes(r.id)) mapped.push(r.id);
     }
+    // Check every saved move before deciding whether enough children remain
+    // to store an order, so a missing child is still reported for short lists.
+    if (children.length < 2) continue;
     for (const child of children) if (!mapped.includes(child)) mapped.push(child);
     if (mapped.length >= 2 && mapped.some((id, k) => id !== children[k])) carried.order[parent.id] = mapped;
   }

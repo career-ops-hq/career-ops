@@ -13,7 +13,7 @@ import "../helpers/web-ts-alias-loader.mjs";
 import { parseBlocks, renderBlocks, htmlText } from "../../src/lib/cv-studio/html-blocks.mjs";
 import { parseBaseCv } from "../../src/lib/cv-studio/base-cv.mjs";
 import * as cvMarkdown from "../../../lib/cv-markdown.mjs";
-import { anchorEdits, buildStudioDoc, emptyEdits, parseEdits, resolveStudio, studioReducer, withoutAnchors } from "../../src/lib/cv-studio/studio.mjs";
+import { anchorEdits, bulletShown, buildStudioDoc, emptyEdits, parseEdits, resolveStudio, studioReducer, withoutAnchors } from "../../src/lib/cv-studio/studio.mjs";
 
 const { loadStudio } = await import("../../src/lib/cv-studio/server.ts");
 
@@ -203,6 +203,104 @@ test("edits saved before anchors existed are still dropped rather than misapplie
   delete raw.anchors;
   const doc2 = docOf(V2_HTML, "h2");
   assert.deepEqual(parseEdits(raw, "h2", doc2), { edits: emptyEdits("h2"), stale: true });
+});
+
+const ROOT_HTML = `<html><body>
+  <div class="section"><div class="section-title">Work Experience</div>
+    <div class="job"><div class="job-header"><span class="job-company">Acme</span></div><ul><li>Built things</li></ul></div>
+  </div>
+  <div class="section"><div class="section-title">Leadership</div>
+    <div class="job"><div class="job-header"><span class="job-company">Club</span></div><ul><li>Led the club</li></ul></div>
+  </div>
+</body></html>`;
+
+const ROOT_V2_HTML = ROOT_HTML.replace(
+  `<div class="section"><div class="section-title">Work Experience</div>`,
+  `<div class="section"><div class="section-title">Summary</div><div class="summary-text">Engineer.</div></div>\n  <div class="section"><div class="section-title">Work Experience</div>`,
+);
+
+const ROOT_SHRUNK = ROOT_HTML.replace(
+  `\n  <div class="section"><div class="section-title">Leadership</div>\n    <div class="job"><div class="job-header"><span class="job-company">Club</span></div><ul><li>Led the club</li></ul></div>\n  </div>`,
+  "",
+);
+
+test("an added-back original is not present when only a new bullet's base matches it", () => {
+  const doc1 = docOf(HTML, "h1");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "restore", item: "s0i0", index: 0 }, doc1), doc1);
+  const v2 = HTML.replace(
+    "<li>Designed fraud pipeline on Kafka &amp; Flink</li>",
+    "<li>Designed fraud pipeline on Kafka &amp; Flink</li>\n    <li>Managed the on-call rotation for the model serving stack</li>",
+  );
+  const doc2 = docOf(v2, "h2");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.edits.restored, {});
+  assert.deepEqual(parsed.unmatched, ['restore original "Ran the on-call rotation for the model serving stack" in TechFin Corp (Work Experience)']);
+});
+
+test("an explicit Tailored choice carries over and stays visible under the conservative tone", () => {
+  const doc1 = docOf(HTML, "h1");
+  let edits = studioReducer(emptyEdits("h1"), { type: "preset", preset: { tone: "conservative" } }, doc1);
+  edits = studioReducer(edits, { type: "use", id: "s0i0b0", use: { kind: "tailored" } }, doc1);
+  const anchored = anchorEdits(edits, doc1);
+  const doc2 = docOf(V2_HTML, "h2");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.unmatched, []);
+  assert.deepEqual(parsed.edits.use, { s1i0b1: { kind: "tailored" } });
+  const bullet = doc2.sections[1].items[0].bullets[1];
+  assert.equal(bullet.tailored, "Led MLOps platform team (3 engineers)");
+  const shown = bulletShown(bullet, parsed.edits);
+  assert.equal(shown.source, "tailored");
+  assert.equal(shown.text, "Led MLOps platform team (3 engineers)");
+});
+
+test("an explicit Tailored choice whose bullet is gone is reported", () => {
+  const doc1 = docOf(HTML, "h1");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "use", id: "s0i0b0", use: { kind: "tailored" } }, doc1), doc1);
+  const doc2 = docOf(HTML.replace("<li>Led MLOps platform team (3 engineers)</li>", ""), "h2");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.edits.use, {});
+  assert.deepEqual(parsed.unmatched, ['use the tailored wording for "Led MLOps platform team (3 engineers)" in TechFin Corp (Work Experience)']);
+});
+
+test("section reorder under root carries over and appends new sections", () => {
+  const doc1 = docOf(ROOT_HTML, "h1", "");
+  const edits = studioReducer(emptyEdits("h1"), { type: "move", parent: "root", id: "s0", by: 1, siblings: ["s0", "s1"] }, doc1);
+  assert.deepEqual(edits.order, { root: ["s1", "s0"] });
+  const anchored = anchorEdits(edits, doc1);
+  assert.deepEqual(anchored.anchors.root, { t: "root" });
+  const doc2 = docOf(ROOT_V2_HTML, "h2", "");
+  assert.equal(doc2.sections.length, 3);
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.unmatched, []);
+  assert.deepEqual(parsed.edits.order, { root: ["s2", "s1", "s0"] });
+});
+
+test("a missing section in a saved root order is reported", () => {
+  const doc1 = docOf(ROOT_HTML, "h1", "");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "move", parent: "root", id: "s0", by: 1, siblings: ["s0", "s1"] }, doc1), doc1);
+  const doc2 = docOf(ROOT_SHRUNK, "h2", "");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.edits.order, {});
+  assert.deepEqual(parsed.unmatched, ['move section "Leadership"']);
+});
+
+test("full custom wording is listed when it cannot be carried", () => {
+  const long = "Rewrote this line into a much longer wording so the unmatched notice must show every word for the user to copy back";
+  const doc1 = docOf(HTML, "h1");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "use", id: "s0i0b1", use: { kind: "custom", text: long, keywords: [] } }, doc1), doc1);
+  const doc2 = docOf(HTML.replace("<li>Designed fraud pipeline on Kafka &amp; Flink</li>", ""), "h2");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.equal(long.length > 60, true);
+  assert.deepEqual(parsed.unmatched, [`custom wording "${long}" for "Designed fraud pipeline on Kafka & Flink" in TechFin Corp (Work Experience)`]);
+});
+
+test("saved moves are reported when the new list has too few children to keep an order", () => {
+  const doc1 = docOf(HTML, "h1");
+  const anchored = anchorEdits(studioReducer(emptyEdits("h1"), { type: "move", parent: "s0i0", id: "s0i0b1", by: -1, siblings: ["s0i0b0", "s0i0b1"] }, doc1), doc1);
+  const doc2 = docOf(HTML.replace("<li>Designed fraud pipeline on Kafka &amp; Flink</li>", ""), "h2");
+  const parsed = parseEdits(anchored, "h2", doc2);
+  assert.deepEqual(parsed.edits.order, {});
+  assert.deepEqual(parsed.unmatched, ['move "Designed fraud pipeline on Kafka & Flink" in TechFin Corp (Work Experience)']);
 });
 
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
