@@ -850,6 +850,9 @@ test("a scan history set only in the data root's .env reaches the scan and repos
     assert.deepEqual(run({}), [["scan.mjs", "data/lane-history.tsv"], ["detect-reposts.mjs", "data/lane-history.tsv"]]);
     // A variable that is set wins over the file, even when empty.
     assert.deepEqual(run({ CAREER_OPS_SCAN_HISTORY: "" }), [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
+    process.env.CAREER_OPS_SCAN_HISTORY = "";
+    assert.deepEqual(run(process.env), [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
+    delete process.env.CAREER_OPS_SCAN_HISTORY;
     // With nothing set, the empty value still reaches both, so a later .env edit cannot split them.
     fs.rmSync(envFile);
     const seen = [];
@@ -862,7 +865,8 @@ test("a scan history set only in the data root's .env reaches the scan and repos
     });
     assert.deepEqual(seen, [["scan.mjs", ""], ["detect-reposts.mjs", ""]]);
   } finally {
-    if (before !== undefined) process.env.CAREER_OPS_SCAN_HISTORY = before;
+    if (before === undefined) delete process.env.CAREER_OPS_SCAN_HISTORY;
+    else process.env.CAREER_OPS_SCAN_HISTORY = before;
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
