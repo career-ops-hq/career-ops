@@ -1552,7 +1552,11 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // cancelled" over "if you have any questions"), so a cancellation found in
   // another reading of the text counts too, and its evidence is kept.
   const joined = evidenceOf(body);
-  const evidence = (!joined.calledOff && cancellationReadings(text).map(evidenceOf).find((e) => e.calledOff)) || joined;
+  const read = (!joined.calledOff && cancellationReadings(text).map(evidenceOf).find((e) => e.calledOff)) || joined;
+  // The time stays the one the text as written holds: a joined line can put
+  // another date into the interview's sentence ("schedule your interview" over
+  // "our office is closed on 12.01.2027 at 10:00"), and --apply writes its day.
+  const evidence = read.when && evidenceOf(String(text || '')).when !== read.when ? { ...read, when: '' } : read;
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';

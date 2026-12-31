@@ -260,6 +260,15 @@ for (const [label, body] of [
     same('analyzeInvite: and its evidence says so', read.inviteEvidence.calledOff, true);
     same('classifyReply: a cancellation under a line with "whether" still cancels', reply('Re: Invitation to interview', body), 'Unknown -> Needs Review');
   }
+  // A time that only a joined line puts into the interview's sentence is not
+  // the interview's time: --apply writes no date from it.
+  for (const [label, body, when] of [
+    ['a date on the next line is not taken as the interview time', 'Please schedule your interview\nour office is closed on 12.01.2027 at 10:00.', ''],
+    ['a time on the interview\'s own line is kept', 'Please schedule your interview on 12.01.2027 at 10:00\nand bring your id.', '2027-01-12T10:00'],
+  ]) {
+    const result = analyzeInvite(`Subject: Interview at Acme\nDate: Thu, 31 Dec 2026 12:00:00 +0000\n\n${body}`, []);
+    same(`analyzeInvite: ${label}`, `${result.classification} ${result.inviteEvidence.when}`.trim(), `invite ${when}`.trim());
+  }
   // An invitation that depends on a condition stays none when the "if" is on the next line.
   {
     const body = 'Thank you for your application.\nWe would like to\ninvite you to an interview\nif your profile matches the role.';
