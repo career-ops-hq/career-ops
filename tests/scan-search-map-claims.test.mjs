@@ -55,7 +55,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 `;
 
-function scan({ portalsExtra, args, files = {}, ...preloadOptions }) {
+function scan({ portalsExtra, args, files = {}, queries = '', ...preloadOptions }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-search-map-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n## Processed\n');
@@ -68,7 +68,7 @@ search_queries:
   - name: Lever Platform
     query: 'site:jobs.lever.co "Platform"'
     enabled: true
-`);
+${queries}`);
   const preload = join(dir, 'preload.mjs');
   writeFileSync(preload, preloadFor(preloadOptions));
   const env = { ...process.env };
@@ -124,6 +124,14 @@ if (process.platform === 'win32') {
     else fail('the held Map row was deleted for a search hit dropped as a same-role duplicate');
     if (searched(twin.history)) pass('the search ran beside the Map twin');
     else fail(`no search hit was added beside the Map twin: ${twin.history}`);
+
+    // Another wording of a hit the title filter rejects must not pin a URL whose
+    // passing wording --verify set aside: the next scan has to check it again.
+    const reworded = scan({ portalsExtra: 'index: off', args: ['--verify'],
+      queries: '  - name: Lever Retitled\n    query: \'site:jobs.lever.co "Platform" retitled\'\n    enabled: true\n' });
+    const statuses = reworded.history.split('\n').filter((l) => l.startsWith(`${URL_HIT}\t`)).map((l) => l.split('\t')[5]);
+    if (statuses.includes('skipped_no_apply_control') && !statuses.includes('skipped_title')) pass('a wording --verify set aside leaves no title skip for the URL');
+    else fail(`expected only skipped_no_apply_control for the URL: ${JSON.stringify(statuses)}`);
 
     // Inverse: a hit that is saved takes the held row off.
     const saved = scan({ portalsExtra: 'index: off', args: ['--verify'], verdict: { result: 'active', code: 'ok' }, files: { [HELD]: `${row}\n` } });

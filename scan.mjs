@@ -2475,10 +2475,10 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!scope || !offered.has(job)) return;
     // Rows are oldest first: only the last title is the one the pin reads.
     const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${job}`;
-    // Per status: a location row must not take over the title rows' pointer.
-    const latestKey = `${rowStatus}|${job}`;
-    found.delete(latestTitleKey.get(latestKey));
-    latestTitleKey.set(latestKey, titleKey);
+    // Per status: a location row between two title rows must not move the pointer.
+    const latestOf = `${rowStatus}|${job}`;
+    found.delete(latestTitleKey.get(latestOf));
+    latestTitleKey.set(latestOf, titleKey);
     if (keys.has(titleKey)) found.add(titleKey);
   });
   return buckets.map(([status, offers]) => {
@@ -6439,7 +6439,8 @@ async function main() {
     const skipUrl = (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url);
     const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches });
     for (const t of searchQueryTargets(config)) {
-      if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
+      // A query label need not name an employer, so --company runs every query
+      // and keeps the matching results.
       companyFilterMatched = true;
       if (searchesOnlySkippedSites(t.query, skipUrl)) {
         console.log(`websearch "${t.searchName}": not run, because it searches only job boards whose hits are dropped`);
@@ -6981,7 +6982,7 @@ async function main() {
         }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
-        const locationUrl = normalizeUrlForDedup(job.url);
+        const locationUrl = seenJobKey(offerPostingUrl(job) || job.url);
         const employerRejected = (company._isBoard || company._isWebsearch) && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
         if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
@@ -7641,10 +7642,13 @@ async function main() {
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
     // Two searches can word one posting differently; a wording that survived
-    // every later filter wins.
+    // every later filter wins. So does one --verify could not settle: a title
+    // pin would keep the next scan from checking it again. Only search hits
+    // pin, so a native source's title row is kept, with its posting date.
+    const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleRejectionsToRecord(titleFilteredOffers, verifiedOffers, droppedOffers)],
+      ['skipped_title', titleFilteredOffers.filter((o) => !(/^websearch(?:-|$)/.test(o.source) && acceptedKeys.has(seenJobKey(o.url))))],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);

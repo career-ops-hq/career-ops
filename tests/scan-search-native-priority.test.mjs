@@ -104,6 +104,50 @@ tracked_companies:
   }
 }
 
+// The rejection binds the posting, so another spelling of its URL is vetoed too.
+if (process.platform !== 'win32') {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-search-respelled-'));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n');
+    const portals = join(dir, 'portals.yml');
+    writeFileSync(portals, `title_filter:
+  positive:
+    - "Platform"
+location_filter:
+  allow:
+    - "Remote"
+search_queries:
+  - name: Lever Platform
+    query: 'site:jobs.lever.co "Platform"'
+    enabled: true
+tracked_companies:
+  - name: Acme Co
+    careers_url: https://acme.example/careers
+    parser:
+      command: node
+      script: tests/fixtures/slow-native-employer.mjs
+`);
+    const childEnv = { ...process.env };
+    for (const k of Object.keys(childEnv)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[k];
+    execFileSync(NODE, [join(ROOT, 'scan.mjs'), '--search-queries'], {
+      cwd: dir,
+      env: { ...childEnv, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals, CO_TEST_NATIVE_LOCATION: 'Berlin, Germany',
+        CO_TEST_NATIVE_URL: 'https://boards.greenhouse.io/acme/jobs/123', CO_TEST_CLAUDE_URL: 'https://job-boards.greenhouse.io/acme/jobs/123',
+        CAREER_OPS_CLAUDE_BIN: join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs') },
+      encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const queued = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split('\n')
+      .filter((l) => l.startsWith('- [ ] ')).map((l) => l.split(' ')[3]);
+    if (!queued.some((url) => url.endsWith('/acme/jobs/123'))) pass('an employer location rejection holds for another spelling of the posting URL');
+    else fail(`a respelled posting the employer location rejected was queued: ${JSON.stringify(queued)}`);
+  } catch (err) {
+    fail(`e2e scan run failed: ${err.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // A failed claude run is named by how it ended: Node's own message repeats the
 // command line, and that holds the search text.
 if (process.platform !== 'win32') {
