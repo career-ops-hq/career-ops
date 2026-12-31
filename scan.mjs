@@ -34,6 +34,7 @@
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
+ *   node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --help                       # print this usage block and exit
  */
@@ -82,6 +83,7 @@ import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './pr
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldAccents, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -90,7 +92,7 @@ import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -263,7 +265,7 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
 // itself is thrown after the flush, so the new text is on disk either way.
 export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-  const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
+  const targetPath = fileStat?.isSymbolicLink() ? canonicalSavePath(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   let directoryFd = null;
@@ -4908,6 +4910,24 @@ export async function appendToScanHistory(offers, date, status = 'added', {
 }
 
 /**
+ * For a file written after the postings are in the pipeline: when it cannot be
+ * written, warn and go on, so the run still reports the postings it saved.
+ *
+ * @param {string} file - Named in the warning.
+ * @param {() => unknown} save
+ * @returns {Promise<boolean>} False when it could not be saved.
+ */
+export async function saveOrWarn(file, save) {
+  try {
+    await save();
+    return true;
+  } catch (err) {
+    console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+    return false;
+  }
+}
+
+/**
  * appendToScanHistory for a skip bucket a scanner refills on every run: only
  * the offers not yet recorded under `status` are written (unrecordedOffers),
  * so the file grows with new postings rather than with scans (#2695). This is
@@ -5595,7 +5615,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5658,6 +5678,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
@@ -5666,7 +5687,8 @@ const USAGE = `Usage:
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
-every target it tried failed (with --json: when any target failed).`;
+every target it tried failed (with --json: when any target failed). With
+--first-glance, also 1 when the scan ran but the shortlist failed.`;
 
 // --throttle stays out of VALUE_FLAGS. An equals form that is not a positive
 // integer has to remain an unrecognized flag, which is what the existing
@@ -5848,6 +5870,7 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
+  noteAgentSearchQueries(config, 'scan.mjs');
   // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
   // off or ask; with ask, the user's one stored answer decides.
   const indexSetting = resolveIndexSetting(config);
@@ -7197,17 +7220,6 @@ async function main() {
   // the pipeline: it then leaves the held file, so it is not listed twice.
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
-  // The postings are saved by now. A side file that cannot be written must not
-  // turn the scan into a failed one with no receipt. False when it failed.
-  const saveOrWarn = async (file, save) => {
-    try {
-      await save();
-      return true;
-    } catch (err) {
-      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
-      return false;
-    }
-  };
   // Read, merge and write under the lock, so two scans (or a scan and
   // --index-held-add) running at once never drop each other's rows.
   const indexHeldSaved = dryRun || await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
@@ -7801,6 +7813,25 @@ async function main() {
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
   if (shareLine) console.log(`\n${shareLine}`);
 
+  // The scan is already saved, so a failure here only reaches the exit code,
+  // below, and must not reject main(): that would log the run as failed.
+  let firstGlanceFailed = false;
+  if (args.includes('--first-glance')) {
+    if (dryRun) {
+      console.log('\n(dry run — skipping --first-glance: nothing was written to the pipeline)');
+    } else {
+      console.log('');
+      try {
+        const { runFirstGlance } = await import('./first-glance.mjs');
+        // The .env loaded above may name another CAREER_OPS_ROOT; read the files this scan wrote.
+        firstGlanceFailed = !runFirstGlance({ root: DATA_ROOT, pipelinePath: PIPELINE_PATH, profilePath: PROFILE_PATH }).ok;
+      } catch (err) {
+        console.error(`Error: first-glance failed: ${err.message}`);
+        firstGlanceFailed = true;
+      }
+    }
+  }
+
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
       + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
@@ -7847,6 +7878,7 @@ async function main() {
     console.error(`Error: every scan target failed (${attempted} of ${attempted}); no board could be read. See the errors above.`);
     process.exitCode = 2;
   }
+  if (firstGlanceFailed && !process.exitCode) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node scan.mjs`), not when imported by tests.

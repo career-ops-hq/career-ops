@@ -13,6 +13,7 @@ import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
+import { isConsentLabel } from "./sensitive-questions.mjs";
 import { cvUploadFile } from "./upload-name.mjs";
 import { resolveCli } from "../clis";
 import { fencingReport } from "../cli-fencing.mjs";
@@ -729,20 +730,24 @@ async function fillFields(
       let ok = false;
       try {
         if (!(await mayFill())) throw new Error("not filled");
-        const input = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
-        const replaced = await filesOn(input).catch(() => []);
-        await input.setInputFiles(cvFile);
-        ok = true;
-        // The label may now become this name (askedAs).
-        const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
-        for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
-        // "" records an upload the input does not show. A file under another
-        // name is not the one sent here.
-        const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
-        const onForm = (await filesOn(input).catch(() => [])).filter((file) => file.startsWith(`${sent}|`));
-        const uploads = (s.cvFiles ??= []);
-        settleUpload(uploads, meta.id, replaced); // what the field held before is gone
-        for (const file of onForm.length ? onForm : [""]) uploads.push({ field: meta.id, file });
+        const box = frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`);
+        // Nothing on the page is this box any more (restoreTags): nothing to wait for.
+        if (await box.count()) {
+          const input = box.first();
+          const replaced = await filesOn(input).catch(() => []);
+          await input.setInputFiles(cvFile);
+          ok = true;
+          // The label may now become this name (askedAs).
+          const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+          for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+          // "" records an upload the input does not show. A file under another
+          // name is not the one sent here.
+          const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
+          const onForm = (await filesOn(input).catch(() => [])).filter((file) => file.startsWith(`${sent}|`));
+          const uploads = (s.cvFiles ??= []);
+          settleUpload(uploads, meta.id, replaced); // what the field held before is gone
+          for (const file of onForm.length ? onForm : [""]) uploads.push({ field: meta.id, file });
+        }
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for
@@ -763,7 +768,7 @@ async function fillFields(
     // Defense-in-depth: NEVER auto-tick a legal consent/agreement checkbox — the
     // human must affirmatively accept. (The planner already flags these
     // needs_confirmation; this guarantees it even if it slips.)
-    if (meta.type === "checkbox" && /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(meta.label || "")) {
+    if (meta.type === "checkbox" && isConsentLabel(meta.label)) {
       steps.push({ fieldId: fid, label: `${meta.label} — you confirm`, ok: false, thumb: undefined });
       continue;
     }
@@ -806,7 +811,6 @@ async function fillFields(
         });
       } else if (meta.type === "checkbox" && meta.options?.length) {
         const wanted = checkboxSelections(value, meta.options);
-        const consent = (label: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(label);
         const boxes = frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
         const count = await boxes.count();
         let checked = 0;
@@ -817,7 +821,7 @@ async function fillFields(
           // A consent option keeps its own words, or the mark set when a shared
           // consent label was replaced by the control's value. The group title
           // does not make the whole group consent. Leave the box untouched.
-          if (consent(opt) || (await box.getAttribute("data-co-consent")) === "1") continue;
+          if (isConsentLabel(opt) || (await box.getAttribute("data-co-consent")) === "1") continue;
           const want = checkboxOptionWanted(wanted, opt);
           const did = await confirmCheckbox(
             (state, opts) => box.setChecked(state, opts),
@@ -827,7 +831,7 @@ async function fillFields(
           if (!did) missed += 1;
           else if (want) checked += 1;
         }
-        const actionable = wanted.filter((opt) => !consent(opt));
+        const actionable = wanted.filter((opt) => !isConsentLabel(opt));
         gaveUp = missed > 0 || checked !== actionable.length || actionable.length !== wanted.length;
       } else if (meta.type === "checkbox") {
         const want = ["true", "1", "yes", "on", "checked"].includes(value.toLowerCase());

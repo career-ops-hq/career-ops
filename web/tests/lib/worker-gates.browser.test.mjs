@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { liveServerSkip } from "../helpers/live-server.mjs";
+import { assistantReply } from "../helpers/assistant-stream.mjs";
 
 const target = process.env.WORKER_GATE_TEST_URL;
 const missing = "This evaluation didn't produce a report to save, so it isn't in your tracker — re-run it to verify. (The agent emitted no <<report-md>> envelope, so there is no report to save.)";
@@ -56,7 +57,7 @@ test("intentional evaluation stops and old missing-report history need review wi
     await page.route("**/api/assistant", route => {
       const data = route.request().postDataJSON();
       const fatal = data.message.includes("fatal");
-      return route.fulfill({ contentType: "text/plain", body: 'Starting a fictional worker.\n<<act:evaluate ' + JSON.stringify({ url: fatal ? "https://example.com/new-fatal" : inboxPosting, title: fatal ? "Fatal fixture" : "New gated fixture" }) + '>>' });
+      return route.fulfill({ contentType: "application/x-ndjson", body: assistantReply('Starting a fictional worker.\n<<act:evaluate ' + JSON.stringify({ url: fatal ? "https://example.com/new-fatal" : inboxPosting, title: fatal ? "Fatal fixture" : "New gated fixture" }) + '>>') });
     });
     await page.route("**/api/run", route => {
       const fatal = route.request().postDataJSON().input.includes("new-fatal");
