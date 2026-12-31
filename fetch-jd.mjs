@@ -48,6 +48,7 @@ import { join } from 'node:path';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 import { parseLivenessLog } from './lib/posting-facts.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizeUrl } from './url-key.mjs';
@@ -148,7 +149,9 @@ Options:
 
   // The structured-page reader already includes the posting title in its text.
   const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
-  process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
+  const printed = header + markCappedAtsText(result.text, TEXT_CAP);
+  reportBodyWords(result, printed);
+  process.stdout.write(printed);
 }
 
 if (isMainModule(import.meta.url)) {

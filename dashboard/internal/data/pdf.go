@@ -63,15 +63,16 @@ func normalizeReportKey(s string) string {
 	return trimmed
 }
 
-// Lookup finds the manifest entry for an application, trying the report-link
-// number first (the NNN in reports/NNN-….md) and falling back to the tracker
-// # column. The two usually agree but are scrambled in real trackers, and
-// callers passing --report may have used either — tolerate both.
+// Lookup finds the manifest entry for an application by its report-link
+// number (the NNN in reports/NNN-….md). The index is keyed by report number,
+// and the tracker # column differs from it in real trackers, so a row with a
+// report link is never looked up by its tracker #: row #15 on report 012 would
+// get report 015's CV, which is another job's. Only a row with no report link
+// falls back to the tracker #.
 func (m PDFManifest) Lookup(app model.CareerApplication) (PDFManifestEntry, bool) {
 	if key := normalizeReportKey(app.ReportNumber); key != "" {
-		if entry, ok := m[key]; ok {
-			return entry, true
-		}
+		entry, ok := m[key]
+		return entry, ok
 	}
 	if app.Number > 0 {
 		if entry, ok := m[strconv.Itoa(app.Number)]; ok {
