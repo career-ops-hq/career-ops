@@ -104,6 +104,10 @@ Everything under the project root is on your host filesystem:
 
 Nothing important is stored inside the container. `./cops down` is safe.
 
+To use that one workspace from two devices (for example a laptop and a desktop),
+with the dashboard on loopback and an authenticated SSH tunnel, see
+[ONE_WORKSPACE_TWO_DEVICES.md](docs/ONE_WORKSPACE_TWO_DEVICES.md).
+
 ## Updating
 
 ```bash
