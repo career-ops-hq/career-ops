@@ -160,6 +160,7 @@ RATE_LIMIT_SLEEP=300
 WORKER_TIMEOUT=1800
 THIN_ACTION=webfetch   # webfetch | skip | browser-extract: what to do when the JD is still empty after the prefetch and the ATS API fallback
 LIVENESS_GATE=false   # --liveness-gate: run check-liveness.mjs before each worker and skip a posting it finds closed
+STALE_REQ_DAYS=180    # --stale-days: a posting dated this many days back or more is skipped; 0 turns it off
 BATCH_PAUSED=false
 EVIDENCE_FRESHNESS_JSON=""   # set once per run by check_evidence_freshness
 STATUS_ONLY=false
@@ -219,6 +220,10 @@ Options:
                        skipped ("posting closed (liveness)") and listed in the run
                        summary; a check that cannot decide (network error, blocked
                        page, no browser) lets the worker run
+  --stale-days N       A posting whose JD carries a posting date N or more days old is
+                       skipped ("stale requisition"), whatever its page still shows.
+                       Only the JD text the runner has before a worker starts is
+                       read (default: 180; 0 turns it off)
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit
@@ -314,6 +319,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --liveness-gate) LIVENESS_GATE=true; shift ;;
+    --stale-days)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: --stale-days must be a non-negative integer (days)."
+        exit 1
+      fi
+      STALE_REQ_DAYS="${2#"${2%%[!0]*}"}"
+      STALE_REQ_DAYS="${STALE_REQ_DAYS:-0}"
+      if [[ ${#STALE_REQ_DAYS} -gt 19 ]] || { [[ ${#STALE_REQ_DAYS} -eq 19 ]] && [[ "$STALE_REQ_DAYS" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --stale-days must be at most 9223372036854775807 days."
+        exit 1
+      fi
+      shift 2
+      ;;
     --worker-timeout)
       if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
         echo "ERROR: --worker-timeout must be a non-negative integer (seconds)."
@@ -1110,7 +1128,11 @@ log_discard() {
 liveness_gate_check() {
   local url="$1"
   local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
-  [[ -f "$script" ]] || return 0
+  local vfile="${LIVENESS_VERDICT_FILE:-}"
+  if [[ ! -f "$script" ]]; then
+    liveness_record_verdict "$vfile" "could not check (check-liveness.mjs is missing)"
+    return 0
+  fi
   local out rc=0
   if command -v timeout >/dev/null 2>&1; then
     out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
@@ -1120,15 +1142,86 @@ liveness_gate_check() {
   # An expired result exits 1 after printing the Results: summary, which comes
   # only after cleanup. Any other status (timeout 124, a signal, a fatal error
   # before the summary) is an unfinished check, so the worker runs.
-  [[ "$rc" -eq 1 ]] || return 0
-  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
-  local reason
-  reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
-  if printf '%s\n' "$out" | grep -q '^❌ expired'; then
-    printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160
+  if [[ "$rc" -eq 1 ]] && printf '%s\n' "$out" | grep -q '^Results: ' && printf '%s\n' "$out" | grep -q '^❌ expired'; then
+    local reason
+    reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
+    reason=$(printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "closed (${reason:-expired})"
+    printf '%s' "$reason"
     return 3
   fi
+  # The worker is told what was measured: live, or why the check could not say.
+  if printf '%s\n' "$out" | grep -q '^✅ active'; then
+    liveness_record_verdict "$vfile" "live"
+  elif printf '%s\n' "$out" | grep -q '^⚠️ uncertain'; then
+    local why
+    why=$(printf '%s\n' "$out" | awk '/^⚠️ uncertain/ { getline; sub(/^[[:space:]]+/, ""); print; exit }' | tr -d '\n' | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "could not check (${why:-no reason given})"
+  else
+    liveness_record_verdict "$vfile" "could not check (the check did not finish)"
+  fi
   return 0
+}
+
+# Writes the liveness verdict the worker is shown to $1 (a file, because the
+# gate runs in a command substitution). No file named: nothing to record.
+liveness_record_verdict() {
+  if [[ -n "$1" ]]; then printf '%s' "$2" > "$1" 2>/dev/null || true; fi
+  return 0
+}
+
+# Prints the liveness line the worker is shown. $1 is LIVENESS_GATE, $2 the
+# verdict file. An enabled gate with no readable verdict (the write failed, for
+# example on a full disk) could not check; only a disabled gate did not run.
+liveness_prompt_line() {
+  local verdict=""
+  if [[ -n "$2" && -s "$2" ]]; then
+    verdict=$(head -c 240 "$2" 2>/dev/null | tr -c '[:print:]' ' ') || verdict=""
+  fi
+  if [[ -n "${verdict//[[:space:]]/}" ]]; then
+    printf '%s' "$verdict"
+  elif [[ "$1" == "true" ]]; then
+    printf '%s' "could not check (verdict unavailable)"
+  else
+    printf '%s' "not run (--liveness-gate is off)"
+  fi
+}
+
+# A JD dated long ago is a requisition an aggregator or an ATS kept online, and
+# its page still reads as active. When its labelled posting date (posting-age.mjs)
+# is STALE_REQ_DAYS or more days old, prints "stale requisition (posted <date>,
+# <n> days old)" and returns 3. Every other case prints nothing and returns 0: no
+# date, a recent date, or the check off. CAREER_OPS_TODAY pins the day for tests.
+stale_requisition_reason() {
+  local jd_file="$2"
+  (( STALE_REQ_DAYS > 0 )) || return 0
+  [[ -s "$jd_file" && -f "$PROJECT_DIR/posting-age.mjs" ]] || return 0
+  # A prefetched page leaves its visible text beside the JD file: the date is
+  # read there, so one in hidden markup never counts.
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  local age posted
+  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+"--today=$CAREER_OPS_TODAY"} 2>/dev/null)
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  (( age >= STALE_REQ_DAYS )) || return 0
+  printf 'stale requisition (posted %s, %s days old)' "$posted" "$age"
+  return 3
+}
+
+# Stale decision on the JD held before the liveness check, so a stale posting
+# never waits on liveness. It reads a guarded copy: the guard strips hidden
+# text, which must not be able to fake a posting date. A guard failure returns
+# 0 and leaves the decision to the gates after liveness.
+early_stale_check() {
+  local jd_file="$2" copy rc=0 out=""
+  [[ -s "$jd_file" ]] || return 0
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
+  if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
+    out=$(stale_requisition_reason "$1" "$copy") || rc=$?
+  fi
+  rm -f "$copy" "${copy}.verdict" "${copy}.clean"
+  printf '%s' "$out"
+  return "$rc"
 }
 
 # Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
@@ -1194,6 +1287,32 @@ const { companySlug } = parseReportFilename(report);
 mkdirSync(jdsDir, { recursive: true });
 copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
 ' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
+}
+
+# What the JD states about the shift, set against the profile's shift rule: the
+# `Parsed shift:` line of batch-prompt.md Step 1.6. Prints nothing without a
+# prefetched JD or a shift rule, and never fails the offer.
+parsed_shift_note() {
+  local jd_file="$1" script="$PROJECT_DIR/lib/shift-fields.mjs"
+  [[ -s "$jd_file" && -f "$script" ]] || return 0
+  node "$script" --gate --jd "$jd_file" 2>/dev/null || true
+}
+
+# Write the shift the evaluated JD states into the offer's report. Reads the
+# same text archive_guarded_jd saves. Best effort: never fails the offer.
+fill_report_shift() {
+  local report_num="$1" jd_file="$2" script="$PROJECT_DIR/backfill-shifts.mjs" source report
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  [[ -f "$script" ]] || return 0
+  for report in "$REPORTS_DIR/${report_num}-"*.md; do
+    [[ -f "$report" && "$report" != *-RESERVED.md ]] || continue
+    node "$script" --apply --file "$report" --jd "$source" >/dev/null 2>&1 \
+      || echo "    ⚠️  could not add the shift fields to $(basename "$report")"
+  done
+  return 0
 }
 
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
@@ -1903,6 +2022,32 @@ blacklist_hold_line() {
   ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
+# Print the host of a posting URL that sits on a job aggregator, or nothing.
+# The URL reaches node as argv, never as code. The list is url-key.mjs's
+# isAggregatorUrl, the one sync-batch-input.mjs drops Pending rows by.
+aggregator_host() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, url] = process.argv;
+    const { isAggregatorUrl } = await import(pathToFileURL(`${project}/url-key.mjs`).href);
+    if (isAggregatorUrl(url)) process.stdout.write(new URL(url).hostname);
+  ' "$PROJECT_DIR" "$1"
+}
+
+# Moves aside what a failed attempt of a row now held left behind. As for an
+# ordinary rerun, a report another offer holds or the tracker links to stays
+# where it is. Reads the caller's $id.
+quarantine_held_attempt() {
+  local report_num keep_report=false
+  report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+  if [[ -z "$report_num" || "$report_num" == "-" ]] || report_num_shared "$report_num"; then
+    report_num="none"
+  elif report_in_tracker "$report_num"; then
+    keep_report=true
+  fi
+  quarantine_attempt_artifacts "$1"
+}
+
 # Process a single offer
 process_offer() {
   trap stop_offer INT TERM HUP
@@ -1942,10 +2087,7 @@ process_offer() {
     # A failed earlier attempt can leave its report and tracker addition. The
     # failed row's report number is what keeps merge-tracker.mjs from merging
     # them, and the hold row replaces it, so move them aside first.
-    local report_num
-    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
-    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
-    quarantine_attempt_artifacts blacklist-hold
+    quarantine_held_attempt blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
     if (( blacklist_rc == 3 )); then
@@ -1955,6 +2097,33 @@ process_offer() {
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
+  # Aggregator gate: an aggregator row is held before a report number, a worker
+  # or any artifact exists, the same needs_confirmation hold the blacklist gate
+  # above uses. The row may be the user's own pick (sync-batch-input.mjs --url),
+  # so the user decides. A check that cannot run leaves the offer pending. It
+  # runs second, so a row on both lists is held with the user's own rule.
+  # Skipped only when url-key.mjs is not shipped alongside this script (minimal
+  # fixtures).
+  local aggregator_site=""
+  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
+    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$aggregator_site" ]]; then
+    local aggregator_hold="aggregator ($aggregator_site) - rerun in a session with \"evaluate anyway\" to evaluate, or queue the employer's URL"
+    local aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the hold
+    # row replaces the failed report number that kept them unmerged.
+    quarantine_held_attempt aggregator-hold
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$aggregator_hold" "$retries" || aggregator_rc=$?
+    echo "    Needs confirmation: $url — $aggregator_hold"
+    if (( aggregator_rc == 2 )); then
+      echo "    ERROR: aggregator hold could not be persisted; stop and repair state before rerunning this posting." >&2
       return 2
     fi
     return 0
@@ -2007,7 +2176,7 @@ process_offer() {
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
   # The worker guards a WebFetch fallback into the two files beside it (#46).
-  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" "${jd_file}.seen"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -2132,6 +2301,12 @@ process_offer() {
       # miscompare. Strip everything that is not a digit and default to 0.
       jd_prefetch_words="${jd_prefetch_words//[^0-9]/}"
       jd_prefetch_words="${jd_prefetch_words:-0}"
+      # The tag strip keeps hidden text, and only the markup says what was hidden,
+      # so the stale check reads this copy. A guard that cannot run leaves it
+      # empty: no date, no stale skip.
+      if [[ -s "$jd_raw_file" ]]; then
+        node "${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}" --html --in "$jd_raw_file" --out "${jd_file}.seen" >/dev/null 2>&1 || : > "${jd_file}.seen"
+      fi
       # Zero-token JD rescue: read the JD out of the structured data the board
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
@@ -2152,6 +2327,9 @@ process_offer() {
           IFS=$'\t' read -r _rs_words _rs_method <<< "$_rs_line"
           _rs_words="${_rs_words//[^0-9]/}"
           _rs_words="${_rs_words:-0}"
+          # Rescued text comes from structured data: the page copy is not its source.
+          # A location rescue only tops the page text, so its visible copy still applies.
+          [[ "$_rs_method" == "location" ]] || rm -f "${jd_file}.seen"
           if [[ "$_rs_words" -ge "$prefetch_min_words" ]]; then
             echo "    ℹ️  JD rescue: recovered ${_rs_words} words via ${_rs_method} (visible text had ${jd_prefetch_words})"
             jd_prefetch_words="$_rs_words"
@@ -2161,6 +2339,7 @@ process_offer() {
       rm -f "$jd_raw_file"
       if [[ "$jd_prefetch_words" -lt "$prefetch_min_words" ]]; then
         : > "$jd_file"
+        rm -f "${jd_file}.seen"
         echo "    ℹ️  JD prefetch: thin content (${jd_prefetch_words} words) — worker will WebFetch"
       else
         echo "    ℹ️  JD prefetch: ${jd_prefetch_words} words written to JD file"
@@ -2177,18 +2356,25 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
-  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
-    local _lv_reason _lv_rc=0
-    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
-    if [[ "$_lv_rc" -eq 3 ]]; then
-      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
-    fi
-  fi
   local jd_api_words=0
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
-    node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
+    # The reader writes its count of description words here, without the ATS header.
+    local jd_api_count_file
+    # Without a count file the reader writes nothing and the text is counted below.
+    jd_api_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || jd_api_count_file=""
+    if [[ -n "$jd_api_count_file" ]]; then
+      # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+      # If cygpath is missing or fails, keep the path: the text is then counted here.
+      local count_path
+      case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$jd_api_count_file" 2>/dev/null)" && jd_api_count_file="$count_path" ;;
+      esac
+      track_offer_file "$jd_api_count_file"
+    fi
+    CAREER_OPS_JD_WORDS_FILE="$jd_api_count_file" \
+      node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
       # Exit 3: the posting's own data says it is closed (validThrough in the past,
       # closure text on the page, an ATS delisting flag). Do not fall back to
@@ -2199,6 +2385,10 @@ process_offer() {
       jd_api_words=$(wc -w < "$jd_api_tmp" 2>/dev/null) || jd_api_words=0
       jd_api_words="${jd_api_words//[^0-9]/}"
       jd_api_words="${jd_api_words:-0}"
+      local jd_api_body
+      jd_api_body=$(cat "$jd_api_count_file" 2>/dev/null) || jd_api_body=""
+      jd_api_body="${jd_api_body//[^0-9]/}"
+      jd_api_words="${jd_api_body:-$jd_api_words}"
       if grep -q 'Job description truncated here: the posting is longer than' "$jd_api_tmp" 2>/dev/null; then
         # fetch-jd.mjs marked this text as cut short. Scoring and archiving it
         # would treat a partial JD as the whole posting, so leave the JD file
@@ -2210,8 +2400,39 @@ process_offer() {
       fi
     fi
     rm -f "$jd_api_tmp"
+    # The count file is optional: failing to remove it must not end the offer.
+    rm -f "$jd_api_count_file" || echo "    ⚠️  Could not remove the word count file $jd_api_count_file"
   fi
 
+  local liveness_verdict_file=""
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$early_stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
+    local _lv_reason _lv_rc=0
+    liveness_verdict_file="${jd_file}.liveness"
+    track_offer_file "$liveness_verdict_file"
+    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
+    if [[ "$_lv_rc" -eq 3 ]]; then
+      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
+    fi
+  fi
   # Thin is judged on the guarded text: an invisible-only page counts as empty.
   if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
     : > "$jd_file"
@@ -2236,7 +2457,19 @@ process_offer() {
       local jd_thin_terminal=0   # a browser verdict that must not be retried
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
-      if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
+      local be_count_file
+      be_count_file="$(mktemp "${TMPDIR:-/tmp}/batch-jd-count.XXXXXX")" || be_count_file=""
+      if [[ -n "$be_count_file" ]]; then
+        # A native Node on Git Bash cannot open a POSIX path (see $jd_file above).
+        # If cygpath is missing or fails, keep the path: the text is then counted here.
+        local count_path
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) count_path="$(cygpath -m "$be_count_file" 2>/dev/null)" && be_count_file="$count_path" ;;
+        esac
+        track_offer_file "$be_count_file"
+      fi
+      if CAREER_OPS_JD_WORDS_FILE="$be_count_file" \
+          node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
         node -e '
           let d = "";
           process.stdin.on("data", (c) => d += c);
@@ -2246,6 +2479,10 @@ process_offer() {
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
         be_words=$(wc -w < "$jd_file" 2>/dev/null) || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
+        local be_body
+        be_body=$(cat "$be_count_file" 2>/dev/null) || be_body=""
+        be_body="${be_body//[^0-9]/}"
+        be_words="${be_body:-$be_words}"
         # Words of invisible characters count in wc -w; the guard strips them (#46).
         if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then
           echo "    🎭 Browser extract: recovered ${be_words} words"
@@ -2285,6 +2522,7 @@ process_offer() {
         esac
       fi
       rm -f "$be_out" "$be_err"
+      rm -f "$be_count_file" || echo "    ⚠️  Could not remove the word count file $be_count_file"
     fi
     if [[ ! -s "$jd_file" ]]; then
       jd_thin_skip=1
@@ -2295,6 +2533,14 @@ process_offer() {
         6|7|28|35|52|55|56)
           [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
+          ;;
+        16|18|92)
+          # The transfer broke off (18; 16 and 92 over HTTP/2). As for a
+          # 5xx below, a failure that browser-extract named keeps its own outcome.
+          if [[ -z "${be_code:-}" ]]; then
+            jd_thin_retryable=1
+            jd_thin_note="JD prefetch broke off (curl exit $curl_status) — retryable"
+          fi
           ;;
       esac
       # 429 and 5xx: the site is rate limiting or failing, which says nothing
@@ -2325,7 +2571,7 @@ process_offer() {
     thin_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     update_state_retrying "$id" "$url" "$thin_state" "$started_at" "$thin_now" "-" "-" "$jd_thin_note" "$thin_retries" || true
     release_report_num "$report_num"
-    rm -f "$jd_file"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
     echo "    🚫 $jd_thin_note — no worker spawned"
     return 0
   fi
@@ -2342,7 +2588,7 @@ process_offer() {
       guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
       return 0
     fi
@@ -2351,8 +2597,31 @@ process_offer() {
     echo "    🛡️  Posting guard: $jd_guard_verdict"
   fi
 
+  # Stale requisition gate: a posting dated long ago is skipped, never scored.
+  # The report number goes back.
+  if [[ -s "$jd_file" ]]; then
+    local stale_out stale_rc=0
+    stale_out=$(stale_requisition_reason "$url" "$jd_file") || stale_rc=$?
+    if (( stale_rc == 3 )); then
+      local stale_now
+      stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || skip_rc=$?
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$stale_out"
+      fi
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
+      echo "    ⏭️  $stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+
   # Build the prompt with placeholders replaced
-  local prompt
+  local prompt shift_note
   if [[ "${MODE:-full}" == "match" ]]; then
     prompt="Process this job offer in single-pass CV match mode. Extract CV facts, score the match against the JD requirements in a single pass, output the report and tracker addition, and output final JSON. Do not generate PDF; write ❌ in the tracker PDF column and set \"pdf\": null in the final JSON."
   elif [[ "$SKIP_PDF" == "true" ]]; then
@@ -2364,9 +2633,18 @@ process_offer() {
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
   [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
+  local liveness_line
+  liveness_line=$(liveness_prompt_line "$LIVENESS_GATE" "$liveness_verdict_file")
+  prompt="$prompt Posting liveness check: $liveness_line"
+  rm -f "${jd_file}.liveness"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # Match mode has no dealbreaker gate and reads no profile (#5297).
+  if [[ "${MODE:-full}" != "match" ]]; then
+    shift_note=$(parsed_shift_note "$jd_file")
+    [[ -n "$shift_note" ]] && prompt="$prompt $shift_note"
+  fi
   # The worker gate has to read the same list the runner just checked (#8638
   # review): an override or a renamed file would otherwise leave the worker
   # looking at a file this run never opened. The path is already resolved, so
@@ -2650,8 +2928,10 @@ process_offer() {
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
+  # First the shift fields: they read the JD text deleted here.
+  fill_report_shift "$report_num" "$jd_file"
   if archive_guarded_jd "$report_num" "$jd_file"; then
-    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
     # The report may point at a capture that was never written: keep the text it evaluated.
     echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
@@ -3544,7 +3824,8 @@ main() {
             if (( worker_rc == WORKER_CLI_FAILED_RC )); then
               cli_failed_ids+=("${pid_ids[$j]}")
             else
-              if (( worker_rc != 0 )); then
+              # rc 2 means the state needs repair; a later rc 1 must not hide it.
+              if (( worker_rc != 0 && parallel_rc != 2 )); then
                 parallel_rc=$worker_rc
               fi
               note_offer_outcome "${pid_ids[$j]}" false || true
@@ -3609,7 +3890,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC && parallel_rc != 2 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))

@@ -80,6 +80,8 @@ test('parallel renders each keep their manifest row', async () => {
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: '',
       CAREER_OPS_PDF_INDEX: manifest,
+      // The test double's PDF is a stand-in that Poppler, where installed, refuses.
+      CAREER_OPS_PDF_VERIFY: 'off',
     };
     const startAt = String(Date.now() + 4_000);
     const runs = [];
