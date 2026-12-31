@@ -123,10 +123,31 @@ test('pay stated in another currency too keeps that currency', () => {
     ['€60,000 - €80,000; India 18-24 LPA', 60_000, 80_000, 'EUR'],
     ['£50,000, 18-24 LPA in India', 50_000, 50_000, 'GBP'],
     ['$8,000 per month | India: 18-24 LPA', 96_000, 96_000, 'USD'],
+    ['$100-120k / 18-24 LPA', 100_000, 120_000, 'USD'],
+    ['€60 000 - €80 000, India 18-24 LPA', 60_000, 80_000, 'EUR'],
+    // The period of the dropped figure goes with it.
+    ['₹1.5-2 lakh per month ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
     ['₹18-24 LPA ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
   ]) assert.deepEqual(read(text), [min, max, code, 'year'], text);
   // A dollar figure that is not the pay changes nothing.
-  assert.deepEqual(read('₹18-24 LPA, $10,000 joining bonus'), [18 * LAKH, 24 * LAKH, 'INR', 'year']);
+  for (const text of ['₹18-24 LPA, $10,000 joining bonus', '₹18-24 LPA, $2,000 learning budget', '₹18-24 LPA, $200,000 in funding']) {
+    assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  }
+});
+
+test('a range from lakh to full rupees keeps both bounds', () => {
+  for (const text of ['₹18 lakh - ₹24,00,000', 'CTC: ₹18 lakh - ₹24,00,000', '₹18,00,000 - ₹24 lakh', '18 lakh to ₹24,00,000 per annum']) {
+    assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  }
+});
+
+test('in a report, a period or a bonus label before the range counts', () => {
+  const of = (line) => compFromReport(`## D) Comp and Demand\n\n- ${line}\n`);
+  for (const line of ['Posted monthly salary: ₹1.5-2 lakh', 'Posted salary per month: ₹1.5-2 lakh']) {
+    const { fields } = of(line);
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [18 * LAKH, 24 * LAKH, 'year'], line);
+  }
+  assert.equal(of('Posted joining bonus: ₹1-2 lakh').status, 'none');
 });
 
 test('a relocation amount beside the salary is an extra', () => {
@@ -139,7 +160,7 @@ test('a relocation amount beside the salary is an extra', () => {
 test('a bare lakh figure beside the marked pay is something else', () => {
   for (const text of [
     '₹18,00,000 per annum, ₹1 lakh laptop allowance', '₹18 LPA, stock options of ₹5 lakh', 'PF of ₹1.8 lakh. CTC: ₹18 lakh',
-    '₹18 lakh per annum + ₹3 lakh performance pay',
+    '₹18 lakh per annum + ₹3 lakh performance pay', '₹18 lakh per annum + ₹2-3 lakh performance pay',
   ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
 });
 
