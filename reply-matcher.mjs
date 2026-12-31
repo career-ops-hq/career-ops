@@ -350,8 +350,9 @@ export function checkRoleMatch(text, role) {
 const ROLE_SEPARATORS = /[\s_\\/()-]+/;
 
 // What part of a role title the text holds, when not the whole of it:
-// 'word' for one plain Latin word, 'title' for any other part, which can be the
-// whole title behind a code ("PY01_python开发工程师"), null for neither.
+// 'word' for one word, 'title' for a part in a script that writes no spaces
+// between words, which can be the whole title behind a code
+// ("PY01_python开发工程师"), null for neither.
 function partialRoleMatch(text, role) {
   if (!role || !text) return null;
 
@@ -414,17 +415,24 @@ function partialRoleMatch(text, role) {
     // straight onto the noun ("개발자" + "를" -> "개발자를"), so a boundary rule
     // silently stops matching a genuinely mentioned Korean title. Both of those
     // were real false negatives in earlier drafts of this fix, found one script
-    // at a time — which is the argument for not enumerating scripts at all.
+    // at a time — which is the argument for not enumerating scripts for a
+    // boundary rule at all.
     //
     // Restricting the stricter rule to Latin fixes the reported bug and leaves
-    // every other script byte-identical to its previous behaviour.
+    // how a part of every other script is found byte-identical to its previous
+    // behaviour. What such a find counts as is decided where it is made.
     if (!LATIN_WORD_RE.test(bare) || stripped.length > MAX_BOUNDARY_NEEDLE) {
       // Deliberately the raw `part`, mirroring the pre-existing condition
       // exactly. Every word in GENERIC_ROLE_WORDS is pure Latin and would have
       // routed to the branch below, so this can never fire here — it is kept so
       // the two paths can be read as "unchanged" and "new" rather than
       // diffed for silent omissions.
-      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) return 'title';
+      if (!GENERIC_ROLE_WORDS.has(part.toLowerCase()) && tNorm.includes(normalizeStr(part))) {
+        // Where words have spaces between them, one part is one word of the
+        // title ("данных", "Node.js"), however it was found.
+        if (CJK_NAME_RE.test(part) || JOINED_NAME_RE.test(part)) return 'title';
+        found = 'word';
+      }
       continue;
     }
 
