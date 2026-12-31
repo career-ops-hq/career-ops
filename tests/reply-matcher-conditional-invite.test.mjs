@@ -31,6 +31,16 @@ const LATER = [
   'We will schedule an interview if your experience matches the role.',
   'We will schedule an interview with you, if your experience matches the role.',
   'Once your application is reviewed, successful applicants will be invited to a video interview.',
+  'Those selected will be contacted to schedule an interview.',
+  'Candidates who are selected for the next stage will be invited to a video interview.',
+  'If we are interested, we will contact you to schedule an interview.',
+  'If you are a good match, a recruiter will contact you to schedule an interview.',
+  'If we find that you have the right experience, we will schedule an interview.',
+  'If the hiring team decides to move forward, a recruiter will contact you to schedule an interview.',
+  'We will contact you to schedule an interview should your profile be selected.',
+  'We will review your application to see if your experience matches the role and contact you to schedule an interview.',
+  'If selected, a recruiter from Acme Inc. will contact you to schedule an interview.',
+  'If\n selected,  a recruiter will contact you to schedule an interview.',
 ];
 
 const INVITED = [
@@ -43,6 +53,14 @@ const INVITED = [
   'We would like to schedule an interview with you. If selected, you would start in May.',
   'If selected you would start in May; first we would like to schedule an interview.',
   'We wondered if your experience matches the senior role, but we would like to schedule an interview for the other one.',
+  'If we find a time that works for you, we would like to schedule an interview.',
+  'If it is a good fit for your schedule, we would like to schedule an interview.',
+  'If we see you are free on Tuesday, we would like to schedule an interview.',
+  'We would like to schedule an interview with you and,  if successful, a second one with our CTO.',
+  'If selected, you would start in May. we would like to schedule an interview.',
+  'We would like to schedule an interview with you to see if your experience matches the role.',
+  'We reviewed your application to see if your experience matches the role, and we would like to schedule an interview.',
+  'To see if your background is a match, we would like to schedule an interview.',
 ];
 
 for (const from of SENDERS) {
