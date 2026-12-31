@@ -157,3 +157,38 @@ test('one endless word after "ou" stays fast', () => {
   parseYearsRequirement(`Ou ${'x'.repeat(50000)} founded`);
   assert.ok(performance.now() - started < 1500);
 });
+
+test('the years of a company named in the sentence are not the bar', () => {
+  for (const text of [
+    "Vous rejoignez Acme qui possède 12 ans d'expérience.",
+    "Vous rejoindrez Acme Conseil, qui a plus de 12 ans d'expérience.",
+    "Acme possède 12 ans d'expérience et vous accompagne.",
+    'Sie arbeiten bei Acme, das 12 Jahre Erfahrung hat.',
+  ]) assert.equal(parseYearsRequirement(text).status, 'none', text);
+  for (const text of [
+    "Vous rejoignez Acme et possédez 5 ans d'expérience.",
+    "Nous recherchons un Développeur qui possède 5 ans d'expérience.",
+    "Candidat possède 5 ans d'expérience.",
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
+
+test('only a refusal closes the beginner route', () => {
+  for (const text of [
+    "5 ans d'expérience ou débutants non-francophones acceptés.",
+    "5 ans d'expérience ou débutants non francophones acceptés.",
+    '5 Jahre Berufserfahrung oder motivierte Berufseinsteiger.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+ or equivalent', text);
+  for (const text of [
+    "5 ans d'expérience, débutants non acceptés.",
+    "5 ans d'expérience, débutants sont non acceptés.",
+    "5 ans d'expérience, les débutants ne sont pas acceptés.",
+    '5 Jahre Berufserfahrung, keine motivierten Berufseinsteiger.',
+  ]) assert.equal(parseYearsRequirement(text).display, '5+', text);
+});
+
+test('a bare Master is a degree, Master Data Management a skill', () => {
+  const routes = parseYearsRequirement('8 Jahre Berufserfahrung mit Bachelorabschluss / 3 Jahre Berufserfahrung mit Master in Informatik');
+  assert.notEqual(classifyYears(routes, { years: 3, stretchYears: 0 }), 'out', JSON.stringify(routes));
+  const skill = parseYearsRequirement('5 Jahre Berufserfahrung mit Master Data Management');
+  assert.notEqual(classifyYears(skill, { years: 1, stretchYears: 0 }), 'out', JSON.stringify(skill));
+});
