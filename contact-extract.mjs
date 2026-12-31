@@ -435,7 +435,8 @@ async function main() {
     const proceed = await askYesNo('\nSave this contact to data/contacts.tsv? [y/N] ');
     if (!proceed) {
       console.log('Not saved.');
-    return }
+      return;
+    }
   }
 
   // The tracker can change while the prompt is open: a dedup run may remove the
