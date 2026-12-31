@@ -327,6 +327,16 @@ export function parseTiles(htmlText, jobBase) {
     }
     let url;
     if (/^https?:\/\//i.test(trimmedPath)) {
+      // An absolute data-url must stay on the tenant's own origin, the rule the
+      // "//host" branch above applies: a tile response carrying an off-host
+      // absolute URL otherwise becomes Job.url on an attacker host.
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(trimmedPath);
+      } catch {
+        continue;
+      }
+      if (parsedUrl.origin !== new URL(jobBase).origin) continue;
       url = trimmedPath;
     } else {
       let parsedUrl;
