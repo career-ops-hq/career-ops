@@ -1,0 +1,30 @@
+name: pally-patch-jd-years
+
+on:
+  push:
+    branches:
+      - fix/jd-years-and-joiner-two-bars
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    if: github.ref == 'refs/heads/fix/jd-years-and-joiner-two-bars'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/jd-years-and-joiner-two-bars
+      - name: Apply the patch
+        run: node pally-patch-jd-years.js
+      - name: Run the new regression test
+        run: node --test tests/jd-years-and-joiner.test.mjs
+      - name: Commit and push
+        run: |
+          rm -f pally-patch-jd-years.js .github/workflows/pally-patch-jd-years.yml
+          git config user.name "T Mohan Aditya"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git add -A
+          git commit -m "fix(jd-years): keep both bars of a joined 'N and M years' requirement"
+          git push
