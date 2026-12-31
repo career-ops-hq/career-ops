@@ -14,8 +14,19 @@
  * (renderHtmlToPdf is imported lazily inside main).
  */
 
-import { readFileSync, existsSync, mkdirSync } from "fs";
-import { dirname, resolve, join, relative, isAbsolute } from "path";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+} from "fs";
+import { createHash } from "crypto";
+import { dirname, resolve, join, relative, isAbsolute, sep } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
 import { assertFacts, newFactWarnings, printFactWarnings } from "./verify-cv-facts.mjs";
@@ -23,9 +34,10 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
 import { getCareerOpsRoot } from "./path-resolver.mjs";
-import { buildOutputName, slugFromReport } from "./lib/output-names.mjs";
+import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 // output/ is a USER-layer directory. Anchoring it to the script directory made
 // the cover letter unwritable under an external data directory: this module
 // insisted on <checkout>/output while the shared PDF guard in generate-pdf.mjs
@@ -33,6 +45,80 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // getCareerOpsRoot() returns the checkout when no external root is configured,
 // so the default install is unchanged.
 const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
+
+function lstatOrNull(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function resolveCanonicalWithMissingTail(targetPath) {
+  let cur = resolve(targetPath);
+  const tail = [];
+  while (true) {
+    const st = lstatOrNull(cur);
+    if (st) {
+      const realBase = realpathSync(cur);
+      return tail.length ? join(realBase, ...tail.reverse()) : realBase;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) {
+      throw new Error(`No existing ancestor for path: ${targetPath}`);
+    }
+    tail.push(relative(parent, cur));
+    cur = parent;
+  }
+}
+
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = "file") {
+  const lst = lstatOrNull(filePath);
+  if (!lst) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === "ELOOP") {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString("utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
  * Resolve a requested cover-letter output path.
@@ -46,10 +132,10 @@ const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
  * @returns {string} Absolute path inside OUTPUT_ROOT.
  */
 export function safeOutputPath(raw) {
-  if (raw == null || String(raw).trim() === "") {
-    throw new Error("Refusing to write the cover letter outside output/: (empty path)");
+  if (typeof raw !== "string" || raw.trim() === "" || raw.includes("\0")) {
+    throw new Error("Refusing to write the cover letter outside output/: (empty or invalid path)");
   }
-  const trimmed = String(raw).trim();
+  const trimmed = raw.trim();
 
   const asWritten = resolve(trimmed);
   if (containedInOutput(asWritten)) return asWritten;
@@ -74,10 +160,57 @@ export function safeOutputPath(raw) {
   throw new Error(`Refusing to write the cover letter outside output/: ${raw}`);
 }
 
-/** True when absPath is a file (not output/ itself) still inside OUTPUT_ROOT. */
+/**
+ * True when a linked OUTPUT_ROOT still points inside the workspace, the same
+ * containment isWorkspaceOutputPath() in generate-pdf.mjs applies to a render
+ * destination. A linked output/ is a setup `main` supports: the `/output` rule
+ * in .gitignore is written for it.
+ */
+function outputRootStaysInWorkspace() {
+  try {
+    const workspace = resolveCanonicalWithMissingTail(getCareerOpsRoot());
+    const root = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
+    const rel = relative(workspace, root);
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/** True when absPath is a file inside OUTPUT_ROOT, following a linked output/. */
 function containedInOutput(absPath) {
   const rel = relative(OUTPUT_ROOT, absPath);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+
+  try {
+    const rootStat = lstatOrNull(OUTPUT_ROOT);
+    if (rootStat?.isSymbolicLink()) {
+      if (!outputRootStaysInWorkspace()) return false;
+    } else if (rootStat && !rootStat.isDirectory()) {
+      return false;
+    }
+    const targetStat = lstatOrNull(absPath);
+    if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+      return false;
+    }
+    // Walk intermediate segments inside OUTPUT_ROOT so symlinks (even targeting
+    // another subdirectory inside output/) are rejected before canonicalization.
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    let probe = OUTPUT_ROOT;
+    for (let i = 0; i < parts.length - 1; i++) {
+      probe = join(probe, parts[i]);
+      const dirStat = lstatOrNull(probe);
+      if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+        return false;
+      }
+    }
+    const realRoot = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
+    const realTarget = resolveCanonicalWithMissingTail(absPath);
+    const realRel = relative(realRoot, realTarget);
+    return realRel !== "" && !realRel.startsWith("..") && !isAbsolute(realRel);
+  } catch {
+    return false;
+  }
 }
 
 /** Assert that a payload object contains the required keys and that their values are non-empty strings. */
@@ -503,6 +636,26 @@ function collectInputText(value) {
 }
 
 /** A cover letter is one page by convention; a CV's default budget is 2. */
+/**
+ * Messages from the writing-profile module. A checkout can keep an older
+ * writing-profile.mjs next to this file, one without staleProfile or
+ * newerProfile, so each export is used only when it is a function and a
+ * missing one never hides the profile notes.
+ */
+export function writingProfileMessages(mod, html, root) {
+  const call = (name, ...args) => (typeof mod[name] === "function" ? mod[name](...args) : undefined);
+  const args = root ? [root] : [];
+  const profile = call("loadProfile", ...args) ?? null;
+  const out = [];
+  if (!profile && call("staleProfile", ...args)) {
+    out.push("Writing profile predates the current measurements; rebuild it: node writing-profile.mjs");
+  } else if (!profile && call("newerProfile", ...args)) {
+    out.push("Writing profile was built by a newer career-ops; update this checkout instead of rebuilding it.");
+  }
+  if (profile && typeof mod.profileNotes === "function") out.push(...mod.profileNotes(profile, html));
+  return out;
+}
+
 export const DEFAULT_COVER_MAX_PAGES = 1;
 
 /**
@@ -516,8 +669,10 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
  * the PDF still builds.
  *
  * Wording is allowed when cv.md, voice-dna.md, cv-facts.json or the candidate's
- * own answers for this letter already use it. Read before the ATS pass, which
- * replaces long dashes and would hide them.
+ * own answers for this letter already use it. The template connectors and the
+ * run of "-ed" bullets are about rhythm, so they are noted wherever the words
+ * come from, as in a CV. Read before the ATS pass, which replaces long dashes
+ * and would hide them.
  *
  * @param {string} html - The letter's HTML before the ATS text pass.
  * @param {{root?: string, payload?: object}} [options]
@@ -526,7 +681,9 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
 export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), payload = {} } = {}) {
   const { voiceIssues, candidateOwnWords } = await import("./cv-voice.mjs");
   const cvPath = join(root, "cv.md");
-  const cv = existsSync(cvPath) ? readFileSync(cvPath, "utf-8") : "";
+  const cv = lstatOrNull(cvPath)
+    ? readRegularFileUtf8Bounded(cvPath, MAX_PAYLOAD_BYTES, "cv.md")
+    : "";
   const ownWords = [cv, candidateOwnWords(root), ...letterInputTexts(payload)].join("\n");
   const issues = voiceIssues(html, ownWords);
   const notes = [];
@@ -544,6 +701,10 @@ export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), p
       + "Cover mode bans long dashes. The PDF replaces them, but the draft and any text you paste elsewhere keep them.",
     );
   }
+  for (const issue of issues) {
+    if (issue.kind !== "connector" && issue.kind !== "bullet-verb-ed") continue;
+    notes.push(`Voice check warning for cover letter: ${issue.value}. The PDF still builds.`);
+  }
   return notes;
 }
 
@@ -557,9 +718,10 @@ function localDate() {
  * Default output basename when neither --out nor payload.output_path is set.
  * With --report and a report file to read the company slug from, this is the
  * standard artifact name (lib/output-names.mjs, #6667). Otherwise it is the
- * legacy `{company}-{role}-cover.pdf`, so a run without a report is unchanged.
+ * legacy `{company}-{role}-cover.pdf`, where a role over 30 characters is cut
+ * and carries a short hash of the whole role.
  */
-function defaultCoverName(payload, report) {
+export function defaultCoverName(payload, report) {
   if (report) {
     const company = slugFromReport(report, resolve(getCareerOpsRoot(), "reports"));
     const candidate = payload.candidate?.name;
@@ -571,14 +733,20 @@ function defaultCoverName(payload, report) {
       }
     }
   }
-  const company = (typeof payload.letter?.company === "string" ? payload.letter.company : "company")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-");
-  const role = (typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "role")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 30);
-  return `${company}-${role}-cover.pdf`;
+  // kebab() is what the standard name above uses: asciiFold (so Ørsted folds
+  // to orsted, Telefónica to telefonica) plus single dashes, no edge dashes.
+  // A name that folds to nothing (a CJK company) falls back, so two such
+  // letters no longer share the path `--{role}-cover.pdf` (#9546).
+  const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "") || "role";
+  if (role.length <= 30) return `${company}-${role}-cover.pdf`;
+  // Two long titles can share their first 30 characters, and the second letter
+  // then replaced the first. The hash keeps them apart, and the same title
+  // still gives the same name. The cut stays: web/src/lib/apply/cover.ts finds
+  // a long role by those 30 characters, and it would take a whole title in the
+  // name for the letter of any role whose words the title contains.
+  const digest = createHash("sha256").update(role).digest("hex").slice(0, 8);
+  return `${company}-${role.slice(0, 30).replace(/-+$/, "")}-${digest}-cover.pdf`;
 }
 
 const USAGE = `
@@ -596,6 +764,7 @@ Usage:
                   {NNN}-{company}-cover-{candidate}-{date}.pdf
   --max-pages     Preferred letter length in pages (default: ${DEFAULT_COVER_MAX_PAGES})
   --strict-pages  Fail instead of warning when the letter is longer than --max-pages
+  --allow-ask     Approve one ask-first entry id for this document (repeatable)
 `;
 
 /**
@@ -623,6 +792,7 @@ export function parseCoverArgs(argv) {
         report:         { type: "string" },
         "max-pages":    { type: "string" },
         "strict-pages": { type: "boolean" },
+        "allow-ask":    { type: "string", multiple: true },
         help:           { type: "boolean", short: "h" },
       },
       strict: true,
@@ -652,6 +822,9 @@ export function parseCoverArgs(argv) {
   if (values.out !== undefined && values.out.trim() === "") {
     return { ok: false, error: 'Invalid --out "". Give a path inside output/, e.g. --out output/acme-cover.pdf.' };
   }
+  if (values["allow-ask"]?.some(id => !id.trim())) {
+    return { ok: false, error: "--allow-ask requires a non-empty entry id." };
+  }
   const maxPagesInput = values["max-pages"];
   const maxPages = maxPagesInput === undefined ? DEFAULT_COVER_MAX_PAGES : Number(maxPagesInput);
   if (!Number.isInteger(maxPages) || maxPages < 1) {
@@ -664,6 +837,7 @@ export function parseCoverArgs(argv) {
       report: values.report,
       maxPages,
       strictPages: Boolean(values["strict-pages"]),
+      allowAsk: values["allow-ask"] ?? [],
     },
   };
 }
@@ -678,35 +852,56 @@ async function main() {
   }
   const args = parsed.args;
 
-  if (args.help || !args.payload) {
+  if (args.help || !args.payload || !args.payload.trim()) {
     console.log(USAGE);
     process.exit(args.help ? 0 : 1);
   }
 
-  const payloadPath = resolve(args.payload);
-  if (!existsSync(payloadPath)) {
-    console.error(`ERROR: payload file not found: ${payloadPath}`);
+  if (args.payload.includes("\0")) {
+    console.error("ERROR: invalid --payload path containing NUL byte.");
     process.exit(1);
   }
 
-  const payload = JSON.parse(readFileSync(payloadPath, "utf-8"));
+  const payloadPath = resolve(args.payload);
+  let payload;
+  try {
+    const rawPayload = readRegularFileUtf8Bounded(payloadPath, MAX_PAYLOAD_BYTES, "payload file");
+    payload = JSON.parse(rawPayload);
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    console.error(`ERROR: payload JSON must be an object: ${payloadPath}`);
+    process.exit(1);
+  }
 
   if (args.out) {
     payload.output_path = args.out;
   }
 
-  if (!payload.output_path) {
-    payload.output_path = join(OUTPUT_ROOT, defaultCoverName(payload, args.report));
-  } else {
-    try {
-      payload.output_path = safeOutputPath(payload.output_path);
-    } catch (err) {
-      console.error(err.message);
-      process.exit(1);
-    }
+  const requestedOut = payload.output_path || join(OUTPUT_ROOT, defaultCoverName(payload, args.report));
+  try {
+    payload.output_path = safeOutputPath(requestedOut);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
   }
 
-  if (!existsSync(OUTPUT_ROOT)) mkdirSync(OUTPUT_ROOT, { recursive: true });
+  const outputRootStat = lstatOrNull(OUTPUT_ROOT);
+  if (outputRootStat?.isSymbolicLink()) {
+    if (!outputRootStaysInWorkspace()) {
+      console.error(`Refusing to write the cover letter outside output/: ${OUTPUT_ROOT}`);
+      process.exit(1);
+    }
+  } else if (outputRootStat) {
+    if (!outputRootStat.isDirectory()) {
+      console.error(`Refusing to write the cover letter outside output/: ${OUTPUT_ROOT}`);
+      process.exit(1);
+    }
+  } else {
+    mkdirSync(OUTPUT_ROOT, { recursive: true });
+  }
 
   try {
     const html = buildHtml(payload);
@@ -716,6 +911,8 @@ async function main() {
     const factOptions = {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
+      targetIsHtml: true,
+      allowAsk: args.allowAsk,
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase
@@ -735,8 +932,8 @@ async function main() {
     }
     // The person's own habits, from data/writing-profile.json when they built one.
     try {
-      const { loadProfile, profileNotes } = await import("./writing-profile.mjs");
-      for (const note of profileNotes(loadProfile(), html)) console.error(note);
+      const profileMod = await import("./writing-profile.mjs");
+      for (const note of writingProfileMessages(profileMod, html)) console.error(note);
     } catch (err) {
       console.error(`Writing profile check skipped: ${err.message}`);
     }

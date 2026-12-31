@@ -26,13 +26,16 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { stopSharedPdfServer } from "../../lib/pdf-server.mjs";
 import { REQUIRE_WEB_SERVER_ENV } from "./helpers/live-server.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LIB = path.join(WEB, "tests", "lib");
 const FIXTURES = path.join(WEB, "tests", "fixtures");
 const READY_TIMEOUT_MS = 90_000;
+const FAVICON_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "favicon-stub.mjs")).href;
+const USAGE_STUB = pathToFileURL(path.join(WEB, "tests", "helpers", "usage-stub.mjs")).href;
 
 // The suites refuse a data root outside os.tmpdir(), comparing it with the
 // root's realpath. On macOS TMPDIR is a /var symlink into /private/var, so the
@@ -47,6 +50,7 @@ const SUITES = {
   "role-change-radar": { url: "RADAR_TEST_URL", fixture: "pipeline-status" },
   "accessible-names": { url: "ACCESSIBLE_NAMES_TEST_URL", fixture: "pipeline-status" },
   "analytics-views": { url: "ANALYTICS_TEST_URL", root: "ANALYTICS_TEST_ROOT", fixture: "pipeline-status" },
+  "apply-drive-submit-block": { url: "APPLY_DRIVE_BLOCK_TEST_URL", fixture: "blank" },
   "apply-field-accessibility": { url: "APPLY_FIELDS_TEST_URL", fixture: "blank" },
   "assistant-confirmation-accessibility": { url: "ASSISTANT_CONFIRM_TEST_URL", fixture: "blank" },
   "assistant-focus": { url: "ASSISTANT_FOCUS_TEST_URL", fixture: "blank" },
@@ -57,33 +61,51 @@ const SUITES = {
   "back-link-scroll": { url: "BACK_SCROLL_TEST_URL", root: "BACK_SCROLL_TEST_ROOT", fixture: "pipeline-long" },
   "chrome-overlap": { url: "CHROME_OVERLAP_TEST_URL", fixture: "pipeline-status" },
   "command-palette": { url: "COMMAND_PALETTE_TEST_URL", root: "COMMAND_PALETTE_TEST_ROOT", fixture: "pipeline-status" },
+  "config-cli": { url: "CONFIG_CLI_TEST_URL", fixture: "blank" },
   "cv-editor-keep": { url: "CV_EDITOR_KEEP_TEST_URL", root: "CV_EDITOR_KEEP_TEST_ROOT", fixture: "blank" },
   "cv-preview-lines": { url: "CV_PREVIEW_LINES_TEST_URL", fixture: "blank" },
   "cv-studio-keep": { url: "CV_STUDIO_KEEP_TEST_URL", root: "CV_STUDIO_KEEP_TEST_ROOT", fixture: "cv-studio" },
   "cv-studio-preview": { url: "CV_STUDIO_PREVIEW_TEST_URL", fixture: "cv-studio-preview" },
+  "cv-studio-reference": { url: "CV_STUDIO_REFERENCE_TEST_URL", root: "CV_STUDIO_REFERENCE_TEST_ROOT", fixture: "cv-studio-reference" },
   "cv-studio-restore-move": { url: "CV_STUDIO_RESTORE_TEST_URL", root: "CV_STUDIO_RESTORE_TEST_ROOT", fixture: "cv-studio-restore" },
+  "cv-studio-two-tabs": { url: "CV_STUDIO_TABS_TEST_URL", root: "CV_STUDIO_TABS_TEST_ROOT", fixture: "cv-studio" },
   "cv-studio-undo": { url: "CV_STUDIO_UNDO_TEST_URL", root: "CV_STUDIO_UNDO_TEST_ROOT", fixture: "cv-studio" },
   "cv-upload": { url: "CV_UPLOAD_TEST_URL", root: "CV_UPLOAD_TEST_ROOT", fixture: "cv-upload" },
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },
   "employer-preset": { url: "EXPLORE_EMPLOYER_TEST_URL", fixture: "blank" },
   "evaluation-options": { url: "EVALUATION_OPTIONS_TEST_URL", fixture: "inbox-undo" },
+  "followup-dialog-error": { url: "FOLLOWUP_DIALOG_ERROR_TEST_URL", fixture: "pipeline-status" },
   "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status" },
+  "follow-up-card-error": { url: "FOLLOW_UP_CARD_TEST_URL", root: "FOLLOW_UP_CARD_TEST_ROOT", fixture: "pipeline-status" },
+  "inbox-pay": { url: "INBOX_PAY_TEST_URL", fixture: "inbox-pay" },
   "inbox-sort-pref": { url: "INBOX_SORT_PREF_TEST_URL", fixture: "inbox-undo" },
   "inbox-keys": { url: "INBOX_KEYS_TEST_URL", root: "INBOX_KEYS_TEST_ROOT", fixture: "inbox-undo" },
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
   "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
+  "match-notes": { url: "MATCH_NOTES_TEST_URL", root: "MATCH_NOTES_TEST_ROOT", fixture: "match-notes" },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
+  "page-swap": { url: "PAGE_SWAP_TEST_URL", fixture: "pipeline-status" },
+  "palette-escape": { url: "PALETTE_ESCAPE_TEST_URL", fixture: "pipeline-status" },
   "paste-job": { url: "PASTE_JOB_TEST_URL", root: "PASTE_JOB_TEST_ROOT", fixture: "inbox-undo" },
+  "pipeline-commute": { url: "PIPELINE_COMMUTE_TEST_URL", root: "PIPELINE_COMMUTE_TEST_ROOT", fixture: "pipeline-commute" },
   "pipeline-inline-status": { url: "PIPELINE_STATUS_TEST_URL", root: "PIPELINE_STATUS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-report-states": { url: "PIPELINE_REPORT_STATES_TEST_URL", root: "PIPELINE_REPORT_STATES_TEST_ROOT", fixture: "pipeline-report-states" },
   "pipeline-return": { url: "PIPELINE_RETURN_TEST_URL", root: "PIPELINE_RETURN_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-row-rerender": { url: "PIPELINE_ROW_RERENDER_TEST_URL", root: "PIPELINE_ROW_RERENDER_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-views": { url: "PIPELINE_VIEWS_TEST_URL", root: "PIPELINE_VIEWS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
+  "report-rescore": { url: "REPORT_RESCORE_TEST_URL", fixture: "report-print" },
+  "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
+  "repeated-number-followups": { url: "FOLLOWUPS_REPEATED_TEST_URL", fixture: "pipeline-status" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
+  "shortlist-score-one": { url: "SHORTLIST_SCORE_ONE_TEST_URL", fixture: "inbox-undo" },
+  "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
+  "today-followups-reload": { url: "TODAY_FOLLOWUPS_TEST_URL", fixture: "pipeline-status" },
+  "today-repeated-number": { url: "TODAY_REPEATED_TEST_URL", root: "TODAY_REPEATED_TEST_ROOT", fixture: "pipeline-status" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
+  "unsaved-text-kept": { url: "UNSAVED_TEXT_TEST_URL", root: "UNSAVED_TEXT_TEST_ROOT", fixture: "pipeline-status" },
   "worker-feedback": { url: "WORKER_FEEDBACK_TEST_URL", fixture: "blank" },
   "worker-gates": { url: "WORKER_GATE_TEST_URL", fixture: "inbox-undo" },
   "worker-navigation": { url: "WORKER_NAVIGATION_TEST_URL", fixture: "inbox-undo" },
@@ -117,13 +139,35 @@ const WINDOWS = process.platform === "win32";
 // detached gives the child a console window of its own, one per suite, and
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
-  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", "CAREER_OPS_WEB_ALLOWED_HOSTS", ...SUITE_VARS]) delete env[name];
+  const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1", CAREER_OPS_DOCUMENTS_DIR: path.join(root, "documents") };
+  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
+  // Empty, not deleted: Next fills a missing key from web/.env.local, and an
+  // allowlist there would let proxy-gate's foreign requests through.
+  env.CAREER_OPS_ALLOWED_ORIGINS = "";
+  env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
+  // Company logos get a fixed answer instead of a lookup at Google, so no suite
+  // depends on the internet for them, and the usage meter gets one instead of
+  // asking the developer's own Claude. NODE_OPTIONS also reaches the next
+  // process, which server.mjs spawns.
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${FAVICON_STUB} --import ${USAGE_STUB}`.trim();
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited };
+}
+
+// server.mjs also starts a PDF helper in a process group of its own. On macOS and
+// Linux stop() does not reach it, and it would wait 30 minutes for work. A socket
+// of its own per server lets stopSharedPdfServer() find that helper and no other:
+// both read the name from this variable. The socket and its pid file go in a new
+// folder only this user can open, because /tmp is shared on Linux. The names are
+// short, because a socket path is capped near 104 bytes. A Windows pipe is not a
+// file, so there only the folder's name is used. Returns the folder.
+function useOwnPdfSocket() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "co-pdf-"));
+  process.env.CAREER_OPS_PDF_SOCKET = WINDOWS ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, "pdf.sock");
+  return dir;
 }
 
 async function waitReady(url, server) {
@@ -208,6 +252,7 @@ async function attempt(name) {
   const file = path.join("tests", "lib", `${name}.browser.test.mjs`);
   let root;
   let server;
+  let pdfDir;
   let logPath;
   let problem = null;
   try {
@@ -216,9 +261,15 @@ async function attempt(name) {
     const url = `http://127.0.0.1:${port}`;
     logPath = path.join(root, "..", `${path.basename(root)}-server.log`);
     const log = fs.openSync(logPath, "w");
+    pdfDir = useOwnPdfSocket();
     server = startServer(root, port, log);
     fs.closeSync(log);
     await waitReady(url, server);
+    // Asked once, because a stub that no longer loads would go unnoticed: in CI
+    // the real route gives the same answer. The app has no such page, so without
+    // the stub this is a 404 and not a lookup through the developer's Claude.
+    const stub = await fetch(`${url}/__usage-stub`);
+    if (!stub.ok) throw new Error("the server did not load tests/helpers/usage-stub.mjs");
     // FORCE_COLOR=0: an inherited FORCE_COLOR colors the reporter's summary
     // lines, and count() would then find no tests.
     const env = { ...process.env, [REQUIRE_WEB_SERVER_ENV]: "1", FORCE_COLOR: "0" };
@@ -239,6 +290,12 @@ async function attempt(name) {
     problem = { message: err.message, retryable: true };
   } finally {
     if (server) await stop(server);
+    if (pdfDir) {
+      await stopSharedPdfServer();
+      // Except on Windows, a helper that is still starting finds no folder for its
+      // socket and exits.
+      fs.rmSync(pdfDir, { recursive: true, force: true, maxRetries: 5 });
+    }
     if (problem && logPath && fs.existsSync(logPath)) {
       console.log(`--- ${name} server log ---\n${fs.readFileSync(logPath, "utf8").slice(-8_000)}`);
     }
@@ -248,11 +305,10 @@ async function attempt(name) {
   return problem;
 }
 
-// A failing suite gets one more run, on a new root and server, because some
-// pages intermittently render a second copy of their content (#5764), which
-// trips Playwright's strict mode in a suite that is otherwise green. A suite
-// that fails twice fails the run, and one that passes only on the second try
-// is named in the summary and, on GitHub Actions, as a warning annotation.
+// A failing suite gets one more run, on a new root and server, because a slow
+// runner can still trip a suite that is otherwise green. A suite that fails
+// twice fails the run, and one that passes only on the second try is named in
+// the summary and, on GitHub Actions, as a warning annotation.
 const failures = [];
 const flaky = [];
 for (const name of selected) {

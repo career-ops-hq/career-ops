@@ -93,7 +93,7 @@ try {
     // Off the pinned hosts, the vendor's domain is its own site or another product.
     ['https://careers.jobvite.com/jobs', 'careers.jobvite.com'],
     ['https://jobs.adp.com/job/1', 'jobs.adp.com'],
-    ['https://myjobs.adp.com/acme/cx/job-details?reqId=1', 'myjobs.adp.com'],
+    ['https://myjobs.adp.com/acme/cx/job-details?reqId=1', 'adp-myjobs'],
     ['https://www.gem.com/careers', 'www.gem.com'],
     ['https://www.paylocity.com/careers', 'www.paylocity.com'],
     ['https://www.rippling.com/careers', 'www.rippling.com'],
@@ -107,6 +107,8 @@ try {
     ['https://jobs.lever.co../acme/id', 'jobs.lever.co.'],
   ];
   for (const [url, expected] of cases) assert.equal(atsVendorOf(url), expected, url);
+  // The adp-workforcenow rule pins its own host: ADP's myjobs board is the other product.
+  assert.notEqual(atsVendorOf('https://myjobs.adp.com/acme/cx/job-details?reqId=1'), 'adp-workforcenow');
   for (const invalid of ['', null, 'not a url', 'file:///tmp/jobs']) assert.equal(atsVendorOf(invalid), null);
   pass('atsVendorOf identifies known ATS hosts, rejects spoofing, and preserves an unknown hostname');
 
@@ -206,6 +208,8 @@ try {
       'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?lang=en_CA&jobId=66&ccId=19000101_000001&cid=c1',
       'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=c1&ccId=19000101_000001&lang=en_CA'],
     ['applicantpro', 'https://acme.applicantpro.com/jobs/12345.html', 'https://www.applicantpro.com/openings/acme/jobs/67890', 'https://acme.applicantpro.com'],
+    ['comeet', 'https://www.comeet.com/jobs/acme/12.345/backend/67.890', 'https://www.comeet.com/jobs/acme/12.345/frontend/AB.CDE', 'https://www.comeet.com/jobs/acme/12.345'],
+    ['comeet', 'https://www.comeet.co/jobs/acme/12.345/backend/67.890', 'https://www.comeet.com/jobs/acme/12.345/frontend/AB.CDE', 'https://www.comeet.com/jobs/acme/12.345'],
     ['csod',
       'https://acme.csod.com/ux/ats/careersite/6/home/requisition/4504?c=acme-corp',
       'https://acme.csod.com/ux/ats/careersite/6/home/requisition/4532?c=acme-corp#top',
@@ -226,6 +230,7 @@ try {
       'https://recruiting.paylocity.com/Recruiting/Jobs/All/0A1B2C3D-4E5F-6A7B-8C9D-0E1F2A3B4C5D?x=1',
       'https://recruiting.paylocity.com/recruiting/jobs/all/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d',
       'https://recruiting.paylocity.com/Recruiting/Jobs/All/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'],
+    ['peopleforce', 'http://acme.peopleforce.io/careers/v/123-qa-engineer?source=dou', 'https://acme.peopleforce.io/careers/v/456', 'https://acme.peopleforce.io'],
     ['personio', 'https://acme.jobs.personio.de/job/7001?language=en', 'https://acme.jobs.personio.de/job/7002', 'https://acme.jobs.personio.de'],
     ['pinpoint', 'https://acme.pinpointhq.com/en/postings/1234', 'https://acme.pinpointhq.com/en/postings/9999', 'https://acme.pinpointhq.com'],
     ['polymer', 'https://jobs.polymer.co/acme/12345', 'https://jobs.polymer.co/acme/67890', 'https://jobs.polymer.co/acme'],
@@ -269,7 +274,7 @@ try {
     'https://recruiting.paylocity.com/Recruiting/Jobs/Details/123',
     'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?jobId=1',
     'https://www.applicantpro.com/pricing',
-    'https://www.comeet.com/jobs/acme/12.345/backend/67.890',
+    'https://www.comeet.co/careers-api/2.0/company/12.345/positions?token=ABC',
     'https://acme.csod.com/ux/ats/requisition/4504',
     'https://www.oraclecloud.com/careers/job/1',
   ]) {

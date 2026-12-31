@@ -53,8 +53,8 @@ function profile(value) {
 }
 
 test("readPageFormatSetting: a4 and letter in the profile are read as stated", needsCore, async () => {
-  assert.deepEqual(await readPageFormatSetting(CORE, profile("a4")), { setting: "a4", letterCountries: [] });
-  assert.deepEqual(await readPageFormatSetting(CORE, profile(" Letter ")), { setting: "letter", letterCountries: [] });
+  assert.deepEqual(await readPageFormatSetting(CORE, profile("a4")), { setting: "a4", letterCountries: [], coreUnavailable: false });
+  assert.deepEqual(await readPageFormatSetting(CORE, profile(" Letter ")), { setting: "letter", letterCountries: [], coreUnavailable: false });
 });
 
 test("readPageFormatSetting: auto carries the core's Letter countries", needsCore, async () => {
@@ -68,25 +68,25 @@ test("readPageFormatSetting: auto carries the core's Letter countries", needsCor
 });
 
 test("readPageFormatSetting: no key, an unknown value or no file is nothing stated", needsCore, async () => {
-  const none = { setting: null, letterCountries: [] };
+  const none = { setting: null, letterCountries: [], coreUnavailable: false };
   assert.deepEqual(await readPageFormatSetting(CORE, profile(null)), none);
   assert.deepEqual(await readPageFormatSetting(CORE, profile("legal")), none);
   assert.deepEqual(await readPageFormatSetting(CORE, path.join(tempDir(), "missing.yml")), none);
 });
 
-test("readPageFormatSetting: a core it cannot load reads as nothing stated", async () => {
+test("readPageFormatSetting: a core it cannot load reads as nothing stated, and says the core is missing", async () => {
   // An empty directory has no lib/page-format.mjs to import.
-  assert.deepEqual(await readPageFormatSetting(tempDir(), profile("a4")), { setting: null, letterCountries: [] });
+  assert.deepEqual(await readPageFormatSetting(tempDir(), profile("a4")), { setting: null, letterCountries: [], coreUnavailable: true });
 });
 
-test("readPageFormatSetting: a core older than readProfilePageSetting reads as nothing stated", async () => {
+test("readPageFormatSetting: a core older than readProfilePageSetting reads as nothing stated, and says the core is missing", async () => {
   // Given a checkout whose lib/page-format.mjs predates the export
   const root = tempDir();
   fs.mkdirSync(path.join(root, "lib"));
   fs.writeFileSync(path.join(root, "lib", "page-format.mjs"), "export function readProfilePageFormat() { return 'a4'; }\n");
 
   // Then the web falls back to the agent's own pick, as it behaved before
-  assert.deepEqual(await readPageFormatSetting(root, profile("a4")), { setting: null, letterCountries: [] });
+  assert.deepEqual(await readPageFormatSetting(root, profile("a4")), { setting: null, letterCountries: [], coreUnavailable: true });
 });
 
 test("resolveRenderPageFormat: the profile's a4 outranks the agent's letter", async () => {

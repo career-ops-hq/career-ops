@@ -40,15 +40,15 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { scorePosting } from './lib/inbox-rank.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { readRememberedCli } from './lib/agent-cli.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
 import { SCORE_MAX, SCORE_MIN } from './lib/score-action.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLabels, pipelineEntries, pipelineSection, setEntryChecked, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
-const PIPELINE_PATH = join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const CV_PATH = join(DATA_ROOT, 'cv.md');
 
 const DEFAULT_LIMIT = 20;
@@ -183,25 +183,20 @@ export function heuristicSegment(entry, targets) {
 
 /**
  * Pending, not-yet-ranked rows, in file order. `- [x]` rows (already processed)
- * are structurally excluded, and a row already carrying `| rank: ` is skipped so
- * re-runs are idempotent without any state file.
+ * and struck-out rows (expired postings) are excluded, and a row already
+ * carrying `| rank: ` is skipped so re-runs are idempotent without any state file.
  */
 export function parsePendingEntries(text) {
-  const out = [];
-  const lines = String(text ?? '').split('\n');
-  lines.forEach((raw, index) => {
-    if (!raw.startsWith('- [ ] ')) return;
-    if (raw.includes(RANK_LABEL)) return;
-    const cells = raw.slice(6).split('|').map(c => c.trim());
-    out.push({
+  return pipelineEntries(text)
+    .filter(entry => !entry.checked && !entry.indented && !entry.expired
+      && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
+    .map(({ index, line, cells }) => ({
       index,
-      raw,
-      url: cells[0] ?? '',
+      raw: line,
+      url: unescapeMarkdownField(cells[0]),
       company: cells[1] ?? '',
       title: cells[2] ?? '',
-    });
-  });
-  return out;
+    }));
 }
 
 /**
@@ -213,7 +208,9 @@ export function appendRankAnnotation(rawLine, score, reason) {
   const segment = formatRankSegment(score, reason);
   if (!segment) return rawLine;
   // Rides last, after posted:/trust:/note:, keeping scan.mjs's stable order.
-  return `${rawLine} | ${segment}`;
+  // A CRLF row keeps its \r at the very end, after the segment.
+  const cr = rawLine.endsWith('\r') ? '\r' : '';
+  return `${rawLine.slice(0, rawLine.length - cr.length)} | ${segment}${cr}`;
 }
 
 /**
@@ -237,7 +234,10 @@ export function applyAnnotations(text, pending, originalText = text) {
     const groups = new Map();
     String(source ?? '').split('\n').forEach((line, index) => {
       // Count already-ranked and processed occurrences without overwriting them.
-      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ');
+      // A ranked CRLF row keeps its CR after the segment; the key keeps it too,
+      // so it matches the same row before it was ranked.
+      const cr = line.includes(` ${RANK_LABEL}`) && line.endsWith('\r') ? '\r' : '';
+      const raw = setEntryChecked(line.split(` ${RANK_LABEL}`)[0], false) + cr;
       if (!groups.has(raw)) groups.set(raw, []);
       groups.get(raw).push(index);
     });
@@ -260,7 +260,8 @@ export function applyAnnotations(text, pending, originalText = text) {
       if (!hit) return line;
       hit.used = true;
       written += 1;
-      return `${line} | ${hit.segment}`;
+      const cr = line.endsWith('\r') ? '\r' : '';
+      return `${line.slice(0, line.length - cr.length)} | ${hit.segment}${cr}`;
     })
     .join('\n');
   return { text: out, written };
@@ -268,25 +269,25 @@ export function applyAnnotations(text, pending, originalText = text) {
 
 /**
  * Line range of the first Pending section: from its heading to the next `##`
- * heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
+ * or `#` heading, the rows sync-batch-input.mjs queues and the dashboard Inbox lists.
  * A file with no Pending heading is one plain list, so every line counts.
  * Only --url reads through it: a run without --url ranks every unchecked row,
  * which is what the web inbox lists.
  */
 export function pendingSection(lines) {
-  const heading = lines.findIndex(line => sectionKind(line) === 'pending');
-  if (heading < 0) return { start: 0, end: lines.length };
-  const next = lines.findIndex((line, i) => i > heading && /^##\s/.test(line));
-  return { start: heading + 1, end: next < 0 ? lines.length : next };
+  const { start, end } = pipelineSection(lines, 'pending') ?? { start: 0, end: lines.length };
+  return { start, end };
 }
 
 /**
- * The row --url asks for: the first unranked entry whose URL cell is exactly
+ * The row --url asks for: the first unranked entry whose URL is exactly
  * `url`, so one posting never widens to another. A URL listed twice is one row
  * in the dashboard Inbox, which shows the first, so only the first is ranked.
+ * A URL copied out of pipeline.md, with scan.mjs's escapes, finds its row too.
  */
 export function selectByUrl(entries, url) {
-  const hit = entries.find(e => e.url === url);
+  const hit = entries.find(e => e.url === url)
+    ?? entries.find(e => e.url === unescapeMarkdownField(url));
   return hit ? [hit] : [];
 }
 
@@ -295,6 +296,32 @@ export function selectBatch(entries, limit) {
   const n = Number(limit);
   const effective = Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), LIMIT_CEILING) : DEFAULT_LIMIT;
   return entries.slice(0, effective);
+}
+
+export function cliIdentityName(raw) {
+  const base = String(raw ?? '').trim().split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+}
+
+export function isHermesCli(raw) {
+  return cliIdentityName(raw) === 'hermes';
+}
+
+export function resolveForcedCli(raw) {
+  const trimmed = String(raw ?? '').trim();
+  const id = cliIdentityName(trimmed);
+  const candidate = CLI_CANDIDATES.find(c => c.bin === id || c.id === id);
+  if (candidate) {
+    // Keep what was typed for spawning when it is an explicit path or carries an
+    // executable suffix (claude.exe, codex.cmd), so a POSIX install that only has
+    // claude.exe on PATH still launches it, while preserving the candidate's
+    // sandbox / no-tool flags and environment. A bare name or an alias such as
+    // antigravity (even antigravity.exe) resolves to the candidate's own bin.
+    return trimmed.includes('/') || trimmed.includes('\\') || (id === candidate.bin && /\.(?:exe|cmd|bat)$/i.test(trimmed))
+      ? { ...candidate, bin: trimmed }
+      : candidate;
+  }
+  return { bin: trimmed, args: p => ['-p', p] };
 }
 
 /** First installed CLI in priority order wins. `probe` is injectable so tests touch no binaries. */
@@ -437,7 +464,8 @@ async function main(args) {
     return 1;
   }
   const model = flagValue(args, '--model');
-  const forced = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forcedRaw = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forced = forcedRaw?.trim() || undefined;
 
   const targetUrl = flagValue(args, '--url')?.trim();
   const rejectHermes = () => {
@@ -446,7 +474,7 @@ async function main(args) {
   };
   // With --url the row is looked up first, so a miss says so whatever CLI
   // was asked for; Hermes is refused once there is a row to rank.
-  if (forced === 'hermes' && targetUrl === undefined) return rejectHermes();
+  if (forced && isHermesCli(forced) && targetUrl === undefined) return rejectHermes();
 
   if (!existsSync(PIPELINE_PATH)) {
     if (hasFlag(args, '--url')) {
@@ -471,13 +499,13 @@ async function main(args) {
       console.error(`No unranked pending row has this URL as its first cell: ${targetUrl}`);
       return RANK_EXIT.NOT_PENDING;
     }
-    if (forced === 'hermes') return rejectHermes();
+    if (forced && isHermesCli(forced)) return rejectHermes();
   }
 
   const remembered = readRememberedCli(DATA_ROOT);
   const active = CLI_CANDIDATES.find(c => c.bin === remembered || c.id === remembered);
   const cli = forced
-    ? CLI_CANDIDATES.find(c => c.bin === forced) ?? { bin: forced, args: p => ['-p', p] }
+    ? resolveForcedCli(forced)
     : detectCli(active ? [active, ...CLI_CANDIDATES] : CLI_CANDIDATES);
   if (!cli) {
     console.error('No supported agent CLI found (tried: %s).', CLI_CANDIDATES.map(c => c.bin).join(', '));
@@ -558,7 +586,7 @@ async function main(args) {
   const reportAllFailed = () => console.error(`\n  Every call to ${cli.bin} failed. Check that \`${cli.bin}\` works on its own, or pick another CLI with --cli <name>.`);
 
   if (dryRun) {
-    for (const { raw, segment } of annotations) console.log(`${raw} | ${segment}`);
+    for (const { raw, segment } of annotations) console.log(`${raw.replace(/\r$/, '')} | ${segment}`);
     console.log(`\n  [dry-run] would annotate ${annotations.length} of ${selected.length} selected entr(ies).`);
     if (allFailed) {
       reportAllFailed();

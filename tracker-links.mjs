@@ -55,7 +55,14 @@ export function normalizeReportLink(reportField, trackerDir, repoRoot) {
     const linkPath = text.slice(open + 2, j - 1);
     out += text.slice(i, open + 2);
     const m = linkPath.match(/^(?:\.\.\/)*(reports\/.+)$/);
-    if (!m) {
+    // A `..` segment INSIDE the captured path is not a report path. `join()`
+    // resolves it, so `reports/../../secret.md` would be rewritten into
+    // `../../secret.md` -- a working link out of the tracker's folder, produced
+    // by the very function whose contract is "inside reports/". Leave the cell
+    // exactly as written instead: the text is the user's, and rewriting it is
+    // what turns a mistyped path into an escape every reader then has to defend
+    // against on its own.
+    if (!m || m[1].split('/').includes('..')) {
       out += linkPath; // not a report path — leave untouched
     } else {
       const reportAbs = join(repoRoot, m[1]);

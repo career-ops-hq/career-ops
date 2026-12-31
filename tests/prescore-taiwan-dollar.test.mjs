@@ -61,3 +61,55 @@ test('a pay qualifier after a parenthesised NT$ figure keeps the monthly cadence
   assert.deepEqual(extractJdComp('月薪 (NT$60,000 gross)').annual, []);
   assert.deepEqual(extractJdComp('月薪 (NT$60,000)').annual, []);
 });
+
+test('a 萬/万 magnitude NT$ range is read in units of ten thousand', () => {
+  const [year] = extractJdComp('年薪 NT$120-150萬').annual;
+  assert.deepEqual([year.min, year.max, year.currency], [1200000, 1500000, 'TWD']);
+  const [wan] = extractJdComp('年薪 NT$120万-150萬').annual;
+  assert.deepEqual([wan.min, wan.max, wan.currency], [1200000, 1500000, 'TWD']);
+  // A unit on the top bound alone scales both, the same convention as "80-90k".
+  const [sgd] = extractJdComp('年薪 S$12-15萬').annual;
+  assert.deepEqual([sgd.min, sgd.max, sgd.currency], [120000, 150000, 'SGD']);
+});
+
+test('a fullwidth wave dash still joins a range', () => {
+  // 月薪 is monthly: the whole range is one non-annual figure, not an annual one.
+  const monthly = extractJdComp('月薪 NT$40,000～NT$55,000');
+  assert.deepEqual(monthly.annual, []);
+  assert.equal(monthly.nonAnnual.raw, '$40,000～NT$55,000');
+  assert.deepEqual(extractJdComp('月薪 ¥30,000～¥40,000').annual, []);
+  // An annual USD range over a fullwidth dash stays one closed band.
+  const [usd] = extractJdComp('Salary: $120,000 ～ $150,000 per year').annual;
+  assert.deepEqual([usd.min, usd.max, usd.currency], [120000, 150000, 'USD']);
+});
+
+test('至/到 join a CJK salary range', () => {
+  const [range] = extractJdComp('年薪 NT$120萬 至 150萬').annual;
+  assert.deepEqual([range.min, range.max, range.currency], [1200000, 1500000, 'TWD']);
+});
+
+test('a 萬-magnitude profile floor is read in units of ten thousand', () => {
+  const twd = profileFloor({ compensation: { minimum: 'NT$120萬' } });
+  assert.equal(twd.value, 1200000);
+  assert.equal(twd.currency, 'TWD');
+  // A stated 萬 band now compares against the floor instead of reading as 120–150.
+  const result = scoreComp(extractJdComp('年薪 NT$120-150萬'), twd);
+  assert.equal(result.unknown, false);
+  assert.equal(result.score, 5);
+});
+
+test('a decimal 萬 magnitude keeps its period as a decimal point', () => {
+  // "120.500萬" is 120.5 萬 = 1,205,000. With the unit stripped first, the
+  // period read as a thousands separator and the figure came out 1,205,000,000.
+  const [one] = extractJdComp('年薪 NT$120.500萬').annual;
+  assert.deepEqual([one.min, one.max, one.currency], [1205000, 1205000, 'TWD']);
+  const [range] = extractJdComp('年薪 NT$120.500-150.500萬').annual;
+  assert.deepEqual([range.min, range.max], [1205000, 1505000]);
+  const [short] = extractJdComp('年薪 NT$120.5萬').annual;
+  assert.equal(short.min, 1205000);
+});
+
+test('a decimal 萬 magnitude in the profile floor is not inflated', () => {
+  assert.equal(profileFloor({ compensation: { minimum: 'NT$120.500萬' } }).value, 1205000);
+  assert.equal(profileFloor({ compensation: { minimum: 'NT$120.5萬' } }).value, 1205000);
+});

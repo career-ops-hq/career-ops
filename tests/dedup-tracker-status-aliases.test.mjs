@@ -121,8 +121,8 @@ ok('a bold alias with a trailing date ("**Entrevista** 2026-06-01") is still rea
 // Rejected is not in motion, and a title match still keeps it. Evaluated must
 // not delete that row or replace the rejection.
 const IN_MOTION = ['applied', 'responded', 'assessment', 'interview', 'offer', 'hired'];
-const KEPT_ON_TITLE = ['rejected'];
-const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'discarded', 'skip'];
+const KEPT_ON_TITLE = ['rejected', 'timeout', 'offline'];
+const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'timeout', 'offline', 'discarded', 'skip'];
 
 const { loadCanonicalStates } = await import(pathToFileURL(join(ROOT, 'tracker-utils.mjs')).href);
 const states = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
@@ -167,10 +167,11 @@ const SANDBOX_FILES = [
   'dedup-tracker.mjs', 'path-resolver.mjs', 'role-matcher.mjs', 'url-key.mjs',
   'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json', 'pipeline-lock.mjs',
   'lib/cli-flags.mjs', 'lib/linkedin-url.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/yaml-document.mjs',
-  // url-key.mjs reads Himalayas posting ids through the liveness resolver.
-  'himalayas-posting.mjs', 'lib/is-main-module.mjs',
-  // himalayas-posting.mjs strips markup with lib/jd-parse.mjs.
-  'lib/jd-parse.mjs',
+  // url-key.mjs reads Himalayas posting ids through the URL-only resolver (#8906).
+  'lib/himalayas-url.mjs',
+  // lib/jd-parse.mjs decodes entities with the shared provider decoder.
+  'lib/is-main-module.mjs', 'lib/jd-parse.mjs',
+  'providers/_html-entities.mjs', 'providers/_html-entity-table.mjs',
 ];
 const DUPLICATE_ROWS = [
   '| 1 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | Evaluated | ❌ | — | first |',
@@ -227,7 +228,7 @@ for (const [what, statesYml, names] of [
       assert.equal(r.status, 1, describeSpawn(r, `expected exit 1, got ${r.status}`));
       assert.match(r.stderr, names, `the error does not say what is wrong: ${r.stderr}`);
       assert.equal(readFileSync(tracker, 'utf-8'), trackerText(DUPLICATE_ROWS), 'the tracker was modified');
-      assert.ok(!existsSync(`${tracker}.bak`), 'a .bak was written although nothing ran');
+      assert.ok(!existsSync(`${tracker}.pre-dedup.bak`), 'a .bak was written although nothing ran');
     });
   });
 }

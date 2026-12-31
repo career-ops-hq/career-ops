@@ -68,7 +68,7 @@ career-ops yönlendiricisi her oturumda `config/profile.yml` içindeki `language
 - **SGK** — Sosyal güvenlik primleri ve brüt/net maaş hesabı
 - **Kıdem tazminatı** — Her hizmet yılı için yasal tazminat
 - **İhbar süresi** — Kanuni bildirim süreleri (2-8 hafta, kıdeme göre)
-- **Deneme süresi** — Yasal maksimum 2 ay
+- **Deneme süresi** — En fazla 2 ay. Toplu iş sözleşmesiyle 4 aya kadar uzatılabilir (4857 sayılı İş Kanunu, m. 15).
 - **Yıllık izin** — Kıdeme göre 14-26 gün yasal minimum
 - **Prim/Bonus** — Performans primleri
 - **Yemek kartı** — Ticket Restaurant, Sodexo, Multinet gibi kartlar
@@ -99,7 +99,7 @@ Modları özelleştirirken veya genişletirken bu kelime dağarcığına uy — 
 | Cover letter | Ön yazı |
 | Resume / CV | Özgeçmiş |
 | Salary | Maaş / Ücret |
-| Compensation | Tazminat |
+| Compensation | Ücret paketi (maaş + yan haklar) |
 | Skills | Beceriler |
 | Interview | Mülakat |
 | Hiring manager | İşe alım yöneticisi / Hiring Manager |

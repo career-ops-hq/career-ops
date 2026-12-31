@@ -8,11 +8,17 @@
 // regex match on `<safe-slug>.recruitee.com` rather than a static
 // allowlist.
 
+import { workplaceField } from './_workplace-type.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 
 const RECRUITEE_HOST_RE = /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/;
+// /api/offers/ carries every offer's full text and settings: 11.05 MB for
+// TransPerfect's 761 offers (about 14.5 KB each, measured 2026-12-15), so the
+// shared 10 MB cap failed that board whole. 32 MB fits about 2,300 offers of
+// that size; the cap still stops one endless response (as in dvinci.mjs).
+export const RECRUITEE_MAX_BYTES = 32 * 1024 * 1024;
 
 function assertRecruiteeUrl(url) {
   let parsed;
@@ -95,7 +101,7 @@ export default {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`recruitee: cannot derive API URL for ${entry.name}`);
     assertRecruiteeUrl(apiUrl);
-    const json = await ctx.fetchJson(apiUrl, { redirect: 'error' });
+    const json = await ctx.fetchJson(apiUrl, { redirect: 'error', maxBytes: RECRUITEE_MAX_BYTES });
     return parseRecruiteeResponse(json, entry.name, {
       allLanguages: ctx?.dedupIncludeLanguage === true,
       preferredLanguageRank: typeof ctx?.preferredLanguageRank === 'function' ? ctx.preferredLanguageRank : null,
@@ -386,7 +392,7 @@ function parseSalary(salary) {
  * Parse a Recruitee /api/offers/ response. Exported for unit tests.
  *
  * Recruitee returns:
- *   { offers: [{ title, careers_url?, url?, city?, country?, remote?, location?, locations?,
+ *   { offers: [{ title, careers_url?, url?, city?, country?, remote?, hybrid?, on_site?, location?, locations?,
  *                description?, requirements?, published_at?, salary? }] }
  *
  * - url: tries `careers_url` first, falling back to `url` when `careers_url`
@@ -405,6 +411,8 @@ function parseSalary(salary) {
  *   name already says so), else the explicit `location` field plus `country`
  *   when it isn't already named there, else assembled
  *   from city/country, appending "Remote" when `remote` is true.
+ * - workplaceType: set only when exactly one of the board's three workplace
+ *   flags is true. An offer can allow several arrangements.
  * - description: Recruitee's list payload embeds each offer's HTML body for
  *   free (same request — verified against a live board) in two fields:
  *   `description` (the introduction) and `requirements` (the tasks and the
@@ -457,7 +465,7 @@ function parseSalary(salary) {
  * @param {string} companyName
  * @param {{allLanguages?: boolean, preferredLanguageRank?: ((language: string) => number)|null, entryLanguage?: string|null, boardSlug?: string|null}} [options]
  *   `boardSlug` is the tenant label the board was fetched at; without it no row carries a `listingIdentity`.
- * @returns {Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, salary?: {min: number, max: number, currency: string}, language?: string, listingIdentity?: {ats_provider: 'recruitee', board_slug: string, posting_id: string}}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, workplaceType?: 'remote' | 'hybrid' | 'onsite', description?: string, postedAt?: number, salary?: {min: number, max: number, currency: string}, language?: string, listingIdentity?: {ats_provider: 'recruitee', board_slug: string, posting_id: string}}>}
  */
 export function parseRecruiteeResponse(json, companyName, { allLanguages = false, preferredLanguageRank = null, entryLanguage = null, boardSlug = null } = {}) {
   const offers = json && typeof json === 'object' && Array.isArray(json.offers) ? json.offers : null;
@@ -497,6 +505,12 @@ export function parseRecruiteeResponse(json, companyName, { allLanguages = false
     }
     if (!url) continue;
 
+    const modes = [];
+    if (j.remote === true) modes.push('remote');
+    if (j.hybrid === true) modes.push('hybrid');
+    if (j.on_site === true) modes.push('onsite');
+    const workplace = modes.length === 1 ? workplaceField(modes[0]) : {};
+
     const location = assembleLocation(j);
     const postedAt = toEpochMs(j.published_at);
     const salary = parseSalary(j.salary);
@@ -508,6 +522,7 @@ export function parseRecruiteeResponse(json, companyName, { allLanguages = false
         url: version.language ? withLanguage(url, version.language) : url,
         location,
         company: companyName,
+        ...workplace,
         ...departmentTeamFields(j.department),
         ...(version.description ? { description: version.description } : {}),
         ...(postedAt !== undefined ? { postedAt } : {}),

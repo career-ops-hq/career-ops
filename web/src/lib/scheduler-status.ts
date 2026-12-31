@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readLockStatus } from "./scheduled-jobs-store.mjs";
-import { osScheduleStatus } from "./scheduled-os-schedule.mjs";
+import { externalScheduleStatus, osScheduleStatus, schedulerIsExternal } from "./scheduled-os-schedule.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "./scheduled-runner-path.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -16,6 +16,8 @@ export type SchedulerStatus = {
   platform: NodeJS.Platform;
   available: boolean;
   running: boolean;
+  /** CAREER_OPS_SCHEDULER=external: an outside scheduler runs the runner. */
+  external: boolean;
   task: {
     exists: boolean | null;
     enabled: boolean;
@@ -61,6 +63,7 @@ async function readUnixTask(platform: "darwin" | "linux"): Promise<SchedulerStat
 }
 
 async function readTask(): Promise<SchedulerStatus["task"]> {
+  if (schedulerIsExternal()) return externalScheduleStatus({ tickMtimeMs: readTickMtimeMs(), now: new Date() });
   if (process.platform === "darwin" || process.platform === "linux") return readUnixTask(process.platform);
   if (process.platform !== "win32") return { ...EMPTY_TASK };
 
@@ -106,6 +109,7 @@ export async function schedulerStatus(): Promise<SchedulerStatus> {
     platform: process.platform,
     available: fs.existsSync(runner),
     running: lock.active && !lock.stale,
+    external: schedulerIsExternal(),
     task: await readTask(),
   };
 }

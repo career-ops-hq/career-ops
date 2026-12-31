@@ -1,6 +1,6 @@
 /**
  * @typedef {{ type: "text", text: string } | { type: "tool", name: string } | { type: "status", label: string }} JobProgress
- * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
+ * @typedef {{ status: "done", tokens?: number, costUsd?: number, reportN?: number, verdict?: string } | { status: "gated", reason: (typeof EVALUATION_GATE_REASONS)[number], message: string, confirmationRequired: boolean, tokens?: number, costUsd?: number } | { status: "error", message: string }} JobCompletion
  */
 
 /**
@@ -9,9 +9,21 @@
  *
  * @param {ReadableStream<Uint8Array>} stream
  * @param {(event: JobProgress) => void} onProgress
+ * @param {() => void} [onFailure]
  * @returns {Promise<JobCompletion>}
  */
-export async function readJobStream(stream, onProgress) {
+export async function readJobStream(stream, onProgress, onFailure) {
+  const completion = await readCompletion(stream, onProgress);
+  if (completion.status === "error") onFailure?.();
+  return completion;
+}
+
+/**
+ * @param {ReadableStream<Uint8Array>} stream
+ * @param {(event: JobProgress) => void} onProgress
+ * @returns {Promise<JobCompletion>}
+ */
+async function readCompletion(stream, onProgress) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -50,6 +62,8 @@ export async function readJobStream(stream, onProgress) {
         ...(typeof event.tokens === "number" ? { tokens: event.tokens } : {}),
         ...(typeof event.costUsd === "number" ? { costUsd: event.costUsd } : {}),
         ...(typeof event.reportN === "number" ? { reportN: event.reportN } : {}),
+        // A whole VERDICT line, sent when the saved report is not the one this run wrote.
+        ...(typeof event.verdict === "string" ? { verdict: event.verdict } : {}),
       };
     }
     if (event?.type === "text" && typeof event.text === "string") onProgress(event);

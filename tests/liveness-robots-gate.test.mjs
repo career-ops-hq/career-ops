@@ -122,5 +122,5 @@ test('both real callers pass the gate', () => {
   assert.match(checkLiveness, /checkUrlLivenessWithFallback\(page, url, \{ getHeadedPage, robotsGate: robotsAllows \}\)/);
   const scan = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
   assert.match(scan, /robotsGate = robotsAllows,/, 'verifyOffers defaults its gate to robotsAllows');
-  assert.match(scan, /checkUrlLivenessWithFallback\(page, url, \{ getHeadedPage: \(\) => headed\.get\(\), robotsGate \}\)/);
+  assert.match(scan, /checkUrlLivenessWithFallback\(page, url, \{ getHeadedPage: \(\) => headed\.get\(\), robotsGate, expectedTitle \}\)/);
 });

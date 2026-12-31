@@ -43,7 +43,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { hasRequiredFields, templateSlotWarnings, validatePayload } from './lib/cv-payload-schema.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot } from './tracker-utils.mjs';
+import { pathIsInsideCanonical, resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { PAGE_WIDTHS, resolvePageFormat } from './lib/page-format.mjs';
 import { PARTIAL_SECTIONS, declaredSections, parseMeta } from './lib/template-manifest.mjs';
 
@@ -109,6 +109,11 @@ function normalizeUrl(url) {
   if (typeof url !== 'string') return '';
   url = url.trim();
   if (!url) return '';
+  // A URL cannot carry a control character. A line break inside the href writes
+  // a multi-line <a …> tag, and the fact gate's tag strip is line-based on
+  // purpose ([^>\n]*), so the anchor markup stays in the text it compares with
+  // the sources and rejects a title that is in fact sourced (#9340 review).
+  if (/[\u0000-\u001f\u007f]/.test(url)) return '';
   const allowedSchemes = ['mailto:', 'tel:', 'http:', 'https:'];
   const lower = url.toLowerCase();
   const hasScheme = allowedSchemes.some(s => lower.startsWith(s));
@@ -621,6 +626,15 @@ function buildEducation(entries, partial) {
   }).join('\n  ');
 }
 
+// The rendered title of an awards/certifications entry: linked when the entry
+// carries a safe URL, plain escaped text otherwise — the same rule projects use
+// for their name (#9340).
+function linkedTitle(entry) {
+  const text = escapeHtml(entry.title || '');
+  const url = sanitizeUrl(entry.url);
+  return url ? `<a href="${url}">${text}</a>` : text;
+}
+
 function buildCertifications(entries, partial) {
   if (!Array.isArray(entries) || entries.length === 0) return '';
   if (!partial) {
@@ -628,7 +642,7 @@ function buildCertifications(entries, partial) {
       const org = e.org ? `<span class="cert-org">${escapeHtml(e.org)}</span>` : '<span class="cert-org"></span>';
       const year = e.year ? `<span class="cert-year">${escapeHtml(e.year)}</span>` : '<span class="cert-year"></span>';
       return `<div class="cert-item">
-      <span class="cert-title">${escapeHtml(e.title)}</span>
+      <span class="cert-title">${linkedTitle(e)}</span>
       ${org}
       ${year}
     </div>`;
@@ -644,7 +658,7 @@ function buildCertifications(entries, partial) {
       ['YEAR_BLOCK', { value: escapeHtml(e.year || ''), present: Boolean(e.year) }],
     ]);
     return fillEntry(entryTemplate, blocks, {
-      TITLE: escapeHtml(e.title || ''),
+      TITLE: linkedTitle(e),
       ORG:   escapeHtml(e.org || ''),
       YEAR:  escapeHtml(e.year || ''),
     }, blockValues);
@@ -662,7 +676,7 @@ function buildAwards(entries, partial) {
       const org = e.org ? `<span class="award-org">${escapeHtml(e.org)}</span>` : '<span class="award-org"></span>';
       const year = e.year ? `<span class="award-year">${escapeHtml(e.year)}</span>` : '<span class="award-year"></span>';
       return `<div class="award-item">
-      <span class="award-title">${escapeHtml(e.title)}</span>
+      <span class="award-title">${linkedTitle(e)}</span>
       ${org}
       ${year}
     </div>`;
@@ -678,23 +692,33 @@ function buildAwards(entries, partial) {
       ['YEAR_BLOCK', { value: escapeHtml(e.year || ''), present: Boolean(e.year) }],
     ]);
     return fillEntry(entryTemplate, blocks, {
-      TITLE: escapeHtml(e.title || ''),
+      TITLE: linkedTitle(e),
       ORG:   escapeHtml(e.org || ''),
       YEAR:  escapeHtml(e.year || ''),
     }, blockValues);
   }).join('\n    ');
 }
 
-// Interests renders as one comma-joined, sentence-cased line rather than a
-// repeating table like certifications/awards, so a partial's entryTemplate
-// (built for one row per entry) doesn't fit — html-only, no partial support,
-// same tradeoff certifications/competencies make for having no LaTeX marker.
+// A later interest is lowercased only when the rest of the word is already
+// lowercase. "Chess" becomes "chess". "AWS" stays "AWS".
+function displayInterest(item, index) {
+  const text = String(item);
+  if (index === 0) return text;
+  const rest = text.slice(1);
+  if (rest !== rest.toLowerCase()) return text;
+  return text.charAt(0).toLowerCase() + rest;
+}
+
+// Interests renders as one comma-joined line rather than a repeating table
+// like certifications/awards, so a partial's entryTemplate (built for one row
+// per entry) doesn't fit. Html-only, no partial support, same tradeoff
+// certifications/competencies make for having no LaTeX marker.
 function buildInterests(items) {
   if (!Array.isArray(items) || items.length === 0) return '';
   return items
     .filter(Boolean)
     .map(String)
-    .map((item, idx) => (idx === 0 ? item : item.charAt(0).toLowerCase() + item.slice(1)))
+    .map((item, idx) => displayInterest(item, idx))
     .map(item => escapeHtml(item))
     .join(', ');
 }
@@ -879,18 +903,28 @@ function countBullets(payload) {
 }
 
 async function writeAndReport(html, absOutput, payload, extra = {}) {
-  const { warnings = [], ...rest } = extra;
+  const { warnings = [], noClobber = false, ...rest } = extra;
+  if (noClobber && !pathIsInsideCanonical(absOutput, resolveWorkspaceRootFor(DATA_ROOT))) {
+    throw new Error(`Refusing to write HTML outside the tracker workspace: ${absOutput}`);
+  }
   const outDir = dirname(absOutput);
-  if (!existsSync(outDir)) await mkdir(outDir, { recursive: true });
+  if (!noClobber && !existsSync(outDir)) await mkdir(outDir, { recursive: true });
 
   const lockedKeys = readLockedSections(PROFILE_PATH, sectionKey);
   const cvPath = resolve(workspaceRoot, 'cv.md');
   const cvMarkdown = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
   validateLockedSections(html, cvMarkdown, lockedKeys);
 
-  await writeFile(absOutput, html, 'utf-8');
+  if (noClobber && !pathIsInsideCanonical(absOutput, resolveWorkspaceRootFor(DATA_ROOT))) {
+    throw new Error(`Refusing to write HTML outside the tracker workspace: ${absOutput}`);
+  }
+  if (noClobber) {
+    const { publishWorkspaceFile } = await import('./lib/workspace-output.mjs');
+    publishWorkspaceFile(absOutput, html, resolveWorkspaceRootFor(DATA_ROOT));
+  }
+  else await writeFile(absOutput, html, 'utf-8');
 
-  const fileInfo = await stat(absOutput);
+  const fileInfo = noClobber ? { size: Buffer.byteLength(html) } : await stat(absOutput);
   const report = {
     ...rest,
     file: basename(absOutput),
@@ -1021,13 +1055,18 @@ function renderMarkdown(payload, template) {
   section('education', edu);
 
   for (const key of ['certifications', 'awards']) {
-    const rows = list(payload[key]).filter(e => hasRequiredFields(e, key, 'html')).map(e =>
-      `- **${mdLine(e.title)}**${mdLine(e.org) ? ` — ${mdLine(e.org)}` : ''}${mdLine(e.year) ? ` · ${mdLine(e.year)}` : ''}`);
+    const rows = list(payload[key]).filter(e => hasRequiredFields(e, key, 'html')).map(e => {
+      const url = mdUrl(e.url);
+      // A title is a link when the entry carries a safe URL; its own delimiters
+      // are escaped, as a project name's are, so it cannot close the link early.
+      const title = url ? `[${mdLine(e.title).replace(/[\\[\]]/g, '\\$&')}](${url})` : mdLine(e.title);
+      return `- **${title}**${mdLine(e.org) ? ` — ${mdLine(e.org)}` : ''}${mdLine(e.year) ? ` · ${mdLine(e.year)}` : ''}`;
+    });
     section(key, rows.length ? [...rows, ''] : []);
   }
 
   const interests = list(payload.interests).filter(Boolean).map(String)
-    .map((item, idx) => (idx === 0 ? item : item.charAt(0).toLowerCase() + item.slice(1)))
+    .map((item, idx) => displayInterest(item, idx))
     .join(', ');
   if (mdLine(interests)) section('interests', [mdLine(interests), '']);
 
@@ -1108,7 +1147,7 @@ async function main() {
 
   if (args.length === 0 || args.includes('--help')) {
     console.error('Usage:');
-    console.error('  node build-cv-html.mjs <input.json> <output.html> [template.html]');
+    console.error('  node build-cv-html.mjs <input.json> <output.html> [template.html] [--no-clobber]');
     console.error('  node build-cv-html.mjs --preview <input.json> [template.html]');
     console.error('  node build-cv-html.mjs <input.json> --markdown <output.md> [template.html]');
     console.error('  node build-cv-html.mjs --test');
@@ -1130,28 +1169,32 @@ async function main() {
   }
 
   if (args.includes('--test')) {
+    if (args.includes('--no-clobber')) throw new Error('--no-clobber requires HTML generation.');
     await runSelfTest();
     return;
   }
 
   if (args.includes('--markdown')) {
+    if (args.includes('--no-clobber')) throw new Error('--no-clobber requires HTML generation.');
     await runMarkdown(args);
     return;
   }
 
-  const preview = args[0] === '--preview';
+  const noClobber = args.includes('--no-clobber');
+  const paths = args.filter(arg => arg !== '--no-clobber');
+  const preview = paths[0] === '--preview';
   // A flag is never a path. Read by position, a trailing `--preview` or a
   // mistyped flag became the output path, and the HTML CV was written to a
   // file named after it at exit 0 while the file asked for was never made.
-  const stray = (preview ? args.slice(1) : args).find((arg) => arg.startsWith('-'));
+  const stray = (preview ? paths.slice(1) : paths).find((arg) => arg.startsWith('-'));
   if (stray) {
     console.error(`Unknown or misplaced flag: ${stray} (--preview goes first, --markdown takes the output path)`);
     console.error('Usage: node build-cv-html.mjs <input.json> <output.html> [template.html]');
     process.exit(1);
   }
   const [inputPath, outputPath, templateArg] = preview
-    ? [args[1], resolve(DATA_ROOT, 'output', 'cv-preview.html'), args[2]]
-    : args;
+    ? [paths[1], resolve(DATA_ROOT, 'output', 'cv-preview.html'), paths[2]]
+    : paths;
   if (!inputPath || !outputPath) {
     console.error('Usage: node build-cv-html.mjs <input.json> <output.html> [template.html]');
     process.exit(1);
@@ -1206,7 +1249,7 @@ async function main() {
     process.exit(1);
   }
 
-  await writeAndReport(html, absOutput, payload, preview ? { status: 'preview-ready', warnings } : { warnings });
+  await writeAndReport(html, absOutput, payload, { warnings, noClobber, ...(preview ? { status: 'preview-ready' } : {}) });
   process.exit(0);
 }
 

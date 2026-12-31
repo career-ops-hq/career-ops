@@ -12,9 +12,10 @@ import { LogDialog } from "@/components/followups/log-dialog";
 import { QuietCompanies } from "@/components/followups/quiet-companies";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
 import { FollowupStatusSelect } from "@/components/followups/followup-status-select";
-import { scoreTone } from "@/lib/format";
+import { scoreNum, scoreTone } from "@/lib/format";
 import {
   type CadenceEntry,
+  type FollowupLogEntry,
   type CadenceMetadata,
   type Urgency,
   daysHeatClass,
@@ -28,6 +29,7 @@ import { FollowupsTableRowsSkeleton } from "@/components/page-loading-skeletons"
 import { startRouteProgress } from "@/components/route-progress";
 import { selectUpcomingFollowups } from "@/lib/core/followup-view.mjs";
 import { followupsSummarySlot } from "@/lib/followups-summary-slot.mjs";
+import { displayedFollowup } from "@/lib/displayed-followup.mjs";
 import { FOLLOWUPS_NETWORK_ERROR, followupsAfterRefreshFailure, followupsAfterServerError } from "@/lib/followups-refresh.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
@@ -144,8 +146,8 @@ function sortVal(e: CadenceEntry, key: SortKey): string | number | null {
     case "role":
       return e.role.toLowerCase();
     case "score": {
-      const m = e.score?.match(/(\d+(?:\.\d+)?)/);
-      return m ? parseFloat(m[1]) : null;
+      const n = scoreNum(e.score);
+      return Number.isNaN(n) ? null : n;
     }
     case "status":
       return e.status;
@@ -162,6 +164,19 @@ function sortVal(e: CadenceEntry, key: SortKey): string | number | null {
     case "since":
       return e.daysSinceLastFollowup;
   }
+}
+
+/** A key per row that is its own even when the tracker repeats a number: the
+ *  number, company and role, and which one of those rows it is. Built from the
+ *  whole list, so a row keeps its key while a search or tab hides the others. */
+function rowKeys(rows: CadenceEntry[]): Map<CadenceEntry, string> {
+  const seen = new Map<string, number>();
+  return new Map(rows.map((e) => {
+    const row = `${e.num}-${e.company}-${e.role}`;
+    const nth = seen.get(row) ?? 0;
+    seen.set(row, nth + 1);
+    return [e, `${row}-${nth}`];
+  }));
 }
 
 type CadenceResponse = {
@@ -181,7 +196,7 @@ export function FollowupsView() {
   const [isPending, startTransition] = useTransition();
 
   const [data, setData] = useState<CadenceResponse | null>(null);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dialogFor, setDialogFor] = useState<CadenceEntry | null>(null);
   const [pinFor, setPinFor] = useState<CadenceEntry | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -233,6 +248,8 @@ export function FollowupsView() {
     if (Array.isArray(data.upcoming)) return data.upcoming;
     return selectUpcomingFollowups(data.entries);
   }, [data]);
+  const entryKeys = useMemo(() => rowKeys(entries), [entries]);
+  const upcomingKeys = useMemo(() => rowKeys(upcoming), [upcoming]);
   const meta = data?.available ? data.metadata : null;
 
   const filtering = tab !== "ALL" || q.trim().length > 0;
@@ -258,13 +275,13 @@ export function FollowupsView() {
     });
   }, [entries, tab, q, sortKey, dir]);
 
-  const removeLogged = async (num: number) => {
+  const removeLogged = async (entry: FollowupLogEntry) => {
     setActionError(null);
     try {
       const res = await fetch("/api/followups/log", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ num }),
+        body: JSON.stringify({ num: entry.num, expectFollowup: displayedFollowup(entry) }),
       });
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };
@@ -276,11 +293,11 @@ export function FollowupsView() {
     refetch();
   };
 
-  const toggleExpand = (num: number) =>
+  const toggleExpand = (key: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(num)) next.delete(num);
-      else next.add(num);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
@@ -406,18 +423,21 @@ export function FollowupsView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border" aria-busy={!data || isPending}>
-              {!data || isPending ? <FollowupsTableRowsSkeleton /> : filtered.map((e) => (
-                <FollowupRow
-                  key={e.num}
-                  entry={e}
-                  expanded={expanded.has(e.num)}
-                  onToggle={() => toggleExpand(e.num)}
-                  onLog={() => setDialogFor(e)}
-                  onPin={() => setPinFor(e)}
-                  onStatusSaved={refetch}
-                  onRemove={removeLogged}
-                />
-              ))}
+              {!data || isPending ? <FollowupsTableRowsSkeleton /> : filtered.map((e) => {
+                const key = entryKeys.get(e)!;
+                return (
+                  <FollowupRow
+                    key={key}
+                    entry={e}
+                    expanded={expanded.has(key)}
+                    onToggle={() => toggleExpand(key)}
+                    onLog={() => setDialogFor(e)}
+                    onPin={() => setPinFor(e)}
+                    onStatusSaved={refetch}
+                    onRemove={removeLogged}
+                  />
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -429,7 +449,7 @@ export function FollowupsView() {
           <p className="mt-1 text-xs text-faint">{t("These have a next date and are not due yet.")}</p>
           <ul className="mt-3 divide-y divide-border rounded-2xl border border-border">
             {upcoming.map((entry) => (
-              <li key={entry.num} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-sm">
+              <li key={upcomingKeys.get(entry)} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-sm">
                 <Link href={`/pipeline/${entry.num}`} className="font-medium text-foreground hover:text-brand-text">
                   {entry.company}
                   {entry.role ? <span className="font-normal text-muted"> · {entry.role}</span> : null}
@@ -497,7 +517,7 @@ function FollowupRow({
   onLog: () => void;
   onPin: () => void;
   onStatusSaved: () => void;
-  onRemove: (num: number) => void;
+  onRemove: (entry: FollowupLogEntry) => void;
 }) {
   const t = useT();
   const statusLabel = e.status.charAt(0).toUpperCase() + e.status.slice(1);
@@ -605,7 +625,7 @@ function FollowupRow({
   );
 }
 
-function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (num: number) => void }) {
+function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (entry: FollowupLogEntry) => void }) {
   // Tolerate an older core engine (CAREER_OPS_ROOT can point at a separate
   // checkout whose followup-cadence.mjs predates the per-entry followups[]).
   const history = e.followups ?? [];
@@ -624,7 +644,7 @@ function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (
                 {f.num != null && (
                   <button
                     type="button"
-                    onClick={() => onRemove(f.num!)}
+                    onClick={() => onRemove(f)}
                     title={t("Remove this logged follow-up (added by mistake?)")}
                     aria-label={t("Remove follow-up logged {date}", { date: f.date })}
                     className="rounded p-0.5 text-faint opacity-0 transition group-hover/item:opacity-100 hover:text-red-500 focus-visible:opacity-100"

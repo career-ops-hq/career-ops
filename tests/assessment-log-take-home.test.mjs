@@ -2,7 +2,7 @@
 // assessment-log.mjs (#5733). Synthetic fixtures only.
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -149,6 +149,34 @@ ok('CLI: add take-home, submit appends a row (append-only), open lists then drop
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+ok('CLI: value flags read in both spellings — `--flag value` and `--flag=value`', () => {
+  // The hand-rolled validation matched only the bare flag token, so
+  // `open --tz=Europe/Berlin` was refused as an unrecognized flag and
+  // `add --company=Acme` with it. session-activity, gemini-eval and
+  // agent-inbox read both spellings (#8554/#8555/#8557); this CLI did not.
+  const root = mkdtempSync(join(tmpdir(), 'al-eqforms-'));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  const cli = (...a) => spawnSync(NODE, [join(ROOT, 'assessment-log.mjs'), ...a], {
+    cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root },
+  });
+  try {
+    let r = cli('add', '--kind=take-home', '--company=EqCorp', '--platform=portal', '--subject=Demo',
+      '--deadline=2099-01-01T17:00:00-08:00', '--deliverable=video');
+    assert.equal(r.status, 0, describeSpawn(r));
+    r = cli('open', '--tz=America/Toronto', '--json');
+    assert.equal(r.status, 0, describeSpawn(r));
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.timeZone, 'America/Toronto');
+    assert.equal(out.open.length, 1);
+    assert.equal(out.open[0].company, 'EqCorp');
+    // A boolean flag stays boolean: the `=` form on one is still unknown.
+    assert.notEqual(cli('open', '--json=yes').status, 0);
+    // A missing value keeps its own message, in either spelling.
+    assert.match(cli('open', '--tz=').stderr, /--tz requires an IANA timezone/);
+    assert.match(cli('open', '--tz', '--json').stderr, /--tz requires an IANA timezone/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // --- review follow-ups (#5736) ---
 ok('strict date validation rejects impossible calendar dates, clocks and offsets', () => {
   const { isOffsetDateTime, isIsoDate, isLocalDateTime } = mod;
@@ -184,4 +212,32 @@ ok('open --tz with no value fails instead of falling back silently', () => {
     assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
     assert.match(r.stderr, /--tz requires/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+ok('CLI: --flag=value with an embedded newline or U+2028 behaves like the separated form, not dropped', () => {
+  const run = (proof, spelling) => {
+    const root = mkdtempSync(join(tmpdir(), 'al-eq-'));
+    mkdirSync(join(root, 'data'), { recursive: true });
+    try {
+      const args = ['add', '--kind', 'take-home', '--company', 'ExampleCorp', '--platform', 'portal', '--subject', 'Demo', '--deadline', '2099-01-01T17:00:00-08:00',
+        ...(spelling === 'equals' ? [`--proof=${proof}`] : ['--proof', proof])];
+      const r = spawnSync(NODE, [join(ROOT, 'assessment-log.mjs'), ...args], {
+        cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root },
+      });
+      const log = join(root, 'data', 'assessments.tsv');
+      return { r, row: existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter((l) => l.startsWith('20')).map((l) => l.split('\t').slice(1).join('\t')).join('\n') : null };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  // A newline is refused outright, in either spelling, and nothing is written.
+  const sepLf = run('see a\nb', 'separated');
+  const eqLf = run('see a\nb', 'equals');
+  assert.ok(exitedNonZero(sepLf.r), describeSpawn(sepLf.r, 'separated form must reject'));
+  assert.ok(exitedNonZero(eqLf.r), describeSpawn(eqLf.r, 'equals form must reject like the separated one'));
+  assert.match(eqLf.r.stderr, /--proof must not contain tabs or newlines/);
+  assert.strictEqual(eqLf.row, null);
+  // U+2028 (which `.` does not match) must reach the same outcome and the same row.
+  const sepLs = run('see a\u2028b', 'separated');
+  const eqLs = run('see a\u2028b', 'equals');
+  assert.strictEqual(eqLs.r.status, sepLs.r.status, describeSpawn(eqLs.r, 'equals form diverged from separated'));
+  assert.strictEqual(eqLs.row, sepLs.row);
 });

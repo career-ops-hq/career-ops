@@ -17,8 +17,9 @@
  * token bucket of capacity 1 (a minimum interval between request starts),
  * the same shape as providers/_dns-cache.mjs's resolver pacing.
  *
- * It is also adaptive, the AIMD pattern TCP congestion control uses: a 429 or
- * a Cloudflare challenge anywhere in the family doubles the family's interval
+ * It is also adaptive, the AIMD pattern TCP congestion control uses: a 429, a
+ * Cloudflare challenge, or one of the family's extraRateLimitStatuses anywhere
+ * in the family doubles the family's interval
  * (bounded) and holds every request until the Retry-After, or a default
  * cooldown, has passed; a run of successes halves it back toward the
  * configured rate. One tenant's rate signal therefore slows the whole family,
@@ -27,22 +28,43 @@
  * Polite by construction: pacing only ever waits. It never retries a
  * challenge, never alters headers, never rotates anything.
  *
- * OFF unless portals.yml `host_pacing` sets a rate for a family (scan.mjs
- * passes that block in), so unit tests that stub fetch for Workday hosts and
- * the other entry points keep their current timing. See
- * SUGGESTED_REQUESTS_PER_MINUTE for why it is not on by default.
+ * Nothing is paced until a scan calls configureHostPacing() (scan.mjs and
+ * scan-ats-full.mjs pass in portals.yml `host_pacing`), so unit tests that
+ * stub fetch and the other entry points keep their current timing. Then a
+ * family is paced at its portals.yml rate, or at its defaultRequestsPerMinute
+ * when portals.yml sets none. Workday has no default (see
+ * SUGGESTED_REQUESTS_PER_MINUTE); Greenhouse has one.
  */
 
-import { currentAbortSignal } from './_connection-scope.mjs';
+import { currentAbortSignal, currentPaceMeter, meterWait } from './_connection-scope.mjs';
 
 /**
  * Families of hosts that share one upstream rate limit.
  * `myworkdaysite.com` is Workday's alternate public host for the same CXS API.
+ *
+ * `defaultRequestsPerMinute` paces the family when portals.yml sets no rate.
+ * `extraRateLimitStatuses` lists statuses, besides 429 and a Cloudflare
+ * challenge, that the family's host sends as a rate limit.
+ *
+ * Greenhouse: boards-api.greenhouse.io serves every board and limits each
+ * client by request rate. The answer comes from Greenhouse's own application
+ * (`server: istio-envoy`), not from the CDN: HTTP 429 with
+ * `{"error":"Rate limit exceeded. ..."}` and no Retry-After, and under load
+ * also 403. From one IP, the full-scan request (`/jobs?content=true`) sent by
+ * two unpaced workers ran at about 10 requests/s and got a 429 after about 700
+ * requests; the limit ended within about 20 s. Paced at 7 requests/s, 2,500
+ * boards in a row answered with no 429. 360/min (6/s) stays below that.
  */
 export const HOST_FAMILIES = Object.freeze([
   Object.freeze({
     id: 'workday',
     test: (host) => /(^|\.)myworkdayjobs\.com$/i.test(host) || /(^|\.)myworkdaysite\.com$/i.test(host),
+  }),
+  Object.freeze({
+    id: 'greenhouse',
+    test: (host) => host === 'boards-api.greenhouse.io',
+    defaultRequestsPerMinute: 360,
+    extraRateLimitStatuses: Object.freeze([403]),
   }),
 ]);
 
@@ -74,16 +96,28 @@ const MAX_BACKOFF_FACTOR = 8;
 // Consecutive successes before the interval halves back toward base.
 const RECOVER_AFTER = 20;
 
-function defaultSleep(ms, signal) {
+// The longest delay setTimeout supports. A longer one fires after 1 ms, so
+// defaultSleep waits in steps of at most this length.
+export const MAX_TIMER_MS = 2_147_483_647;
+
+export function defaultSleep(ms, signal, setTimer = setTimeout) {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
-    const timer = setTimeout(done, ms);
+    let left = ms;
+    let timer;
+    const step = () => {
+      if (left <= 0) return done();
+      const chunk = Math.min(left, MAX_TIMER_MS);
+      left -= chunk;
+      timer = setTimer(step, chunk);
+    };
     function done() {
       clearTimeout(timer);
       signal?.removeEventListener?.('abort', done);
       resolve();
     }
     signal?.addEventListener?.('abort', done, { once: true });
+    step();
   });
 }
 
@@ -130,6 +164,7 @@ export function createPacer({
      * @returns {Promise<number>} Milliseconds waited.
      */
     async acquire(signal = null) {
+      if (signal?.aborted) return 0;
       stats.requests++;
       let waited = 0;
       for (;;) {
@@ -167,8 +202,21 @@ export function createPacer({
     onRateLimited(retryAfterMs = null) {
       stats.rateLimited++;
       // A signal that lands while the family is already held came from a
-      // request sent before the hold; it must not stack a second hold.
-      if (now() < holdUntil) return;
+      // request sent before the hold; it must not stack a second hold or slow
+      // the family again. A Retry-After that ends later than the current hold
+      // still moves the end of the hold out, so no queued request is sent
+      // inside the window the server named.
+      if (now() < holdUntil) {
+        if (Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+          const until = now() + Math.min(retryAfterMs, maxCooldownMs);
+          if (until > holdUntil) {
+            holdUntil = until;
+            holdSeq++;
+            nextAt = Math.max(nextAt, holdUntil);
+          }
+        }
+        return;
+      }
       successStreak = 0;
       intervalMs = Math.min(intervalMs * 2, baseIntervalMs * maxBackoffFactor);
       stats.maxIntervalMs = Math.max(stats.maxIntervalMs, intervalMs);
@@ -188,28 +236,42 @@ let pacers = new Map();
 
 /**
  * Validate one `requests_per_minute` value from portals.yml. Unset means the
- * family is not paced; a bad value warns and leaves it unpaced.
+ * family's default rate (`fallback`), or no pacing when it has none; a bad
+ * value warns and uses the same fallback.
+ *
+ * @param {unknown} raw
+ * @param {(msg: string) => void} [warn]
+ * @param {string} [family]
+ * @param {number|null} [fallback]
  */
-export function resolveRequestsPerMinute(raw, warn = () => {}, family = '') {
-  if (raw === undefined || raw === null || raw === '') return null;
-  const n = Number(raw);
-  if (Number.isFinite(n) && n > 0) return n;
-  warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${family} is NOT paced this run`);
-  return null;
+export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fallback = null) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  if (typeof raw !== 'boolean') {
+    const n = Number(raw);
+    // A tiny positive rate can still give an infinite interval (60_000 / 1e-305).
+    if (Number.isFinite(n) && n > 0 && Number.isFinite(60_000 / n)) return n;
+  }
+  const outcome = fallback === null ? `${family} is NOT paced this run` : `${family} uses its default of ${fallback}/min this run`;
+  warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${outcome}`);
+  return fallback;
 }
 
 /**
- * Turn pacing on for every known family. Called once by scan.mjs before the
- * sweep. Replaces any earlier configuration.
+ * Turn pacing on for every family that has a rate: its portals.yml rate, or
+ * its default. Called once by scan.mjs and scan-ats-full.mjs before the sweep.
+ * Replaces any earlier configuration.
  *
  * @param {Record<string, { requests_per_minute?: number }>|null|undefined} config - portals.yml `host_pacing`.
- * @param {{ now?: () => number, sleep?: Function, warn?: (msg: string) => void }} [deps]
+ * @param {{ now?: () => number, sleep?: Function, warn?: (msg: string) => void, only?: string[] }} [deps]
+ *   `only` limits pacing to the named families; the others stay unpaced.
  */
 export function configureHostPacing(config = {}, deps = {}) {
-  const { warn = () => {}, ...clock } = deps;
+  const { warn = () => {}, only = null, ...clock } = deps;
   pacers = new Map();
   for (const family of HOST_FAMILIES) {
-    const rpm = resolveRequestsPerMinute(config?.[family.id]?.requests_per_minute, warn, family.id);
+    if (only && !only.includes(family.id)) continue;
+    const fallback = 'defaultRequestsPerMinute' in family ? family.defaultRequestsPerMinute : null;
+    const rpm = resolveRequestsPerMinute(config?.[family.id]?.requests_per_minute, warn, family.id, fallback);
     if (rpm !== null) pacers.set(family.id, createPacer({ requestsPerMinute: rpm, ...clock }));
   }
   return Object.fromEntries([...pacers].map(([id, p]) => [id, 60_000 / p.baseIntervalMs]));
@@ -233,10 +295,28 @@ export function pacerForHost(host) {
   return id ? pacers.get(id) ?? null : null;
 }
 
-/** Wait for a slot if `host` is in a paced family. No-op otherwise. */
+/**
+ * Whether a failed status is one of the family's extra rate-limit statuses
+ * (`extraRateLimitStatuses`). 429 and a Cloudflare challenge are checked by
+ * the caller for every family.
+ *
+ * @param {string} host
+ * @param {unknown} status
+ */
+export function isFamilyRateLimitStatus(host, status) {
+  const h = String(host || '').toLowerCase();
+  const family = HOST_FAMILIES.find((f) => f.test(h));
+  return Boolean(family && 'extraRateLimitStatuses' in family && family.extraRateLimitStatuses.includes(/** @type {number} */ (status)));
+}
+
+/**
+ * Wait for a slot if `host` is in a paced family. No-op otherwise. The wait is
+ * recorded on the current unit of work's pace meter, if it has one, while it
+ * runs, so a board watchdog that fires mid-wait already sees it.
+ */
 export async function paceHost(host) {
   const pacer = pacerForHost(host);
-  if (pacer) await pacer.acquire(currentAbortSignal());
+  if (pacer) await meterWait(currentPaceMeter(), () => pacer.acquire(currentAbortSignal()));
   return pacer;
 }
 

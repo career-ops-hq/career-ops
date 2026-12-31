@@ -14,6 +14,8 @@
 // match on `<safe-slug>.pinpointhq.com` rather than a static allowlist, the
 // same approach as the recruitee provider.
 
+import { workplaceField } from './_workplace-type.mjs';
+
 // The tenant label must be a valid DNS label: it may contain hyphens but must
 // not start or end with one (so `acme-.pinpointhq.com` is rejected). The
 // optional trailing group keeps single-character labels (e.g. `a.pinpointhq.com`)
@@ -30,13 +32,17 @@ function assertPinpointUrl(url) {
     throw new Error(`pinpoint: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`pinpoint: URL must use HTTPS: ${url}`);
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`pinpoint: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`pinpoint: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) {
     throw new Error(`pinpoint: untrusted hostname "${parsed.hostname}" — must match <slug>.pinpointhq.com`);
   }
   return url;
 }
 
 function resolveApiUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   if (!raw) return null;
   let parsed;
@@ -45,9 +51,10 @@ function resolveApiUrl(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}/postings.json`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) return null;
+  return `https://${hostname}/postings.json`;
 }
 
 /**
@@ -152,18 +159,19 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
   }
   return postings
     .map(j => {
+      if (!j || typeof j !== 'object') return null;
       if (isPinpointDemoPosting(j)) return null;
 
-      const title = typeof j?.title === 'string' ? j.title.trim() : '';
+      const title = typeof j.title === 'string' ? j.title.trim() : '';
       if (!title) return null;
 
       // url: require a well-formed https: URL (display-only; see doc above).
       let url = '';
-      const rawUrl = typeof j?.url === 'string' ? j.url.trim() : '';
+      const rawUrl = typeof j.url === 'string' ? j.url.trim() : '';
       if (rawUrl) {
         try {
           const parsed = new URL(rawUrl);
-          if (parsed.protocol === 'https:') url = parsed.href;
+          if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href;
         } catch {
           // malformed URL → leave url = '' → dropped below
         }
@@ -177,8 +185,19 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
       const province = typeof loc.province === 'string' ? loc.province.trim() : '';
       const location = name || [city, province].filter(Boolean).join(', ');
 
+      // `workplace_type` is the board's own work model (onsite / hybrid /
+      // remote). Without it a remote role only read as remote when its office
+      // label happened to say so, and workplace_filter saw no type at all
+      // (#9860).
       const listingIdentity = pinpointListingIdentity(boardSlug, j?.id);
-      return { title, url, location, company: companyName, ...(listingIdentity ? { listingIdentity } : {}) };
+      return {
+        title,
+        url,
+        location,
+        company: companyName,
+        ...workplaceField(j?.workplace_type),
+        ...(listingIdentity ? { listingIdentity } : {}),
+      };
     })
     .filter(Boolean);
 }

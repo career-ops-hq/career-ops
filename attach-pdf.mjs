@@ -32,12 +32,12 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
-import { basename, dirname, join, relative, sep } from 'path';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { parseTrackerRows, parsePdfIndex } from './find.mjs';
+import { parseTrackerRows, parsePdfIndex, livePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
 import { buildOutputName, isRealDate, kebab, slugFromReport } from './lib/output-names.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -108,9 +108,13 @@ export function otherKeyFor(indexText, pdf, key) {
 }
 
 /**
- * Tracker rows with no CV in the index. Checks the report number, then
- * `tracker:<#>`, as find.mjs does, so a row that gained a report after its CV
- * was attached still counts as having one.
+ * Tracker rows with no CV. Checks the report number, then `tracker:<#>`, as
+ * find.mjs does, so a row that gained a report after its CV was attached still
+ * counts as having one.
+ *
+ * Pass `livePdfIndex()` output, not the raw map: a manifest row records that a
+ * PDF was generated, not that it is still on disk (#4777), and a row whose file
+ * is gone needs one attached again.
  */
 export function rowsMissingCv(rows, pdfIndex) {
   return rows.filter((row) => !((row.reportNum !== null && row.reportNum !== undefined && pdfIndex.get(row.reportNum))
@@ -169,12 +173,17 @@ export async function main(argv = process.argv.slice(2)) {
   const readIndex = () => (existsSync(manifestPath) ? readFileSync(manifestPath, 'utf-8') : '');
 
   if (opts.missing) {
-    const missing = rowsMissingCv(rows, parsePdfIndex(readIndex()));
+    // Presence, not a manifest row: sync-pdf-flags and merge-tracker decide it
+    // from the file on disk (#4777), and a row whose PDF was deleted or never
+    // brought over is exactly one to attach again. A path that left the
+    // workspace cannot be handed to anyone either, and livePdfIndex() says so.
+    const live = livePdfIndex(parsePdfIndex(readIndex()), dataRoot, (message) => console.warn(`⚠️  ${message}`));
+    const missing = rowsMissingCv(rows, live);
     if (missing.length === 0) {
-      console.log('Every tracker row has a CV in data/pdf-index.tsv.');
+      console.log('Every tracker row has a CV on disk.');
       return 0;
     }
-    console.log(`${missing.length} tracker row(s) with no CV in data/pdf-index.tsv:`);
+    console.log(`${missing.length} tracker row(s) with no CV on disk:`);
     for (const row of missing) console.log(`  #${row.trackerNum}  ${row.date}  ${row.company} — ${row.role}  (${row.status})`);
     return 0;
   }
@@ -210,6 +219,14 @@ export async function main(argv = process.argv.slice(2)) {
 
   const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
   const outputDir = join(workspaceRoot, 'output');
+  if (lstatSync(outputDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error('❌ output/ is a symbolic link; refusing to attach PDF into it.');
+    return 1;
+  }
+  if (lstatSync(manifestPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error(`❌ ${relative(workspaceRoot, manifestPath).split(sep).join('/')} is a symbolic link; refusing to modify it.`);
+    return 1;
+  }
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
   const key = indexKeyFor(row);
   const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
@@ -217,12 +234,22 @@ export async function main(argv = process.argv.slice(2)) {
   let name = attachedName(row, nameOpts);
   // Another row at the same company, attached the same day, holds the plain name:
   // name this one by its role too. A row attaching again keeps the refusal below.
-  const owner = existsSync(join(outputDir, name)) ? otherKeyFor(readIndex(), relOf(name), key) : null;
+  const firstCandidate = join(outputDir, name);
+  const owner = lstatSync(firstCandidate, { throwIfNoEntry: false }) ? otherKeyFor(readIndex(), relOf(name), key) : null;
   if (owner && row.role) name = attachedName(row, { ...nameOpts, withRole: true });
   const target = join(outputDir, name);
   const relTarget = relOf(name);
 
-  if (existsSync(target)) {
+  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  if (targetStat?.isSymbolicLink()) {
+    console.error(`❌ ${relTarget} is a symbolic link; nothing was copied.`);
+    return 1;
+  }
+  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
+    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
+    return 1;
+  }
+  if (targetStat) {
     const holder = otherKeyFor(readIndex(), relTarget, key);
     console.error(`❌ ${relTarget} already exists${holder ? ` (indexed under ${holder})` : ''}; nothing was copied. `
       + 'Move it away first, or attach under the row it belongs to.');
@@ -245,7 +272,9 @@ export async function main(argv = process.argv.slice(2)) {
   } catch (err) {
     // Not indexed: remove the copy made above, so running the command again is not
     // stopped by its own leftover file.
-    try { unlinkSync(target); } catch { /* already gone */ }
+    try {
+      if (!lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target);
+    } catch { /* already gone */ }
     console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
     return 1;
   }

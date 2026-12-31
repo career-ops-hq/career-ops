@@ -45,26 +45,19 @@ test('a value Number() cannot read falls back to the default', () => {
   }
 });
 
-test('a value Number() reads as 0 takes the MINIMUM, not the default', () => {
-  // Documenting real behaviour, which is not what the parameter name suggests.
-  // Number(null), Number('') and Number([]) are all 0 — not NaN — so these miss
-  // the NaN fallback and are clamped by the lower bound instead:
-  //
-  //     size:            # an empty YAML key -> null -> 0 -> size = 1
-  //
-  // One result per page rather than the default 100. The scan still runs, so
-  // nothing errors; it is just 100x the requests. That is arguably the
-  // "pathological query" this function exists to prevent, arrived at from the
-  // other side, but changing it would change three providers' behaviour on
-  // existing configs — so it is pinned here and raised in the PR rather than
-  // altered in a test-only change.
-  for (const zeroish of [null, '', []]) {
+test('a blank, null or boolean value takes the default, not the minimum', () => {
+  // Number(null), Number(''), Number([]) and Number(false) are all 0, and
+  // Number(true) is 1. An empty YAML key (`size:`) is null, so letting those
+  // through would clamp it to the lower bound: one result per page instead of
+  // the default 100, 100x the requests. A value that was never set is the
+  // default; a real number, including a quoted zero, is still clamped.
+  for (const unset of [null, undefined, '', '   ', [], true, false]) {
     assert.equal(
-      intInRange(zeroish, 42, 1, 100), 1,
-      `${JSON.stringify(zeroish)} no longer clamps to the minimum — if this is now the default, the change is intended and this test should say so`,
+      intInRange(unset, 42, 1, 100), 42,
+      `${JSON.stringify(unset)} must fall back to the default, not clamp to the minimum`,
     );
   }
-  assert.equal(intInRange(true, 42, 1, 100), 1, 'Number(true) is 1, which is in range');
+  assert.equal(intInRange(0, 42, 1, 100), 1, 'an explicit 0 is a number and still clamps to the minimum');
 });
 
 test('a numeric string is accepted — YAML quotes numbers more often than not', () => {

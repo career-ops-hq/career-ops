@@ -283,6 +283,25 @@ try {
       : fail(`apple teams-only: ${JSON.stringify(calls.map((c) => c.url))}`);
   }
 
+  // apple.sort picks the order of text searches. Unset keeps relevance, and a
+  // team axis carries no sort either way.
+  for (const [sort, expected] of [[undefined, 'relevance'], ['relevance', 'relevance'], ['newest', 'newest']]) {
+    const { ctx, calls } = recordingCtx(() => hydration([row('8', 'Sorted Role')], 1));
+    await provider.fetch({ ...ENTRY, apple: { queries: ['a'], teams: ['t1'], ...(sort ? { sort } : {}) } }, ctx);
+    const sorts = calls.map((c) => new URL(c.url).searchParams.get('sort'));
+    JSON.stringify(sorts) === JSON.stringify([expected, null])
+      ? pass(`apple.fetch() with sort=${sort ?? 'unset'} searches queries by ${expected} and leaves teams unsorted`)
+      : fail(`apple sort=${sort}: ${JSON.stringify(calls.map((c) => c.url))}`);
+  }
+  for (const sort of ['date', 'Newest', '', 1]) {
+    const { ctx, calls } = recordingCtx(() => hydration([], 0));
+    let msg = '';
+    await provider.fetch({ ...ENTRY, apple: { queries: ['a'], sort } }, ctx).catch((e) => { msg = e.message; });
+    /apple\.sort .* expected "relevance" or "newest"/.test(msg) && calls.length === 0
+      ? pass(`apple.fetch() rejects sort=${JSON.stringify(sort)} before any request`)
+      : fail(`apple bad sort ${JSON.stringify(sort)}: msg=${JSON.stringify(msg)} requests=${calls.length}`);
+  }
+
   // Apple's `type` label: a PIPE row gets a tentative note, a REQ row and a row
   // without the field get none. Every row is kept either way, and the note
   // reaches the pipeline entry through scan.mjs's own formatter.

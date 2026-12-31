@@ -16,7 +16,7 @@ import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, statusDateInCell } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
@@ -369,7 +369,7 @@ const CROSS_REF_TOKEN_RE = new RegExp(String.raw`(?<![\w-])#\d+\b|${ROW_WORD_REF
 // separator excludes `.!?` so a sentence boundary cannot be swallowed into it.
 // Same vocabulary as tracker-parse.mjs's REQ_NUMBER_RE (used by merge-tracker.mjs), which reads the same
 // Notes column.
-const REQ_LABELLED_HASH_RE = /\b(?:job\s*id|posting\s*id|requisition|req|jr|job|posting|ref(?:erence)?|r_)[\s:_-]*$/i;
+const REQ_LABELLED_HASH_RE = /\b(?:(?:requisition|req|job|posting|ref(?:erence)?)(?:\s*(?:id|number|no\.?))?|jr|r_)[\s:_-]*$/i;
 
 // Clause boundaries. A sentence break needs trailing whitespace, so "4.6/5" and
 // "e.g." are not boundaries; `;` and `|` never appear inside numbers or
@@ -654,6 +654,25 @@ export function statusLogAppliedDates(statusLogContent) {
   return dates;
 }
 
+// The newest ledger date per row: when its status last moved. Same fold as
+// statusLogAppliedDates, so a correction or a retraction decides the date.
+export function statusLogLastChanges(statusLogContent) {
+  const dates = new Map();
+  if (!statusLogContent) return dates;
+  let states;
+  try {
+    states = loadCanonicalStates(join(CODEBASE_ROOT, 'templates', 'states.yml'));
+  } catch (err) {
+    console.error(`[followup-cadence] cannot read canonical states, ignoring status-log.tsv: ${err.message}`);
+    return dates;
+  }
+  for (const [num, timeline] of foldObservations(parseStatusLog(statusLogContent, states).observations)) {
+    const last = timeline.filter(o => isRealCalendarDate(o.date)).pop();
+    if (last) dates.set(num, last.date);
+  }
+  return dates;
+}
+
 // Which date the cadence is measured from, and where it came from. A caller
 // cannot otherwise tell a real application date from the evaluation-date proxy,
 // so an inferred age reads exactly like a measured one — and acting on that
@@ -669,6 +688,16 @@ export function resolveAppliedDate(app, statusLogDate = null) {
   const fromNotes = parseAppliedDate(app?.notes, { requireValidCalendarDate: true });
   if (fromNotes) return { appliedDate: fromNotes, appDateSource: 'notes' };
   if (statusLogDate) return { appliedDate: statusLogDate, appDateSource: 'status-log' };
+  // Legacy trackers kept the submission date in the Applied cell. Other
+  // states' dates describe later events, not the application. The shared
+  // decoration parser does not validate token boundaries or calendar dates.
+  if (normalizeStatus(app?.status) === 'applied') {
+    const fromStatus = statusDateInCell(app.status);
+    const token = String(app.status).match(/[\w-]*\d{4}-\d{2}-\d{2}[\w-]*/);
+    if (token?.[0] === fromStatus && isRealCalendarDate(fromStatus)) {
+      return { appliedDate: fromStatus, appDateSource: 'status-cell' };
+    }
+  }
   return { appliedDate: app?.date ?? null, appDateSource: 'evaluation-date-fallback' };
 }
 
@@ -715,7 +744,9 @@ const BULLET_RE = /^-\s+(\d{4}-\d{2}-\d{2})\s+·\s+#(\d+)\s+(.+?)(?:\s+—\s+(.*
 
 export function parseFollowups(content) {
   const entries = [];
-  for (const line of String(content ?? '').split('\n')) {
+  // Split on CRLF too: BULLET_RE's `.` stops at a trailing \r, so a CRLF
+  // follow-ups.md (which followup-seed.mjs preserves) lost every bullet.
+  for (const line of String(content ?? '').split(/\r?\n/)) {
     if (line.startsWith('|')) {
       const parts = line.split('|').map(s => s.trim());
       if (parts.length < 8) continue;
@@ -756,6 +787,25 @@ export function parseFollowups(content) {
 // test-all.mjs imports it as `parseFollowupsContent`. Same function, two names.
 export { parseFollowups as parseFollowupsContent };
 
+// The day each row entered the state it is in, with that state. A row whose last
+// ledger line is not an observed change (backfill, manual) is left out.
+export function statusLogStageDates(statusLogContent) {
+  const stages = new Map();
+  if (!statusLogContent) return stages;
+  let states;
+  try {
+    states = loadCanonicalStates(join(CODEBASE_ROOT, 'templates', 'states.yml'));
+  } catch (err) {
+    console.error(`[followup-cadence] cannot read canonical states, ignoring status-log.tsv: ${err.message}`);
+    return stages;
+  }
+  for (const [num, timeline] of foldObservations(parseStatusLog(statusLogContent, states).observations)) {
+    const last = timeline.at(-1);
+    if (last?.dayMath && isRealCalendarDate(last.date)) stages.set(num, { status: last.to, date: last.date });
+  }
+  return stages;
+}
+
 // --- Next-date overrides (pins) ---
 // A user can PIN an application's next follow-up date, taking precedence over
 // the computed cadence (a pin even revives a cold application) until a
@@ -774,7 +824,7 @@ export { parseFollowups as parseFollowupsContent };
 // mode is the dangerous direction: the pin vanishes, the computed cadence
 // takes over, and the application reports overdue when the user had
 // explicitly deferred it.
-const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-].*)?\s*$/i;
+const OVERRIDE_RE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-](.*))?\s*$/i;
 
 export function parseNextOverrides(content) {
   const byApp = new Map();
@@ -784,7 +834,13 @@ export function parseNextOverrides(content) {
     const date = m[2];
     if (!parseDate(date)) continue; // an impossible pinned date never poisons the analysis
     const appNum = parseInt(m[1]);
-    byApp.set(appNum, { appNum, date, setDate: m[3] || date });
+    const previous = byApp.get(appNum);
+    byApp.set(appNum, {
+      appNum, date, setDate: m[3] || date,
+      ...(m[3] ? { stampedSetDate: m[3] } : {}),
+      ...(m[4]?.trim() ? { explicit: true } : {}),
+      ...(previous ? { replaced: true, previousSetDate: previous.stampedSetDate } : {}),
+    });
   }
   return byApp;
 }
@@ -837,6 +893,52 @@ export function isRetired(cleared, lastFollowupDate) {
   if (!cleared) return false;
   if (lastFollowupDate && lastFollowupDate > cleared.setDate) return false;
   return true;
+}
+
+// --- Redirect directives ---
+// When dedup-tracker removes a duplicate row, the follow-ups already sent for
+// it still sit under the removed number. The log is append-only, so they are
+// not rewritten; a redirect line records where they now belong:
+//   - moved #9 → #7 (2026-12-02)
+// The cadence reads follow-ups, pins and retirements filed under #9 as #7's.
+// A number that is a live application again (reused) is never redirected.
+const MOVED_RE = /^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)(?:\s+\(\d{4}-\d{2}-\d{2}\))?(?:\s*[—–-].*)?\s*$/i;
+
+export function parseRedirects(content) {
+  const byApp = new Map();
+  for (const line of String(content ?? '').split('\n')) {
+    const m = line.match(MOVED_RE);
+    if (!m) continue;
+    const from = parseInt(m[1]);
+    const to = parseInt(m[2]);
+    if (from !== to) byApp.set(from, to);
+  }
+  return byApp;
+}
+
+// Follows a chain of redirects (#9 → #7 → #3) to the row that holds the
+// history. Stops at a live application, on a loop, or after a bounded walk.
+export function resolveRedirect(num, redirects, live) {
+  let current = num;
+  const seen = new Set([current]);
+  while (redirects.has(current) && !(live && live.has(current))) {
+    const next = redirects.get(current);
+    if (seen.has(next)) break;
+    seen.add(next);
+    current = next;
+  }
+  return current;
+}
+
+// The kept row's own pin or retirement wins over one carried from a removed row.
+export function carryFollowupDirectives(map, homeOf) {
+  const out = new Map();
+  for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
+  for (const [n, v] of map) {
+    const home = homeOf(n);
+    if (home !== n && !out.has(home)) out.set(home, v);
+  }
+  return out;
 }
 
 // --- Extract contacts from notes ---
@@ -1056,9 +1158,8 @@ export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, foll
     if (daysSinceLastFollowup !== null) {
       return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
-    if (daysSinceApp < CADENCE.responded_initial) return 'urgent';
-    if (daysSinceApp >= CADENCE.responded_subsequent) return due;
-    return 'waiting';
+    // Due from the day computeNextFollowupDate gives for the first follow-up.
+    return daysSinceApp >= CADENCE.responded_initial ? due : 'urgent';
   }
   if (status === 'interview') {
     if (CADENCE.interview_followups === false) return 'waiting';
@@ -1135,15 +1236,25 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   }
 
   const followups = parseFollowups(followupsContent);
-  const overrides = parseNextOverrides(String(followupsContent ?? ''));
-  const cleared = parseClearedDirectives(followupsContent);
+  const overridesRaw = parseNextOverrides(String(followupsContent ?? ''));
+  const clearedRaw = parseClearedDirectives(followupsContent);
   const appliedOn = statusLogAppliedDates(statusLogContent);
+  const stages = statusLogStageDates(statusLogContent);
+
+  // Follow-ups, pins and retirements filed under a removed duplicate belong to
+  // the row that kept its place (redirect lines in follow-ups.md).
+  const redirects = parseRedirects(followupsContent);
+  const liveNums = new Set(apps.map(a => a.num));
+  const homeOf = (n) => resolveRedirect(n, redirects, liveNums);
+  const overrides = carryFollowupDirectives(overridesRaw, homeOf);
+  const cleared = carryFollowupDirectives(clearedRaw, homeOf);
 
   // Group follow-ups by app number
   const followupsByApp = new Map();
   for (const fu of followups) {
-    if (!followupsByApp.has(fu.appNum)) followupsByApp.set(fu.appNum, []);
-    followupsByApp.get(fu.appNum).push(fu);
+    const home = homeOf(fu.appNum);
+    if (!followupsByApp.has(home)) followupsByApp.set(home, []);
+    followupsByApp.get(home).push(fu);
   }
 
   const now = today();
@@ -1177,16 +1288,34 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
       if (lastDate) daysSinceLastFollowup = daysBetween(lastDate, now);
     }
 
+    // Once the company has replied, the clock runs from the reply, not from the
+    // application. Follow-ups sent before it do not count, and neither does the
+    // pin followup-seed.mjs wrote for the first follow-up after applying.
+    const stage = normalized === 'applied' ? null : stages.get(app.num);
+    const stageDate = stage && normalizeStatus(stage.status) === normalized ? stage.date : null;
+    const clockStart = stageDate ?? appliedDate;
+    const lastTouch = stageDate && (lastFollowupDate ?? '') < stageDate ? null : lastFollowupDate;
+    const pin = overrides.get(app.num);
+    // A later replacement is explicit intent even when its date equals the
+    // seed (#9859's documented collision). Seeding backdated transitions
+    // stamps the write day, so setDate alone cannot distinguish an original
+    // seed from a later pin: retain the previous directive's timing too.
+    const laterPin = pin?.explicit || (pin?.replaced
+      && (!pin.previousSetDate || pin.setDate >= pin.previousSetDate)
+      && pin.setDate > appliedDate);
+    const seededPin = stageDate !== null && !laterPin
+      && pin?.date === addDays(appDate, CADENCE.applied_first);
+
     // Extracted before urgency: whether a person can be written to is an input to it.
     const contacts = extractContacts(app.notes);
     const hasRepliableContact = contacts.some((c) => (c.email ? !/no-?reply|donotreply/i.test(c.email) : !!c.name));
-    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact);
-    let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
+    let urgency = computeUrgency(normalized, daysBetween(parseDate(clockStart), now), lastTouch ? daysSinceLastFollowup : null, followupCount, hasRepliableContact);
+    let nextFollowupDate = computeNextFollowupDate(normalized, clockStart, lastTouch, followupCount);
 
     // A pinned next-date takes precedence over the computed cadence (explicit
     // user intent — it even revives a cold application) until a follow-up
     // logged after the pin resumes the normal schedule.
-    const nextOverride = resolveNextOverride(overrides.get(app.num), lastFollowupDate);
+    const nextOverride = seededPin ? null : resolveNextOverride(pin, lastFollowupDate);
     if (nextOverride) {
       nextFollowupDate = nextOverride;
       urgency = daysBetween(parseDate(nextOverride), now) >= 0 ? 'overdue' : 'waiting';

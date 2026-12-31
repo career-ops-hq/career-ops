@@ -813,6 +813,24 @@ test('scrub and restore cover article-digest.md and data/career-profile.yml', ()
   });
 });
 
+test('scrub and restore cover modes/_brief.md, which triage reads in place of cv.md', () => {
+  withTempDir((dir) => {
+    const brief = '# Jane Placeholder — Triage Brief\n\n## Identity\nSenior engineer.\n';
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'modes/_brief.md': brief,
+    });
+    const scrubbed = runCli(dir, 'scrub');
+    assert.equal(scrubbed.status, 0, scrubbed.stderr);
+    const text = fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8');
+    assert.doesNotMatch(text, /Jane Placeholder/, 'modes/_brief.md still holds the value');
+    assert.match(text, /^# PRIVACY_VALUE_1 — Triage Brief/);
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8'), brief);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
 test('workspace_files adds the user\'s own files and skips paths outside the data root or the map', () => {
   withTempDir((dir) => {
     writeFiles(dir, {
@@ -841,6 +859,81 @@ test('restore puts back a tokenized file even after it is dropped from workspace
     fs.writeFileSync(path.join(dir, 'config/privacy.yml'), 'protected:\n  names:\n    - Jane Placeholder\n', 'utf8');
     assert.equal(runCli(dir, 'restore').status, 0);
     assert.equal(fs.readFileSync(path.join(dir, 'notes/me.md'), 'utf8'), 'Jane Placeholder\n');
+  });
+});
+
+test('restore keeps the token map while a tokenized file is skipped, and finishes once its path is corrected', (t) => {
+  withTempDir((dir) => {
+    withTempDir((outside) => {
+      const mapFile = path.join(dir, '.pii-token-map.json');
+      const notes = path.join(dir, 'notes');
+      const moved = path.join(outside, 'notes');
+      const read = (file) => fs.readFileSync(file, 'utf8');
+      writeFiles(dir, {
+        'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/me.md\n',
+        'cv.md': 'Jane Placeholder\n',
+        'notes/me.md': 'Jane Placeholder\n',
+      });
+      assert.equal(runCli(dir, 'scrub').status, 0);
+      fs.cpSync(notes, moved, { recursive: true });
+      fs.rmSync(notes, { recursive: true });
+      try {
+        // A junction needs no special rights on Windows; other systems ignore the type.
+        fs.symlinkSync(moved, notes, 'junction');
+      } catch {
+        t.skip('links are not available here');
+        return;
+      }
+
+      // The second restore has nothing left to put back, and still keeps the map.
+      for (const run of ['first', 'second']) {
+        const res = runCli(dir, 'restore');
+        assert.equal(res.status, 0, res.stderr);
+        assert.match(res.stderr, /1 tokenized file\(s\) skipped \(notes\/me\.md\); retaining the token map/, run);
+        assert.ok(res.stderr.includes(mapFile), 'the message says where the map is');
+        assert.equal(read(path.join(dir, 'cv.md')), 'Jane Placeholder\n');
+        assert.equal(read(path.join(moved, 'me.md')), 'PRIVACY_VALUE_1\n');
+        assert.deepEqual(JSON.parse(read(mapFile)).__files__, ['notes/me.md'], run);
+      }
+
+      // A scrub in between reuses the map and keeps the skipped file on its list.
+      assert.equal(runCli(dir, 'scrub').status, 0);
+      const map = JSON.parse(read(mapFile));
+      assert.equal(map.PRIVACY_VALUE_1, 'Jane Placeholder');
+      assert.deepEqual([...map.__files__].sort(), ['cv.md', 'notes/me.md']);
+
+      fs.unlinkSync(notes);
+      fs.cpSync(moved, notes, { recursive: true });
+      assert.equal(runCli(dir, 'restore').status, 0);
+      assert.equal(read(path.join(notes, 'me.md')), 'Jane Placeholder\n');
+      assert.equal(read(path.join(dir, 'cv.md')), 'Jane Placeholder\n');
+      assert.equal(fs.existsSync(mapFile), false);
+    });
+  });
+});
+
+test('restore keeps the token map for a listed file outside the data root, not for another spelling of a restored one', () => {
+  withTempDir((parent) => {
+    const dir = path.join(parent, 'data');
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    const cases = [
+      ['../other.md', true],
+      ['../other.md', true, { PRIVACY_VALUE_2: 'Example Street' }], // a value no restored file holds
+      ['./cv.md', false],
+    ];
+    for (const [entry, kept, more] of cases) {
+      writeFiles(dir, {
+        '.pii-token-map.json': JSON.stringify({ __files__: ['cv.md', entry], PRIVACY_VALUE_1: 'Jane Placeholder', ...more }),
+        'cv.md': 'PRIVACY_VALUE_1\n',
+        '../other.md': 'PRIVACY_VALUE_1\n',
+      });
+      const res = runCli(dir, 'restore');
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'Jane Placeholder\n');
+      assert.equal(fs.readFileSync(path.join(parent, 'other.md'), 'utf8'), 'PRIVACY_VALUE_1\n');
+      assert.equal(fs.existsSync(mapFile), kept, entry);
+      assert.equal(res.stderr.includes(`skipped (${entry}); retaining the token map at ${mapFile}`), kept, res.stderr);
+    }
   });
 });
 
@@ -966,6 +1059,48 @@ test('a listed path that leads outside the data root through a symbolic link is 
   });
 });
 
+// `bridge` links to a folder elsewhere, so bridge/.. is that folder's parent and
+// not the data root. Windows drops the `..` as text when it opens a path.
+const noDotDot = process.platform === 'win32' && 'Windows resolves .. as text when it opens a path';
+
+test('a link that opens a file outside the data root is skipped, also when its text stays inside', { skip: noDotDot }, () => {
+  withTempDir((dir) => {
+    withTempDir((outside) => {
+      writeFiles(outside, { 'inner/keep.md': '', 'me.md': 'Jane Placeholder\n' });
+      writeFiles(dir, {
+        'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - linked.md\n',
+        'me.md': 'another file\n',
+      });
+      fs.symlinkSync(path.join(outside, 'inner'), path.join(dir, 'bridge'));
+      fs.symlinkSync('bridge/../me.md', path.join(dir, 'linked.md'));
+      const res = runCli(dir, 'scrub');
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stderr, /workspace_files entry "linked\.md" leads outside the data root through a symbolic link; skipped/);
+      assert.equal(fs.readFileSync(path.join(outside, 'me.md'), 'utf8'), 'Jane Placeholder\n');
+      assert.equal(fs.readFileSync(path.join(dir, 'me.md'), 'utf8'), 'another file\n');
+    });
+  });
+});
+
+test('a link that opens the token map is not scrubbed, also when its text names another file', { skip: noDotDot }, () => {
+  withTempDir((dir) => {
+    const map = { PRIVACY_VALUE_1: 'Jane Placeholder' };
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - linked.md\n',
+      'vault/inner/keep.md': '',
+      'vault/map.json': JSON.stringify(map),
+      'map.json': 'another file\n',
+    });
+    fs.symlinkSync('vault/inner', path.join(dir, 'bridge'));
+    fs.symlinkSync('bridge/../map.json', path.join(dir, 'linked.md'));
+    const res = runCli(dir, 'scrub', { PII_TOKEN_MAP: path.join(dir, 'vault', 'map.json') });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /workspace_files entry "linked\.md" is the token map; skipped/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'vault', 'map.json'), 'utf8')), map);
+    assert.equal(fs.readFileSync(path.join(dir, 'map.json'), 'utf8'), 'another file\n');
+  });
+});
+
 test('status also counts lines that hold a configured number, without printing it', () => {
   withTempDir((dir) => {
     writeFiles(dir, {
@@ -978,5 +1113,141 @@ test('status also counts lines that hold a configured number, without printing i
     assert.match(res.stdout, /notes\/call\.md: 2/);
     assert.doesNotMatch(res.stdout, /notes\/dates\.md/, 'digits on separate lines never join into a match');
     assert.doesNotMatch(res.stdout + res.stderr, /555|0199/);
+  });
+});
+
+test('a listed folder whose name starts with two dots is inside the data root', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - ..notes/me.md\n',
+      '..notes/me.md': 'Jane Placeholder\n',
+    });
+    const res = runCli(dir, 'scrub');
+    assert.equal(res.status, 0, res.stderr);
+    assert.doesNotMatch(res.stderr, /\.\.notes/);
+    assert.match(fs.readFileSync(path.join(dir, '..notes/me.md'), 'utf8'), /^PRIVACY_VALUE_1/);
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, '..notes/me.md'), 'utf8'), 'Jane Placeholder\n');
+  });
+});
+
+test('a listed link to the token map is skipped, so the map is never scrubbed or restored as a file', (t) => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/map.md\n',
+      'cv.md': 'Jane Placeholder\n',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    const before = fs.readFileSync(mapFile, 'utf8');
+    fs.mkdirSync(path.join(dir, 'notes'));
+    try {
+      fs.symlinkSync(mapFile, path.join(dir, 'notes', 'map.md'));
+    } catch {
+      t.skip('symbolic links are not available here');
+      return;
+    }
+    const status = runCli(dir, 'status');
+    assert.match(status.stderr, /workspace_files entry "notes\/map\.md" is the token map; skipped/);
+    const res = runCli(dir, 'scrub');
+    assert.match(res.stderr, /workspace_files entry "notes\/map\.md" is the token map; skipped/);
+    const map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+    assert.equal(map.PRIVACY_VALUE_1, 'Jane Placeholder', 'the map keeps the real value');
+    assert.deepEqual(map.__files__, JSON.parse(before).__files__);
+  });
+});
+
+test('a default file that is a link to the token map is skipped, listed or not', (t) => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'config/profile.yml': 'name: Jane Placeholder\n',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    try {
+      fs.symlinkSync(mapFile, path.join(dir, 'cv.md'));
+    } catch {
+      t.skip('symbolic links are not available here');
+      return;
+    }
+    const before = fs.readFileSync(mapFile, 'utf8');
+    for (const config of [
+      'protected:\n  names:\n    - Jane Placeholder\n',
+      'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - cv.md\n',
+    ]) {
+      fs.writeFileSync(path.join(dir, 'config/privacy.yml'), config, 'utf8');
+      const res = runCli(dir, 'scrub');
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr.match(/"cv\.md" is the token map; skipped/g)?.length, 1, 'reported once');
+      assert.doesNotMatch(res.stdout + res.stderr, /cv\.md: tokenized/);
+      const map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+      assert.equal(map.PRIVACY_VALUE_1, 'Jane Placeholder', 'the map keeps the real value');
+      assert.deepEqual(map.__files__, JSON.parse(before).__files__);
+    }
+    const restore = runCli(dir, 'restore');
+    assert.match(restore.stderr, /"cv\.md" is the token map; skipped/);
+    assert.equal(fs.readFileSync(path.join(dir, 'config/profile.yml'), 'utf8'), 'name: Jane Placeholder\n');
+  });
+});
+
+test('a value right before a digit gets a token that restores', () => {
+  const guard = { textValues: new Set(['Jordan Placeholder']) };
+  const map = {};
+  const text = 'Jordan Placeholder and Jordan Placeholder0, Jordan Placeholder12, Jordan Placeholders';
+  const scrubbed = scrub(text, guard, map);
+  assert.equal(scrubbed, 'PRIVACY_VALUE_1 and PRIVACY_VALUE_2_0, PRIVACY_VALUE_2_12, PRIVACY_VALUE_1s');
+  assert.deepEqual(map, { PRIVACY_VALUE_1: 'Jordan Placeholder', PRIVACY_VALUE_2_: 'Jordan Placeholder' });
+  assert.equal(rehydrate(scrubbed, map), text);
+  // Tokens allocated later must not turn the same text into another value.
+  for (let i = 3; i <= 25; i++) map[`PRIVACY_VALUE_${i}`] = `Other ${i}`;
+  assert.equal(rehydrate(scrubbed, map), text);
+  // A second scrub leaves the tokens alone and allocates past them.
+  assert.equal(scrub(scrubbed, guard, map), scrubbed);
+  const unmapped = {};
+  assert.equal(scrub('PRIVACY_VALUE_2_0 Jordan Placeholder', guard, unmapped), 'PRIVACY_VALUE_2_0 PRIVACY_VALUE_3');
+});
+
+test('a map key that ends in a number is not reused right before a digit', () => {
+  const guard = { textValues: new Set(['Jordan Placeholder']) };
+  const map = { CANDIDATE_1: 'Jordan Placeholder', CANDIDATE_17: 'Other Person' };
+  const text = 'Jordan Placeholder7, Jordan Placeholder';
+  const scrubbed = scrub(text, guard, map);
+  assert.equal(scrubbed, 'PRIVACY_VALUE_1_7, CANDIDATE_1');
+  assert.equal(rehydrate(scrubbed, map), text);
+});
+
+test('scrub then restore puts back a value before a digit and removes the map', () => {
+  withTempDir((dir) => {
+    const files = {
+      'cv.md': 'Jordan Placeholder0\nJordan Placeholder\n',
+      'config/privacy.yml': 'protected:\n  names:\n    - Jordan Placeholder\n',
+    };
+    writeFiles(dir, files);
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), /Jordan/);
+    assert.match(runCli(dir, 'status').stdout, /cv\.md: contains tokens/);
+    const res = runCli(dir, 'restore');
+    assert.doesNotMatch(res.stderr, /unresolved|not restored/);
+    assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), files['cv.md']);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
+test('scrubbing a value before a digit or a letter clears its token from map.__restored__', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'cv.md': 'Jordan Placeholder7 and Jordan Placeholders\n',
+      'config/privacy.yml': 'protected:\n  names:\n    - Jordan Placeholder\n',
+      '.pii-token-map.json': JSON.stringify({
+        __restored__: ['PRIVACY_VALUE_1', 'PRIVACY_VALUE_2_', 'OTHER_TOKEN'],
+        PRIVACY_VALUE_1: 'Jordan Placeholder',
+        PRIVACY_VALUE_2_: 'Jordan Placeholder',
+      }),
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'PRIVACY_VALUE_2_7 and PRIVACY_VALUE_1s\n');
+    const map = JSON.parse(fs.readFileSync(path.join(dir, '.pii-token-map.json'), 'utf8'));
+    assert.deepEqual(map.__restored__, ['OTHER_TOKEN']);
   });
 });

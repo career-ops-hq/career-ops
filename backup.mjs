@@ -4,9 +4,9 @@
  *
  * Copies the User Layer (the paths in USER_PATHS, update-system.mjs: CV,
  * profile, portals, tracker and everything under data/, reports/, output/,
- * jds/ ...) from the data root to a destination folder. Nothing is ever
- * deleted at the destination, so a file you removed locally stays in the
- * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json and
+ * jds/ ..., plus config/benchmarks.yml) from the data root to a destination
+ * folder. Nothing is ever deleted at the destination, so a file you removed
+ * locally stays in the backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json, data/references.md and
  * output/contacts.vcf (the default vCard export)
  * hold other people's contact details and are left out unless you pass
  * --include-contacts.
@@ -47,6 +47,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import { kebab, loadProfileDefault } from './cv-templates.mjs';
+import { acquireTemplateLocks, recordedFiles, releaseTemplateLocks } from './lib/templates-install.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import {
   LOCAL_PATHS_FILE,
@@ -62,6 +63,60 @@ const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_FOLDER = join('Backups', 'career-ops');
 export const PROVIDERS = ['google-drive', 'dropbox', 'onedrive', 'icloud'];
 export const MANIFEST_NAME = '.career-ops-backup.json';
+
+/** Waits between manifest write attempts: up to 4 retries, ~1.1s worst case. */
+export const MANIFEST_RETRY_DELAYS_MS = [100, 200, 300, 500];
+
+/**
+ * Is this the sync client briefly holding the file? On macOS, iCloud's file
+ * provider can answer EDEADLK (errno 11) to an open or rename. libuv has no
+ * name for it, so Node reports "Unknown system error -11" and `code` is not
+ * 'EDEADLK'; match the errno. Elsewhere 11 is EAGAIN, so it is retried too.
+ */
+export function isTransientWriteError(error) {
+  return error?.errno === -11 || error?.code === 'EDEADLK' || error?.code === 'EAGAIN';
+}
+
+/** Error text with the errno, code and syscall that "Unknown system error -11" hides. */
+export function describeFsError(error) {
+  const bits = [];
+  if (error?.code && !String(error.message).includes(error.code)) bits.push(error.code);
+  if (error?.errno !== undefined) bits.push(`errno ${error.errno}`);
+  if (error?.syscall) bits.push(`syscall ${error.syscall}`);
+  return bits.length ? `${error.message} (${bits.join(', ')})` : String(error?.message ?? error);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Write the manifest through a temp file in the same folder and a rename, so a
+ * sync client never uploads a truncated marker and the open-for-truncate on the
+ * existing file (which iCloud can refuse) is avoided. Retries a transient
+ * sync-client refusal a few times, then rethrows the last error.
+ * A failure to remove the temp file never replaces the manifest error or stops
+ * the retries: it is ignored, and at worst leaves a stray dotfile.
+ * `write`, `remove` and `sleep` are injectable for tests.
+ */
+export function writeManifestWithRetry(path, content, { write = writeFileSync, remove = rmSync, sleep = sleepSync, delays = MANIFEST_RETRY_DELAYS_MS } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const tmp = join(dirname(path), `.career-ops-${randomUUID()}.part`);
+    try {
+      write(tmp, content);
+      renameSyncWithRetry(tmp, path);
+      return;
+    } catch (error) {
+      try {
+        remove(tmp, { force: true });
+      } catch {
+        // keep the manifest error and the retry budget
+      }
+      if (!isTransientWriteError(error) || attempt >= delays.length) throw error;
+      sleep(delays[attempt]);
+    }
+  }
+}
 // Where --include-claude-memory puts the memory files at the destination. Not
 // a User Layer path, so it cannot collide with one.
 export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
@@ -69,14 +124,29 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // Files that hold other people's contact details (DATA_CONTRACT.md: third-party
 // PII). Any other .vcf file is left out too. All of it stays out unless the
 // caller opts in with --include-contacts.
-const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'output/contacts.vcf'];
+const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
+
+// A User Layer file that DATA_CONTRACT.md lists and USER_PATHS does not: your
+// benchmark overrides, the reference ranges funnel-velocity.mjs reports your
+// funnel against. The other paths that list leaves out stay out, because a copy
+// restored later can act on newer data or bring back a rule you removed (the
+// destination never deletes):
+// - config/cv-facts.json: the CV fact checks apply whatever it allows, so an
+//   old copy would bring back an allowance you took away.
+// - batch/tracker-additions/: a restore can put rows merged long ago back in
+//   the queue for merge-tracker.mjs.
+// - config/system-overlay.txt: it steers what update-system.mjs merges.
+// - the tracker and status log in the original root layout: two files written
+//   apart, so a copy can hold one without the other's latest change.
+const MORE_USER_FILES = ['config/benchmarks.yml'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
  * covers. USER_PATHS is the updater's own list of what is yours, exported so
  * tools derive the same boundary; a fork's `config/local-paths.txt`
- * declarations come with it. The declaration file itself is added so a restore
- * brings the declarations back. A declaration file that cannot be parsed falls
+ * declarations come with it. MORE_USER_FILES adds a file that list leaves out,
+ * and the declaration file itself is added so a restore brings the declarations
+ * back. A declaration file that cannot be parsed falls
  * back to the built-in list and is reported in `failed`, so the run exits non-zero.
  */
 export function backupPaths(dataRoot, warnings = [], failed = []) {
@@ -87,7 +157,20 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
     // Declared files are missing from this backup, so the run must not read as a clean success.
     failed.push({ path: LOCAL_PATHS_FILE, error: `${error.message}; backing up the built-in user paths only` });
   }
-  return [...new Set([...paths, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  // A file by name: a folder, pipe or device at that path is not the benchmark
+  // file, and is copied only when config/local-paths.txt declares it. A link
+  // stays in the list, so the run still says it skipped one. So does a path that
+  // cannot be looked at: runBackup() reports it as a failed file and carries on
+  // with the rest.
+  const moreFiles = MORE_USER_FILES.filter((rel) => {
+    try {
+      const stat = lstatSync(join(dataRoot, rel), { throwIfNoEntry: false });
+      return !stat || stat.isFile() || stat.isSymbolicLink();
+    } catch {
+      return true;
+    }
+  });
+  return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
 }
 
 /**
@@ -133,11 +216,68 @@ function templateUserFiles(dataRoot, warnings, failed) {
   };
   // templates/ itself, then one level down for template packs; no deeper.
   const top = listDir('templates');
-  const levels = [top, ...top.filter(({ entry }) => entry.isDirectory()).map(({ rel }) => listDir(rel))];
+  const packDirs = top.filter(({ entry }) => entry.isDirectory()).map(({ rel }) => rel);
+  const levels = [top, ...packDirs.map(listDir)];
   for (const { rel, entry } of levels.flat()) {
     if (entry.isFile() && (isGeneratedTemplateArtifact(rel) || isUserConfiguredTemplateVariant(rel, variants))) found.push(rel);
   }
-  return found.sort();
+  return [...new Set([...found, ...installedPackFiles(dataRoot, packDirs, warnings, failed)])].sort();
+}
+
+// The raw bytes of templates.lock, or null when there is none or it cannot be read.
+function readLockText(dataRoot) {
+  try { return readFileSync(join(dataRoot, 'templates.lock'), 'utf-8'); } catch { return null; }
+}
+
+// A pack's template file (validate-template-pack.mjs fixes the name) under the name setAside() gives it.
+const SET_ASIDE_TEMPLATE = /^(cv-template|cover-letter-template)\..+\.html\.bak(\.\d+)?$/;
+
+// templates.lock is copied, so the pack files it records have to go with it. A
+// checkout outside the data root is not part of this backup: say so.
+function installedPackFiles(dataRoot, packDirs, warnings, failed) {
+  let recorded;
+  try {
+    recorded = recordedFiles(dataRoot);
+  } catch (error) {
+    failed.push({ path: 'templates.lock', error: `could not list installed template packs: ${error.message}` });
+    return [];
+  }
+  const found = [];
+  const outside = new Set();
+  const inside = new Set();
+  for (const { checkout, rel, message } of recorded.refused) {
+    if (within(checkout, recorded.base)) failed.push({ path: rel, error: message });
+    else outside.add(checkout);
+  }
+  for (const { checkout, abs } of recorded.files) {
+    const rel = relative(recorded.base, abs);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) { outside.add(checkout); continue; }
+    inside.add(abs);
+    // Listing a folder would copy everything in it. A symlink is skipped later, with
+    // a warning, and a file that cannot be looked up is reported when it is listed,
+    // except a missing one: a warning, since the user may have deleted it.
+    let st;
+    try { st = lstatSync(abs); } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') warnings.push(`${rel.split(sep).join('/')} is recorded in templates.lock but is missing, so this backup does not have it. Run the pack's templates.mjs add command again with --force to put it back.`);
+    }
+    if (st && !st.isFile() && !st.isSymbolicLink()) failed.push({ path: rel.split(sep).join('/'), error: 'templates.lock records this as a pack file, but it is not a regular file; it was not copied' });
+    else found.push(rel.split(sep).join('/'));
+  }
+  // templates.mjs moves a file that may be the user's to a .bak name beside the pack's,
+  // and it stays there when the pack, and so its record, is removed.
+  for (const dir of new Set([...packDirs.map((rel) => join(recorded.base, rel)), ...[...inside].map((abs) => dirname(abs))])) {
+    let names = [];
+    try { names = readdirSync(dir); } catch { /* the files in it are reported when they are listed */ }
+    for (const name of names) {
+      if (!SET_ASIDE_TEMPLATE.test(name)) continue;
+      warnings.push(`${relative(recorded.base, join(dir, name)).split(sep).join('/')} is a set-aside copy, not a pack file, and is not copied. Save it somewhere else if you need it.`);
+    }
+  }
+  for (const { checkout, id } of recorded.pending) {
+    if (within(checkout, recorded.base)) warnings.push(`template pack "${id}" was not completely installed, so this backup may hold a mix of its versions. Run the same templates.mjs add command again with --force to finish it, then back up again.`);
+  }
+  for (const checkout of outside) warnings.push(`template packs installed in ${checkout} are outside the data root and are not copied. Back that folder's templates/ up separately.`);
+  return found;
 }
 
 // Agent-tool settings can hold API tokens. They are kept out of a backup that
@@ -194,8 +334,8 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;
-  // plugins.lock is a User Layer file (USER_PATHS), not a transient lock.
-  if (lower === 'plugins.lock') return false;
+  // plugins.lock and templates.lock are User Layer files (USER_PATHS), not transient locks.
+  if (lower === 'plugins.lock' || lower === 'templates.lock') return false;
   return /\.(lock|tmp|tick|part)$/.test(name);
 }
 
@@ -567,29 +707,64 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     result.warnings.push(`${LOCAL_PATHS_FILE} in the checkout is not read when the data root is elsewhere; back up fork-local files it declares separately.`);
   }
   let skippedAgentFiles = 0;
-  const entries = backupPaths(dataRoot, result.warnings, result.failed);
-  for (const entry of entries) {
-    // Count what a synced destination leaves out, from the effective backup
-    // paths themselves (declared ones such as .claude/settings.local.json too),
-    // so the warning below appears only when a settings file was really skipped.
-    if (syncedTo && isAgentSetting(entry.toLowerCase())) {
-      try {
-        skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
-      } catch { /* unreadable: nothing to count */ }
-      continue;
-    }
-    let files;
+  // The pack files are listed from templates.lock, and templates.lock is copied
+  // with them. A reinstall in between would leave the copy half old and half new.
+  // A reinstall changes the pack files under a lock file that names old and new, so
+  // the lock is held from listing to the last copy: no install, replace or remove can
+  // run meanwhile. A dry run writes nothing and takes none, and a data root with
+  // no templates.lock takes none either, so a read-only one can still be copied.
+  // This one read decides both: with no file here the run expects none at the end,
+  // so a first install at any point after it fails the comparison below. One that
+  // fails and takes its record away again is caught when templates.lock is copied:
+  // the record is there before any pack file, and this run copies it before them.
+  const hadLock = readLockText(dataRoot) !== null;
+  let held = [];
+  if (!dryRun && hadLock) {
     try {
-      files = listEntry(dataRoot, entry, {
-        include,
-        onError: fail,
-        onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
-      });
+      held = acquireTemplateLocks(dataRoot);
     } catch (error) {
-      fail(entry, error);
-      continue;
+      result.failed.push({ path: 'templates.lock', error: `${error.message}; nothing was copied` });
+      return result;
     }
-    for (const file of files) copyFile(dataRoot, file, file.rel);
+  }
+  let entries;
+  let lockAppeared = false;
+  try {
+    const lockBefore = hadLock ? readLockText(dataRoot) : null;
+    entries = backupPaths(dataRoot, result.warnings, result.failed);
+    for (const entry of entries) {
+      // Count what a synced destination leaves out, from the effective backup
+      // paths themselves (declared ones such as .claude/settings.local.json too),
+      // so the warning below appears only when a settings file was really skipped.
+      if (syncedTo && isAgentSetting(entry.toLowerCase())) {
+        try {
+          skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
+        } catch { /* unreadable: nothing to count */ }
+        continue;
+      }
+      let files;
+      try {
+        files = listEntry(dataRoot, entry, {
+          include,
+          onError: fail,
+          onSkip: (p) => {
+            // Pack files without their record would come back as folders no command owns.
+            if (p === 'templates.lock') result.failed.push({ path: p, error: 'templates.lock is a symlink, so it was not copied; put the file itself there and run the backup again' });
+            else result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`);
+          },
+        });
+      } catch (error) {
+        fail(entry, error);
+        continue;
+      }
+      if (!hadLock && entry === 'templates.lock' && files.length) lockAppeared = true;
+      for (const file of files) copyFile(dataRoot, file, file.rel);
+    }
+    if (lockAppeared || readLockText(dataRoot) !== lockBefore) {
+      result.failed.push({ path: 'templates.lock', error: 'templates.lock changed while the backup ran, so the copied lock and pack files may not match; run the backup again' });
+    }
+  } finally {
+    releaseTemplateLocks(held);
   }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;
@@ -638,7 +813,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   if (!dryRun && result.found > 0) {
     try {
-      writeFileSync(join(dest, MANIFEST_NAME), `${JSON.stringify({
+      writeManifestWithRetry(join(dest, MANIFEST_NAME), `${JSON.stringify({
         lastRun: new Date().toISOString(),
         found: result.found,
         copied: result.copied,
@@ -646,7 +821,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
         failed: result.failed.length,
       }, null, 2)}\n`);
     } catch (error) {
-      fail(MANIFEST_NAME, error);
+      fail(MANIFEST_NAME, { message: `files were copied but the marker was not written: ${describeFsError(error)}` });
     }
   }
   return result;
@@ -662,7 +837,7 @@ const USAGE = `Usage:
   node backup.mjs --provider google-drive  # <drive>/Backups/career-ops; also dropbox | onedrive | icloud
   node backup.mjs --provider <name> --account <text>   # pick one drive when several are signed in
   node backup.mjs --provider <name> --folder <relative/path>   # folder under the drive (default Backups/career-ops)
-  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
+  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, data/references.md (including consent records), output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
   node backup.mjs ... --include-contacts --allow-synced-contacts # say the contact files may be uploaded by a sync client; the run still warns
   node backup.mjs ... --include-claude-memory # also copy Claude Code's auto-memory for this checkout (~/.claude/projects/<checkout>/memory/) into claude-memory/
   node backup.mjs ... --claude-memory-dir <dir> # the same, from a memory folder you name (when Claude Code keeps it elsewhere)

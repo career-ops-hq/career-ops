@@ -68,8 +68,15 @@ export function splitTitle(raw) {
  * @returns {string}
  */
 export function teaserLocationClause(teaser) {
-  const m = String(teaser ?? '').match(/\bThis is an? [\w-]+(?: [\w-]+)? position that\s+([\s\S]+?)\s*\.?\s*$/i);
-  return m ? m[1].replace(/\s+/g, ' ').trim() : '';
+  const text = String(teaser ?? '');
+  const m = /\bThis is an? [\w-]+(?: [\w-]+)? position that\s+/i.exec(text);
+  if (!m) return '';
+  // Only the prefix is matched by a regex; whitespace and the final period are
+  // handled after it. A lazy capture followed by `\s*\.?\s*$` backtracked
+  // in cubic time over a whitespace run: each doubling of the run made it about
+  // 8 times slower.
+  const clause = text.slice(m.index + m[0].length).replace(/\s+/g, ' ').trim();
+  return clause.length > 1 && clause.endsWith('.') ? clause.slice(0, -1).trimEnd() : clause;
 }
 
 // "the United States, or Canada" → ['United States', 'Canada'];

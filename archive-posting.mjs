@@ -24,11 +24,12 @@
  */
 
 import { open, unlink, readFile } from 'fs/promises';
-import { createHash } from 'crypto';
-import { existsSync, mkdirSync } from 'fs';
+import { createHash, randomUUID } from 'crypto';
+import { existsSync, linkSync, lstatSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
+import { entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
 import { captureSlug, reportPrefix } from './jd-capture.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { cloudflareInterstitial } from './liveness-core.mjs';
@@ -36,12 +37,13 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const JDS_DIR = join(DATA_ROOT, 'jds');
-const PIPELINE_PATH = join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 const KNOWN_FLAGS = ['--company', '--role', '--report', '--pipeline', '--dry-run', '--help', '-h'];
 const VALUE_FLAGS = ['--company', '--role', '--report'];
@@ -350,23 +352,12 @@ async function extractPipelineEntries() {
   }
 
   const content = await readFile(PIPELINE_PATH, 'utf-8');
-  const entries = [];
-
-  for (const line of content.split('\n')) {
-    if (!line.startsWith('- [ ]')) continue;
-
-    const urlMatch = line.match(/https?:\/\/[^\s|)]+/);
-    if (!urlMatch) continue;
-
-    const url = urlMatch[0];
-    const parts = line.split('|').map(s => s.trim());
-    const company = parts[1] || null;
-    const role = parts[2] || null;
-
-    entries.push({ url, company, role });
-  }
-
-  return entries;
+  return pipelineEntries(content)
+    .filter(entry => !entry.finished && entryPosting(entry) && entryUrl(entry))
+    .map(entry => {
+      const { company, role } = entryPosting(entry);
+      return { url: entryUrl(entry), company: company || null, role: role || null };
+    });
 }
 
 // ── Core archive function ────────────────────────────────────────────────────
@@ -416,7 +407,12 @@ async function readWorkdayPosting(url, fetchJd) {
   if (!workdayCxsUrl(url)) return null;
   try {
     const posting = await (fetchJd ?? fetchJdViaKnownApi)(url, WORKDAY_ARCHIVE_TEXT_CAP);
-    return posting?.title && posting.text ? posting : null;
+    // A posting often closes after the user applies, which is when its archive
+    // is needed: a closed posting is archived from the text Workday still
+    // serves, with the closure stated for whoever reads the archive.
+    const text = !posting?.closed ? posting?.text
+      : posting.closedPostingText && `Posting closed (${posting.evidence})\n\n${posting.closedPostingText}`;
+    return posting?.title && text ? { ...posting, text } : null;
   } catch {
     return null;
   }
@@ -516,28 +512,39 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
     const baseFilename = captureFilename(company, role, url);
+    const token = BigInt('0x' + randomUUID().replaceAll('-', '')).toString();
+    const stagedPath = join(JDS_DIR, `.capture-${token}.tmp`);
+    let moved = false;
     let filename;
-    // URL identity separates requisitions; exclusive creation also preserves
-    // older snapshots of the same URL, including simultaneous captures.
-    for (let attempt = 0; ; attempt++) {
-      filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
-      const outputPath = join(JDS_DIR, filename);
-      let file;
-      try {
-        file = await open(outputPath, 'wx');
-      } catch (err) {
-        if (err.code === 'EEXIST') continue;
-        throw err;
+    const file = await open(stagedPath, 'wx');
+    try {
+      await file.writeFile(pdfBuffer);
+      await file.close();
+      // Publish complete bytes exclusively, even against writers that do
+      // not coordinate with us. A copy would expose a partial PDF again.
+      for (let attempt = 0; ; attempt++) {
+        filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
+        try {
+          linkSync(stagedPath, join(JDS_DIR, filename));
+          break;
+        } catch (err) {
+          if (err.code === 'EEXIST') continue;
+          if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err;
+          // The exclusive staging name reserves this numeric suffix for this
+          // writer. It is beyond the sequential suffixes used by older writers.
+          filename = baseFilename.replace(/\.pdf$/, `-${token}.pdf`);
+          const target = join(JDS_DIR, filename);
+          if (lstatSync(target, { throwIfNoEntry: false })) throw err;
+          renameSyncWithRetry(stagedPath, target);
+          moved = true;
+          break;
+        }
       }
-      try {
-        await file.writeFile(pdfBuffer);
-        await file.close();
-      } catch (err) {
-        await file.close().catch(() => {});
-        await unlink(outputPath).catch(() => {});
-        throw err;
-      }
-      break;
+    } catch (err) {
+      await file.close().catch(() => {});
+      throw err;
+    } finally {
+      if (!moved) await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }
     const reference = `local:jds/${filename}`;
     console.log(`   Output:  jds/${filename}`);

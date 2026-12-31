@@ -263,3 +263,19 @@ test('a comment-only profile warns about the missing field, not a parse error', 
   assert.doesNotMatch(r.all, /could not be parsed/,
     `an empty document was reported as malformed:\n${r.all.slice(0, 400)}`);
 });
+
+test('directories at the CV and profile paths are reported together', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-sync-check-'));
+  try {
+    mkdirSync(join(dir, 'cv.md'));
+    mkdirSync(join(dir, 'config', 'profile.yml'), { recursive: true });
+    const result = runAgainst(dir);
+    assert.equal(result.status, 1, describeSpawn(result));
+    assert.match(result.stdout, /career-ops sync check/);
+    assert.match(result.stdout, /cv\.md.*not a regular file/);
+    assert.match(result.stdout, /config\/profile\.yml.*not a regular file/);
+    assert.ok(!looksLikeCrash(result.all), describeSpawn(result));
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  }
+});

@@ -9,6 +9,7 @@ import { tmpdir, platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, SOURCES } from '../scan-ats-full.mjs';
+import { captureExit } from './helpers/capture-exit.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCAN = join(ROOT, 'scan-ats-full.mjs');
@@ -19,7 +20,7 @@ function env(dir, extra = {}) {
   return {
     ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '',
     CAREER_OPS_PORTALS: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_TRACKER: '',
-    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', ...extra,
+    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0', ...extra,
   };
 }
 
@@ -46,8 +47,9 @@ globalThis.fetch = async () => { throw new Error('Unexpected network request'); 
 const fetchedNames = (file) => readFileSync(file, 'utf-8').split('\n').filter(Boolean);
 const checkpoint = (dir) => join(dir, 'data', 'cache', 'ats-full-checkpoint.json');
 
+const argv = (...a) => ['node', 'scan-ats-full.mjs', ...a];
+
 test('--vendors selects sources like --ats and --skip-vendors removes them', () => {
-  const argv = (...a) => ['node', 'scan-ats-full.mjs', ...a];
   assert.deepEqual(parseArgs(argv('--vendors', 'paylocity,lever')).ats, ['paylocity', 'lever']);
   assert.equal(parseArgs(argv('--vendors=paylocity')).atsExplicit, true);
   const rest = parseArgs(argv('--skip-vendors', 'paylocity')).ats;
@@ -67,7 +69,7 @@ test('bad vendor flags exit 1 with a clear line', () => {
     [['--ats', 'lever', '--vendors', 'lever'], /same option/],
     [['--vendors', 'paylocity', '--skip-vendors', 'paylocity'], /removed every source/],
   ]) {
-    const r = spawnSync(process.execPath, [SCAN, ...args], { encoding: 'utf8', timeout: 30000, env: env(tmpdir()) });
+    const r = captureExit(() => parseArgs(argv(...args)));
     assert.equal(r.status, 1, `${args.join(' ')}\n${r.stderr}`);
     assert.match(r.stderr, re);
   }

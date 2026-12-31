@@ -13,6 +13,8 @@
 // scanner stays zero-token). Breezy's authenticated REST API (api.breezy.hr) is
 // intentionally NOT used; only the public board feed.
 
+import { compensationCurrency, compensationPeriod, parseAnnualCompensation } from './_salary-text.mjs';
+
 const BREEZY_HOST_RE = /^[a-z0-9][a-z0-9-]*\.breezy\.hr$/;
 
 /** @param {string} url */
@@ -24,7 +26,9 @@ function assertBreezyUrl(url) {
     throw new Error(`breezy: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`breezy: URL must use HTTPS: ${url}`);
-  if (!BREEZY_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`breezy: URL must not include credentials: ${url}`);
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BREEZY_HOST_RE.test(host)) {
     throw new Error(`breezy: untrusted hostname "${parsed.hostname}" — must match <tenant>.breezy.hr`);
   }
   return url;
@@ -37,6 +41,7 @@ function assertBreezyUrl(url) {
  * @returns {string | null}
  */
 function resolveOrigin(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const rawApi = typeof entry.api === 'string' ? entry.api : '';
   const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   const raw = (rawApi || rawCareers).trim();
@@ -47,9 +52,10 @@ function resolveOrigin(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!BREEZY_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BREEZY_HOST_RE.test(host)) return null;
+  return `https://${host}`;
 }
 
 /** @type {Provider} */
@@ -80,6 +86,7 @@ export default {
  * @param {string} word
  */
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
+import { isWorkModelOnly } from './greenhouse.mjs';
 
 /**
  * Append `country` to a ready-made location name that doesn't already name it.
@@ -96,12 +103,42 @@ function withCountry(name, country) {
 }
 
 /**
+ * One Breezy location object as a place: the ready-made `name` with its country,
+ * else city / state / country. No work model. `state` is `{ id, name }` on live
+ * boards.
+ * @param {any} loc
+ */
+function placeName(loc) {
+  if (!loc || typeof loc !== 'object') return '';
+  const country = loc.country?.name;
+  if (typeof loc.name === 'string' && loc.name.trim()) return withCountry(loc.name.trim(), country);
+  const state = typeof loc.state === 'string' ? loc.state : loc.state?.name;
+  return [loc.city, state, country].filter(Boolean).join(', ');
+}
+
+/**
+ * Every place a position is open in, the primary `location` first, then the
+ * rest of `locations[]` (which lists the primary again), deduplicated.
+ * @param {any} position
+ * @returns {string[]}
+ */
+function placeNames(position) {
+  const places = [];
+  for (const loc of [position.location, ...(Array.isArray(position.locations) ? position.locations : [])]) {
+    const place = placeName(loc);
+    if (place && !places.some((p) => p.toLowerCase() === place.toLowerCase())) places.push(place);
+  }
+  return places;
+}
+
+/**
  * Parse a Breezy `<tenant>.breezy.hr/json` response. Exported for unit tests.
  *
  * Breezy returns a top-level array of positions:
- *   [{ name, url, published_date?,
+ *   [{ name, url, published_date?, salary?,
  *      location: { name?, city?, state?, country?: { name }, is_remote?,
- *                  remote_details?: { value, label } } }]
+ *                  remote_details?: { value, label } },
+ *      locations?: [ ...same shape, the primary included ] }]
  *
  * - url: Breezy supplies an absolute posting URL on the tenant domain
  *   (`https://<tenant>.breezy.hr/p/<id>-<slug>`); it is the Job contract's dedup
@@ -110,17 +147,21 @@ function withCountry(name, country) {
  *   `https:` URL is required; rows without one are dropped.
  * - location: prefer the ready-made `location.name` (with `country.name`
  *   appended when the name doesn't already contain it); else assemble from
- *   city / state / country.name. The work model is appended unless the place
+ *   city / state / country.name. A position open in several places lists them
+ *   all in `locations[]`; they are joined with " · ", as ashby does, so a
+ *   location_filter on any of them sees it, and `Job.locations` gets one entry
+ *   per place (#9861). The work model is appended unless the place
  *   already says it: "Hybrid" when `location.remote_details.value` is "hybrid",
  *   else "Remote" when `is_remote` is truthy. Live boards set `is_remote` on a
  *   hybrid position too, and give the work model in `remote_details.value`
  *   ("remote", "remote-location" or "hybrid"; checked 2026-11-26).
  * - postedAt: parsed from the ISO `published_date` when present and valid — Breezy
  *   gives it for free in the list payload, so recency consumers can use it.
+ * - salary: only explicitly annual amounts, since the same field also carries hourly rates.
  *
  * @param {any} json
  * @param {string} companyName
- * @returns {Array<{title: string, url: string, company: string, location: string, postedAt?: number}>}
+ * @returns {import('./_types.js').Job[]}
  */
 export function parseBreezyResponse(json, companyName) {
   // [] is an empty board. Any other body ({}, { error }, a bare string) is a
@@ -142,30 +183,45 @@ export function parseBreezyResponse(json, companyName) {
     if (rawUrl) {
       try {
         const parsed = new URL(rawUrl);
-        if (parsed.protocol === 'https:') url = parsed.href;
+        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href;
       } catch { /* malformed → drop */ }
     }
     if (!url) continue;
 
     const loc = j.location || {};
     const workModel = loc.remote_details?.value === 'hybrid' ? 'Hybrid' : loc.is_remote ? 'Remote' : '';
-    const assembled = [loc.city, loc.state, loc.country?.name].filter(Boolean).join(', ');
-    const base = (typeof loc.name === 'string' && loc.name.trim())
-      ? withCountry(loc.name.trim(), loc.country?.name)
-      : assembled;
+    const places = placeNames(j);
+    const base = places.join(' · ');
     const location = workModel && !base.toLowerCase().includes(workModel.toLowerCase())
-      ? [base, workModel].filter(Boolean).join(', ')
+      ? [base, workModel].filter(Boolean).join(places.length > 1 ? ' · ' : ', ')
       : base;
+    const locations = places.filter((place) => !isWorkModelOnly(place));
 
+    /** @type {import('./_types.js').Job} */
     const job = {
       title: String(j.name),
       url,
       company: companyName,
       location,
+      ...(locations.length > 0 ? { locations } : {}),
     };
 
-    const ts = Date.parse(j.published_date);
-    if (!Number.isNaN(ts)) job.postedAt = ts;
+    if (typeof j.published_date === 'string' && j.published_date.trim()) {
+      const ts = Date.parse(j.published_date);
+      if (!Number.isNaN(ts)) job.postedAt = ts;
+    }
+
+    // In "Monthly salary: USD 10,000 (plus annual bonus)", only the bonus is annual.
+    const salary = typeof j.salary === 'string'
+      ? j.salary.replace(/\b(?:annual|yearly)\s+(?:performance\s+)?bonus(?:es)?\b/gi, 'bonus')
+      : '';
+    if (salary && compensationPeriod(salary) === 'annual') {
+      const amount = parseAnnualCompensation(salary);
+      if (amount && amount.max > 0) {
+        const currency = compensationCurrency(salary);
+        job.salary = { min: amount.min, max: amount.max, ...(currency ? { currency } : {}) };
+      }
+    }
 
     out.push(job);
   }

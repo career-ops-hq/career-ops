@@ -109,18 +109,18 @@ console.log('\n--- 4. compressSharedContext — priority ordering ---');
 const sharedWithP1 = makeSharedContent([
   { name: 'Scoring System', body: 'Core scoring logic.' },
   { name: 'Global Rules', body: 'NEVER/ALWAYS rules.' },
-  { name: 'Company Type and Compensation Reliability', body: 'Taxonomy for comp.\n'.repeat(30) },
+  { name: 'Company Type and Posted Pay', body: 'Taxonomy for comp.\n'.repeat(30) },
   { name: 'Voice DNA (writing guardrail)', body: 'Guardrail text.\n'.repeat(30) },
 ]);
 
 // Small target: should only remove P2 first
 const partialResult = compressSharedContext(sharedWithP1, 30);
 ok('small target: P2 removed first', partialResult.removed.includes('Voice DNA (writing guardrail)'));
-ok('small target: P1 preserved', !partialResult.removed.includes('Company Type and Compensation Reliability'));
+ok('small target: P1 preserved', !partialResult.removed.includes('Company Type and Posted Pay'));
 
 // Large target: should remove both P2 and P1
 const fullResult = compressSharedContext(sharedWithP1, 9999);
-ok('large target: P1 also removed', fullResult.removed.includes('Company Type and Compensation Reliability'));
+ok('large target: P1 also removed', fullResult.removed.includes('Company Type and Posted Pay'));
 
 // ============================================================================
 // 5. compressSharedContext — edge cases
@@ -150,6 +150,8 @@ ok('under budget: overBudget is false', !underBudget.budgetReport.overBudget);
 ok('under budget: contextBody contains _shared.md', underBudget.contextBody.includes('SYSTEM CONTEXT'));
 ok('under budget: contextBody contains cv.md', underBudget.contextBody.includes('CANDIDATE RESUME'));
 ok('under budget: contextBody contains JD', underBudget.contextBody.includes('JOB DESCRIPTION'));
+eq('under budget: neededMaxTokens is afterTokens + safetyMargin',
+  underBudget.budgetReport.neededMaxTokens, underBudget.budgetReport.afterTokens + 8192);
 
 // ============================================================================
 // 7. buildBudgetedPrompt — over budget (compression triggered)
@@ -171,6 +173,31 @@ ok('over budget: overBudget field is boolean', typeof overBudget.budgetReport.ov
 // P0 sections must still be present
 ok('over budget: P0 Scoring System still present', overBudget.contextBody.includes('## Scoring System'));
 ok('over budget: P0 Global Rules still present', overBudget.contextBody.includes('## Global Rules'));
+// neededMaxTokens is what a caller prints when it refuses to send an oversized
+// prompt, so it has to be a size that actually fits, not just a bigger number.
+// A long CV cannot be compressed away, so these stay over budget.
+const LONG_CV = 'Senior Engineer. '.repeat(200);
+const tightInputs = {
+  sharedContent: SHARED_STUB,
+  ofertaContent: 'Evaluate job offers.',
+  cvContent: LONG_CV,
+  jdText: 'We are hiring a Senior Engineer.',
+  safetyMargin: 100,
+};
+const tight = buildBudgetedPrompt({ ...tightInputs, maxTokens: 400 });
+ok('over budget after compression: overBudget is true', tight.budgetReport.overBudget);
+const tightRefit = buildBudgetedPrompt({ ...tightInputs, maxTokens: tight.budgetReport.neededMaxTokens });
+ok('over budget after compression: rerunning at neededMaxTokens fits', !tightRefit.budgetReport.overBudget);
+// With an explicit output cap the budget keeps 12% back for estimator error, so
+// the inverse has to divide it out again; the same rerun-at-that-size check.
+const capped = buildBudgetedPrompt({ ...tightInputs, maxTokens: 600, outputTokens: 200 });
+ok('output cap: the 600-token window is over budget', capped.budgetReport.overBudget);
+const cappedRefit = buildBudgetedPrompt({
+  ...tightInputs,
+  maxTokens: capped.budgetReport.neededMaxTokens,
+  outputTokens: 200,
+});
+ok('output cap: rerunning at neededMaxTokens fits', !cappedRefit.budgetReport.overBudget);
 
 // ============================================================================
 // 8. buildBudgetedPrompt — noCompress flag

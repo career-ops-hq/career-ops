@@ -39,7 +39,7 @@ try {
 
 import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -104,7 +104,14 @@ export function loadSearches(portals) {
     .map((s) => (typeof s === 'string' ? { keyword: s } : s))
     .filter((s) => s && typeof s.keyword === 'string' && s.keyword.trim())
     .map((s) => {
-      const entry = { keyword: s.keyword.trim(), location: (s.location || '').trim() };
+      // A non-string location (a YAML number or list) is kept as written:
+      // formatSeekLocation stringifies it and rejects an unknown one, with the
+      // entry named by the pre-flight check — where `(s.location || '').trim()`
+      // crashed the whole run with "trim is not a function".
+      const entry = {
+        keyword: s.keyword.trim(),
+        location: typeof s.location === 'string' ? s.location.trim() : (s.location ?? ''),
+      };
       const maxPages = s.max_pages ?? s.pages;
       if (maxPages !== undefined && maxPages !== null && maxPages !== '') {
         entry.max_pages = coercePositiveInt(maxPages);
@@ -250,7 +257,8 @@ export function formatSeekLocation(location, site = SEEK_SITES.nz) {
   }
   const key = slugify(raw);
   if (site.countrySlugs.includes(key)) return '';
-  if (site.locations[key]) return site.locations[key];
+  // Own keys only: `constructor` is on every object and was returned as a slug.
+  if (Object.hasOwn(site.locations, key)) return site.locations[key];
   throw new Error(`Unknown SEEK ${site.label} location ${JSON.stringify(location)}; use a known ${site.label} region/city or a canonical "in-..." SEEK path slug`);
 }
 
@@ -382,7 +390,7 @@ export function parseSeekPage(html, site = SEEK_SITES.nz) {
       teaser: decodeHtml(j.teaser ?? ''),
       workTypes: toArray(j.workTypes).map(String),
       ...seekWorkArrangement(j),
-      postedAt: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+      postedAt: /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : '',
       source: `seek-${site.label.toLowerCase()}`,
     });
   }
@@ -554,12 +562,15 @@ async function main(args) {
   // review); the exit decision still reads `errors` and `searchesRead`.
   const errorCount = errors + configErrors.length;
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let newAdded = added.length;
   if (!dryRun) {
     if (added.length > 0) {
-      await appendToPipeline(added);
-      await appendToScanHistory(added, localToday(), 'added');
+      newAdded = await appendToPipeline(added);
+      gate.counts.seen += added.length - newAdded;
+      await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(added, localToday(), 'added'));
     }
-    await writeRunLog({ found, counts: gate.counts, newAdded: added.length, queries: searches.length, errors: errorCount });
+    await saveOrWarn('scan-runs.tsv', () => writeRunLog({ found, counts: gate.counts, newAdded, queries: searches.length, errors: errorCount }));
   }
 
   // Literal per site, not a template: the banner title is a contract tests/
@@ -571,7 +582,7 @@ async function main(args) {
   }
   console.log(`Queries:            ${searches.length}`);
   console.log(`Postings fetched:   ${found}`);
-  console.log(`New offers:         ${added.length}${dryRun ? ' (dry run, nothing written)' : ''}`);
+  console.log(`New offers:         ${newAdded}${dryRun ? ' (dry run, nothing written)' : ''}`);
   const skipped = formatLocalSkips(gate.counts);
   if (skipped) console.log(`Skipped:            ${skipped}`);
   if (errorCount) console.log(`Errors:             ${errorCount} of ${searches.length} queries`);
