@@ -156,7 +156,7 @@ function parseSummary(text, strictScore) {
   const score = summary?.score ?? field('SCORE');
   return {
     score: strictScore
-      ? Number(score.match(/^(\d+(?:[.,]\d+)?)(?:\s*\/\s*5)?$/)?.[1]?.replace(',', '.'))
+      ? Number(score.match(/^(\d+(?:[.,]\d+)?)(?:\s*\/\s*5[.,;]?)?$/)?.[1]?.replace(',', '.'))
       : parseFloat(score),
     archetype: ((summary?.archetype ?? field('ARCHETYPE')) || 'unknown').toLowerCase(),
     expectFailures: field('EXPECT_FAILURES') === 'none' ? '' : field('EXPECT_FAILURES'),
