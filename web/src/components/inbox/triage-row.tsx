@@ -256,6 +256,7 @@ function ScoreStateChip({ state, detail, canRetry }: { state: string; detail: st
       </span>
     );
   }
+  if (state === "belowMinimum") return <span className="basis-full font-semibold text-muted">{t("Scored below your minimum.")}</span>;
   if (state === "unrecorded") {
     return (
       <span className="basis-full text-amber-800 [overflow-wrap:anywhere] dark:text-amber-400">

@@ -188,7 +188,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
+const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, belowMinimum: 0, unrecorded: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
@@ -543,4 +543,15 @@ test('only a newer browser score clears a missing tracker warning', () => {
     const browser = browserEvaluations([{ kind: 'evaluate', input: 'u', status: 'done', startedAt, result: { score: 4 } }]);
     assert.equal(countsWithBrowser(counts, byUrl, ['u'], browser).unrecorded, remaining);
   }
+});
+
+test('a score below the minimum is not counted as closed without a score', () => {
+  const batch = parseBatchState([
+    'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries',
+    '1\thttps://a.example/1\tskipped\t2026-11-17T01:00:00Z\t2026-11-17T01:00:01Z\t7\t2.1\tbelow-min-score\t0',
+  ].join('\n'));
+  const { counts, byUrl } = inboxScoreStates(['https://a.example/1'], batch);
+  assert.equal(byUrl['https://a.example/1'].state, 'belowMinimum');
+  assert.deepEqual(counts, { ...zero, belowMinimum: 1 });
+  assert.equal(healthLine({ lastScan: null, portals: null, scoring: { counts } }, NOW)[2].text, '1 scored below your minimum');
 });

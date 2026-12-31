@@ -452,6 +452,7 @@ export function healthWithBrowser(health, scoringHealth, byUrl, browser) {
  *   held      the run stopped for a person to answer a question (batch status `needs_confirmation`)
  *   failed    the run ended in an error
  *   skipped   the run closed it without a score (dealbreaker, expired posting)
+ *   belowMinimum  the run scored it under the minimum score
  *   unrecorded  the run scored it, but wrote no usable tracker addition
  *   unknown   a batch state file could not be read
  *
@@ -460,7 +461,7 @@ export function healthWithBrowser(health, scoringHealth, byUrl, browser) {
  * keeps its start time, so it can end an older browser hold.
  *
  * @param {{status: string, error: string, startedAt: string} | null | undefined} row
- * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unrecorded" | "unknown", detail: string, startedAt: string}}
+ * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "belowMinimum" | "unrecorded" | "unknown", detail: string, startedAt: string}}
  */
 export function scoreState(row) {
   const status = String(row?.status ?? "").trim().toLowerCase();
@@ -470,6 +471,8 @@ export function scoreState(row) {
   if (status === "paused_rate_limit" || status === "rate_limited") return { state: "paused", detail, startedAt };
   if (status === "needs_confirmation") return { state: "held", detail, startedAt };
   if (status === "failed") return { state: "failed", detail, startedAt };
+  // batch-runner.sh writes this on a posting it scored under --min-score.
+  if (status === "skipped" && detail === "below-min-score") return { state: "belowMinimum", detail: "", startedAt };
   if (status === "skipped") return { state: "skipped", detail, startedAt };
   // batch-runner.sh writes this reason on a completed row whose tracker row never comes.
   if (status === "completed" && detail.startsWith("no valid tracker addition:")) return { state: "unrecorded", detail, startedAt };
@@ -485,10 +488,10 @@ export function scoreState(row) {
  *   to be alive. A `processing` row is then `unconfirmed`: a stopped run left it
  *   behind, or the workers of a killed runner are still finishing it.
  *   `batchError` marks every pending URL `unknown`.
- * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, unrecorded: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
+ * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, belowMinimum: number, unrecorded: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
  */
 export function inboxScoreStates(pendingUrls, batch, { runnerActive = true, batchError = false } = {}) {
-  const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
+  const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, belowMinimum: 0, unrecorded: 0 };
   const byUrl = {};
   for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
     if (batchError) {
@@ -546,7 +549,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, unrecorded?: number}}}} health
+ * @param {{scanError?: boolean, portalLedgerError?: boolean, runnerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number | null, newAdded: number | null, errors: number | null} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number, belowMinimum?: number, unrecorded?: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -610,7 +613,7 @@ export function healthLine(health, now) {
 /** The health line's scoring fact. */
 export function scoringFact(health) {
   const c = health.scoring.counts;
-  const waiting = c.unscored + c.scoring + c.unconfirmed + c.paused + c.held + c.failed + c.skipped + (c.unrecorded ?? 0);
+  const waiting = c.unscored + c.scoring + c.unconfirmed + c.paused + c.held + c.failed + c.skipped + (c.belowMinimum ?? 0) + (c.unrecorded ?? 0);
   if (health.batchError) {
     return { key: "scoring", tone: "warn", text: "batch/batch-state.tsv could not be read, so scoring state is unknown", href: "/pipeline" };
   } else if (waiting === 0) {
@@ -624,6 +627,7 @@ export function scoringFact(health) {
     if (c.held > 0) parts.push(`${c.held} held for review`);
     if (c.failed > 0) parts.push(`${c.failed} scoring failed`);
     if (c.skipped > 0) parts.push(`${c.skipped} closed without a score`);
+    if (c.belowMinimum > 0) parts.push(`${c.belowMinimum} scored below your minimum`);
     if (c.unrecorded > 0) parts.push(`${c.unrecorded} scored but missing from the tracker`);
     return { key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" };
   }
