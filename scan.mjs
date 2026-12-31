@@ -7643,8 +7643,8 @@ async function main() {
   // Each posting is recorded once per status, not once per scan, so the file
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
-    // Two searches can word one posting differently; a wording that survived
-    // every later filter wins. So does one --verify could not settle: a title
+    // Two searches can word one posting differently; an accepted wording
+    // wins. So does one --verify could not settle: a title
     // pin would keep the next scan from checking it again. Only search hits
     // pin, so a native source's title row is kept, with its posting date.
     // An experience drop wins too: a title pin would outlast a change to that limit.
