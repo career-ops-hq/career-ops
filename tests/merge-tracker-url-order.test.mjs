@@ -8,6 +8,8 @@
 //   replace the row.
 // - Keyed older than keyless: two rows. Neither can claim the other by title
 //   alone, so the order they arrive in does not change the outcome either.
+// - Same day, both scored: two rows, so neither evaluation's report is left
+//   unlinked whichever arrives first.
 // Exact identity - the same posting URL or the same report number - still
 // updates the existing row.
 import { test } from 'node:test';
@@ -17,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mergeTracker } from '../merge-tracker.mjs';
 import { trackerTsvLine } from '../lib/tracker-addition.mjs';
+import { extractCellUrl } from '../tracker-parse.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEP = '|---|---|---|---|---|---|---|---|---|---|';
@@ -24,17 +27,19 @@ const KEYED_URL = 'https://careers.acme.example/jobs/1001';
 const REPORT = (url) => `# Evaluation: Acme\n\n**Score:** 4.0/5 | **URL:** ${url} | **PDF:** not generated\n\n## A. Summary\nA fictional evaluation.\n\n## Job Description (archived verbatim)\nA fictional posting about enterprise software; no candidate data.\n`;
 const quiet = { log() {}, warn() {}, error() {} };
 
-function evaluation({ keyed, older }) {
-  const date = older ? '2026-12-01' : '2026-12-02';
-  const num = older ? '001' : '002';
-  const file = `${num}-acme-${date}.md`;
+function evaluation({ keyed, older, date, num, score, notes }) {
+  const d = date ?? (older ? '2026-12-01' : '2026-12-02');
+  const n = num ?? (older ? '001' : '002');
+  const file = `${n}-acme-${d}.md`;
   const url = keyed ? KEYED_URL : '';
   return {
     file,
     md: REPORT(keyed ? KEYED_URL : 'N/A'),
     tsv: trackerTsvLine({
-      num, today: date, company: 'Acme', role: 'Solutions Architect',
-      score: keyed ? '4.2/5' : '4.0/5', url, notes: keyed ? 'keyed evaluation' : 'keyless evaluation',
+      num: n, today: d, company: 'Acme', role: 'Solutions Architect',
+      score: score ?? (keyed ? '4.2/5' : '4.0/5'),
+      url,
+      notes: notes ?? (keyed ? 'keyed evaluation' : 'keyless evaluation'),
       reportFile: file,
     }),
   };
@@ -45,6 +50,7 @@ function makeRoot() {
   mkdirSync(join(root, 'data'));
   mkdirSync(join(root, 'reports'));
   mkdirSync(join(root, 'batch', 'tracker-additions'), { recursive: true });
+  writeFileSync(join(root, 'batch', 'batch-state.tsv'), '');
   const tracker = join(root, 'data', 'applications.md');
   writeFileSync(tracker, [HEADER, SEP, ''].join('\n'));
   return { root, tracker };
@@ -59,15 +65,28 @@ function rowsOf(tracker) {
   return readFileSync(tracker, 'utf8').split('\n').filter((l) => /^\|\s*\d+\s*\|/.test(l));
 }
 
+function mergeOptions(env) {
+  return {
+    appsFile: env.tracker,
+    dataRoot: env.root,
+    batchStateFile: join(env.root, 'batch', 'batch-state.tsv'),
+    logger: quiet,
+  };
+}
+
 async function mergeAll(env, groups) {
   for (const group of groups) {
     for (const ev of group) stage(env, ev);
-    assert.equal(await mergeTracker({ appsFile: env.tracker, dataRoot: env.root, logger: quiet }), 0, 'merge succeeds');
+    assert.equal(await mergeTracker(mergeOptions(env)), 0, 'merge succeeds');
   }
 }
 
 function cellsOf(row) {
   return row.split('|').map((s) => s.trim());
+}
+
+function urlOf(row) {
+  return extractCellUrl(cellsOf(row)[10] ?? '');
 }
 
 function assertOneKeyedRow(rows) {
@@ -76,7 +95,7 @@ function assertOneKeyedRow(rows) {
   assert.equal(c[2], '2026-12-02', `the newer date is on the row: ${rows[0]}`);
   assert.equal(c[5], '4.2/5', `the keyed score is on the row: ${rows[0]}`);
   assert.ok(c[8].includes('002-acme-2026-12-02.md'), `the keyed report is on the row: ${rows[0]}`);
-  assert.ok(rows[0].includes(KEYED_URL), `the keyed URL is on the row: ${rows[0]}`);
+  assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
 }
 
 function assertTwoRows(rows, keyed, keyless) {
@@ -85,7 +104,7 @@ function assertTwoRows(rows, keyed, keyless) {
   const keylessRow = rows.find((r) => r.includes(keyless.file));
   assert.ok(keyedRow, `the row for the keyed evaluation is missing:\n${rows.join('\n')}`);
   assert.ok(keylessRow, `the row for the keyless evaluation is missing:\n${rows.join('\n')}`);
-  assert.ok(keyedRow.includes(KEYED_URL), `the keyed row lost its URL: ${keyedRow}`);
+  assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
   assert.ok(keyedRow.includes('4.2/5'), `the keyed row lost its score: ${keyedRow}`);
   assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
   assert.ok(keylessRow.includes('4.0/5'), `the keyless row lost its score: ${keylessRow}`);
@@ -117,6 +136,28 @@ for (const mergeOrder of ['keyed first', 'keyless first']) {
       rmSync(env.root, { recursive: true, force: true });
     }
   });
+
+  test(`same-day keyed and keyless evaluations stay two rows (${mergeOrder})`, async () => {
+    const env = makeRoot();
+    try {
+      const keyed = evaluation({ keyed: true, date: '2026-12-02', num: '001', score: '4.2/5' });
+      const keyless = evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.0/5' });
+      const groups = mergeOrder === 'keyed first' ? [[keyed], [keyless]] : [[keyless], [keyed]];
+      await mergeAll(env, groups);
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 2, `two rows expected:\n${rows.join('\n')}`);
+      const keyedRow = rows.find((r) => r.includes(keyed.file));
+      const keylessRow = rows.find((r) => r.includes(keyless.file));
+      assert.ok(keyedRow, `the keyed row is missing:\n${rows.join('\n')}`);
+      assert.ok(keylessRow, `the keyless row is missing:\n${rows.join('\n')}`);
+      assert.equal(urlOf(keyedRow), KEYED_URL, `the keyed row lost its URL: ${keyedRow}`);
+      assert.ok(!/https?:\/\//.test(keylessRow), `the keyless row gained a URL: ${keylessRow}`);
+      assert.ok(keyedRow.includes('4.2/5'), `the keyed row lost its score: ${keyedRow}`);
+      assert.ok(keylessRow.includes('4.0/5'), `the keyless row lost its score: ${keylessRow}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
 }
 
 test('keyed newer + keyless older in one run give one row', async () => {
@@ -143,22 +184,49 @@ test('keyed older + keyless newer in one run give two rows', async () => {
   }
 });
 
+for (const [label, groups] of [
+  ['K1, U2, K3', [[1], [2], [3]]],
+  ['K3, U2, K1', [[3], [2], [1]]],
+]) {
+  test(`keyed re-evaluation sequence gives the same evaluation row (${label})`, async () => {
+    const env = makeRoot();
+    try {
+      const evals = [
+        null,
+        evaluation({ keyed: true, date: '2026-12-01', num: '001', score: '4.0/5', notes: 'k1' }),
+        evaluation({ keyed: false, date: '2026-12-02', num: '002', score: '4.1/5', notes: 'u2' }),
+        evaluation({ keyed: true, date: '2026-12-03', num: '003', score: '4.3/5', notes: 'k3' }),
+      ];
+      await mergeAll(env, groups.map((g) => g.map((n) => evals[n])));
+      const rows = rowsOf(env.tracker);
+      assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
+      const c = cellsOf(rows[0]);
+      assert.equal(c[2], '2026-12-03', `the keyed re-evaluation date is on the row: ${rows[0]}`);
+      assert.equal(c[5], '4.3/5', `the keyed re-evaluation score is on the row: ${rows[0]}`);
+      assert.ok(c[8].includes('003-acme-2026-12-03.md'), `the keyed re-evaluation report is on the row: ${rows[0]}`);
+      assert.equal(urlOf(rows[0]), KEYED_URL, `the keyed URL is on the row: ${rows[0]}`);
+    } finally {
+      rmSync(env.root, { recursive: true, force: true });
+    }
+  });
+}
+
 test('the same report number still updates a row that has no URL', async () => {
   const env = makeRoot();
   try {
     const keyless = evaluation({ keyed: false, older: true });
     stage(env, keyless);
-    await mergeTracker({ appsFile: env.tracker, dataRoot: env.root, logger: quiet });
+    await mergeTracker(mergeOptions(env));
     // Same report [1], now naming the posting: the report-number tier is identity.
     writeFileSync(join(env.root, 'reports', keyless.file), REPORT(KEYED_URL));
     writeFileSync(join(env.root, 'batch', 'tracker-additions', '001-acme-2026-12-01.tsv'), trackerTsvLine({
       num: '001', today: '2026-12-01', company: 'Acme', role: 'Solutions Architect', score: '4.2/5',
       url: KEYED_URL, notes: 'keyed evaluation', reportFile: keyless.file,
     }));
-    await mergeTracker({ appsFile: env.tracker, dataRoot: env.root, logger: quiet });
+    await mergeTracker(mergeOptions(env));
     const rows = rowsOf(env.tracker);
     assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
-    assert.ok(rows[0].includes(KEYED_URL), `the URL was not applied: ${rows[0]}`);
+    assert.equal(urlOf(rows[0]), KEYED_URL, `the URL was not applied: ${rows[0]}`);
   } finally {
     rmSync(env.root, { recursive: true, force: true });
   }
@@ -172,7 +240,7 @@ test('the same posting URL still updates one row across report numbers', async (
     await mergeAll(env, [[older], [newer]]);
     const rows = rowsOf(env.tracker);
     assert.equal(rows.length, 1, `one row expected:\n${rows.join('\n')}`);
-    assert.ok(rows[0].includes(KEYED_URL), `the row lost its URL: ${rows[0]}`);
+    assert.equal(urlOf(rows[0]), KEYED_URL, `the row lost its URL: ${rows[0]}`);
   } finally {
     rmSync(env.root, { recursive: true, force: true });
   }
