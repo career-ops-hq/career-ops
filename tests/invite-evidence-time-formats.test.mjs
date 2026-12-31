@@ -178,3 +178,46 @@ test('the time-first pattern stays fast on a long whitespace run', () => {
     assert.ok(ms < 1000, `n=${n} took ${ms.toFixed(0)}ms`);
   }
 });
+
+test('a dotted clock with a meridiem keeps its hour and minutes', () => {
+  assert.equal(when('9.00am on January 4'), '2027-01-04T09:00', 'the minutes do not start the match');
+  assert.equal(when('3.15pm on January 4'), '2027-01-04T15:15');
+  assert.equal(when('3.00pm on January 4'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04 at 3.00pm'), '2027-01-04T15:00');
+  assert.equal(when('2027-01-04 at 9.15am'), '2027-01-04T09:15');
+  assert.equal(when('3.15 on January 4'), '', 'a dot without a meridiem is a decimal');
+  assert.equal(when('2027-01-04 at 9.00'), '', 'a dot without a meridiem is a decimal');
+  const r = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview is confirmed for 9.00am on January 4.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(r.invite, true);
+  assert.equal(r.when, '2027-01-04T09:00');
+});
+
+test('a cancelled interview does not report its old time', () => {
+  const link = 'https://calendly.com/acme/new';
+  const cancelled = 'Your interview on 2027-01-04 at 15:00 has been cancelled. Please book a new time here: ' + link;
+  const r = inviteEvidence({ subject: 'Interview', text: cancelled, from: 'hr@acme.example', date: REF });
+  assert.equal(r.invite, true);
+  assert.equal(r.when, '', 'no live time is offered');
+  assert.equal(r.bookingLink, link, 'the live booking link stays');
+  const moved = inviteEvidence({
+    subject: 'Interview',
+    text: 'Your interview on 2027-01-04 at 15:00 has been cancelled. The new time is 2027-01-05 at 10:00.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(moved.invite, true);
+  assert.equal(moved.when, '2027-01-05T10:00');
+  const calledOff = inviteEvidence({
+    subject: 'Update',
+    text: 'Your interview on 2027-01-04 at 15:00 has been cancelled.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(calledOff.calledOff, true);
+  assert.equal(calledOff.when, '');
+});
