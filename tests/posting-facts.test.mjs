@@ -317,3 +317,46 @@ test('a skipped_dup posted_at never becomes the posting date when no eligible ro
   assert.equal(facts.postedAt, '');
   assert.equal(facts.repostedAt, '2026-11-20');
 });
+
+// Listed again under a new URL (#10753): detect-reposts.mjs's rules.
+const listing = (url, day, { title = 'Widget Engineer', company = 'Acme', posted = '' } = {}) =>
+  row({ url, first_seen: day, portal: 'x', title, company, status: 'added', posted_at: posted });
+const factsFor = (lines, options) => {
+  const index = postingFactsIndex([HEADER, ...lines].join('\n'), '', options);
+  return (url) => postingFactsForUrl(index, url);
+};
+const FIRST = 'https://jobs.example.com/acme/1111';
+const SECOND = 'https://jobs.example.com/acme/2222';
+
+test('a role listed again under a new URL marks only the later listing', () => {
+  const of = factsFor([listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')]);
+  assert.equal(of(FIRST).repostedAt, '');
+  assert.equal(of(FIRST).relisted, undefined);
+  assert.equal(of(SECOND).repostedAt, '2026-11-05');
+  assert.equal(of(SECOND).relisted, true);
+});
+
+test('a relisting is dated by the board when it gave a day', () => {
+  const of = factsFor([listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05', { posted: '2026-11-03' })]);
+  assert.equal(of(SECOND).repostedAt, '2026-11-03');
+  assert.equal(of(SECOND).relisted, true);
+});
+
+test('no relisting mark outside detect-reposts rules', () => {
+  const cases = {
+    'same day': [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-10-01')],
+    'outside the window': [listing(FIRST, '2026-05-01'), listing(SECOND, '2026-11-05')],
+    'another source': [listing(FIRST, '2026-10-01'), listing('https://board.example.org/acme/2222', '2026-11-05')],
+    'another title': [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05', { title: 'Widget Engineer Berlin' })],
+    'tracking-param twin': [listing(FIRST, '2026-10-01'), listing(`${FIRST}?utm_source=x`, '2026-11-05')],
+  };
+  for (const [name, lines] of Object.entries(cases)) {
+    const of = factsFor(lines);
+    for (const line of lines) assert.equal(of(line.split('\t')[0]).relisted, undefined, name);
+  }
+});
+
+test('an aggregator company is never marked as relisting', () => {
+  const lines = [listing(FIRST, '2026-10-01'), listing(SECOND, '2026-11-05')];
+  assert.equal(factsFor(lines, { aggregators: new Set(['acme']) })(SECOND).relisted, undefined);
+});

@@ -338,7 +338,8 @@ export async function withAppliedDates(applications: Application[]): Promise<App
 }
 
 type PostingFactsModule = {
-  postingFactsIndex: (scanHistory: string, livenessLog: string) => Map<string, unknown>;
+  postingFactsIndex: (scanHistory: string, livenessLog: string, options?: { aggregators?: unknown }) => Map<string, unknown>;
+  loadAggregatorCompanies: (portalsPath: string) => unknown;
   postingFactsForUrl: (index: Map<string, unknown>, url: string) => unknown;
 };
 
@@ -353,7 +354,7 @@ async function loadPostingFactsModule(): Promise<PostingFactsModule | null> {
   );
   try {
     const mod = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as Partial<PostingFactsModule>;
-    if (typeof mod.postingFactsIndex !== "function" || typeof mod.postingFactsForUrl !== "function") return null;
+    if (typeof mod.postingFactsIndex !== "function" || typeof mod.postingFactsForUrl !== "function" || typeof mod.loadAggregatorCompanies !== "function") return null;
     postingFactsModule = mod as PostingFactsModule;
     return postingFactsModule;
   } catch {
@@ -362,17 +363,19 @@ async function loadPostingFactsModule(): Promise<PostingFactsModule | null> {
 }
 
 /** Posting-facts index over scan-history.tsv and liveness-checks.tsv, built
- *  once per version of the two files. A missing scan history is not cached:
+ *  once per version of the two files and portals.yml (its aggregator flags).
+ *  A missing scan history is not cached:
  *  the index is then built from the liveness log alone, which is small. The
  *  index is shared between requests, so callers only read it. */
 function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
   const data = path.join(careerOpsRoot(), "data");
   const liveness = path.join(data, "liveness-checks.tsv");
+  const portals = portalsConfigPath();
   const index = cachedFileValue(
     path.join(data, "scan-history.tsv"),
     "posting-facts",
-    (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? ""),
-    [liveness],
+    (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? "", { aggregators: mod.loadAggregatorCompanies(portals) }),
+    [liveness, portals],
   );
   return index ?? mod.postingFactsIndex("", read("data/liveness-checks.tsv") ?? "");
 }
@@ -396,9 +399,9 @@ export async function withPostingDates(
   const index = postingFacts(mod);
   return applications.map((app) => {
     const href = resolvePostingUrl(app.url, app.applyLink) || applyPostingUrl(fallbackUrl(app), "", "");
-    const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string } | null) : null;
+    const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string; relisted?: boolean } | null) : null;
     if (!facts) return app;
-    return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined };
+    return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined, relisted: facts.relisted };
   });
 }
 
@@ -510,6 +513,8 @@ export type Application = {
   postedAt?: string;
   /** Newest relisting day from scan history, see lib/posting-facts.mjs. Absent when never relisted. */
   repostedAt?: string;
+  /** The role was listed again under this row's newer URL (detect-reposts.mjs). */
+  relisted?: boolean;
 };
 
 /**
@@ -531,7 +536,7 @@ export function readApplications(): Application[] {
     path.resolve(codeRoot, "tracker-aliases.json"),
   ])];
   const rows = cachedFileValue(file, "applications", (md) =>
-    parseApplications(md, root, codeRoot) as Application[],
+    parseApplications(md, root, codeRoot) as unknown as Application[],
     aliasFiles,
   );
   // A new array of new row objects each call. The cache keeps the parsed rows;

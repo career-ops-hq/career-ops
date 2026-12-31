@@ -558,9 +558,13 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
   // Group by normalized company key (prefers the stored normalized-company
   // column, falls back to normalizing the raw name — see companyKey). This is
   // what makes "Acme Inc." and "Acme" a single repost cluster instead of two.
+  // Memoized: a history repeats each company across thousands of rows.
+  const keys = new Map();
   const byCompany = new Map();
   for (const row of valid) {
-    const key = companyKey(row);
+    const names = `${row.normCompany ?? ''}\u0000${row.company}`;
+    let key = keys.get(names);
+    if (key === undefined) keys.set(names, key = companyKey(row));
     if (!byCompany.has(key)) byCompany.set(key, []);
     byCompany.get(key).push(row);
   }
@@ -591,16 +595,16 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
 // sub-clusters within the windowDays span. This two-phase approach prevents
 // non-matching roles (e.g. a Product Manager between two Backend Engineer
 // postings) from breaking a valid repost cluster.
-function partitionByCjkForm(group) {
+function partitionByCjkForm(group, formOf) {
   const forms = new Set();
   for (const row of group) {
-    const form = extractCjkLegalForms(row.company);
+    const form = formOf(row.company);
     if (form) forms.add(form);
   }
   if (forms.size <= 1) return [group];
   const buckets = new Map();
   for (const row of group) {
-    const bucketKey = extractCjkLegalForms(row.company) || '';
+    const bucketKey = formOf(row.company) || '';
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
     buckets.get(bucketKey).push(row);
   }
@@ -610,9 +614,15 @@ function partitionByCjkForm(group) {
 function detectRepostsInGroup(rows, windowDays, minSpan = MIN_REPOST_SPAN_DAYS) {
   const titleGroups = groupRowsByTitle(rows);
 
+  const forms = new Map();
+  const formOf = (company) => {
+    if (!forms.has(company)) forms.set(company, extractCjkLegalForms(company));
+    return forms.get(company);
+  };
+
   const results = [];
   for (const titleGroup of titleGroups) {
-    for (const group of partitionByCjkForm(titleGroup)) {
+    for (const group of partitionByCjkForm(titleGroup, formOf)) {
       if (group.length < 2) continue;
       const sorted = [...group].sort((a, b) => (a.date < b.date ? -1 : 1));
       let cluster = [];
