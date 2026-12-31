@@ -1444,7 +1444,7 @@ for (const existing of [true, false]) {
       await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
       await writeFile(kitFile, JSON.stringify(kit));
       if (existing) {
-        await writeFile(trackerPath, "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-18 | Partial Co | Engineer | 4/5 | Evaluated | ❌ | reports/001.md | | |\n");
+        await writeFile(trackerPath, "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n| 1 | 2026-11-01 | Partial Co | Engineer | 4/5 | Evaluated | ❌ | reports/001.md | | |\n");
       }
       await mkdir(followupsDir, { mode: 0o555 });
 
@@ -1452,7 +1452,8 @@ for (const existing of [true, false]) {
       assert.equal(failed.status, 500);
       assert.match((await failed.json()).error, /Save again to finish/);
       assert.deepEqual(JSON.parse(await readFile(kitFile, "utf8")), kit);
-      assert.match(await readFile(trackerPath, "utf8"), /\| 1 \| 2026-11-18 \| Partial Co \| Engineer \|.*\| Applied \|/);
+      const expectedRowDate = existing ? "2026-11-01" : "2026-11-18";
+      assert.match(await readFile(trackerPath, "utf8"), new RegExp(`\\| 1 \\| ${expectedRowDate} \\| Partial Co \\| Engineer \\|.*\\| Applied \\|`));
 
       // The page still offers a retry; it must fail again until repair works.
       t.mock.timers.setTime(new Date("2026-11-20T12:00:00").getTime());
@@ -1466,7 +1467,7 @@ for (const existing of [true, false]) {
       assert.equal(stored.trackerNum, 1);
       assert.equal(stored.coverLetter, "Edited letter.");
       const tracker = await readFile(trackerPath, "utf8");
-      assert.match(tracker, /\| 1 \| 2026-11-18 \| Partial Co \|/);
+      assert.match(tracker, new RegExp(`\\| 1 \\| ${expectedRowDate} \\| Partial Co \\|`));
       assert.equal(tracker.split("\n").filter((line) => line.includes("Partial Co")).length, 1);
       const ledger = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
       assert.match(ledger, /^1\t2026-11-18\t.*\tApplied\tweb\t/m);
@@ -1483,3 +1484,26 @@ for (const existing of [true, false]) {
     }
   });
 }
+
+test("date-recovery propagates non-ENOENT read errors from additions directory", {
+  skip: process.platform === "win32" || process.getuid?.() === 0 ? "requires POSIX write permissions" : false,
+}, async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-read-err-"));
+  const savedEnv = { ...process.env };
+  const additionsDir = join(altRoot, "batch", "tracker-additions");
+  process.env.CAREER_OPS_ROOT = altRoot;
+  delete process.env.CAREER_OPS_TRACKER;
+  try {
+    await mkdir(additionsDir, { recursive: true });
+    fs.chmodSync(additionsDir, 0o000);
+    const kit = { id: "kit-read-err", company: "Err Co", role: "Engineer" };
+    await assert.rejects(syncKitToTracker(kit), (err) => err.code === "EACCES" || err.code === "EPERM");
+  } finally {
+    try { fs.chmodSync(additionsDir, 0o755); } catch {}
+    await rm(altRoot, { recursive: true, force: true });
+    for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_TRACKER"]) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  }
+});

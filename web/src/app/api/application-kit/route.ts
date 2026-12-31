@@ -294,7 +294,7 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
   try {
     files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
   } catch (err: any) {
-    if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
+    if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR" && !skipUnreadable) throw err;
   }
   const additions: { date: string; link: string }[] = [];
   for (const file of files) {
@@ -302,7 +302,7 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
     try {
       content = fs.readFileSync(path.join(additionsDir, file), "utf8");
     } catch (err: any) {
-      if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
+      if (err?.code !== "ENOENT" && err?.code !== "EISDIR" && !skipUnreadable) throw err;
     }
     const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
     const [, date, , , , , , report = "", notes = ""] = row.split("\t");
@@ -310,6 +310,28 @@ function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false
     if (link && hasKitMarker(notes, id)) additions.push({ date, link });
   }
   return additions;
+}
+
+function statusLogAppliedDate(root: string, rowNum: number): string | null {
+  const appsPath = resolveTrackerPath(root);
+  const logPath = path.join(path.dirname(appsPath), "status-log.tsv");
+  if (!fs.existsSync(logPath)) return null;
+  let content = "";
+  try {
+    content = fs.readFileSync(logPath, "utf8");
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") throw err;
+    return null;
+  }
+  const lines = content.split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (Number.parseInt(parts[0], 10) === rowNum && parts[3] === "Applied") {
+      if (isRealISODate(parts[1])) return parts[1];
+    }
+  }
+  return null;
 }
 
 /**
@@ -455,16 +477,16 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   let appliedAt = kit.appliedAt;
   if (!appliedAt) {
     // Also the merged ones: the earlier save may have stopped after the merge.
-    // What cannot be read is skipped, since only the date is at stake.
     const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: true });
     const { stripStatusDecoration } = await loadTrackerParse();
-    const rowDay = finishing && canonicalizeStatus(stripStatusDecoration(selected.status)) === "Applied"
+    const statusLogDay = finishing && selected ? statusLogAppliedDate(root, selected.number) : null;
+    const rowDay = finishing && selected && canonicalizeStatus(stripStatusDecoration(selected.status)) === "Applied"
       && isRealISODate(selected.date) ? selected.date : null;
     const first = firstSaveDay([
       ...waiting,
       ...read(additionsDir),
       ...read(path.join(additionsDir, "merged")),
-    ], day) ?? rowDay;
+    ], day) ?? statusLogDay ?? rowDay;
     // Midday, so that the page shows the same day in this time zone.
     appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
     day = first ?? day;
