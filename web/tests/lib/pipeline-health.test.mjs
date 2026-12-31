@@ -188,7 +188,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
+const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0, unrecorded: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
@@ -515,4 +515,15 @@ test('a browser evaluation adjusts the scoring fact from the pending URLs alone,
   const out = healthWithBrowser(health, scoringHealth, byUrl, browser);
   assert.equal(out[0], health[0]);
   assert.equal(out[1].text, '1 scoring now');
+});
+
+test('a finished score with no tracker row keeps its reason and is not "not scored"', () => {
+  const error = 'no valid tracker addition: file is missing';
+  const row = { status: 'completed', error, startedAt: '2026-01-01T00:00:00Z' };
+  assert.deepEqual(scoreState(row), { state: 'unrecorded', detail: error, startedAt: row.startedAt });
+  assert.equal(scoreState({ ...row, error: '-' }).state, 'unscored');
+  const url = 'https://example.org/a';
+  const { counts, byUrl } = inboxScoreStates([url], new Map([[url, row]]));
+  assert.equal(byUrl[url].state, 'unrecorded');
+  assert.equal(scoringFact({ scoring: { counts } }).text, '1 scored but missing from the tracker');
 });
