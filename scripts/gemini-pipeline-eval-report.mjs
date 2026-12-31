@@ -133,6 +133,13 @@ export async function evaluateJob(job, io) {
 const cell = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
+/** A backtick fence at least three long and longer than any backtick run in `text`. */
+export function backtickFence(text) {
+  const runs = String(text ?? '').match(/`+/g) ?? [];
+  const longest = runs.reduce((n, run) => Math.max(n, run.length), 0);
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
 /** The report text. Deterministic for a given time and results. */
 export function buildReport(results, generatedAt) {
   const counts = { evaluated: 0, failed: 0, closed: 0 };
@@ -157,7 +164,9 @@ export function buildReport(results, generatedAt) {
   if (evaluated.length) {
     lines.push('', '## Evaluations', '');
     for (const r of evaluated) {
-      lines.push(`### ${cell(r.job.company)} — ${cell(r.job.role)} (${r.score}/5)`, '', `Posting: ${r.job.ref}`, '', '```text', r.report.trim(), '```', '');
+      const body = r.report.trim();
+      const fence = backtickFence(body);
+      lines.push(`### ${cell(r.job.company)} — ${cell(r.job.role)} (${r.score}/5)`, '', `Posting: ${r.job.ref}`, '', `${fence}text`, body, fence, '');
     }
   }
   return `${lines.join('\n').trimEnd()}\n`;

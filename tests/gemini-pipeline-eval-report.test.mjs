@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, parseLimit, runReport,
+  backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, parseLimit, runReport,
 } from '../scripts/gemini-pipeline-eval-report.mjs';
 
 const PIPELINE = `# Pipeline
@@ -217,4 +217,47 @@ test('--limit accepts only a nonnegative integer', () => {
   assert.throws(() => parseLimit('nonsense'), /--limit must be a nonnegative integer/);
   assert.throws(() => parseLimit('-1'), /--limit must be a nonnegative integer/);
   assert.throws(() => parseLimit(''), /--limit must be a nonnegative integer/);
+});
+
+/** Lines as they read outside fenced code blocks; `open` is the fence still open at the end. */
+function outsideFenceLines(markdown) {
+  const outside = [];
+  let open = 0;
+  for (const line of markdown.split('\n')) {
+    const fence = line.match(/^(`{3,})(.*)$/);
+    if (!open) {
+      if (fence) {
+        open = fence[1].length;
+        continue;
+      }
+      outside.push(line);
+    } else if (fence && fence[1].length >= open && fence[2].trim() === '') {
+      open = 0;
+    }
+  }
+  return { outside, open };
+}
+
+test('evaluation fences outlast backtick runs in the evaluation body', () => {
+  const fenced = 'intro\n```yaml\ncompany: Acme\n```\n---SCORE_SUMMARY---\nSCORE: 4.2/5\n---END_SUMMARY---';
+  assert.equal(backtickFence(fenced), '````');
+  assert.equal(backtickFence('no backticks here'), '```');
+  assert.equal(backtickFence('a ````` run'), '``````');
+  const report = buildReport([
+    {
+      job: { company: 'Acme', role: 'AI Engineer', ref: 'https://acme.example/jobs/1' },
+      status: 'evaluated', score: '4.2', archetype: 'Applied AI', legitimacy: 'High Confidence', report: fenced,
+    },
+    {
+      job: { company: 'Beta', role: 'ML Engineer', ref: 'https://beta.example/jobs/2' },
+      status: 'evaluated', score: '3.1', archetype: 'Applied AI', legitimacy: 'High Confidence', report: 'plain body',
+    },
+  ], new Date('2026-12-31T00:00:00Z'));
+  assert.equal(report.includes('````text\n' + fenced + '\n````'), true);
+  const { outside, open } = outsideFenceLines(report);
+  assert.equal(open, 0, 'no fence is left open at the end of the report');
+  assert.deepEqual(outside.filter((l) => l.startsWith('### ')), [
+    '### Acme — AI Engineer (4.2/5)',
+    '### Beta — ML Engineer (3.1/5)',
+  ], 'both evaluation headings stay outside fences');
 });
