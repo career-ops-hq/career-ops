@@ -3,11 +3,17 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
+import { decodeEntities } from '../../providers/_html-entities.mjs';
+import { HTML_TAG_RE } from '../../providers/_html-to-text.mjs';
 import { fragmentPostingId } from '../../url-key.mjs';
+
+/** `&` as HTML writes it in a link: `&amp;`, `&#38;` or `&#x26;`. */
+const AMPERSAND_RE = /&(?:amp|#0*38|#x0*26);/gi;
+const TEXT_BREAK_RE = /^<\/?(?:br|hr|p|div|li|ul|ol|h[1-6]|section|article|header|footer|main|blockquote|pre|table|tr|th|td)[\s/>]/i;
 
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
- * &amp; and strips trailing punctuation. Dedups.
+ * encoded ampersands and strips trailing punctuation. Dedups.
  * @param {string} body
  * @returns {string[]}
  */
@@ -17,10 +23,60 @@ export function extractUrls(body) {
   const regex = /https?:\/\/[^\s"'<>\(\)]+/gi;
   let match;
   while ((match = regex.exec(body)) !== null) {
-    const url = match[0].replace(/[.,;:!?]+$/, '').replace(/&amp;/g, '&');
+    const url = match[0].replace(/[.,;:!?]+$/, '').replace(AMPERSAND_RE, '&');
     urls.push(url);
   }
   return [...new Set(urls)];
+}
+
+/**
+ * Visible text of each `<a href>` in an HTML body, keyed by its URL (with
+ * ampersands decoded, as extractUrls returns it). A digest alert (one email,
+ * many jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
+ * subject names none. First text wins for a URL linked twice. A link with the
+ * `hidden` attribute is skipped; CSS visibility is not evaluated.
+ * @param {string} body
+ * @returns {Map<string, string>}
+ */
+export function extractLinkTexts(body) {
+  const texts = new Map();
+  if (!body) return texts;
+  // Match whole tags so a quoted ">" or "<!--" stays inside its attribute.
+  const tags = new RegExp(`<!--|${HTML_TAG_RE.source}`, 'gi');
+  const attrs = /\s([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  let url = '';
+  let parts = [];
+  let start = 0;
+  for (let match; (match = tags.exec(body));) {
+    const tag = match[0];
+    if (url && match.index > start) parts.push(decodeEntities(body.slice(start, match.index)));
+    if (tag === '<!--') {
+      const end = body.indexOf('-->', tags.lastIndex);
+      if (end < 0) break;
+      tags.lastIndex = end + 3;
+    } else if (/^<(script|style)[\s/>]/i.test(tag)) {
+      const close = /^<script/i.test(tag) ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      close.lastIndex = tags.lastIndex;
+      if (!close.test(body)) break;
+      tags.lastIndex = close.lastIndex;
+    } else if (/^<a[\s>]/i.test(tag)) {
+      parts = [];
+      const values = new Map();
+      for (const [, rawName, double, single, bare] of tag.matchAll(attrs)) {
+        const name = rawName.toLowerCase();
+        if (!values.has(name)) values.set(name, double ?? single ?? bare ?? '');
+      }
+      url = values.has('hidden') ? '' : (values.get('href') ?? '').replace(AMPERSAND_RE, '&');
+    } else if (url && TEXT_BREAK_RE.test(tag)) {
+      parts.push(' ');
+    } else if (url && /^<\/a\s*>$/i.test(tag)) {
+      const text = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (text && !texts.has(url)) texts.set(url, text);
+      url = '';
+    }
+    start = tags.lastIndex;
+  }
+  return texts;
 }
 
 /** File types that are page furniture (logos, webfonts, media), never a posting. */
@@ -196,7 +252,11 @@ export function isAuthenticEmail(headers) {
 }
 
 /**
- * Parse "{Role} at {Company}" from a subject line.
+ * Parse a role and company from a job-alert subject line.
+ * Supports:
+ * - "{Company} is hiring (a|an|:)? {Role}" (LinkedIn alerts)
+ * - "{Role} at {Company}" (generic / recruiter alerts)
+ * - "{Role} @ {Company}" (Indeed alerts; requires spaces around `@` so email addresses never match)
  * @param {string} subject
  * @returns {{ role: string, company: string } | null}
  */
@@ -204,14 +264,25 @@ export function parseRoleAtCompany(subject) {
   if (!subject) return null;
   let clean = subject.replace(/^(re|fwd|new match|job alert|alert|match|notification|alert for|daily alert for):\s*/i, '').trim();
   clean = clean.split(/\s+[-|]\s+/)[0].trim();
-  const match = clean.match(/^(.+?)\s+at\s+(.+)$/i);
-  if (match) {
-    const role = match[1].trim();
-    const company = match[2].trim();
-    if (role && company && role.length < 100 && company.length < 100) {
+  const stripEllipsis = (s) => s.replace(/(?:\.\.\.|…)+$/, '').trim();
+  const accept = (rawRole, rawCompany) => {
+    const role = stripEllipsis(rawRole);
+    const company = stripEllipsis(rawCompany);
+    if (role && company && !/^(?:a|an)$/i.test(role) && role.length < 100 && company.length < 100) {
       return { role, company };
     }
+    return null;
+  };
+  const splitRoleCompany = (text) =>
+    text.match(/^(.+?)\s+@\s+(.+)$/) || text.match(/^(.+?)\s+at\s+(.+)$/i);
+  const hiringMatch = clean.match(/^(.+?)\s+is\s+hiring:?(?:\s+(?:a|an)\b)?\s+(.+)$/i);
+  if (hiringMatch) {
+    const nested = splitRoleCompany(hiringMatch[2]);
+    if (nested) return accept(nested[1], nested[2]);
+    return accept(hiringMatch[2], hiringMatch[1]);
   }
+  const match = splitRoleCompany(clean);
+  if (match) return accept(match[1], match[2]);
   return null;
 }
 
@@ -300,12 +371,14 @@ function decodePartText(part) {
  * Recursively decode a Gmail message payload's body parts to text: base64url,
  * then each part's declared transfer encoding.
  * @param {any} payload
+ * @param {string[]} [htmlParts] Collect each HTML part separately for link titles.
  * @returns {string}
  */
-export function getMessageBody(payload) {
+export function getMessageBody(payload, htmlParts) {
   if (!payload) return '';
   let body = decodePartText(payload);
-  for (const part of payload.parts || []) body += getMessageBody(part);
+  if (body && /^text\/html(?:;|$)/i.test(payload.mimeType)) htmlParts?.push(body);
+  for (const part of payload.parts || []) body += getMessageBody(part, htmlParts);
   return body;
 }
 

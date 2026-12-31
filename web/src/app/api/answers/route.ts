@@ -1,11 +1,9 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCli } from "@/lib/clis";
-import { careerOpsRoot, rootScript, findReportFile, readMemory } from "@/lib/career-ops";
+import { careerOpsRoot, findReportFile, readMemory } from "@/lib/career-ops";
+import { runCoreCli } from "@/lib/core-cli";
 import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
@@ -14,10 +12,9 @@ import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/lib/apply/answers-revision.mjs";
-import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
+import { MAX_ANSWERS_BODY_BYTES, pastLimit, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,6 +59,8 @@ type Stored = {
   revision: string;
   /** The whole section, for the core writer to compare. Missing with an older core. */
   identity?: string;
+  /** What the saved section holds past the panel's caps, "" when `freeText` is all of it. */
+  pastLimit: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -72,7 +71,7 @@ const UNREADABLE_SECTION =
   "this report already has an Application Answers section that could not be read, and saving replaces the whole section. Update application-answers.mjs in your career-ops checkout, then try again.";
 
 const SECTION_CHANGED =
-  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Reload the page, then try again.";
+  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Copy what you want to keep, reload the page, then try again.";
 
 const ANSWERS_CHANGED = {
   error: "The answers saved on this report are not the ones this page last loaded, so nothing was saved. Copy what you want to keep, then reload the page.",
@@ -122,7 +121,7 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { present: true, readable: false, date: "", state: "", freeText: [], revision: NO_ANSWERS, rest: EMPTY_REST };
+    return { present: true, readable: false, date: "", state: "", freeText: [], pastLimit: "", revision: NO_ANSWERS, rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
@@ -137,30 +136,17 @@ async function readStored(file: string): Promise<Stored> {
  * `expect` is the identity of the section the payload was built from. The script
  * compares it under its own lock, because the CLI can save after this route's read.
  */
-function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
-  const { state } = snapshot;
-  const payload = JSON.stringify(snapshot);
-  const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
-  // 600: on Linux every account shares the temp folder.
-  atomicWrite(tmp, payload, 0o600);
-  return new Promise((resolve) => {
-    // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
-    // console kills every child with 0xC0000142 on Windows; never inherit one.
-    execFile(
-      process.execPath,
-      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state, ...(expect ? ["--expect-section", expect] : [])],
-      { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 20_000, windowsHide: true },
-      (err, _out, stderr) => {
-        try {
-          fs.unlinkSync(tmp);
-        } catch {
-          /* best effort */
-        }
-        if (err) resolve({ ok: false, moved: err.code === SECTION_MOVED, error: (stderr || err.message).slice(0, 200) });
-        else resolve({ ok: true });
-      },
-    );
-  });
+async function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
+  // The answers go over stdin, never through a file: a server that stops during
+  // the save would leave that copy of them behind.
+  const args = ["--report", file, "--input", "-", "--state", snapshot.state, ...(expect ? ["--expect-section", expect] : [])];
+  const run = await runCoreCli("application-answers", args, { input: JSON.stringify(snapshot) })
+    // Node throws at once for some failed starts, such as too large an environment.
+    .catch((err: Error) => ({ code: -1, stderr: err.message, spawnFailed: true, timedOut: false }));
+  if (run.code === 0) return { ok: true };
+  // spawnFailed also covers a script that something else stopped.
+  const silent = run.timedOut ? "the save script timed out" : run.spawnFailed ? "the save script could not be run, or was stopped" : "the save script failed";
+  return { ok: false, moved: run.code === SECTION_MOVED, error: (run.stderr.trim() || silent).slice(0, 200) };
 }
 
 /**
@@ -196,6 +182,10 @@ export async function POST(req: Request) {
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
 
+  // Said before anything is cut: a save replaces the whole list, so a question
+  // dropped here would be one the candidate believes is saved.
+  const tooMuch = pastLimit(body.questions);
+  if (tooMuch) return Response.json({ error: `Nothing was saved: ${tooMuch}.` }, { status: 400 });
   const questions = sanitizeQuestions(body.questions);
   // Only an explicit, literally empty list can remove the saved questions.
   // Sanitizing malformed input to [] must never turn it into a deletion.
@@ -216,7 +206,10 @@ export async function POST(req: Request) {
   // same report in that window (see buildSaveFromCurrent).
   const stored = await readStored(file);
   if (!mayReplaceSection(stored)) {
-    return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
+    const error = stored.readable
+      ? `Nothing was saved: this report holds more than this page can show (${stored.pastLimit}), and saving would delete the rest. Edit the Application Answers section in the report instead.`
+      : UNREADABLE_SECTION;
+    return Response.json({ error }, { status: 409 });
   }
   const core = await loadCore();
   const sentRevision = savedRevision(core, questions);
@@ -369,11 +362,15 @@ export async function POST(req: Request) {
   });
   const drafted = drafts.size;
 
+  // A draft past the limit would be saved once and then lock this page out of the report.
+  const draftTooLong = pastLimit(merged);
+  if (draftTooLong) return Response.json({ error: `Drafted, but nothing was saved: ${draftTooLong}.`, questions: merged }, { status: 500 });
+
   const saved = await save(merged);
   // The drafts took minutes, so they go back to the page even though they were not saved.
   if (saved.moved) return Response.json({ ...ANSWERS_CHANGED, questions: merged }, { status: 409 });
-  if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
-  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}` }, { status: 500 });
+  if (saved.conflict) return Response.json({ error: SECTION_CHANGED, questions: merged }, { status: 409 });
+  if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}`, questions: merged }, { status: 500 });
   return Response.json({
     ok: true,
     questions: merged.map((q) => ({ ...q, maxWords: wordCapFrom(q.question) })),

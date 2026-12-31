@@ -8,7 +8,7 @@
  * copies — and every writer excludes every other writer through the same lock.
  */
 
-import { readFileSync, writeFileSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
+import { readFileSync, writeFileSync, linkSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, fchmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { tmpdir } from 'os';
@@ -16,6 +16,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 // The lock protocol is lib/dir-lock.mjs, shared with every other core lock.
 // This module only picks the tracker's lock directory, timing and error.
 import { acquireDirLock } from './lib/dir-lock.mjs';
+import { canonicalLockPath, canonicalSavePath } from './lib/lock-path.mjs';
 // The Windows rename retry (#3006) lives in a dependency-free module so
 // plugins/_lock.mjs can use it without loading js-yaml through this file.
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -839,13 +840,20 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * temporary file before the rename, so the destination is never observable with
  * wider permissions than it had.
  *
+ * `noReplace` publishes the completed temporary file with an exclusive hard
+ * link instead: an existing destination, including a symlink, is never replaced.
+ * This protects the final directory entry, not against an adversary changing
+ * ancestor directories; callers still own their workspace containment checks.
+ *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
- * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
+ * @param {{mode?: number, noReplace?: boolean}} [options] - `mode`: permission bits;
+ *   `noReplace`: refuse an existing destination (defaults to false).
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode, noReplace = false } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  let ownsTemporary = !noReplace;
   try {
     // The rename replaces the file, so a fresh temp file would come back under
     // the umask and lose a mode the user narrowed (chmod 600 on
@@ -853,6 +861,23 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     // numbers). Keep the mode the target already had unless the caller names
     // one (#9726).
     const mode = requestedMode ?? existingFileMode(path);
+    if (noReplace) {
+      // Open exclusively before claiming ownership: a failed open must not
+      // clean up a pre-existing entry, even at this random temporary name.
+      const fd = openSync(tmpPath, 'wx', mode ?? 0o666);
+      ownsTemporary = true;
+      try {
+        writeFileSync(fd, content, { flush: true });
+        if (mode !== undefined) fchmodSync(fd, mode);
+      } finally {
+        closeSync(fd);
+      }
+      // link is atomic and fails with EEXIST if another writer won the name.
+      // Never unlink the destination on failure: it belongs to that writer.
+      linkSync(tmpPath, path);
+      rmSync(tmpPath, { force: true });
+      return;
+    }
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -866,7 +891,7 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
     }
     renameSyncWithRetry(tmpPath, path);
   } catch (err) {
-    rmSync(tmpPath, { force: true });
+    if (ownsTemporary) rmSync(tmpPath, { force: true });
     throw err;
   }
 }
@@ -933,15 +958,15 @@ export function backupFileAtomically(filePath, suffix) {
  * atomic replacement is a new file, which would otherwise turn a symlinked
  * cv.md into a regular file and drop the file's permissions; writing through
  * the real path and carrying the mode over keeps both. A symlink whose target
- * does not exist yet (article-digest.md before its first entry) is followed by
- * hand, since realpathSync cannot resolve it, so the target is created.
+ * does not exist yet (article-digest.md before its first entry) is followed
+ * too, so the target is created.
  *
  * @param {string} path - The file to replace (may be a symlink, or not exist yet).
  * @param {string} content - Complete file content to write.
  * @returns {void}
  */
 export function replaceUserFile(path, content) {
-  const target = userFileWriteTarget(path);
+  const target = canonicalSavePath(path, { create: true });
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
   // file the user made read-only. The in-place write refused; so does this
@@ -954,21 +979,15 @@ export function replaceUserFile(path, content) {
 }
 
 /**
- * The file replaceUserFile() should write: the real path, or for a dangling
- * symlink chain the path at its end, which an in-place write would have created.
+ * The file replaceUserFile() writes, for a lock beside it: the real path, or for
+ * a dangling symlink chain the path at its end, which an in-place write would
+ * have created. It has that name before its folder is there, too.
  *
  * @param {string} path
  * @returns {string}
  */
 export function userFileWriteTarget(path) {
-  let current = canonicalizeTrackerPath(path);
-  for (let hops = 0; hops < 40; hops++) {
-    let stat;
-    try { stat = lstatSync(current); } catch { return current; }
-    if (!stat.isSymbolicLink()) return current;
-    current = resolve(dirname(current), readlinkSync(current));
-  }
-  throw new Error(`${path}: too many levels of symbolic links`);
+  return canonicalLockPath(path);
 }
 
 /**

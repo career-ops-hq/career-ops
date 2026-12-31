@@ -413,21 +413,25 @@ function unconsumedSectionLines(body) {
   return lost;
 }
 
-/** `1. **Label**` followed by a `>` quote block. */
-function parseQaEntries(block, labelKey, valueKey, onSkip) {
+/**
+ * `1. **Label**` followed by a `>` quote block. A label left blank by hand still
+ * owns the answer below it: the entry is kept with an empty label, and its line
+ * goes to `onBlank`. With no answer either, there is nothing to keep.
+ */
+function parseQaEntries(block, labelKey, valueKey, onSkip, onBlank) {
   if (!block || block === NONE_CAPTURED) return [];
   const lines = block.split('\n');
   const entries = [];
   let current = null;
+  let currentLine = '';
   let quoted = [];
 
   const flush = () => {
-    if (!current) return;
+    if (current === null) return;
     const text = quoted.join('\n').trim();
-    entries.push({
-      [labelKey]: current,
-      [valueKey]: text === NOT_RECORDED_BLOCK ? '' : text,
-    });
+    const value = text === NOT_RECORDED_BLOCK ? '' : text;
+    if (current || value) entries.push({ [labelKey]: current, [valueKey]: value });
+    if (!current && value) onBlank?.(currentLine);
     current = null;
     quoted = [];
   };
@@ -437,6 +441,7 @@ function parseQaEntries(block, labelKey, valueKey, onSkip) {
     if (head) {
       flush();
       current = head[1].trim();
+      currentLine = line;
       continue;
     }
     if (current !== null && /^>/.test(line)) {
@@ -520,7 +525,7 @@ function parseFileEntries(block, onSkip) {
  *            fieldValues: object[], files: object[]} | null}
  *          `null` when the report has no Application Answers section.
  */
-function parseBodySnapshot(body, { strict = false, headingPrefix = '###' } = {}) {
+function parseBodySnapshot(body, { strict = false, allowBlankQuestion = false, headingPrefix = '###' } = {}) {
   const skipped = [];
   const onSkip = strict ? (line) => skipped.push(line.trim()) : undefined;
   const dateHit = /^\*\*Date:\*\*\s*(.*)$/m.exec(body);
@@ -530,7 +535,7 @@ function parseBodySnapshot(body, { strict = false, headingPrefix = '###' } = {})
   const snapshot = {
     date: dateHit ? dateHit[1].trim() : '',
     state: stateHit ? stateHit[1].trim().toLowerCase() : '',
-    freeText: parseQaEntries(groups.freeText, 'question', 'answer', onSkip),
+    freeText: parseQaEntries(groups.freeText, 'question', 'answer', onSkip, allowBlankQuestion ? undefined : onSkip),
     selections: parseCompactEntries(groups.selections, 'question', 'selection', onSkip),
     fieldValues: parseCompactEntries(groups.fieldValues, 'question', 'answer', onSkip),
     files: parseFileEntries(groups.files, onSkip),
@@ -851,9 +856,13 @@ function upsertAsLf(reportText, snapshot) {
   const existingMeta = parseVersionMetadata(span.body);
   const prevParsed = parseBodySnapshot(span.body, { strict: false, headingPrefix: '###' });
 
+  // An answer whose question was left blank is archived whole, as `Answer N`, so
+  // it does not make the section unreadable here. A reader that would show or
+  // reuse it without its question is refused (parseApplicationAnswersSection).
+  const strictRead = { strict: true, allowBlankQuestion: true, headingPrefix: '###' };
   let strictReadable = true;
   try {
-    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+    parseBodySnapshot(span.body, strictRead);
   } catch {
     strictReadable = false;
   }
@@ -870,10 +879,15 @@ function upsertAsLf(reportText, snapshot) {
   const sealedContentHash = bodyDiverged ? null : existingMeta.contentHash;
   const divergedProvenance = bodyDiverged ? 'edited after sealing, or sealed with a value cut short (body does not match the stored Content-Hash)' : null;
 
+  // A blank question hashes like the `Answer N` it is written as, but is not the
+  // same content: a replay would report success and leave it blank.
+  const hasBlankQuestion = prevParsed.freeText.some((entry) => !entry.question);
+  const sameContent = prevHash === nextHash && !hasBlankQuestion;
+
   // A prior section whose entries cannot be read back would be archived as a
   // lossy parse and the original lines lost. Refuse instead of dropping them.
-  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted') && prevHash !== nextHash) {
-    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted' || hasBlankQuestion) && !sameContent) {
+    parseBodySnapshot(span.body, strictRead);
   }
 
   // A submitted section is never demoted by a write that omits the state.
@@ -890,7 +904,7 @@ function upsertAsLf(reportText, snapshot) {
 
   // Text outside the parsed groups would vanish from the rewritten section and
   // from the archive. A pure replay (same content, same state) rewrites nothing.
-  const isReplay = prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)
+  const isReplay = sameContent && (strictReadable || existingMeta.hasVersionMeta)
     && prevState === effectiveState && (existingMeta.hasVersionMeta || prevState === 'submitted');
   // A stub with no group headings, no version metadata and no submission (the
   // pre-answers placeholder) has nothing structured to lose; replacing it is the
@@ -908,7 +922,7 @@ function upsertAsLf(reportText, snapshot) {
   let nextVersion = currentVersion;
   let supersedes = existingMeta.supersedes;
 
-  if (prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)) {
+  if (sameContent && (strictReadable || existingMeta.hasVersionMeta)) {
     if (prevState === effectiveState) {
       // Same content and same state is a replay: keep the original date and
       // version, for a sealed section or a legacy submitted one.
