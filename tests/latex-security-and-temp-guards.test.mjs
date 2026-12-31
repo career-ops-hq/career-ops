@@ -14,7 +14,7 @@ import { linkNodeModules } from './helpers.mjs';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GEN = join(ROOT, 'generate-latex.mjs');
 const BUILD = join(ROOT, 'build-cv-latex.mjs');
-const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json'];
+const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs', 'lib/tex-macros.mjs'];
 const TEX = '\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n';
 
 test('generate-latex CLI rejects blank --source and excess positional arguments', (t) => {

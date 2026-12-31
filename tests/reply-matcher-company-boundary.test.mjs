@@ -69,6 +69,48 @@ try {
   check('case-insensitive matching survives',
     checkCompanyMatch('bienvenue chez ACME corp', 'Acme'), true);
 
+  for (const [company, word] of [
+    ['Meta', 'metadata'],
+    ['Snap', 'snapshot'],
+    ['Apple', 'pineapple'],
+    ['Stripe', 'striped'],
+    ['Ramp', 'ramping'],
+    ['Riva', 'Riva\u0301'],
+  ]) {
+    check(`"${company}" is refused inside "${word}"`,
+      checkCompanyMatch(`Please review the ${word} today.`, company), false);
+  }
+  check('a possessive still counts as a company mention',
+    checkCompanyMatch('A message from Meta’s team', 'Meta'), true);
+  check('a spaced company name can match a compact spelling',
+    checkCompanyMatch('Thanks for applying to Datadog!', 'Data Dog'), true);
+  check('whitespace between company words can vary',
+    checkCompanyMatch('Thanks for applying to Data\n  Dog!', 'Data Dog'), true);
+  check('a compact spelling still needs a boundary on both sides',
+    checkCompanyMatch('More like myDatadog today', 'Data Dog'), false);
+  check('a partial word after a name separator does not match',
+    checkCompanyMatch('More data dogfood arrived today', 'Data Dog'), false);
+  check('whitespace within a single company word does not manufacture a match',
+    checkCompanyMatch('Please send me task details', 'Meta'), false);
+  check('a company with an internal capital can also be spelled with a space',
+    checkCompanyMatch('Thanks for applying to North Star!', 'NorthStar'), true);
+  check('the spaced spelling of an internally capitalized company retains both boundaries',
+    checkCompanyMatch('From the North Startup team', 'NorthStar'), false);
+  check('a spaced spelling also matches an uppercase tracker name',
+    checkCompanyMatch('Thanks for applying to North Star!', 'NORTHSTAR'), true);
+  check('the spaced spelling of an uppercase company retains both boundaries',
+    checkCompanyMatch('From the North Startup team', 'NORTHSTAR'), false);
+  const nestedCompanyReply = matchCandidates([{
+    from: 'Alex Morgan <alex@provider.example>',
+    subject: 'Interview invitation',
+    body_snippet: 'This is the North Star team.',
+  }], [
+    { num: 7, company: 'NorthStar', role: 'Product Analyst' },
+    { num: 8, company: 'Star', role: 'Accountant' },
+  ])[0];
+  check('a shorter company name inside a spaced spelling leaves the employer ambiguous',
+    nestedCompanyReply?.signals.join(','), 'ambiguous-match');
+
   // ── 2b. Scripts with no word separators keep the substring path ──
   // A word boundary can never hold in CJK: every neighbouring character is a
   // letter, so requiring one refuses names that are plainly present. Two-
@@ -85,22 +127,70 @@ try {
   // be passing because CJK matches everything.
   check('an absent Chinese name still fails',
     checkCompanyMatch('我们是阿里巴巴的招聘团队', '腾讯'), false);
-  // NO_WORD_SEPARATOR_RE lists four scripts, and 京東 above is Han despite its
-  // Japanese surroundings — so Hiragana, Katakana and Hangul were listed but
-  // never exercised, and dropping any of them would have failed no test
-  // (CodeRabbit, #3001). One short name per remaining script.
+  // 京東 above is Han despite its Japanese surroundings. Exercise Hiragana
+  // and Katakana separately.
   check('a short Hiragana name matches inside running text',
     checkCompanyMatch('あおの採用チームです', 'あお'), true);
   check('a short Katakana name matches inside running text',
     checkCompanyMatch('テクの採用チームです', 'テク'), true);
-  // Korean is NOT on the substring path: 띄어쓰기 separates words, so the
-  // boundary rule applies to it as it does to Latin — it matches as a word, and
-  // is refused inside a longer one. Listing Hangul as separator-less would have
-  // waived the guard for no gain.
+  // Korean separates words but attaches particles directly to names.
   check('a Korean name matches when spaced as a word',
-    checkCompanyMatch('네이버 채용팀입니다', '네이버'), true);
+    checkCompanyMatch('네이버랩스 채용팀입니다', '네이버랩스'), true);
+  check('a Korean name matches with an attached possessive particle',
+    checkCompanyMatch('네이버랩스의 채용팀입니다', '네이버랩스'), true);
+  check('a short Korean name matches with an attached subject particle',
+    checkCompanyMatch('카카오가 알려드립니다', '카카오'), true);
+  check('a Korean name matches with an attached multi-character particle',
+    checkCompanyMatch('네이버랩스에서 연락드립니다', '네이버랩스'), true);
   check('...and is refused inside a longer Hangul word',
-    checkCompanyMatch('앞네이버뒤 채용팀입니다', '네이버'), false);
+    checkCompanyMatch('앞네이버랩스뒤 채용팀입니다', '네이버랩스'), false);
+  check('a particle cannot match inside a longer suffix',
+    checkCompanyMatch('네이버랩스의자 채용팀입니다', '네이버랩스'), false);
+  check('an attached particle does not remove the left boundary',
+    checkCompanyMatch('앞네이버랩스의 채용팀입니다', '네이버랩스'), false);
+  check('a Korean name matches with a formal copular ending',
+    checkCompanyMatch('안녕하세요, 네이버랩스입니다.', '네이버랩스'), true);
+  check('a consonant-ending Korean name matches with a polite copular ending',
+    checkCompanyMatch('안녕하세요, 네이버랩스이에요.', '네이버랩스'), true);
+  check('a vowel-ending Korean name matches with a contracted polite copular ending',
+    checkCompanyMatch('안녕하세요, 카카오예요.', '카카오'), true);
+  check('a copular ending does not remove the right boundary',
+    checkCompanyMatch('네이버랩스입니다팀', '네이버랩스'), false);
+  check('a copular ending does not remove the left boundary',
+    checkCompanyMatch('앞네이버랩스입니다.', '네이버랩스'), false);
+  for (const [label, body] of [
+    ['particle', '네이버랩스의 채용팀입니다'],
+    ['copular ending', '네이버랩스입니다'],
+  ]) {
+    const koreanReply = matchCandidates([{
+      from: 'recruiting@other.example',
+      subject: 'Interview invitation',
+      body_snippet: body,
+    }], [{ num: 6, company: '네이버랩스', role: 'Backend Engineer' }], [])[0];
+    check(`a Korean company mention with a ${label} identifies the tracked application`,
+      koreanReply?.application_num, 6);
+    check(`the matched Korean reply with a ${label} has high confidence`, koreanReply?.confidence, 'high');
+  }
+
+  for (const { script, company, standalone, inflected, prefixed, extended } of [
+    { script: 'Devanagari', company: 'टाटा', standalone: 'टाटा कंपनी',
+      inflected: 'टाटामध्ये अर्ज', prefixed: 'महाटाटामध्ये अर्ज', extended: 'टाटामध्येकल्पना अर्ज' },
+    { script: 'Bengali', company: 'টাটা', standalone: 'টাটা কোম্পানি',
+      inflected: 'টাটাতে আবেদন', prefixed: 'নবটাটাতে আবেদন', extended: 'টাটাতেওয়ালা আবেদন' },
+  ]) {
+    check(`a standalone ${script} company name matches`, checkCompanyMatch(standalone, company), true);
+    check(`an attached ${script} suffix matches`, checkCompanyMatch(inflected, company), true);
+    check(`an attached ${script} suffix retains the left boundary`, checkCompanyMatch(prefixed, company), false);
+    check(`an attached ${script} suffix retains the right boundary`, checkCompanyMatch(extended, company), false);
+  }
+  check('a Bengali company matches with a dependent-vowel genitive ending',
+    checkCompanyMatch('গুগলের নিয়োগ দল', 'গুগল'), true);
+  check('a Bengali company matches with a dependent-vowel locative ending',
+    checkCompanyMatch('গুগলে আবেদন করুন', 'গুগল'), true);
+  check('a dependent Bengali ending retains the left boundary',
+    checkCompanyMatch('নবগুগলের নিয়োগ দল', 'গুগল'), false);
+  check('a dependent Bengali ending retains the right boundary',
+    checkCompanyMatch('গুগলেরও আবেদন করুন', 'গুগল'), false);
 
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from
@@ -147,6 +237,25 @@ try {
   } else {
     fail(`real match regressed: ${JSON.stringify(realMatch)}`);
   }
+  const similarApps = [
+    { num: 3, company: 'Snap', role: 'Backend Engineer', status: 'Applied', date: '2026-11-01' },
+    { num: 4, company: 'Meta', role: 'Data Analyst', status: 'Applied', date: '2026-11-01' },
+    { num: 5, company: 'Meta', role: 'Product Designer', status: 'Applied', date: '2026-11-01' },
+  ];
+  check('interview wording does not turn a substring into a high-confidence match',
+    matchCandidates([{
+      from: 'recruiting@other.example',
+      subject: 'Next steps',
+      body_snippet: 'We would like to schedule an interview. Our product takes a snapshot of sales.',
+      received_at: '2026-12-10',
+    }], similarApps)[0]?.signals.join(','), 'no-match');
+  check('rejection wording does not turn a substring into a company-wide rejection',
+    matchCandidates([{
+      from: 'talent@other.example',
+      subject: 'Your application',
+      body_snippet: 'Thank you for your interest in our Metadata Platform team. Unfortunately, we have decided to move forward with other candidates.',
+      received_at: '2026-12-10',
+    }], similarApps)[0]?.signals.join(','), 'no-match');
 } catch (error) {
   fail(`reply-matcher tests could not run: ${error.message}`);
 }

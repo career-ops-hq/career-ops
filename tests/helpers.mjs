@@ -7,7 +7,6 @@ import { tmpdir } from 'os';
 import { basename, join, dirname, resolve, sep, delimiter } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { isNestedCheckout, trackedFiles } from '../lib/mjs-files.mjs';
-import { localToday } from '../lib/local-today.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import { describeDrift, diffSnapshots, snapshotDataRoot } from './data-root-guard.mjs';
 import { refused } from './helpers/refusal.mjs';
@@ -39,6 +38,13 @@ export const NODE = process.execPath;
 // CAREER_OPS_PIPELINE). A test that needs the override sets its own.
 process.env.CAREER_OPS_TRACKER = '';
 
+// Most render tests hand generate-pdf.mjs a one-line stand-in for Chromium's
+// PDF, which the Poppler check (lib/pdf-verify.mjs) rightly refuses, and
+// whether Poppler is installed differs from machine to machine. Off for the
+// whole run, the same way, for the same reason as above; the suites that test
+// verification pass `verifyPdf` or set the variable for their own renders.
+process.env.CAREER_OPS_PDF_VERIFY = 'off';
+
 // The same discipline for browser auto-detection (lib/browser-launch.mjs). A
 // developer's data-root .env may switch it on so career-ops runs on an OS the
 // bundled Chromium has dropped — correct for their own use, wrong for the
@@ -53,6 +59,10 @@ process.env.CAREER_OPS_BROWSER_AUTODETECT = '';
 // attach to that painter or start one. Blanked rather than deleted, same as
 // the tracker override above. A test that wants the painter sets it itself.
 process.env.CAREER_OPS_PDF_SHARED = '';
+
+// The PDF index outranks a fixture's own root too. With it set in the shell,
+// the render suites appended their fixture rows to the developer's index.
+process.env.CAREER_OPS_PDF_INDEX = '';
 
 // The same rule for the data root itself, which is where everything else a
 // script reads and writes is resolved from (#5113). Left alone, the suite ran
@@ -281,9 +291,17 @@ export const NODE_TEST_BUDGET_FACTOR = process.platform === 'win32' ? 8 : 4;
 /**
  * Suites whose own work is slow, as a multiple of the default node:test budget.
  * employers-fold validates copies of the whole employer registry (about 50s
- * alone), so a pool of busy cores pushes it past 120s.
+ * alone), so a pool of busy cores pushes it past 120s. scan-career-ops-index
+ * runs scan.mjs in a child process for each of its 35 cases (about 60s alone).
+ * The web-suites parts each run half of web/'s suites and set their own limit
+ * (webBudgetMs in tests/web-suites.mjs); this one only has to be longer.
  */
-const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]);
+const SLOW_NODE_TEST_MULTIPLIER = new Map([
+  ['tests/employers-fold.test.mjs', 3],
+  ['tests/scan-career-ops-index.test.mjs', 3],
+  ['tests/web-suites-1.test.mjs', 8],
+  ['tests/web-suites-2.test.mjs', 8],
+]);
 
 /**
  * The budget in ms for one node:test suite.
@@ -293,6 +311,19 @@ const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]
  */
 export function nodeTestBudgetMs(rel) {
   return DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR * (SLOW_NODE_TEST_MULTIPLIER.get(rel.replace(/\\/g, '/')) ?? 1);
+}
+
+/**
+ * The order a parallel run starts its suites in: the slow ones above first,
+ * the rest as they came. A slow suite that starts last runs on alone while the
+ * other slots sit idle.
+ *
+ * @param {string[]} rels - Repo-relative paths, in discovery order.
+ * @returns {number[]} Positions in `rels`.
+ */
+export function startOrder(rels) {
+  const slow = rels.map((rel) => SLOW_NODE_TEST_MULTIPLIER.has(rel.replace(/\\/g, '/')));
+  return [...rels.keys()].sort((a, b) => slow[b] - slow[a]);
 }
 
 let passed = 0;
@@ -773,7 +804,8 @@ export function run(cmd, args = [], opts = {}) {
   const isolatedOpts = args.includes('merge-tracker.mjs') && env.CAREER_OPS_ADDITIONS
     ? { ...opts, env: { ...env, CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(env.CAREER_OPS_ADDITIONS) } }
     : opts;
-  opts = isolatedOpts;
+  // The web unit suites print about 1 MiB, execFileSync's default limit (ENOBUFS).
+  opts = { maxBuffer: 64 * 1024 * 1024, ...isolatedOpts };
   try {
     return execFileSync(exe, args, { cwd: ROOT, encoding: 'utf-8', timeout: 30000, ...opts }).trim();
   } catch (e) {
@@ -931,27 +963,6 @@ export function runAcrossUtcDay(cmd, args = [], opts = {}) {
   const before = utcDay();
   const out = run(cmd, args, opts);
   return { out, days: daysSpanned(before, utcDay()) };
-}
-
-/**
- * Like {@link runAcrossUtcDay}, for a child that dates its output with the LOCAL
- * calendar day (lib/local-today.mjs) instead of the UTC one.
- *
- * Same midnight hazard, different midnight: a single capture taken before the
- * call fails a run that crosses the child's LOCAL midnight (#3816 is the UTC
- * version of exactly this). Reusing daysSpanned() is safe -- it is date
- * arithmetic over two YYYY-MM-DD strings and does not care which clock produced
- * them.
- *
- * @param {string} cmd - Executable to run.
- * @param {string[]} [args] - Arguments.
- * @param {object} [opts] - Passed through to run().
- * @returns {{out: string|null, days: string[]}} Output, and the local day(s) the call spanned.
- */
-export function runAcrossLocalDay(cmd, args = [], opts = {}) {
-  const before = localToday();
-  const out = run(cmd, args, opts);
-  return { out, days: daysSpanned(before, localToday()) };
 }
 
 /**

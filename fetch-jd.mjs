@@ -14,9 +14,11 @@
  *   node fetch-jd.mjs <url>
  *
  * JD text on stdout, exit 0, when a known ATS answers with real content.
- * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the page itself says the
- * posting is closed: a JobPosting past its validThrough date, closure text
- * in the visible page, or a page that answers HTTP 404 or 410.
+ * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the posting's own source
+ * says it is closed: an ATS API flag (Workday canApply: false, SmartRecruiters
+ * active: false, Zoho Recruit's filled state, UKG OpportunityIsClosed), closure
+ * text in the API's own description, a JobPosting past its validThrough date,
+ * closure text in the visible page, or a page that answers HTTP 404 or 410.
  * Exit 4 with `AMBIGUOUS_POSTING` on stdout, only with --visible, when the page lists several
  * postings, so a caller does not read the same listing in a browser as one JD.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
@@ -38,6 +40,7 @@
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { reportBodyWords } from './lib/jd-parse.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
@@ -101,8 +104,8 @@ Options:
     return;
   }
 
-  // The posting's own data says it is closed: the page's JobPosting, its visible
-  // text, or an ATS API flag such as Ashby's isListed: false. Say so with a
+  // The posting's own data says it is closed: an ATS API flag such as Workday's
+  // canApply: false, the page's JobPosting, or its visible text. Say so with a
   // distinct exit code instead of a plain miss, so a caller does not fall back
   // to a fetch that could return the JD from the visible page and score it.
   if (result.closed) {
@@ -121,7 +124,9 @@ Options:
 
   // The structured-page reader already includes the posting title in its text.
   const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
-  process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
+  const printed = header + markCappedAtsText(result.text, TEXT_CAP);
+  reportBodyWords(result, printed);
+  process.stdout.write(printed);
 }
 
 if (isMainModule(import.meta.url)) {

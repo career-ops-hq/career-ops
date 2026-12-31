@@ -1,6 +1,6 @@
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import { MAX_APPEARANCE_BYTES, normalizeAppearance } from "@/lib/appearance-schema.mjs";
 import { readJsonFile } from "@/lib/json-file.mjs";
@@ -16,9 +16,9 @@ const DAMAGED = "config/ui-appearance.json could not be read. Fix or delete it, 
 
 // "missing" (never saved, or deleted to reset) is not "damaged" (unreadable, broken JSON,
 // or a root that is not an object): a damaged file is shown to the user, never replaced.
-function current(): { state: "missing" } | { state: "ok"; value: Record<string, unknown> } | { state: "damaged" } {
+function current(from = file()): { state: "missing" } | { state: "ok"; value: Record<string, unknown> } | { state: "damaged" } {
   try {
-    const raw = readJsonFile(file(), undefined);
+    const raw = readJsonFile(from, undefined);
     if (raw === undefined) return { state: "missing" };
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { state: "damaged" };
     return { state: "ok", value: raw as Record<string, unknown> };
@@ -40,10 +40,17 @@ export async function PUT(req: Request) {
   }
   const body = await readJsonObject(req, { maxBytes: MAX_APPEARANCE_BYTES });
   if (!body) return Response.json({ error: "Expected a JSON object (and not an oversized one)." }, { status: 400 });
-  // Re-check the file now: it may have become damaged since the page loaded.
-  if (current().state === "damaged") return Response.json({ error: DAMAGED }, { status: 409 });
+  // The file a link leads to, so the save does not replace the link.
+  let target: string;
   try {
-    atomicWrite(file(), JSON.stringify(normalizeAppearance(body), null, 2));
+    target = resolveUserFileWriteTarget(file());
+  } catch {
+    return Response.json({ error: DAMAGED }, { status: 409 });
+  }
+  // Re-check the file now: it may have become damaged since the page loaded.
+  if (current(target).state === "damaged") return Response.json({ error: DAMAGED }, { status: 409 });
+  try {
+    atomicWrite(target, JSON.stringify(normalizeAppearance(body), null, 2));
     return Response.json({ ok: true });
   } catch {
     return Response.json({ error: "Could not write config/ui-appearance.json." }, { status: 500 });

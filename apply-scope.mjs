@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { chromiumSandboxStatus, withWindowPosition } from './lib/browser-launch.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { findReportNames } from './lib/output-names.mjs';
 import { pathIsInsideCanonical } from './tracker-utils.mjs';
 
 export class ApplyScopeError extends Error {
@@ -130,12 +131,18 @@ export function locateApplyReport(dataRoot, ref, io) {
   if (!Number.isInteger(wanted) || wanted < 0) return { ok: false, reason: 'missing' };
   const reportsDir = resolveInsideProject(dataRoot, 'reports');
   const names = io.list(reportsDir);
-  const match = names.find((name) => {
-    const parsed = /^(\d+)-/.exec(name);
-    return parsed != null && Number(parsed[1]) === wanted;
-  });
-  if (!match) return { ok: false, reason: 'missing' };
-  return { ok: true, path: resolveInsideProject(dataRoot, join('reports', match)) };
+  // Only real reports count. A reservation sentinel (`NNN-RESERVED.md`), a scan
+  // digest (`2026-11-01.md`) and a backup (`NNN-acme-2026-01-01.md.bak`) are not
+  // reports: counting one made a number that named one report read as shared.
+  const matches = findReportNames(wanted, names);
+  if (matches.length === 0) return { ok: false, reason: 'missing' };
+  // Two reports can carry one number (verify-pipeline.mjs Check 9 warns about
+  // exactly that). Picking the first would draft application answers from
+  // another role's evaluation, so the number names nothing until the caller
+  // says which file it meant — the same refusal `tracker.mjs delete --num` and
+  // set-status.mjs apply to a shared number.
+  if (matches.length > 1) return { ok: false, reason: 'ambiguous', candidates: matches };
+  return { ok: true, path: resolveInsideProject(dataRoot, join('reports', matches[0])) };
 }
 
 function printUsage() {

@@ -56,6 +56,12 @@ Your negotiation scripts live under "Your Negotiation Scripts" in `modes/_profil
 - Geographic discount pushback
 - Responses to an offer below target
 
+**Optional: an opening frame.** The example scripts each answer one moment. You can also keep a script for the start of the conversation, one that says how you will weigh the offer and asks the employer for specific things. Rewrite this example for your own role, and keep only what you will act on:
+
+> "I'll be weighing this offer on the value it creates for everyone it affects: the team, the company, me, and what it makes possible later. That applies to this offer only. A package that adds to that value will get the most from me, and one that only moves value from one side to the other will get the least. Could you tell me what the team needs from this role in its first year, who else depends on it, and what you could put into it besides salary, such as scope, start date, learning budget or an early review?"
+
+The example follows Step 3 of [S-H 3-Step Negotiation 1.0](https://github.com/GrahamAHarvey/s-h-3-step-negotiation) by Graham Harvey ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Steps 1 and 2 are the preparation.
+
 Comp research guidance sits just above them, under "Your Comp Targets". Don't put these in `modes/_shared.md`: it is a system file, and an update replaces it.
 
 ## Hooks (Optional)
@@ -74,6 +80,8 @@ Career-ops can integrate with external systems via Claude Code hooks. Example ho
   }
 }
 ```
+
+For an opt-in hook that asks for a reviewed diff before Claude Code edits your CV or profile, see [REVIEW_BEFORE_WRITE.md](REVIEW_BEFORE_WRITE.md).
 
 Save hooks in `.claude/settings.json` (Claude Code). OpenCode does not support hooks. For equivalent functionality, use custom commands (`.opencode/commands/`) or agents (`.opencode/agents/`) — see https://opencode.ai/docs/commands/.
 

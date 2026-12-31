@@ -19,6 +19,8 @@
  *                                     # Apply update after explicit confirmation.
  *                                     # Default channel: the newest published
  *                                     # release tag, not main's current tip.
+ *   node update-system.mjs apply --confirm --expect-ref career-ops-v2.0.0
+ *                                     # Stop if the offered target changed.
  *   node update-system.mjs apply --force --confirm
  *                                     # …and overwrite system files this
  *                                     # install edited locally (#2337). Without
@@ -51,7 +53,7 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
+import { accessSync, copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
 import { tmpdir } from 'os';
 import { randomBytes, timingSafeEqual } from 'crypto';
@@ -416,6 +418,7 @@ export const USER_PATHS = [
   '.env',
   'cv.md',
   'config/profile.yml',
+  'config/privacy.yml',
   'modes/_profile.md',
   'modes/_custom.md',
   'modes/_brief.md',
@@ -432,6 +435,7 @@ export const USER_PATHS = [
   'config/plugins.yml',
   'plugins.local/',
   'plugins.lock',
+  'templates.lock',
   'opencode.json',
   '.claude/settings.json',
   '.claude/hooks/',
@@ -3032,6 +3036,196 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
   return merged;
 }
 
+const UPDATE_PACK_REFUSAL = 'Refusing to update because the update could overwrite an installed template pack. '
+  + 'Fix the lock or restore it from a backup; without it, `apply --force` can replace pack files.';
+const ROLLBACK_PACK_REFUSAL = 'Refusing to roll back because that could overwrite an installed template pack. Nothing was changed. '
+  + 'Fix the lock or restore it from a backup, then run rollback again. If you cannot, move it aside: rollback then '
+  + 'treats pack files like any other file, and can replace them.';
+
+/**
+ * The template pack files `templates.mjs` installed in the checkout `root`, as
+ * templates.lock in the data root records them (#5951). They are the user's
+ * (DATA_CONTRACT.md), but they sit under `templates/`, a SYSTEM_PATHS entry, so
+ * no USER_PATHS prefix can name them. The lock is read here and not through
+ * lib/templates-install.mjs: mid-update, a module the target just replaced can
+ * import one that is not checked out yet. An entry that is not a file path
+ * inside its own `templates/<id>/` is ignored, so a bad lock cannot hold back
+ * system files elsewhere.
+ *
+ * @param {{root?: string, dataRoot?: string, refusal?: string}} [ctx] - `refusal`:
+ *   what the caller refuses to do, and how to go on, for the error below.
+ * @returns {string[]} repo-relative paths, whether or not each is on disk
+ * @throws when the lock exists but cannot be read: it could name any file
+ */
+export function installedPackFiles({ root = ROOT, dataRoot = root, refusal = UPDATE_PACK_REFUSAL } = {}) {
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const refuse = (reason, cause) => new Error(
+    `templates.lock ${reason}. ${refusal}`,
+    { cause },
+  );
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(join(dataRoot, 'templates.lock'), 'utf8'));
+  } catch (err) {
+    // A symlink that leads nowhere is a record out of reach, not a missing one.
+    if (err?.code === 'ENOENT' && !lstatSync(join(dataRoot, 'templates.lock'), { throwIfNoEntry: false })?.isSymbolicLink()) return [];
+    throw refuse(`could not be read (${err.message})`, err);
+  }
+  if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
+  // .native gives the on-disk letter case, which can differ from the one typed,
+  // but not every volume supports it.
+  const real = (p) => { try { return realpathSync.native(p); } catch { return realpathSync(p); } };
+  // Resolved outside the loop's catch: failing here must stop the update.
+  const checkout = real(root);
+  const base = realpathSync(dataRoot);
+  const found = [];
+  for (const [key, packs] of Object.entries(lock.checkouts)) {
+    // Records are grouped by the checkout's path from the data root.
+    let here = false;
+    try { here = real(resolve(base, key)) === checkout; } catch { /* not a folder that resolves, so not this one */ }
+    if (!here) continue;
+    for (const [id, record] of Object.entries(packs)) {
+      if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) continue;
+      found.push(...Object.keys(record.files).filter((file) =>
+        file.startsWith(`templates/${id}/`) && !file.endsWith('/') && pathPosix.normalize(file) === file));
+    }
+  }
+  return [...new Set(found)].sort();
+}
+
+/**
+ * Which paths the checkout must leave out so that no recorded pack file is
+ * lost. Every one that exists is listed, not only those the target ships by
+ * the same name: a target can also ship a file where the pack has its folder,
+ * or a folder where it has a file, and the checkout's collision checks refuse
+ * that only for paths they are given.
+ *
+ * @param {string[]} packFiles - installedPackFiles().
+ * @param {string[]} otherPaths - Paths the update acts on: the target's files and the tracked ones.
+ * @param {string} [root]
+ * @returns {{existing: string[], aliases: string[]}} `existing`: pack files on
+ *   disk. `aliases`: other paths that reach one of those same files, through
+ *   another letter case or a symlinked folder.
+ */
+export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
+  const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
+  const existing = packFiles.filter((file) => {
+    try {
+      return stat(file);
+    } catch (err) {
+      if (err?.code === 'ENOTDIR') return false; // the pack folder is a file now
+      throw err;
+    }
+  });
+  if (existing.length === 0) return { existing, aliases: [] };
+  const known = new Set(existing);
+  // A filesystem without file ids reports 0 for all of them, which identifies nothing.
+  const id = (file) => {
+    let s;
+    // A path that cannot be looked up, one below a regular file say, reaches no pack file.
+    try { s = stat(file); } catch { return null; }
+    return s && s.ino !== 0n ? `${s.dev}:${s.ino}` : null;
+  };
+  const ids = new Set(existing.map(id).filter(Boolean));
+  const aliases = [...new Set(otherPaths)].filter((file) => !known.has(file) && ids.has(id(file)));
+  return { existing, aliases };
+}
+
+/**
+ * Why the checkout cannot run when a pack file sits behind a symlinked folder:
+ * git replaces the link with a real folder to write anything below it, and the
+ * pack file is then gone from its path. A target that writes nothing there is
+ * fine.
+ *
+ * @param {string[]} packFiles - Installed pack files that are on disk.
+ * @param {string[]} preservedPaths - Paths the checkout leaves out.
+ * @param {string[]} upstreamFiles - Every file in the target tree.
+ * @param {string} [root]
+ * @returns {string | null}
+ */
+export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles, root = ROOT) {
+  const links = new Set(packFiles.map((file) => symlinkedAncestor(file, root)).filter(Boolean));
+  const preserved = new Set(preservedPaths);
+  for (const link of links) {
+    const below = `${foldedPath(link)}/`;
+    const written = upstreamFiles.find((file) => !preserved.has(file) && foldedPath(file).startsWith(below));
+    if (written) {
+      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, then run the update again.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The modules the template pack installer locks with. The first update that
+ * brings the installer runs before they are on disk, so apply() reads them from
+ * its target. They import only node builtins, so a copy loads from a folder of
+ * its own.
+ *
+ * @param {string} ref - Commit whose copies to use, if it has them, or '' for
+ *   the ones on disk. This runs them, so it must be a target apply() has
+ *   verified: the ref it leaves for rollback is written before that check.
+ * @returns {Promise<{tryAcquireDirLockSync: Function, releaseOrWarn: Function, canonicalLockPath: Function} | null>}
+ *   null when neither loads: the installer imports them too, so it cannot run either.
+ */
+async function templateLockModules(ref) {
+  const names = ['dir-lock.mjs', 'lock-path.mjs'];
+  // A file cut off by a kill can load and export nothing.
+  const complete = (m) => (['tryAcquireDirLockSync', 'releaseOrWarn', 'canonicalLockPath'].every((name) => typeof m[name] === 'function') ? m : null);
+  let dir = '';
+  if (ref) try {
+    dir = mkdtempSync(join(tmpdir(), 'career-ops-lock-'));
+    for (const name of names) writeFileSync(join(dir, name), gitShowRaw(`${ref}:lib/${name}`));
+    const [dirLock, lockPath] = await Promise.all(names.map((name) => import(pathToFileURL(join(dir, name)).href)));
+    const loaded = complete({ ...dirLock, ...lockPath });
+    if (loaded) return loaded;
+  } catch {
+    // Not in that commit.
+  } finally {
+    // A copy left in the temp folder is no reason to stop.
+    try { if (dir) rmSync(dir, { recursive: true, force: true }); } catch { /* left behind */ }
+  }
+  try {
+    return complete({ ...await import('./lib/dir-lock.mjs'), ...await import('./lib/lock-path.mjs') });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Take the lock `templates.mjs add` and `remove` hold on this checkout
+ * (acquireLocks() in lib/templates-install.mjs), so no pack file can appear
+ * between reading templates.lock and the last write. They always hold the
+ * checkout's own lock, wherever the data root is, so that one is enough, and it
+ * is only tried, never waited for.
+ *
+ * @param {string} ref - See templateLockModules().
+ * @param {string} busy - What to say when another process holds it.
+ * @returns {Promise<() => void>} releases it; safe to call twice
+ */
+async function lockTemplateInstalls(ref, busy) {
+  const modules = await templateLockModules(ref);
+  if (!modules) return () => {};
+  const { tryAcquireDirLockSync, releaseOrWarn, canonicalLockPath } = modules;
+  const lockDir = `${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`;
+  let held;
+  try {
+    held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
+    // A folder the lock cannot be made in answers like a busy one.
+    if (!held) accessSync(dirname(lockDir), fsConstants.W_OK);
+  } catch (err) {
+    throw new Error(`cannot lock templates.lock: ${err.message}`, { cause: err });
+  }
+  if (!held) {
+    throw new Error(`${busy} Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
+  }
+  return () => {
+    if (held) releaseOrWarn(held);
+    held = null;
+  };
+}
+
 export function staleSystemFiles(localFiles, remoteFiles, systemPaths, userPaths = USER_PATHS, configuredVariants = {}) {
   const remote = new Set([...remoteFiles].map(normalizeRepoPath));
   if (remote.size === 0) return [];
@@ -5519,9 +5713,27 @@ export function newerThanTarget(local, targetRef) {
  *   tag verbatim (e.g. `career-ops-v1.32.0`) or the literal `main`.
  */
 export async function resolveTargetRef(argv, env, ctx = {}) {
+  // A session offer can go stale before confirmation. Compare it with the
+  // normal channel resolution so the flag can never select a tag to install.
+  const expected = argvFlagValue(argv, '--expect-ref');
+  if (expected !== undefined) {
+    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+      throw new Error('Supply --expect-ref only once.');
+    }
+    if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
+      throw new Error('--expect-ref needs main or a career-ops-vX.Y.Z release tag.');
+    }
+  }
+  const checkOffer = (resolved) => {
+    if (expected !== undefined && expected !== resolved) {
+      throw new Error(`Update target changed from ${expected} to ${resolved}. Check again and confirm the new target.`);
+    }
+    return resolved;
+  };
+
   const runCurlGet = ctx.curlGet || curlGet;
   if (resolveChannel(argv, env) === 'main') {
-    return 'main';
+    return checkOffer('main');
   }
 
   const releaseRaw = await runCurlGet(RELEASES_API, [
@@ -5563,7 +5775,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
       'Retry, or run with --channel main to update from the latest commit on main instead.',
     );
   }
-  return tagName;
+  return checkOffer(tagName);
 }
 
 // ── DISMISS MARKER ──────────────────────────────────────────────
@@ -5781,6 +5993,8 @@ async function latestRelease(runCurlGet) {
  * Whenever a target was resolved (up-to-date, dismissed, update-available),
  * the answer also carries `web`: webComponentStatus() for the same target
  * (#3269). `status` stays about the core; `web` says whether web/ is behind.
+ * An offer names its own target_ref even without web/. On main the latest
+ * release notes can describe a different target entirely.
  *
  * @param {string[]} argv
  * @param {NodeJS.ProcessEnv} env
@@ -5800,7 +6014,10 @@ export async function checkStatus(argv, env, ctx = {}) {
   const web = await webComponentStatus(latest.tagName, webCtx);
   if (compareVersions(local, remote) >= 0) return { status: 'up-to-date', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
   if (dismissalCovers(marker, remote, latest.publishedAt)) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
-  return { status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}), reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web };
+  return {
+    status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}),
+    target_ref: latest.tagName, reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web,
+  };
 }
 
 /**
@@ -5964,6 +6181,7 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     status: 'update-available',
     local,
     remote,
+    target_ref: 'main',
     reason: systemTreeDrift
       ? 'system-files-changed'
       : (compareVersions(local, remote) < 0 ? 'version-changed' : 'main-commit-unresolved'),
@@ -6065,15 +6283,17 @@ function gitShowRaw(spec) {
  * doing it silently. Mirrors discover-ats.mjs and followup-seed.mjs.
  *
  * Lazy-imports `renameSyncWithRetry` (see the top-of-file self-loading note —
- * a static import of tracker-utils.mjs here would crash a pre-#1245 client's
- * old→new re-exec the same way a static scaffolder/ import would, #1706).
+ * a static import here would crash a pre-#1245 client's old→new re-exec the
+ * same way a static scaffolder/ import would, #1706). It comes from
+ * lib/rename-retry.mjs, not the tracker-utils.mjs re-export: apply() runs this
+ * before refreshDependencies(), and tracker-utils.mjs needs js-yaml.
  *
  * @param {string} filePath - Absolute path to write.
  * @param {string} content - Full file content.
  * @returns {Promise<void>}
  */
 async function writeGitignoreAtomic(filePath, content) {
-  const { renameSyncWithRetry } = await import('./tracker-utils.mjs');
+  const { renameSyncWithRetry } = await import('./lib/rename-retry.mjs');
   const tmpPath = `${filePath}.tmp-${process.pid}`;
   try {
     writeFileSync(tmpPath, content);
@@ -6510,6 +6730,8 @@ async function apply() {
     process.exit(1);
   }
 
+  // Set once the template install lock is held (step 3); every exit releases it.
+  let releaseTemplateInstalls = () => {};
   try {
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
@@ -6944,6 +7166,18 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
+    // Pack files this templates.lock records are the user's, so not even --force
+    // takes a release's version of one. One that is not on disk has nothing to
+    // keep, and one no record names is a local file like any other (3b). After a
+    // self-bootstrap the updater's own files are already the target's here; the
+    // parent puts them back when this throws.
+    releaseTemplateInstalls = await lockTemplateInstalls(
+      targetCommit,
+      'A template pack is being installed or removed, or a backup is copying one, so the update stopped.',
+    );
+    const packFiles = installedPackFiles({ dataRoot });
+    const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));
+    const packPreserved = [...packProtected.existing, ...packProtected.aliases];
 
     // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
     // so anything this install fixed locally and upstream has not adopted is
@@ -7049,7 +7283,7 @@ async function apply() {
     const atRisk = mergePathLists(
       locallyModifiedSystemFiles(updatePaths, targetCommit).filter((file) => !overlayHandled.has(file)),
       overlayKept.map((r) => r.file),
-    );
+    ).filter((file) => !packPreserved.includes(file));
     if (atRisk.length > 0) {
       console.log('');
       console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
@@ -7076,6 +7310,15 @@ async function apply() {
     if (configuredAtRisk.length > 0) {
       preservedPaths.push(...configuredAtRisk.filter((file) => !preservedPaths.includes(file)));
       console.log(`Keeping configured template variant(s) with local content: ${configuredAtRisk.join(', ')}`);
+    }
+    if (packPreserved.length > 0) {
+      preservedPaths.push(...packPreserved.filter((file) => !preservedPaths.includes(file)));
+      // Only a path the release also ships is news.
+      const shipped = new Set(configuredVariantRemoteFiles);
+      const kept = packPreserved.filter((file) => shipped.has(file));
+      if (kept.length > 0) console.log(`Keeping installed template pack file(s): ${kept.join(', ')}`);
+      const linked = symlinkedPackCollision(packProtected.existing, preservedPaths, upstreamTreeOutput.split('\0').filter(Boolean));
+      if (linked) throw new Error(linked);
     }
     // A preserved file is not checked out or staged, so a merge written into
     // it would be left uncommitted; it keeps its local version instead.
@@ -7254,8 +7497,8 @@ async function apply() {
     // converted to its checkout form only now, under the attributes the
     // checkout just installed, and written only over a regular file.
     try {
-      // Lazy, like the .gitignore write: see the top-of-file self-loading note.
-      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./tracker-utils.mjs') : {};
+      // Lazy and package-free, like the .gitignore write: see writeGitignoreAtomic().
+      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./lib/rename-retry.mjs') : {};
       for (const { file, content, copy } of overlayMerges) {
         writeOverlayFile(file, overlayCheckoutForm(file, content), { rename: renameSyncWithRetry });
         console.log(`Merged your overlay into the new upstream version: ${file} (your version before the merge: ${copy})`);
@@ -7294,7 +7537,7 @@ async function apply() {
         // so a preserved file with no upstream counterpart was backed up to
         // .bak by the block above and then unlinked by this one in the same run.
         const staleCandidates = staleSystemFiles(
-          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths), configuredVariants,
+          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths, packFiles), configuredVariants,
         );
         for (const f of staleCandidates) {
           if (isReferencedByPreservedFile(
@@ -7669,6 +7912,9 @@ async function apply() {
       remoteSystemPaths.filter((path) => !refusedSet.has(path)),
       targetCommit,
     );
+    // Held until here: a pack changed before the commit and this check would be
+    // staged as the update's, or reported as missing from it.
+    releaseTemplateInstalls();
     if (unmaterialized.length > 0) {
       console.error(`\nUpdate incomplete: v${local} → v${remote}`);
       console.error(`${unmaterialized.length} path(s) from the target manifest were not checked out:`);
@@ -7709,6 +7955,7 @@ async function apply() {
     }
 
   } finally {
+    releaseTemplateInstalls();
     // Remove lock
     if (!isReexec) releaseUpdateLock(ROOT);
   }
@@ -7974,10 +8221,63 @@ export function saveRollbackBackups(files, ctx = {}) {
   return { dir, saved };
 }
 
-function rollback() {
+/**
+ * Why rollback leaves a path alone for the sake of an installed template pack
+ * (#5951): it is a recorded pack file, or it stands where a folder that holds
+ * one does. A real folder is refused by rollbackSkipReason() anyway, but a
+ * symlink to one would be replaced.
+ *
+ * @param {string[]} packFiles - installedPackFiles().
+ * @param {string[]} paths - Every path rollback may restore or remove.
+ * @param {string} [root]
+ * @returns {Map<string, string>} path to reason
+ */
+function rollbackPackReasons(packFiles, paths, root = ROOT) {
+  const { existing, aliases } = protectedPackFiles(packFiles, paths, root);
+  const files = new Set([...existing, ...aliases]);
+  const reasons = new Map();
+  for (const path of paths) {
+    if (files.has(path)) reasons.set(path, 'is an installed template pack file; leaving it untouched');
+    else if (existing.some((file) => foldedPath(file).startsWith(`${foldedPath(path)}/`))) {
+      reasons.set(path, 'stands where an installed template pack has its folder; leaving it untouched');
+    }
+  }
+  return reasons;
+}
+
+/**
+ * The data root, whose templates.lock says which pack files rollback must
+ * leave alone. A path-resolver.mjs that is damaged or gone, as a killed update
+ * can leave it, may be hiding another data root, so rollback stops. Only an
+ * install that never had the file keeps its data in ROOT.
+ *
+ * @param {string} backup - The backup branch.
+ */
+async function rollbackDataRoot(backup) {
+  const file = 'path-resolver.mjs';
+  const source = [backup, 'HEAD'].find((ref) => {
+    try { gitQuiet('cat-file', '-e', `${ref}:${file}`); return true; } catch { return false; }
+  });
+  const present = existsSync(join(ROOT, file));
+  if (!present && !source) return ROOT;
+  try {
+    return (await import('./path-resolver.mjs')).getCareerOpsRoot();
+  } catch (err) {
+    if (err?.name === 'UnsafeDataRootError') throw err;
+    throw new Error(
+      `${file} could not be loaded (${err.message}), so rollback cannot tell where templates.lock is. Nothing was changed. `
+      + `${source ? `Run \`git checkout ${source} -- ${file}\`` : `Move ${file} aside`}, then run rollback again.`,
+      { cause: err },
+    );
+  }
+}
+
+async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  // Set once the template install lock is held; every exit releases it.
+  let releaseTemplateInstalls = () => {};
   try {
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
@@ -7987,6 +8287,13 @@ function rollback() {
     }
 
     console.log(`Rolling back to: ${latest}`);
+    // Pack files this templates.lock records are the user's, as in apply().
+    // Read before anything is written, and no pack may change until the end.
+    releaseTemplateInstalls = await lockTemplateInstalls(
+      '',
+      'A template pack is being installed or removed, a backup is copying one, or an update is still running, so the rollback stopped. Nothing was changed.',
+    );
+    const packFiles = installedPackFiles({ dataRoot: await rollbackDataRoot(latest), refusal: ROLLBACK_PACK_REFUSAL });
     const userPaths = effectiveUserPaths();
     const warnRejected = (origin) => (path, reason) => {
       console.error(`Rollback: ignoring unsafe ${origin} path ${JSON.stringify(path)} — ${reason}.`);
@@ -8116,9 +8423,11 @@ function rollback() {
     // Why rollback leaves a path untouched, read before anything is written,
     // so the dirty check below counts only files rollback will change.
     const skipReasons = new Map();
-    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+    const rollbackPaths = mergePathLists(restoreFiles, removalCandidates);
+    const packReasons = rollbackPackReasons(packFiles, rollbackPaths);
+    for (const file of rollbackPaths) {
       try {
-        const reason = rollbackSkipReason(file);
+        const reason = packReasons.get(file) || rollbackSkipReason(file);
         if (reason) skipReasons.set(file, reason);
       } catch (err) {
         throw new Error(`could not inspect ${file}: ${err.message}`);
@@ -8315,8 +8624,10 @@ function rollback() {
       console.error('Run `npm install` so it matches the restored package.json.');
       process.exitCode = 1;
     }
+    releaseTemplateInstalls();
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
   } catch (err) {
+    releaseTemplateInstalls();
     console.error('Rollback failed:', err.message);
     process.exit(1);
   }
@@ -8421,10 +8732,10 @@ if (isCli) {
       case 'check': await check(); break;
       case 'status': console.log(`career-ops v${formatLocalVersion()}`); break;
       case 'apply': await apply(); break;
-      case 'rollback': rollback(); break;
+      case 'rollback': await rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

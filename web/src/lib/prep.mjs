@@ -24,11 +24,65 @@ export function countDone(file, items, ticks) {
 
 export const MAX_TASK_TEXT = 300;
 
+/**
+ * The most a saved progress state may weigh: its compact JSON, in UTF-8 bytes,
+ * the same bytes the viewer sends. Measured, not derived from the task limits
+ * below, because a character can take 1 to 6 bytes once encoded and escaped,
+ * and the keys (company slugs, `file::text` ticks) count toward it too.
+ * 8 MiB is about 22,500 full-length ASCII tasks, or 8,600 in CJK.
+ */
+export const PROGRESS_STATE_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Room on top of the state limit for the edit a save carries. */
+export const PROGRESS_EDIT_BYTES = 1024 * 1024;
+
+/**
+ * The state limit for one save: PROGRESS_STATE_MAX_BYTES, or the size of the
+ * state already saved when that is larger (progress saved before the limit
+ * existed), so a state the GET returns can always be saved again. Pass the
+ * saved state's progressBytes, not the file size, so pretty-printing never
+ * grows the allowance.
+ * @param {number} savedStateBytes progressBytes of the saved state, 0 when there is none
+ */
+export function progressStateLimit(savedStateBytes) {
+  return Math.max(PROGRESS_STATE_MAX_BYTES, savedStateBytes);
+}
+
+/**
+ * Compact JSON size of a state, in UTF-8 bytes, counting every tick and every
+ * task's `done` at its longer spelling (`false`). Re-ticking or unticking a box
+ * already ticked once, and a task's `done` flag, therefore never change the
+ * measure, so those saves can't shrink or grow the allowance the next save
+ * gets. The first tick of a guide item adds a key and grows the measure like
+ * any other addition, so on a state already at its limit (including a
+ * grandfathered one) that first tick is refused.
+ */
+export function progressBytes(state) {
+  const ticks = Object.fromEntries(Object.keys(state.ticks || {}).map((k) => [k, false]));
+  const tasks = Object.fromEntries(
+    Object.entries(state.tasks || {}).map(([c, list]) => [c, list.map((t) => ({ ...t, done: false }))]),
+  );
+  return new TextEncoder().encode(JSON.stringify({ ticks, tasks })).length;
+}
+
 /** True when a saved task is longer than the limit. The API refuses such input
  *  instead of shortening it, so a save never loses part of what the user typed. */
 export function hasOversizedTask(raw) {
   const tasks = raw && typeof raw === "object" && raw.tasks && typeof raw.tasks === "object" ? Object.values(raw.tasks) : [];
   return tasks.some((list) => Array.isArray(list) && list.some((t) => t && typeof t.text === "string" && t.text.length > MAX_TASK_TEXT));
+}
+
+const MAX_TASKS = 200;
+const MAX_COMPANIES = 500;
+const hasTasks = (list) => Array.isArray(list) && list.length > 0;
+
+/** Why these task lists can't be kept whole, or "". Refused for the same
+ *  reason: dropping the last one would lose a task the page shows as saved. */
+export function taskLimitError(raw) {
+  const tasks = raw && typeof raw === "object" && raw.tasks && typeof raw.tasks === "object" ? Object.values(raw.tasks) : [];
+  if (tasks.some((list) => Array.isArray(list) && list.length > MAX_TASKS)) return `A company can have at most ${MAX_TASKS} tasks. Remove one first.`;
+  // A company whose last task was removed keeps an empty list, which must not take a place from one with tasks.
+  return tasks.filter(hasTasks).length > MAX_COMPANIES ? `Tasks can be kept for at most ${MAX_COMPANIES} companies.` : "";
 }
 
 /** Coerce untrusted JSON into { ticks, tasks }. Never throws. */
@@ -39,11 +93,14 @@ export function normalizeProgress(raw) {
     for (const [k, v] of Object.entries(raw.ticks).slice(0, 5000)) if (typeof v === "boolean" && k !== "__proto__") out.ticks[k] = v;
   }
   if (raw.tasks && typeof raw.tasks === "object" && !Array.isArray(raw.tasks)) {
-    for (const [company, list] of Object.entries(raw.tasks).slice(0, 500)) {
+    const lists = Object.entries(raw.tasks);
+    // Empty lists last, so only they are dropped when taskLimitError() finds nothing to refuse.
+    const kept = [...lists.filter(([, list]) => hasTasks(list)), ...lists.filter(([, list]) => !hasTasks(list))].slice(0, MAX_COMPANIES);
+    for (const [company, list] of kept) {
       if (!Array.isArray(list) || company === "__proto__") continue; // never let a key reach the prototype
       out.tasks[company] = list
         .filter((t) => t && typeof t.id === "string" && typeof t.text === "string")
-        .slice(0, 200)
+        .slice(0, MAX_TASKS)
         .map((t) => ({ id: t.id.slice(0, 40), text: t.text.slice(0, MAX_TASK_TEXT), done: t.done === true }));
     }
   }

@@ -11,7 +11,7 @@
 // missing roles. Whether a miss is a one-off (an agency or aggregator posting,
 // an off-target role) is the caller's judgment, recorded with --note.
 
-import { appendFileSync, existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -20,7 +20,8 @@ import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { appendLedgerRows, normalizeCompany } from './tracker-utils.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -64,21 +65,22 @@ export function atsFromUrl(url) {
   // A stray % in a pasted URL ("100%-remote") is not a valid escape and makes
   // decodeURIComponent throw; keep such a segment as written.
   const decode = (segment) => { try { return decodeURIComponent(segment); } catch { return segment; } };
-  const seg = u.pathname.split('/').filter(Boolean).map(decode);
+  const raw = u.pathname.split('/').filter(Boolean);
+  const seg = raw.map(decode);
   if (/(^|\.)greenhouse\.io$/.test(host)) {
-    if (seg[0] === 'v1' && seg[1] === 'boards' && seg[2]) return { ats: 'greenhouse', slug: seg[2].toLowerCase(), host };
-    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), host };
+    if (seg[0] === 'v1' && seg[1] === 'boards' && seg[2]) return { ats: 'greenhouse', slug: seg[2].toLowerCase(), board: raw[2], host };
+    if (seg[0] && !['embed', 'v1'].includes(seg[0])) return { ats: 'greenhouse', slug: seg[0].toLowerCase(), board: raw[0], host };
     const forParam = u.searchParams.get('for');
     if (forParam) return { ats: 'greenhouse', slug: forParam.toLowerCase(), host };
   }
   if (/^api\.(?:eu\.)?lever\.co$/.test(host)) {
-    if (seg[0] === 'v0' && seg[1] === 'postings' && seg[2]) return { ats: 'lever', slug: seg[2].toLowerCase(), host };
+    if (seg[0] === 'v0' && seg[1] === 'postings' && seg[2]) return { ats: 'lever', slug: seg[2].toLowerCase(), board: raw[2], host };
   } else if (/(^|\.)lever\.co$/.test(host) && seg[0]) {
-    return { ats: 'lever', slug: seg[0].toLowerCase(), host };
+    return { ats: 'lever', slug: seg[0].toLowerCase(), board: raw[0], host };
   }
-  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), host };
+  if (host === 'jobs.ashbyhq.com' && seg[0]) return { ats: 'ashby', slug: seg[0].toLowerCase(), board: raw[0], host };
   if (host === 'api.ashbyhq.com' && seg[0] === 'posting-api' && seg[1] === 'job-board' && seg[2]) {
-    return { ats: 'ashby', slug: seg[2].toLowerCase(), host };
+    return { ats: 'ashby', slug: seg[2].toLowerCase(), board: raw[2], host };
   }
   if (host === 'apply.workable.com' && seg[0]) {
     if (seg[0].toLowerCase() === 'j' && seg[1] && seg[1].toLowerCase() !== 'j') return { ats: 'workable', slug: null, host };
@@ -115,13 +117,18 @@ export function atsFromUrl(url) {
   return { ats: null, host };
 }
 
-export function careersUrlFor({ ats, slug, workdayHost, host }) {
+// slug is lowercased and decoded so it can be compared with portals.yml entries
+// and the reverse-sweep lists; board is the id as the URL wrote it. The URL is
+// built from board: Lever ids are case-sensitive (api.lever.co/v0/postings/AIFund
+// answers, /aifund is a 404), and an Ashby id with a space only answers encoded.
+export function careersUrlFor({ ats, slug, board, workdayHost, host }) {
   if (!slug) return null;
+  const id = board || slug;
   switch (ats) {
-    case 'greenhouse': return `https://job-boards.greenhouse.io/${slug}`;
+    case 'greenhouse': return `https://job-boards.greenhouse.io/${id}`;
     // An EU board (jobs.eu.lever.co, api.eu.lever.co) is not the US board of the same slug.
-    case 'lever': return REGIONAL_BOARD_URL_BUILDERS.lever[host?.endsWith('.eu.lever.co') ? 'eu' : 'us'](slug);
-    case 'ashby': return `https://jobs.ashbyhq.com/${slug}`;
+    case 'lever': return REGIONAL_BOARD_URL_BUILDERS.lever[host?.endsWith('.eu.lever.co') ? 'eu' : 'us'](id);
+    case 'ashby': return `https://jobs.ashbyhq.com/${id}`;
     case 'workable': return `https://apply.workable.com/${slug}`;
     // A portal keeps its own host: jobs-acme.icims.com is not careers-jobs-acme.icims.com.
     case 'icims': return host ? `https://${host}/jobs` : `https://careers-${slug}.icims.com/jobs`;
@@ -412,6 +419,8 @@ export function loadDatasets(dir) {
 
 const clean = (s) => String(s ?? '').replace(/[\t\r\n]+/g, ' ').trim();
 
+// Call it with the lock on `file` held, so that the check for a logged URL and the
+// append (or the undo of a failed one) see the same file.
 export function appendMiss(file, posting, result, note, date) {
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const key = seenJobKey(posting.url);
@@ -421,9 +430,7 @@ export function appendMiss(file, posting, result, note, date) {
   });
   if (logged) return false;
   const row = [date, posting.url, posting.company, posting.title, result.gap, result.fix, note].map(clean).join('\t');
-  // An unterminated last row (a hand edit) is closed first, or the new row fuses onto it.
-  const lead = existing ? (existing.endsWith('\n') ? '' : '\n') : MISSES_HEADER + '\n';
-  appendFileSync(file, lead + row + '\n');
+  appendLedgerRows(file, (existing ? '' : MISSES_HEADER + '\n') + row + '\n', { rollback: 'own' });
   return true;
 }
 
@@ -450,7 +457,7 @@ async function main() {
   const result = diagnose(posting, ctx);
   const log = args.includes('--log');
   const logged = log && result.gap !== 'surfaced'
-    ? appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday())
+    ? await withPipelineLock(MISSES_PATH, () => appendMiss(MISSES_PATH, posting, result, flagValue(args, '--note') || '', localToday()), { maxWaitMs: 8_000 })
     : false;
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ...posting, ...result, meaning: GAPS[result.gap], logged }, null, 2));

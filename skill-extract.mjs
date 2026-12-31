@@ -51,7 +51,7 @@ export const SKILL_TOKENS = [
   'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
-  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark',
+  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark', 'PySpark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
   'Machine Learning', 'Computer Vision', 'NLP',
@@ -268,7 +268,10 @@ const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 // that closes "e.g." or "i.e.", in any letter case, ends no sentence ("e.g. Go
 // to build services"); after another abbreviation, such as "U.S.", it can.
 // GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
-const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
+// A blank line is no start of its own: the next line with text has one. Trying
+// each blank line read the rest of the run every time, so 40,000 of them in a
+// row took about 9 seconds.
+const SENTENCE_START = String.raw`(?:^(?![^\S\r\n\u2028\u2029]*[\r\n\u2028\u2029])(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
 
 // At the start of a sentence or a list item, grammar capitalizes the verb too.
 // There "Go" followed by a word the verb takes reads as the verb: "Go above
@@ -433,6 +436,9 @@ export const CANONICAL = {
   'react js': 'React', 'vue': 'Vue.js', 'vue js': 'Vue.js',
   'next js': 'Next.js', 'node js': 'Node.js',
   'sklearn': 'scikit-learn',
+  // PySpark is Spark's Python API, not a separate engine: a CV that lists it
+  // knows Spark, so without this alias upskill reported Spark as a gap for it.
+  'pyspark': 'Spark',
   'large language model': 'LLMs', 'large language models': 'LLMs',
   'retrieval-augmented generation': 'RAG', 'retrieval augmented generation': 'RAG',
   'natural language processing': 'NLP',
