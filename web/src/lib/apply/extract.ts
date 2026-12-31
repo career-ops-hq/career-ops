@@ -1,5 +1,6 @@
 import type { Page, Frame } from "playwright-core";
 import { askedAs } from "./asked-as.mjs";
+import { CONSENT_LABEL } from "./sensitive-questions.mjs";
 
 export type ApplyField = {
   id: string; // our stable handle, also set as data-co-field on the live element
@@ -42,7 +43,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
   // This read's own mark on each control. When a later read has marked them since, this
   // one leaves that read's ids alone: the form may have changed.
   const read = tag ? crypto.randomUUID() : "";
-  const data = await ctx.evaluate((read) => {
+  const data = await ctx.evaluate(({ read, consentWords }) => {
+    const consentPattern = new RegExp(consentWords, "i");
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
     // before this cut, so a star past 160 characters is not lost and a star
@@ -336,9 +338,9 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
             return text || value;
           };
           const options = boxes.map((box, i) => optionText(box, i)).filter(Boolean);
-          // Same words the fill step treats as consent. Kept here because this
-          // callback runs in the page and cannot import the Node helper.
-          const consentLabel = (text: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(text);
+          // The fill step's own rule (CONSENT_LABEL). It comes in as text because
+          // this callback runs in the page and cannot import the Node helper.
+          const consentLabel = (text: string) => consentPattern.test(text);
           boxes.forEach((box, i) => {
             const shown = optionText(box, i) || String(i);
             // A shared consent sentence is stored as the control value above.
@@ -391,7 +393,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
-  }, read);
+  }, { read, consentWords: CONSENT_LABEL.source });
 
   const { ids, asked } = askedAs(data.questions ?? [], known, "co");
   const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));

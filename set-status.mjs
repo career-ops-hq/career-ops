@@ -55,7 +55,8 @@
  *
  * Exit codes: 0 success (including no-op re-runs) · 1 usage error,
  * non-canonical state, unreadable states.yml, or non-retryable lock/write failure ·
- * 2 row not found or unreadable tracker · 3 ambiguous company match ·
+ * 2 row not found or unreadable tracker · 3 ambiguous company match, or a row
+ * whose Status cell cannot be told apart ·
  * 4 tracker lock timeout (busy — retry later).
  *
  * --undo takes back the row's last logged status change: it restores the
@@ -120,11 +121,11 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'node:crypto';
-import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
+import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, splitTrackerRow, EXTRA_CELL_NOTICE, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell,
+  resolveTrackerPath, readUserText, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell,
   prependNote, hasNoteEntry, normalizeCompany, cell, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
   appendLedgerRows, companiesMatchIgnoringCorporateForm,
 } from './tracker-utils.mjs';
@@ -582,7 +583,7 @@ const lock = await acquireTrackerLockForCli(APPS_FILE, { dryRun: flags.dryRun, f
 
 let content;
 try {
-  content = readFileSync(APPS_FILE, 'utf-8');
+  content = readUserText(APPS_FILE, readFileSync(APPS_FILE));
 } catch (err) {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
@@ -890,7 +891,9 @@ const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null
 try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
   // every other cell exactly as parsed.
-  const parts = splitTrackerCells(rawLine);
+  const setsStatus = !flags.keepStatus && !undoneAlready;
+  const parts = splitTrackerRow(rawLine, colmap, setsStatus ? ['status'] : [], parseOptions);
+  if (!parts) failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
   while (parts.length <= Math.max(colmap.status, colmap.notes ?? 0)) parts.push('');
 
   const replaceCellValue = (index, value) => {
@@ -908,7 +911,7 @@ try {
   };
 
   // A cell already back at the prior status keeps what else it holds, like a date.
-  statusChanged = !flags.keepStatus && !undoneAlready && parts[colmap.status].trim() !== newStatus;
+  statusChanged = setsStatus && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
