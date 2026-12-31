@@ -13,9 +13,9 @@
  *   node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { isMainModule } from '../lib/is-main-module.mjs';
@@ -54,6 +54,16 @@ export function collectPendingJobs(pipelineText) {
 function firstLine(text, max = 200) {
   const line = String(text ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/**
+ * The failure line to report for a subprocess: gemini-eval's own error line
+ * (marked ❌) wins over warnings it printed first (⚠️ ... not found), then any
+ * other non-empty output, then the caller's fallback.
+ */
+export function failureLine(stderr, fallback = '') {
+  const lines = String(stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return firstLine(lines.find((l) => l.startsWith('❌')) ?? lines[0] ?? fallback);
 }
 
 /**
@@ -119,7 +129,7 @@ export async function evaluateJob(job, io) {
         if (score === null) return { job, status: 'failed', stage: 'eval', error: 'gemini-eval produced no SCORE_SUMMARY score' };
         return { job, status: 'evaluated', score, archetype: summary.archetype || '', legitimacy: summary.legitimacy || '', report: r.stdout };
       }
-      last = firstLine(r.stderr) || `gemini-eval exited ${r.status}`;
+      last = failureLine(r.stderr, `gemini-eval exited ${r.status}`);
       const kind = classifyFailure(r.stderr);
       if (kind === 'permanent') break;
       if (kind === 'rate-limit' && n < attempts) await sleep(RATE_LIMIT_WAIT_MS);
@@ -172,11 +182,50 @@ export function buildReport(results, generatedAt) {
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
+/** Resolve a path through symlinks, following the nearest existing ancestor for a path not yet created. */
+function canonicalPath(target) {
+  let probe = resolve(target);
+  const tail = [];
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(basename(probe));
+    probe = parent;
+  }
+  let base = probe;
+  try {
+    base = realpathSync(probe);
+  } catch {
+    // keep the resolved path when realpath cannot read the ancestor
+  }
+  return tail.length ? join(base, ...tail) : base;
+}
+
+function isInside(child, parent) {
+  const rel = relative(parent, child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
+/** Refuse report destinations under the protected data/ or reports/ directories. */
+export function assertReportDestination(outPath, dataRoot) {
+  const dest = canonicalPath(outPath);
+  const roots = [...new Set([dataRoot, CODE_ROOT, process.cwd()].filter(Boolean).map(canonicalPath))];
+  for (const root of roots) {
+    for (const name of ['data', 'reports']) {
+      if (isInside(dest, canonicalPath(join(root, name)))) {
+        throw new Error(`refusing to write a report under protected ${name}/ directory: ${outPath}`);
+      }
+    }
+  }
+  return outPath;
+}
+
 /**
  * Evaluate `limit` pending jobs (all when null) and write the report to a new
- * path. Refuses to overwrite an existing file.
+ * path. Refuses to overwrite an existing file and to write under data/ or reports/.
  */
 export async function runReport({ dataRoot, pipelinePath, outPath, now = new Date(), limit = null, io, attempts = DEFAULT_ATTEMPTS }) {
+  assertReportDestination(outPath, dataRoot);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
   const pipelineText = readFileSync(pipelinePath, 'utf8');
   let jobs = collectPendingJobs(pipelineText);
@@ -233,7 +282,8 @@ async function main() {
     console.log(`Usage: node scripts/gemini-pipeline-eval-report.mjs [--out <file.md>] [--limit N] [--model <id>]
 
 Reads pending jobs from data/pipeline.md, checks their JD with fetch-jd.mjs (exit 3 = closed),
-evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report.
+evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report
+(default: output/gemini-pipeline-eval-<timestamp>.md).
 Nothing under data/, reports/, scan history or the applications tracker is written.`);
     return;
   }
@@ -246,7 +296,7 @@ Nothing under data/, reports/, scan history or the applications tracker is writt
   const dataRoot = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(dataRoot);
   const now = new Date();
-  const outPath = resolve(value('--out') ?? join(process.cwd(), 'results', `gemini-pipeline-eval-${stamp(now)}.md`));
+  const outPath = resolve(value('--out') ?? join(process.cwd(), 'output', `gemini-pipeline-eval-${stamp(now)}.md`));
   const limitGiven = argv.some((a) => a === '--limit' || a.startsWith('--limit='));
   const limit = parseLimit(limitGiven ? (value('--limit') ?? '') : null);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
