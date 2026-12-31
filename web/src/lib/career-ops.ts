@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mjs";
@@ -13,13 +13,14 @@ import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox, reportPostingUrls } from "@/lib/inbox-pending.mjs";
+import { reportShift } from "@/lib/report-shift.mjs";
 import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
 import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
@@ -153,9 +154,23 @@ const warnedReports = new Set<string>();
  *  So does one that cannot be read, with a warning: its posting stays in the
  *  inbox, and one bad file does not take the list down. */
 function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const read = linkedReportValueReader(root, "readInbox", "report-posting-urls", reportPostingUrls);
+  return (app) => read(app) ?? [];
+}
+
+/** The shift each tracker row's own linked report records (#8281), or null.
+ *  Read and cached per report as the posting URLs are, but from the link the
+ *  report page opens, so the row shows the shift that page shows. */
+export function linkedShiftReader(): (app: { report?: string }) => ReturnType<typeof reportShift> {
+  return linkedReportValueReader(careerOpsRoot(), "pipeline", "report-shift", reportShift, firstMarkdownLinkTarget, true);
+}
+
+/** One cached value per linked report; the reading rules are on
+ *  linkedReportUrlReader. `caller` names the reader in the warning. */
+function linkedReportValueReader<V>(root: string, caller: string, kind: string, parse: (markdown: string) => V, readTarget = soleMarkdownLinkTarget, stopOnReadError = false): (app: { report?: string }) => V | null {
   const dirs = [...trackerLinkDirs(root), root];
   return (app) => {
-    for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
+    for (const file of linkedReportPaths(app, root, readTarget, dirs)) {
       try {
         // containedRealpath's check, inline as in readLinkedReport: only a
         // missing report is "not found"; any other resolution failure (EACCES,
@@ -168,17 +183,22 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
           throw err;
         }
         if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
-        const urls = cachedFileValue(file, "report-posting-urls", reportPostingUrls);
-        if (urls) return urls;
+        const value = cachedFileValue(file, kind, parse);
+        // The first report read answers, as readLinkedReport does.
+        return value;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         // Keyed by the row's link: a symlinked folder gives one report two paths.
-        if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
-        warnedReports.add(`${root}\0${app.report}`);
-        console.warn(`readInbox: report ${path.relative(root, file)} could not be read (${code})`);
+        if (code === "ENOTDIR") continue;
+        if (!warnedReports.has(`${root}\0${app.report}`)) {
+          warnedReports.add(`${root}\0${app.report}`);
+          console.warn(`${caller}: report ${path.relative(root, file)} could not be read (${code})`);
+        }
+        // The report page stops here too. ENOENT: gone between resolve and read.
+        if (stopOnReadError && code !== "ENOENT") return null;
       }
     }
-    return [];
+    return null;
   };
 }
 
@@ -384,15 +404,57 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+export type StaleThreshold = {
+  /** Days after which an open or unchecked posting reads "Stale"; 0 means never. */
+  days: number;
+  /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
+  error: string | null;
+};
+
+/** Days after which a card reads "Stale": `max_posting_age_days` from
+ *  portals.yml, or the default when the file or the key is absent or the
+ *  value is not a positive whole number. A missing file is a valid setup and
+ *  is not reported. A file that cannot be read or parsed is not the same as a
+ *  missing one: the default still applies, so the page renders, and `error`
+ *  says what is wrong so the page can show it. */
+export function readStaleThreshold(): StaleThreshold {
+  let read: StaleThreshold | null;
+  try {
+    read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
+      // loadYaml reads a blank or comments-only file as null: not configured
+      // yet, which onboarding reports, so it is not an error here.
+      let doc: unknown;
+      try {
+        doc = loadYaml(text);
+      } catch {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
+      }
+      if (doc === undefined || doc === null) return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      if (typeof doc !== "object" || Array.isArray(doc)) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml must contain a YAML mapping" };
+      }
+      return { days: staleAfterDays((doc as Record<string, unknown>).max_posting_age_days), error: null };
+    });
+  } catch (error) {
+    // cachedFileValue returns null for ENOENT and rethrows every other failure.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { days: DEFAULT_STALE_AFTER_DAYS, error: `could not read portals.yml${code ? ` (${code})` : ""}` };
+  }
+  return read ?? { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
- *  board's posting date, and the last conclusive still-open check, keyed by row
- *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
- *  Reads scan-history.tsv and liveness-checks.tsv only; never fetches. A
- *  missing file or module leaves every fact unknown ("unchecked"), never guessed. */
+ *  board's posting date, the last still-open check (conclusive, or uncertain
+ *  when no check could tell), and whether the posting is older than
+ *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
+ *  posting URL when the tracker cell has none. Reads scan-history.tsv,
+ *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
+ *  module leaves every fact unknown ("unchecked"), never guessed. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
+  staleAfter: number = readStaleThreshold().days,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
@@ -400,7 +462,7 @@ export async function readAwaitingAges(
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -413,6 +475,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleThreshold().days,
   );
 }
 
@@ -916,8 +979,10 @@ export function rememberFact(fact: string): "ok" | "deduped" | "error" {
   const f = normalizeMemoryFact(fact);
   if (!f) return "deduped";
   const note = `- ${f}`;
-  const p = profilePath();
   try {
+    // The file a link leads to, so the save does not replace the link. Before the
+    // read, so a link that changes meanwhile cannot send this text to another file.
+    const p = resolveUserFileWriteTarget(profilePath());
     fs.mkdirSync(path.dirname(p), { recursive: true });
     let md = "";
     try {

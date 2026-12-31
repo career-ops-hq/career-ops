@@ -39,7 +39,7 @@ try {
 
 import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { appendToPipeline, appendToScanHistory, saveOrWarn, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -568,9 +568,9 @@ async function main(args) {
     if (added.length > 0) {
       newAdded = await appendToPipeline(added);
       gate.counts.seen += added.length - newAdded;
-      await appendToScanHistory(added, localToday(), 'added');
+      await saveOrWarn(SCAN_HISTORY_PATH, () => appendToScanHistory(added, localToday(), 'added'));
     }
-    await writeRunLog({ found, counts: gate.counts, newAdded, queries: searches.length, errors: errorCount });
+    await saveOrWarn('scan-runs.tsv', () => writeRunLog({ found, counts: gate.counts, newAdded, queries: searches.length, errors: errorCount }));
   }
 
   // Literal per site, not a template: the banner title is a contract tests/
