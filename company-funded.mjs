@@ -370,7 +370,7 @@ const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(\s+${LEAD_AD
 const SENTENCE_CLOSER = String.raw`["'\u2019\u201d\u00bb)\]]`;
 const CLAUSE_WORDS = 'after|although|amid|and|because|before|but|despite|following|for|if|on|once|since|though|until|when|while|with';
 const ABOUT_AMOUNT = String.raw`(?:(?:an?|about|additional|almost|another|approximately|around|estimated|extra|nearly|over|reported|roughly|some)\s+){0,3}`;
-const RAISE_WORDS = String.raw`(?:\s+(?!(?:${CLAUSE_WORDS}|to(?!\s+${ABOUT_AMOUNT}[$€£\d])|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))(?!\w-))(?:(?:[a-z]\.)+|(?:approx|est|no)\.|(?:[^\s$€£,;:.!?]|[.!?](?=[^\s.!?])(?!${SENTENCE_CLOSER}+(?:[\s.!?]|$)))+)(?=\s|$|[$€£,;:.!?])){0,5}`;
+const RAISE_WORDS = String.raw`(?:\s+(?!(?:${CLAUSE_WORDS}|to(?!\s+${ABOUT_AMOUNT}[$€£\d])|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))(?![\w-]))(?:(?:[a-z]\.)+|(?:approx|est|no)\.|(?:[^\s$€£,;:.!?]|[.!?](?=[^\s.!?])(?!${SENTENCE_CLOSER}+(?:[\s.!?]|$)))+)(?=\s|$|[$€£,;:.!?])){0,5}`;
 // A comma may part two modifiers ("new, non-dilutive funding"), but not a new verb ("prices, closes
 // $50M round") or a new clause ("wages, but funding remains tight"). An amount under six digits
 // counts when the funding noun or the investors follow it ("$50,000 in pre-seed funding", "$50,000
