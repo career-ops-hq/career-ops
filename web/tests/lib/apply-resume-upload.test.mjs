@@ -413,6 +413,9 @@ test("attaching a CV reports another CV that a field of the same form still hold
     assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/cv.pdf")), [], "the same CV");
     assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/other-cv.pdf")), ["cv-may-remain"], "a field no longer listed");
     assert.deepEqual([namesOn(one), namesOn(two)], [["other-cv.pdf"], ["cv.pdf"]]);
+    two.unreadable = true;
+    assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/other-cv.pdf")), ["cv-may-remain"], "that field cannot be read");
+    two.unreadable = false;
     assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2], "/fixture/other-cv.pdf")), []);
     two.failure = new Error("not attached");
     assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf")), ["cv-may-remain"], "the upload failed");

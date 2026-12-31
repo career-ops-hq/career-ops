@@ -682,10 +682,12 @@ async function anotherCvLeft(s: Session, frame: Frame, cv: string): Promise<bool
     if (sent.cv === cv || sent.frame.isDetached()) continue;
     if (sent.frame === frame) {
       const box = frame.locator(`[data-co-field="${cssAttr(sent.field)}"]`);
-      const held = await box.count().catch(() => 0) ? await filesOn(box.first()).catch(() => null) : null;
+      if (!(await box.count().catch(() => 1))) continue;
+      const held = await filesOn(box.first()).catch(() => null);
       // An upload that was never read back is any file there that is not this CV's.
       const isThisCv = (file: string) => s.cvFiles?.some((own) => own.cv === cv && own.frame === frame && own.field === sent.field && own.file === file);
-      if (held?.files.some((file) => (sent.file ? file === sent.file : !isThisCv(file)))) return true;
+      // A field that cannot be read may still have it.
+      if (!held || held.files.some((file) => (sent.file ? file === sent.file : !isThisCv(file)))) return true;
       continue;
     }
     const doc = await sent.frame.locator(":root").first().evaluate(() => performance.timeOrigin, undefined, { timeout: 3000 }).catch(() => null);
