@@ -206,11 +206,12 @@ async function fetchMedium(medium, company, ctx, maxPages, warnOnCap) {
         ...(id && { listingIdentity: { ats_provider: 'prospective', board_slug: medium, posting_id: id } }),
       });
     }
-    if (data.total > 0 && !jobs.length) {
-      throw new Error(`prospective: no valid postings for medium ${medium} at offset ${offset} of ${data.total}`);
-    }
     offset += data.jobs.length;
-    if (!data.jobs.length || offset >= data.total) {
+    const atEnd = !data.jobs.length || offset >= data.total;
+    if ((atEnd || page === maxPages) && total > 0 && !jobs.length) {
+      throw new Error(`prospective: no valid postings for medium ${medium} after ${offset} of ${total} rows`);
+    }
+    if (atEnd) {
       if (totalChanged) return markTruncated(jobs, 'total-changed', { fetched: jobs.length, total });
       if (jobs.length < total) return markTruncated(jobs, 'short-read', { fetched: jobs.length, total });
       return jobs;

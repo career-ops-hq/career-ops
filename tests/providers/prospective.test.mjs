@@ -265,6 +265,10 @@ const page = (offset, total, jobs) => ({ medium_id: '123', offset, total, jobs }
   const jobs = await prospective.fetch(branded, makeCtx(pages));
   assert.deepEqual(jobs.map(job => job.title), ['Research & Development', 'Analyst']);
   assert.deepEqual(jobs.truncated, { reason: 'total-changed', fetched: 2, total: 3 });
+  pages.set(pageUrl(0), page(0, 2, [{ ...row, links: {} }]));
+  const recovered = await prospective.fetch(branded, makeCtx(pages));
+  check(recovered.length === 1 && recovered[0].title === 'Analyst' && recovered.truncated?.reason === 'short-read',
+    'Career Center: an unusable first page does not hide valid postings on the next page');
   pages.set(pageUrl(0), page(0, 3, [row, second]));
   pages.set(pageUrl(2), page(2, 1, []));
   const shrunk = await prospective.fetch(branded, makeCtx(pages));
