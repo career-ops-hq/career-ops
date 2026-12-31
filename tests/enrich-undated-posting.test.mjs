@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { enrichUndatedPosting } from '../lib/enrich-undated-posting.mjs';
+import { enrichUndatedPosting, MAX_FAILED_READS_IN_A_ROW } from '../lib/enrich-undated-posting.mjs';
 import { postedAtFromJsonLd } from '../providers/_jsonld-posted.mjs';
 
 const ld = (o) => `<html><script type="application/ld+json">${JSON.stringify(o)}</script></html>`;
@@ -60,4 +60,27 @@ test('postedAtFromJsonLd takes datePosted only from a JobPosting node', () => {
   assert.equal(postedAtFromJsonLd(ld({ '@type': 'Article', datePosted: '2026-01-01' })), undefined);
   assert.equal(postedAtFromJsonLd(ld([{ '@type': 'Article', datePosted: '2026-01-01' }, { '@type': 'JobPosting', datePosted: '2026-12-01' }])), Date.parse('2026-12-01'));
   assert.equal(postedAtFromJsonLd(ld({ '@type': 'https://schema.org/JobPosting', datePosted: '2026-12-02' })), Date.parse('2026-12-02'));
+});
+
+test('enrichUndatedPosting stops after failed reads in a row, and an answer resets the count', async () => {
+  const run = async (outcomes) => {
+    let calls = 0;
+    const reads = { failedInARow: 0 };
+    const provider = { enrichDate: async () => { const o = outcomes[calls++]; if (o) throw Object.assign(new Error('read'), o); } };
+    for (let i = 0; i < outcomes.length; i++) await enrichUndatedPosting(provider, {}, {}, reads);
+    return calls;
+  };
+  const fail = {};
+  assert.equal(await run(Array(10).fill(fail)), MAX_FAILED_READS_IN_A_ROW);
+  assert.equal(await run([fail, fail, null, fail, fail, null]), 6);
+  assert.equal(await run(Array(10).fill({ status: 404 })), 10, 'a posting that is gone is an answer');
+  assert.equal(await run(Array(10).fill({ status: 503 })), MAX_FAILED_READS_IN_A_ROW);
+});
+
+test('reads.answered tells whether this posting page was read', async () => {
+  const reads = { failedInARow: 0 };
+  const seen = async (enrichDate, job = {}) => { await enrichUndatedPosting({ enrichDate }, job, {}, reads); return reads.answered; };
+  assert.equal(await seen(async () => {}), true);
+  assert.equal(await seen(async () => {}, { postedAt: 1 }), false, 'a dated posting is not read');
+  assert.equal(await seen(async () => { throw Object.assign(new Error('gone'), { status: 404 }); }), false);
 });

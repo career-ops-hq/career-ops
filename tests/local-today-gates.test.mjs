@@ -427,8 +427,10 @@ test('the scanner resolves every call the four known writers contain', () => {
   // the roles it had already kept, and 2 → 3 when a plain run stopped by
   // SIGTERM or SIGINT did too. scan.mjs went 10 → 11 when
   // --index-held-add started recording the held career-ops Map offers it
-  // moves to the pipeline. Every call passes the same localToday() date.
-  for (const [file, expected] of [['scan.mjs', 11], ['scan-ats-full.mjs', 3], ['scan-hn.mjs', 1], ['scan-interamt.mjs', 5]]) {
+  // moves to the pipeline, and 11 → 12 when a posting that moved and is then
+  // dropped by another filter started keeping its new place. Every call passes
+  // the same localToday() date.
+  for (const [file, expected] of [['scan.mjs', 12], ['scan-ats-full.mjs', 3], ['scan-hn.mjs', 1], ['scan-interamt.mjs', 5]]) {
     const src = readFileSync(join(ROOT, file), 'utf-8');
     const naive = [...src.matchAll(SCAN_HISTORY_WRITER)].length;
     assert.equal(naive, expected, `${file}: expected ${expected} call sites, source has ${naive} — update this expectation deliberately`);
