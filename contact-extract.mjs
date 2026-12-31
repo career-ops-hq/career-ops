@@ -96,7 +96,9 @@ export { parseFromHeader };
 
 // The sender calls themselves the hiring manager: "I'm the hiring manager". A recruiter
 // only mentions one: "I shared your profile with the hiring manager".
-const SENDER_IS_HIRING_MANAGER = /\b(?:i am|i['’]m) (?:(?:the|your|a) (?:(?!(?:with|to|by|from|for|of|and|the|your|our|my|who)\b)[\w&/-]+ ){0,3})?hiring manager\b(?!['’]s)/;
+const SENDER_IS_HIRING_MANAGER = /\b(?:i am|i['’]m) (?:(?:the|your|a) (?:(?!(?:with|to|by|from|for|of|and|the|your|our|my|who|an?|former|ex|previous|assistant|recruit\w*|sourcer|talent)\b)[\w&/-]+ ){0,3})?hiring manager\b(?!['’]s)/;
+// Without an article only capitals tell a title: "I am Engineering Hiring Manager".
+const TITLED_HIRING_MANAGER = /\bI(?: am|['’]m) (?:(?!(?:Former|Ex|Previous|Assistant|Recruit\w*|Sourcer|Talent)\b)\p{Lu}[\w&/-]* ){1,3}Hiring Manager\b(?!['’]s)/u;
 // The same without "I am": "This is Bob, the hiring manager for this role". Read before
 // lowercasing: the name is what tells it from "this is the hiring manager's decision".
 const INTRODUCED_AS_HIRING_MANAGER = /\b(?:[Tt]his is|[Mm]y name is) \p{Lu}[\p{L}\p{M}.'’-]*(?: (?:\p{Lu}[\p{L}\p{M}.'’-]*|van|von|der|den|de|del|della|di|da|dos|la|le|ter|bin|al|el)){0,4}(?: (?:from|at) \p{Lu}[\p{L}\p{N}&.'’-]*(?: \p{Lu}[\p{L}\p{N}&.'’-]*){0,3})?(?:, | [–—-] )(?:(?:the|your|a) )?[Hh]iring [Mm]anager\b(?!['’]s)/u;
@@ -132,7 +134,7 @@ export function inferContactType(text) {
     .filter((line) => !SENTENCE_VERB.test(line)).map((line) => line.toLowerCase());
   const unquoted = String(text || '').replace(/^[ \t]*>.*$/gm, '');
   const ownWords = unquoted.toLowerCase();
-  if (SENDER_IS_HIRING_MANAGER.test(ownWords) || INTRODUCED_AS_HIRING_MANAGER.test(unquoted) || signature.some((line) => HIRING_MANAGER_SIGNATURE.test(line))) return 'hiring-manager';
+  if (SENDER_IS_HIRING_MANAGER.test(ownWords) || TITLED_HIRING_MANAGER.test(unquoted) || INTRODUCED_AS_HIRING_MANAGER.test(unquoted) || signature.some((line) => HIRING_MANAGER_SIGNATURE.test(line))) return 'hiring-manager';
   if (signature.some((line) => RECRUITER_SIGNATURE.test(line))) return 'recruiter';
   if (SPEAKS_AS_HIRING_MANAGER.test(ownWords)) return 'hiring-manager';
   if (/\b(interview panel|interview team|panelist|panellist|interviewer)\b/.test(t)) return 'interviewer';
