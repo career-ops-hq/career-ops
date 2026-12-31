@@ -93,3 +93,15 @@ test('repeated mode markers resolve consistently', () => {
   assert.equal(normalizeLocation('On-site - Hybrid - Austin, TX').location, 'Austin, TX');
   assert.equal(normalizeLocation('Hybrid - On-site - Austin, TX').workMode, 'hybrid');
 });
+
+test('a bare mode word left after a trailing marker is the work mode, not a place', () => {
+  for (const raw of ['Hybrid, Remote', 'Hybrid (Remote)', 'On-site, Remote', 'On-site (Remote)', 'Hybrid, Hybrid']) {
+    const out = normalizeLocation(raw);
+    assert.equal(out.location, '', raw);
+    assert.equal(out.metro, '', raw);
+  }
+  assert.deepEqual(normalizeLocation('Hybrid, Remote'), { location: '', workMode: 'hybrid', metro: '' });
+  assert.deepEqual(normalizeLocation('Hybrid (Remote)'), { location: '', workMode: 'hybrid', metro: '' });
+  assert.deepEqual(normalizeLocation('On-site, Remote'), { location: '', workMode: 'onsite', metro: '' });
+  assert.deepEqual(normalizeLocation('On-site, Hybrid'), { location: '', workMode: 'hybrid', metro: '' });
+});
