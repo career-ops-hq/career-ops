@@ -34,7 +34,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { matchedTitleKeywords, seenJobKey, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
-import { foldTitle, spacedSpelling } from './title-keywords.mjs';
+import { AND_SEPARATOR, foldTitle, spacedSpelling } from './title-keywords.mjs';
 import { normalizeCompanyName, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { parseScore, unwrapReportUrlToken } from './tracker-parse.mjs';
@@ -137,6 +137,18 @@ export function readScoresByUrl(reports) {
 // Keywords with one key are one keyword: they differ only in case, accents,
 // spacing, or a hyphen the title filter also reads as a space.
 const keywordKey = (keyword) => spacedSpelling(foldTitle(keyword).trim());
+
+// Whether `kept` matches every title that `other`, a spelling with the same key,
+// matches. A written space matches a hyphen anywhere, but a written hyphen
+// matches a space only at a word start, so `kept` falls short where it has the
+// hyphen and `other` the space. `word:` and `stem:` terms always match at a word
+// start.
+function coversSpelling(kept, other) {
+  const terms = (keyword) => foldTitle(keyword).trim().split(AND_SEPARATOR);
+  const otherTerms = terms(other);
+  return terms(kept).every((term, i) => /^(?:word|stem):/.test(term)
+    || !term.split('').some((char, at) => char === '-' && otherTerms[i][at] === ' '));
+}
 
 const usableKeywords = (list) => (Array.isArray(list) ? list : [])
   .filter((k) => typeof k === 'string' && k.trim());
@@ -300,11 +312,8 @@ function printSummary(result) {
   if (result.duplicates.length) {
     console.log(`  DUPLICATE (${result.duplicates.length}) — the same keyword listed again; audited once:`);
     console.log(`    ${result.duplicates.join(', ')}`);
-    // Neither the spelling as written nor the fully spaced one is kept, so the
-    // kept one may not cover it (see dedupePositives).
-    const kept = new Set(result.rows.map((r) => foldTitle(r.keyword).trim()));
-    const uncovered = result.duplicates
-      .filter((k) => !kept.has(foldTitle(k).trim()) && !kept.has(keywordKey(k)));
+    const keptByKey = new Map(result.rows.map((r) => [keywordKey(r.keyword), r.keyword]));
+    const uncovered = result.duplicates.filter((k) => !coversSpelling(keptByKey.get(keywordKey(k)), k));
     if (uncovered.length) {
       console.log('    Some can match titles the kept one misses. Before deleting any, add the spelling that covers both:');
       console.log(`      ${[...new Set(uncovered.map(keywordKey))].join(', ')}`);

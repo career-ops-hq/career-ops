@@ -178,8 +178,16 @@ test('the summary warns when deleting a duplicate can lose a title', () => {
     };
     // Neither spelling covers the other; the spaced one covers both.
     assert.match(summary(['go-to market', 'go to-market']), /can match titles the kept one misses[^\n]*\n\s+go to market\n/);
-    // The kept spelling is the spaced one, or the same one: nothing to lose.
-    for (const positive of [['go-to market', 'go to market'], ['go-to market', 'Go-To Market']]) {
+    assert.match(summary(['word:lead + go-to market', 'word:lead + go to-market']), /the kept one misses/);
+    // The kept spelling covers the other: it is the same one, it has a space
+    // wherever the other does, or the prefix makes both match at a word start.
+    for (const positive of [
+      ['go-to market', 'go to market'],
+      ['go-to market', 'Go-To Market'],
+      ['go to-market', 'go-to-market'],
+      ['word:go-to market', 'word:go to-market'],
+      ['stem:go-to market', 'stem:go to-market'],
+    ]) {
       const text = summary(positive);
       assert.match(text, /DUPLICATE \(1\)/);
       assert.doesNotMatch(text, /the kept one misses/, JSON.stringify(positive));
