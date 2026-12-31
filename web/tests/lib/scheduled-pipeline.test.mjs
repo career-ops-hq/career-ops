@@ -362,3 +362,24 @@ test("a scan history set only in the data root's .env reaches the scan and repos
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("follow-up steps that reach job boards inherit the shared lock", () => {
+  const temp = tempRoot("career-ops-step-lock-");
+  try {
+    let lockFd;
+    const held = {};
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ liveness: true, archivePostings: true }) };
+    executeJob(temp, job, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: path.join(temp, "scan.lock") },
+      spawnFn: (command, args, options) => {
+        if (command === "flock") lockFd = options.stdio[3];
+        else held[path.basename(args[0])] = options.stdio?.[3] === lockFd;
+        return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+      },
+    });
+    assert.equal(held["check-liveness.mjs"], true, JSON.stringify(held));
+    assert.equal(held["archive-posting.mjs"], true, JSON.stringify(held));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

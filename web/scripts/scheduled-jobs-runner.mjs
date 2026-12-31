@@ -534,13 +534,14 @@ function stepEnv(root) {
   };
 }
 
-function runStep(root, step, spawnFn) {
+function runStep(root, step, spawnFn, lockFd) {
   const result = spawnFn(step.command, step.args, {
     cwd: CODE_ROOT,
     env: { ...stepEnv(root), ...step.env },
     encoding: "utf8",
     // Step output goes to the runner's stderr, which the scheduler logs.
-    stdio: ["ignore", 2, 2],
+    // A step started under the lock holds it too, as the scanner does.
+    stdio: ["ignore", 2, 2, ...(Number.isInteger(lockFd) ? [lockFd] : [])],
     timeout: STEP_TIMEOUT_MS,
     windowsHide: true,
   });
@@ -590,7 +591,7 @@ export function executeJob(root, job, options = {}) {
       if (step.relock && lockFd === null) {
         try {
           lockFd = acquireScanLock(env, spawnFn);
-          outcome = runStep(root, step, spawnFn);
+          outcome = runStep(root, step, spawnFn, lockFd);
         } catch (error) {
           process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
           outcome = { name: step.name, ok: false, optional: step.optional };
@@ -598,7 +599,7 @@ export function executeJob(root, job, options = {}) {
         releaseScanLock(lockFd);
         lockFd = null;
       } else {
-        outcome = runStep(root, step, spawnFn);
+        outcome = runStep(root, step, spawnFn, lockFd);
       }
       outcomes.push(outcome);
       if (index === lastLocked) {
