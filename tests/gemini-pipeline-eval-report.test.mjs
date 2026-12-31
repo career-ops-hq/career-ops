@@ -248,7 +248,7 @@ test('report destinations under data/ or reports/ are rejected before any evalua
     assert.equal(fs.existsSync(outPath), false);
   }
   const link = path.join(root, 'data-link');
-  fs.symlinkSync(path.join(root, 'data'), link, 'dir');
+  fs.symlinkSync(path.join(root, 'data'), link, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(
     () => runReport({
       dataRoot: root,

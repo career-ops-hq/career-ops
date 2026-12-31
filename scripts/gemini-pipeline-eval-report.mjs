@@ -296,7 +296,7 @@ Nothing under data/, reports/, scan history or the applications tracker is writt
   const dataRoot = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(dataRoot);
   const now = new Date();
-  const outPath = resolve(value('--out') ?? join(process.cwd(), 'output', `gemini-pipeline-eval-${stamp(now)}.md`));
+  const outPath = resolve(value('--out') ?? join(dataRoot, 'output', `gemini-pipeline-eval-${stamp(now)}.md`));
   const limitGiven = argv.some((a) => a === '--limit' || a.startsWith('--limit='));
   const limit = parseLimit(limitGiven ? (value('--limit') ?? '') : null);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
