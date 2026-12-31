@@ -49,12 +49,17 @@ reports an outage without flagging every run that hit one dead board.
 
 The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
-failed, 0 when at least one was read.
+failed, 0 when at least one was read. `scan-ats-full.mjs` exits 2
+when it could not download any company list, or when not one board answered. A
+Workable that refuses its feed did answer. If the sweep
+stops early after a run of DNS failures or throttling, it exits 0, says so, and
+keeps its checkpoint for `--resume`.
 
 `batch-evaluate-gemini.mjs` reports its outcome the same way. When a Gemini
 call fails, it retries a timeout (408, or no response), a per-minute rate limit
-(429), a server error (500, 502, 503 or 504) or a network error, up to five
-attempts with backoff. Any other Gemini error fails on the first try. Fetching
+(429), a server error (500, 502, 503 or 504) or a network error, with backoff,
+for five attempts in all (the first call plus four retries). Any other Gemini
+error fails on the first try. Fetching
 the posting page is not covered by these retries. Then it exits:
 
 | Exit | Meaning |
@@ -62,6 +67,9 @@ the posting page is not covered by these retries. Then it exits:
 | 0 | Every offer it started was evaluated, closed, or left for a re-check |
 | 75 | The daily Gemini quota ran out. Offers it did not finish stay pending for the next run |
 | 1 | At least one offer failed for another reason, or the run could not start (no `GEMINI_API_KEY`, for example) |
+
+A failure outranks the quota: if an offer failed and the daily quota also ran
+out in the same run, the exit is 1, not 75.
 
 A scheduler can treat 75 as expected on the free tier and alert on any other
 non-zero exit, so a crash or a run killed by the scheduler is reported too.
@@ -214,6 +222,29 @@ host cron line), and set `CAREER_OPS_SCHEDULER=external` for the web process.
 The runner stamps `<store>.tick` on every start, and the page then shows
 "Ready" while the last check is under 35 minutes old, and "No recent check"
 after that, instead of looking for a crontab line or a launchd agent.
+
+#### Job filters and the weekly sweep
+
+A saved job's title and location lists (`negative`, `allow`, `block`,
+`blockHard`, `alwaysAllow`) replace the matching `portals.yml` list when they
+hold entries. An empty or absent list keeps the `portals.yml` list, so a job
+that sets only `positive` still honors your `negative` and location filters.
+`portals.yml` itself is never changed; the scan reads a temporary copy.
+
+A full-engine job may carry a `fullScan` object to run the reverse-ATS sweep
+(`scan-ats-full.mjs`) on a schedule:
+
+| Field | Effect |
+| --- | --- |
+| `vendors` | `--vendors`: scan only these sources. |
+| `skipVendors` | `--skip-vendors`: scan every source except these. |
+| `liveness` | `--liveness`: Playwright-check matches before they are written. |
+| `report` | `--md-out <data root>/data/reverse-ats-digests/<job id>`: write a dated markdown digest. A completed sweep with no matches writes an empty one, unless that day already has a digest. |
+
+A job with `fullScan` scans every source the engine knows with no per-source
+cap, unless `vendors` narrows it; the job's `ats` and scan-depth filters do not
+apply. Set `sinceDays` to the look-back window and `scanTimeoutMinutes` (5 to
+600) for a long sweep. Vendor names are lowercase letters, digits, `-`, and `_`.
 
 After any of these, new postings land in `data/pipeline.md` under `## Pending` on
 each run. Next you decide which are worth your attention — cheaply.
@@ -469,8 +500,9 @@ if [ -f "$CHECKPOINT" ]; then
   if [ "$rc" -eq 1 ]; then
     echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
   fi
-  # Any other code, including a signal from a sleep or a kill (above 128),
-  # keeps the checkpoint for the next attempt.
+  # A sweep that ran to its end (exit 0, or 2 when nothing answered) has removed
+  # the checkpoint. One that was stopped, or got a signal from a sleep or a kill
+  # (above 128), keeps it for the next attempt.
   exit "$rc"
 fi
 exec $AWAKE $SWEEP
