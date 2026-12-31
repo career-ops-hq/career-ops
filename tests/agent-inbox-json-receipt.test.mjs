@@ -115,3 +115,45 @@ test('add --json returns a structured error when the lock stays busy', (t) => {
   assert.equal(plain.stdout, '');
   assert.match(plain.stderr, /pipeline lock timeout/);
 });
+
+test('add counts the item before writing: a read failure after the write cannot fail a queued item', (t) => {
+  for (const extra of [['--json'], []]) {
+    const { inbox, run } = sandbox(t);
+    assert.equal(run('add', 'first request').status, 0);
+    // Fail any read of the inbox after the new checklist line has been written.
+    // Computing the receipt after the write made `add` exit 1 here even though
+    // the item was recorded, so a retry queued it twice.
+    const hook = `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const target = ${JSON.stringify(inbox)};
+let wrote = false;
+const originalWriteSync = fs.writeSync;
+fs.writeSync = (fd, data, ...rest) => {
+  const n = originalWriteSync.call(fs, fd, data, ...rest);
+  if (data && Buffer.from(data).toString('utf8').includes('- [ ] ')) wrote = true;
+  return n;
+};
+const originalReadFileSync = fs.readFileSync;
+fs.readFileSync = (path, ...rest) => {
+  if (wrote && String(path) === target) {
+    const err = new Error('EIO: simulated read failure after the write');
+    err.code = 'EIO';
+    throw err;
+  }
+  return originalReadFileSync.call(fs, path, ...rest);
+};
+syncBuiltinESMExports();
+`;
+    const hookUrl = `data:text/javascript;base64,${Buffer.from(hook).toString('base64')}`;
+    const res = spawnSync(process.execPath, ['--import', hookUrl, CLI, 'add', 'second request', ...extra], {
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { ...process.env, CAREER_OPS_INBOX: inbox },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    if (extra.length) assert.deepEqual(JSON.parse(res.stdout), { item: 2, state: 'pending' });
+    else assert.match(res.stdout, /^Queued: second request$/m);
+    assert.match(readFileSync(inbox, 'utf8'), /second request/);
+  }
+});

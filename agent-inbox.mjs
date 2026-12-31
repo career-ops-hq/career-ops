@@ -289,8 +289,14 @@ async function add() {
       // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
       const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
       const item = `- [ ] ${stamp()} — ${text}`;
+      // Count before writing: the new item is appended last, so its 1-based
+      // file position is the current count + 1. Reading after the write would
+      // report failure on a successful add if that read failed, and a retry
+      // would queue the item twice.
+      const items = parseItems();
+      newNum = items.length + 1;
       if (supersede !== null) {
-        const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
+        const matches = items.filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
         if (matches.length) {
           const lines = readFileSync(PATH, 'utf8').split('\n');
           for (const it of matches) {
@@ -303,12 +309,10 @@ async function add() {
           if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
           lines.push(item + eol);
           writeQueue(lines);
-          newNum = parseItems().length;
           return;
         }
       }
       appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
-      newNum = parseItems().length;
     }, { timeoutMs: 30_000 });
   } catch (err) {
     if (json) failStructured(json, err.message);
