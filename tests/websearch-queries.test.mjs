@@ -328,8 +328,19 @@ experience_filter:
   years: 3
   action: drop`));
         const rows = dropped.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
-        check(!urlsIn(dropped.pipeline).has(HIT) && rows.includes('skipped_experience') && rows.includes('skipped_title'),
-          'a title rejection is still recorded when the other wording is dropped by a later filter', dropped.history || dropped.out);
+        check(!urlsIn(dropped.pipeline).has(HIT) && rows.includes('skipped_experience') && !rows.includes('skipped_title'),
+          'a posting the experience filter drops gets no title pin from its other wording', dropped.history || dropped.out);
+        const relaxed = runScan(['--search-queries'], dropped.history);
+        check(urlsIn(relaxed.pipeline).has(HIT), 'turning the experience filter off hands the posting back', relaxed.history || relaxed.out);
+      }
+      {
+        const preload = pathToFileURL(join(ROOT, 'tests', 'fixtures', 'stub-lever-rejected-title.mjs')).href;
+        const native = runScan(['--search-queries'], '', { NODE_OPTIONS: `--import=${preload}` }, PORTALS.replace('tracked_companies: []', `tracked_companies:
+  - name: Acme Co
+    careers_url: https://jobs.lever.co/acmeco`));
+        const rows = native.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(urlsIn(native.pipeline).has(HIT) && rows.includes('added') && rows.includes('skipped_title'),
+          'a native title rejection is still recorded when a search wording of the same URL passes', native.history || native.out);
       }
       {
         const seeded = runScan(['--search-queries'],
