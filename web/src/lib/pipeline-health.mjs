@@ -430,6 +430,21 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
 }
 
 /**
+ * The health line with its scoring fact moved by the browser's own evaluations.
+ * It reads the pending URLs from the server, not from the inbox rows, so every
+ * pipeline tab words the same posting the same way.
+ *
+ * @param {{key: string}[]} health
+ * @param {{counts: Record<string, number>, pendingUrls: string[], batchError?: boolean, runnerError?: boolean}} scoringHealth
+ * @param {Record<string, {state: string, startedAt?: string}>} byUrl
+ * @param {ReturnType<typeof browserEvaluations>} browser
+ */
+export function healthWithBrowser(health, scoringHealth, byUrl, browser) {
+  const counts = countsWithBrowser(scoringHealth.counts, byUrl, scoringHealth.pendingUrls, browser);
+  return health.map((fact) => (fact.key === "scoring" ? scoringFact({ ...scoringHealth, scoring: { counts } }) : fact));
+}
+
+/**
  * Where one unscored posting stands with the scorer.
  *
  *   unscored  no scoring run has taken it
