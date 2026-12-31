@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Locator, type Response } from "playwright-core";
@@ -187,8 +188,9 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 /** One CV upload: the frame, document and field it went to, and the file that field then
  *  showed. A form can be on the page twice, in two frames, under the same field ids. A
- *  frame can also move on to another document, and going back brings the file back. */
-type SentCv = { frame: Frame; doc: number; field: string; file: string };
+ *  frame can also move on to another document, and going back brings the file back.
+ *  `cv` tells one CV from another, whatever name it was sent under. */
+type SentCv = { frame: Frame; doc: number; field: string; file: string; cv: string };
 
 /** The files a file input holds, and the document it is in (when that one was opened). */
 type Held = { doc: number; files: string[] };
@@ -665,6 +667,34 @@ export function earlierCvLeft(id: string): ApplyIssue[] {
     : [];
 }
 
+function cvIdentity(cvPath: string): string {
+  try {
+    return createHash("sha256").update(readFileSync(cvPath)).digest("hex");
+  } catch {
+    return cvPath;
+  }
+}
+
+/** Whether a CV other than `cv` is still on the form: in a field of this frame that holds
+ *  it, or in another copy of the form whose frame still shows the page that got it. */
+async function anotherCvLeft(s: Session, frame: Frame, cv: string): Promise<boolean> {
+  for (const sent of s.cvFiles ?? []) {
+    if (sent.cv === cv || sent.frame.isDetached()) continue;
+    if (sent.frame === frame) {
+      const box = frame.locator(`[data-co-field="${cssAttr(sent.field)}"]`);
+      const held = await box.count().catch(() => 0) ? await filesOn(box.first()).catch(() => null) : null;
+      // An upload that was never read back is any file there that is not this CV's.
+      const isThisCv = (file: string) => s.cvFiles?.some((own) => own.cv === cv && own.frame === frame && own.field === sent.field && own.file === file);
+      if (held?.files.some((file) => (sent.file ? file === sent.file : !isThisCv(file)))) return true;
+      continue;
+    }
+    const doc = await sent.frame.locator(":root").first().evaluate(() => performance.timeOrigin, undefined, { timeout: 3000 }).catch(() => null);
+    // A page that does not answer may still have it, and so may one that never did.
+    if (doc === null ? !sent.frame.isDetached() : !sent.doc || doc === sent.doc) return true;
+  }
+  return false;
+}
+
 /** Take a CV this session attached on an earlier try off the form, for a try
  *  that attaches none. Otherwise the app says no CV is attached while the form
  *  still holds one. The file itself is matched, so a file the user chose stays.
@@ -732,6 +762,7 @@ async function fillFields(
     // The employer sees the uploaded file's name, so send cvUploadName when
     // given; the file on disk keeps its own name (#6399).
     const cvFile = cvUploadFile(cvPath, cvUploadName);
+    const cv = cvIdentity(cvPath);
     for (const meta of fieldsMeta) {
       if (!isResumeField(meta)) continue;
       let ok = false;
@@ -743,19 +774,24 @@ async function fillFields(
           const input = box.first();
           const unread: Held = { doc: 0, files: [] };
           const replaced = await filesOn(input).catch(() => unread);
-          await input.setInputFiles(cvFile);
-          ok = true;
-          // The label may now become this name (askedAs).
-          const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
-          for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+          const failure: unknown = await input.setInputFiles(cvFile).then(() => null, (error: unknown) => error ?? new Error("not attached"));
+          ok = !failure;
           // "" records an upload the input does not show. A file under another
           // name is not the one sent here.
           const sent = typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name;
           const now = await filesOn(input).catch(() => unread);
-          const onForm = now.files.filter((file) => file.startsWith(`${sent}|`));
-          const uploads = (s.cvFiles ??= []);
-          settleUpload(uploads, frame, meta.id, replaced); // what the field held before is gone
-          for (const file of onForm.length ? onForm : [""]) uploads.push({ frame, doc: now.doc, field: meta.id, file });
+          const onForm = now.files.filter((file) => file.startsWith(`${sent}|`) && (ok || !replaced.files.includes(file)));
+          // A call that failed may have attached the file all the same, and one that
+          // timed out may still do so after this look.
+          const landed = ok || onForm.length > 0;
+          if (landed || now === unread || (failure as Error).name === "TimeoutError") {
+            // The label may now become this name (askedAs).
+            const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+            for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
+            const uploads = (s.cvFiles ??= []);
+            if (landed) settleUpload(uploads, frame, meta.id, replaced); // what the field held before is gone
+            for (const file of onForm.length ? onForm : [""]) uploads.push({ frame, doc: now.doc || replaced.doc, field: meta.id, file, cv });
+          }
         }
       } catch {
         // A replaced/missing resume control does not identify another upload.
@@ -765,6 +801,7 @@ async function fillFields(
       }
       steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
     }
+    if (await anotherCvLeft(s, frame, cv)) cvIssues = earlierCvLeft(s.id);
   } else {
     cvIssues = await removeEarlierCv(s, frame, fieldsMeta, mayFill);
   }

@@ -133,6 +133,12 @@ function liveResume({ stuck = false, replaced = false, swappedFor = null } = {})
     setInputFiles: async (file) => {
       const next = Array.isArray(file) ? file.map(asFile) : [asFile(file)];
       if (!next.length && stuck) throw new Error("input is locked");
+      const { failure } = live;
+      live.failure = undefined;
+      if (failure) {
+        live.land = () => { live.files = next; };
+        throw failure;
+      }
       live.files = next.length && swappedFor ? [swappedFor] : next;
     },
     evaluate: async (read, arg) => {
@@ -146,6 +152,7 @@ function liveResume({ stuck = false, replaced = false, swappedFor = null } = {})
   };
   const frame = {
     url: () => "about:blank",
+    isDetached: () => false,
     locator: (selector) => ({ count: async () => (selector?.includes("data-co-field") ? 1 : 0), first: () => input }),
     evaluate: async () => ({ mismatches: [], requiredEmpty: [], valErrors: [], unverified: [] }),
   };
@@ -365,7 +372,7 @@ test("a CV sent to a second copy of the form does not forget the first copy's", 
     await fillSession(id, {}, [resume], "/fixture/cv.pdf");
     goTo(second);
     second.live.files = [{ name: "chosen-by-the-user.pdf", size: 9, lastModified: 2 }];
-    await fillSession(id, {}, [resume], "/fixture/other-cv.pdf");
+    await fillSession(id, {}, [resume], "/fixture/cv.pdf");
     assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-may-remain"]);
     assert.deepEqual([namesOn(first.live), namesOn(second.live)], [["cv.pdf"], []]);
     // The user's own copy of that CV is not the one sent to the other frame.
@@ -376,6 +383,79 @@ test("a CV sent to a second copy of the form does not forget the first copy's", 
     assert.deepEqual(codes(await fillSession(id, {}, [resume])), ["cv-removed"]);
     assert.deepEqual(first.live.files, []);
   });
+});
+
+test("attaching a CV reports another CV on a second copy of the form", async () => {
+  for (const [name, next, change, expected] of [
+    ["another CV", "/fixture/other-cv.pdf", () => {}, ["cv-may-remain"]],
+    ["the same CV", "/fixture/cv.pdf", () => {}, []],
+    ["that copy is gone", "/fixture/other-cv.pdf", (first) => { first.frame.isDetached = () => true; first.live.unreadable = true; }, []],
+  ]) {
+    const [first, second] = [liveResume(), liveResume()];
+    await withSession(first.frame, { ...first.page, frames: () => [first.frame, second.frame] }, async (id) => {
+      await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      change(first);
+      globalThis.__coApplySessions.get(id).frame = second.frame;
+      assert.deepEqual(codes(await fillSession(id, {}, [resume], next)), expected, name);
+    });
+  }
+  // One copy: an ordinary retry replaces the CV and has nothing to report.
+  const { frame, page } = liveResume();
+  await withSession(frame, page, async (id) => {
+    for (const cv of ["cv", "cv", "other-cv"]) assert.deepEqual(codes(await fillSession(id, {}, [resume], `/fixture/${cv}.pdf`)), []);
+  });
+});
+
+test("attaching a CV reports another CV that a field of the same form still holds", async () => {
+  const { one, two, frame, page } = twoResumes();
+  await withSession(frame, page, async (id) => {
+    await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/cv.pdf")), [], "the same CV");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/other-cv.pdf")), ["cv-may-remain"], "a field no longer listed");
+    assert.deepEqual([namesOn(one), namesOn(two)], [["other-cv.pdf"], ["cv.pdf"]]);
+    assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2], "/fixture/other-cv.pdf")), []);
+    two.failure = new Error("not attached");
+    assert.deepEqual(codes(await fillSession(id, {}, [resume, resume2], "/fixture/cv.pdf")), ["cv-may-remain"], "the upload failed");
+    assert.deepEqual([namesOn(one), namesOn(two)], [["cv.pdf"], ["other-cv.pdf"]]);
+  });
+  // That CV can also have landed after its upload call gave up, in either copy.
+  for (const sameFrame of [true, false]) {
+    const [form, other] = [twoResumes(), liveResume()];
+    await withSession(form.frame, form.page, async (id) => {
+      form.two.failure = Object.assign(new Error("Timeout 8000ms exceeded."), { name: "TimeoutError" });
+      form.two.unreadable = !sameFrame;
+      await fillSession(id, {}, [resume2], "/fixture/cv.pdf");
+      form.two.land();
+      form.two.unreadable = false;
+      if (!sameFrame) globalThis.__coApplySessions.get(id).frame = other.frame;
+      assert.deepEqual(codes(await fillSession(id, {}, [resume], "/fixture/other-cv.pdf")), ["cv-may-remain"], `same frame: ${sameFrame}`);
+    });
+  }
+});
+
+// A failed upload call says nothing about the file: a page that hangs can still take it.
+test("a CV whose upload call failed is on record when it landed, or still can", async () => {
+  const timedOut = Object.assign(new Error("Timeout 8000ms exceeded."), { name: "TimeoutError" });
+  const refused = new Error("not a file input");
+  for (const [name, failure, after, retry, left] of [
+    ["landed before the call failed", timedOut, "land", ["cv-removed"], []],
+    ["landed after the field was read", timedOut, "later", ["cv-may-remain"], ["cv.pdf"]],
+    ["the field cannot be read", refused, "unreadable", ["cv-may-remain"], []],
+    ["refused", refused, "", [], []],
+  ]) {
+    const { live, frame, page } = liveResume();
+    await withSession(frame, page, async (id) => {
+      live.failure = failure;
+      if (after === "land") Object.defineProperty(live, "land", { set: (land) => land() });
+      live.unreadable = after === "unreadable";
+      const first = await fillSession(id, {}, [resume], "/fixture/cv.pdf");
+      assert.equal(first.steps[0].ok, false, name);
+      if (after === "later") live.land();
+      live.unreadable = false;
+      assert.deepEqual(codes(await fillSession(id, {}, [resume])), retry, name);
+      assert.deepEqual(namesOn(live), left, name);
+    });
+  }
 });
 
 test("a CV sent over the user's own file is the only one left to take off", async () => {
@@ -517,6 +597,21 @@ test("a re-rendered resume field never receives its CV through the cover input",
     assert.deepEqual(codes(await fillSession(id, {}, form.fields)).filter((code) => code.startsWith("cv-")), ["cv-removed"]);
     assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 0);
     assert.deepEqual(await page.evaluate(() => window.heard), ["input:0", "change:0"]);
+  });
+
+  // The page hangs as it takes the CV, for longer than the upload call waits.
+  await withSession(page.mainFrame(), page, async (id) => {
+    await page.locator("#resume").setInputFiles([]);
+    await page.locator("#resume").evaluate((el) => el.addEventListener("change", () => {
+      for (const end = Date.now() + 2500; Date.now() < end;);
+    }, { once: true }));
+    page.setDefaultTimeout(1000);
+    const hung = await fillSession(id, {}, form.fields, pdf);
+    page.setDefaultTimeout(30_000);
+    assert.equal(hung.steps[0].ok, false);
+    assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 1);
+    assert.deepEqual(codes(await fillSession(id, {}, form.fields)).filter((code) => code.startsWith("cv-")), ["cv-removed"]);
+    assert.equal(await page.locator("#resume").evaluate((el) => el.files.length), 0);
   });
 
   // ATS hydration replaces an input after extraction, losing data-co-field.
