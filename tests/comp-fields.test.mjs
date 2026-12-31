@@ -188,6 +188,18 @@ for (const c of cases) {
 }
 
 check(compFromReport(emitted).status === 'structured', 'backfill leaves a report with comp_source alone');
+
+for (const [text, currency, min, max] of [
+  ['AU$100,000 - AU$120,000', 'AUD', 100000, 120000],
+  ['MX$300,000 - MX$400,000', 'MXN', 300000, 400000],
+  ['USD AU$100,000 - AU$120,000', 'USD', 100000, 120000],
+  ['TEAMX$300,000 - $400,000', 'USD', 300000, 400000],
+]) {
+  const parsed = parseCompText(text);
+  check(parsed?.currency === currency && parsed.min === min && parsed.max === max,
+    `parseCompText reads ${text} as ${currency} with both bounds`);
+}
+
 check(parseCompText('no numbers here') === null && parseCompText(null) === null, 'parseCompText returns null without a pay figure');
 
 // ── 3. Backfill script: dry-run writes nothing, apply is idempotent ─
