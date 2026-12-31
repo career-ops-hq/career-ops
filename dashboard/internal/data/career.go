@@ -19,7 +19,11 @@ import (
 )
 
 var (
-	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)/5`)
+	// A Score cell's number before "/5", spaced or not. Without one, a number from 0
+	// to 5 that the cell starts with ("4.2", "4.2 out of 5") is the score. One
+	// before a slash and another number ("8 / 50", "4 / 10") is not.
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)[\s\p{Z}]*[/／][\s\p{Z}]*5(?:\D|$)`)
+	reScoreAlone     = regexp.MustCompile(`^([0-4](?:[.,]\d*)?|5(?:[.,]0*)?)(?:[\s\p{Z}]+[^\s\p{Z}/／]|$)`)
 	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
@@ -255,6 +259,7 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	// This matches the Node tracker tooling, which became header-aware in #954.
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
+	tableWidth := trackerTableWidth(lines, cols)
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -290,6 +295,7 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
 			continue
 		}
+		fields = foldNotesPipes(fields, cols, tableWidth)
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
 		// characters, so a cell of `3<US>2` would sanitize to `32` and the write
 		// would land on whichever row genuinely holds 32. Sanitization still
@@ -329,10 +335,17 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot and
-		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. Bold marks are dropped, a decimal comma
+		// is read as a dot and fullwidth digits as ASCII, as parseScore() in
+		// tracker-parse.mjs does. That one takes the first number wherever it stands,
+		// so "-/5" is a 5 there; here it is no score.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
+		scoreText := strings.TrimSpace(strings.ReplaceAll(foldScoreText(app.ScoreRaw), "**", ""))
+		sm := reScoreValue.FindStringSubmatch(scoreText)
+		if sm == nil {
+			sm = reScoreAlone.FindStringSubmatch(scoreText)
+		}
+		if sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
@@ -746,7 +759,7 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 		if app.HasPDF {
 			m.WithPDF++
 		}
-		if status != "skip" && status != "rejected" && status != "discarded" {
+		if status != "skip" && status != "rejected" && status != "timeout" && status != "offline" && status != "discarded" {
 			m.Actionable++
 		}
 	}
@@ -809,6 +822,10 @@ func NormalizeStatus(raw string) string {
 		return "applied"
 	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
+	case s == "timeout" || s == "timed_out" || s == "timed out" || s == "no_response" || s == "no response" || s == "no_reply" || s == "no reply" || s == "sin respuesta" || s == "已超时" || s == "已超時" || s == "超时" || s == "超時" || s == "sans réponse" || s == "sans_reponse" || s == "yanıt yok" || s == "yanit_yok" || s == "yanit yok":
+		return "timeout"
+	case s == "offline" || s == "closed" || s == "expired" || s == "position closed" || s == "posting_closed" || s == "posting closed" || s == "已下线" || s == "已下線" || s == "下线" || s == "下線" || s == "offre fermée" || s == "offre_fermee":
+		return "offline"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
 		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
@@ -1159,6 +1176,52 @@ func trackerRowWidth(cols map[string]int) int {
 	return width
 }
 
+// trackerTableWidth is how many columns the table has: the cells of the header
+// cols came from, counting a column no field reads (a user's own Contact). With no
+// header it is the width of cols.
+func trackerTableWidth(lines []string, cols map[string]int) int {
+	for _, line := range lines {
+		if detectTrackerColumns([]string{line}) != nil {
+			return len(splitTrackerRow(line))
+		}
+	}
+	return trackerRowWidth(cols)
+}
+
+// foldNotesPipes joins the extra cells of a row wider than its table back into
+// Notes, as parseTrackerRow in tracker-parse.mjs does: a pipe typed into a note
+// splits it and moves every column to its right.
+//
+// A row with one of the cells below right of Notes is returned as it is. A status
+// write is addressed and checked with them, and set-status.mjs then writes by
+// position in the unfolded line, so folding here would let a write through that is
+// refused today and would replace the wrong cell. Company and Role say whose
+// unfinished repair a retry finishes (ownedBy).
+//
+// So is a row whose URL cell would come out of the fold with no link though it has
+// one now: the extra cell was most likely typed after the URL. A note with a link
+// after its pipe and no posting URL looks the same, and stays split too.
+func foldNotesPipes(fields []string, cols map[string]int, tableWidth int) []string {
+	notesAt, ok := cols["notes"]
+	extra := len(fields) - tableWidth
+	if !ok || extra <= 0 {
+		return fields
+	}
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
+		if at, ok := cols[name]; ok && at > notesAt {
+			return fields
+		}
+	}
+	end := notesAt + extra + 1
+	folded := append([]string{}, fields[:notesAt]...)
+	folded = append(folded, strings.Join(fields[notesAt:end], " | "))
+	folded = append(folded, fields[end:]...)
+	if at, ok := cols["url"]; ok && trackerPostingURL(folded[at]) == "" && trackerPostingURL(fields[at]) != "" {
+		return fields
+	}
+	return folded
+}
+
 // resolveTrackerColumns returns the header-detected column map, falling back to
 // the legacy fixed layout when no header row is found.
 func resolveTrackerColumns(lines []string) map[string]int {
@@ -1269,7 +1332,7 @@ func IsCanonicalStatusName(status string) bool {
 // Reject malformed UI input cheaply; the writer validates against states.yml.
 func isCanonicalStatusName(status string) bool {
 	switch strings.ToLower(status) {
-	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "skip":
+	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "timeout", "offline", "discarded", "skip":
 		return true
 	}
 	return false
@@ -1308,6 +1371,8 @@ func StatusPriority(status string) int {
 	case "skip":
 		return 7
 	case "rejected":
+		return 8
+	case "timeout", "offline":
 		return 8
 	case "discarded":
 		return 9
@@ -1355,7 +1420,7 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 	// canonical funnel definition, whose docstring already describes this exact
 	// math as mirroring this function.
 	total := len(apps)
-	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	applied := statusCounts["applied"] + statusCounts["timeout"] + statusCounts["offline"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	responded := statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	assessment := statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
 	interview := statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]

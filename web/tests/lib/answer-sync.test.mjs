@@ -16,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "../../src/lib/apply/answer-sync.mjs";
+import { canDraftAnswers, canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "../../src/lib/apply/answer-sync.mjs";
 
 const q = (question, answer = "") => ({ question, answer });
 
@@ -151,7 +151,20 @@ test("saving is blocked until the saved answers have loaded", () => {
   assert.equal(canSaveAnswers({ loaded: true, busy: null, count: 3 }), true);
   // A failed load and a slow one are the same answer.
   assert.equal(canSaveAnswers({ loaded: false, busy: null, count: 0 }), false);
-  // Busy or empty stays disabled either way.
+  // Busy or an implicit empty save stays disabled.
   assert.equal(canSaveAnswers({ loaded: true, busy: "save", count: 3 }), false);
   assert.equal(canSaveAnswers({ loaded: true, busy: null, count: 0 }), false);
+});
+
+test("only an explicit loaded removal with a revision can save an empty list", () => {
+  const clear = { loaded: true, busy: null, count: 0, clear: true, base: "loaded-revision" };
+  assert.equal(canSaveAnswers(clear), true);
+  assert.equal(canSaveAnswers({ ...clear, loaded: false }), false);
+  assert.equal(canSaveAnswers({ ...clear, busy: "save" }), false);
+  assert.equal(canSaveAnswers({ ...clear, clear: false }), false);
+  assert.equal(canSaveAnswers({ ...clear, base: undefined }), false);
+  assert.equal(canSaveAnswers({ ...clear, base: "" }), false);
+  assert.equal(canDraftAnswers(clear), false);
+  assert.equal(canDraftAnswers({ ...clear, count: 1 }), true);
+  assert.equal(canDraftAnswers({ ...clear, count: 1, loaded: false }), false);
 });

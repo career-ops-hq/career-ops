@@ -93,6 +93,16 @@ function run(args) {
 const rendered = (file) => existsSync(join(sandbox, file));
 
 try {
+  const missingPolicy = run(['honest.html', 'out/missing-policy.pdf', '--strict-fact-check']);
+  if (missingPolicy.status === 1 && !rendered('out/missing-policy.pdf')
+      && /No config\/cv-facts.json/.test(missingPolicy.output)
+      && !/Fact check passed/.test(missingPolicy.output)) {
+    pass('--strict-fact-check refuses a missing policy before publishing');
+  } else {
+    fail(`missing policy: status=${missingPolicy.status}\n${missingPolicy.output}`);
+  }
+  mkdirSync(join(sandbox, 'config'), { recursive: true });
+  writeFileSync(join(sandbox, 'config', 'cv-facts.json'), '{}');
   // Control: the fixture really is warn-only. Without this, a strict failure
   // below could just be a `block` the gate was already reporting.
   const control = run(['unreadable-counts.html', 'out/warn-default.pdf']);

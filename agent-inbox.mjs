@@ -20,8 +20,9 @@
  * Fully local-first and human-in-the-loop: nothing here auto-submits. Queued
  * items are *intents* for the agent to action and the user to review. Markdown
  * checklist, no database, no server, no dependencies — edit it by hand or via
- * this CLI, and any tool (a dashboard, a script, cron) can append to it. The
- * protocol an agent follows is documented in modes/agent-inbox.md.
+ * this CLI. A tool (a dashboard, a script, cron) queues through `add`, which
+ * takes the lock. The protocol an agent follows is documented in
+ * modes/agent-inbox.md.
  *
  * Item numbers are *file positions*, not positions in the pending list: `add`
  * only ever appends, and `resolve` leaves gaps (2, 4, 5) — the gaps are the
@@ -37,13 +38,13 @@
  */
 
 import {
-  readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync,
-  openSync, fstatSync, readSync, closeSync, realpathSync, statSync,
+  readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync, statSync,
 } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
+import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { writeFileAtomic } from './tracker-utils.mjs';
+import { appendLedgerRows, writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -101,68 +102,45 @@ function ensureGitignored() {
 }
 
 function oneLine(s) {
-  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs
-  return String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs.
+  // Pasted text can also hold the invisible line breaks U+2028 and U+2029.
+  return String(s ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
 // only half of it; the file is not usable until the header is IN it, and that
 // is two syscalls, not one.
 function ensureFile() {
-  if (existsSync(PATH)) return;
-  ensureGitignored();
-  mkdirSync(dirname(PATH), { recursive: true });
-  // 'wx': atomic create-exclusive. Two concurrent first-time `add` calls can
-  // both pass the existsSync check above before either writes; without an
-  // exclusive flag, the second writeFileSync (default 'w', which truncates)
-  // lands after the first has already appended its item and wipes it back to
-  // just the header. 'wx' makes only one of them win the create — the loser
-  // gets EEXIST and does nothing, same as if it had seen existsSync === true.
-  //
-  // 'wx' settles the two-creator case and nothing else. It makes the CREATE
-  // atomic, not the INITIALISATION: writeFileSync is open() then write(), and
-  // between those two syscalls the file EXISTS and is ZERO BYTES. Measured on
+  // Empty counts as missing: a header that could not be written whole is undone,
+  // which leaves an empty file for the next `add` to seed.
+  if (existsSync(PATH)) {
+    if (statSync(PATH).size > 0) return;
+  } else {
+    ensureGitignored();
+    mkdirSync(dirname(PATH), { recursive: true });
+  }
+  // The caller holds the lock across this function rather than around its own
+  // append alone, because opening the file and writing the header are two
+  // syscalls, and between them the file EXISTS and is ZERO BYTES. Measured on
   // Windows, a second process polling existsSync and stat-ing the moment the
   // file appeared saw it at 0 bytes in 303 of 400 rounds.
   //
-  // So there is a third participant the exclusive flag cannot see: a writer
-  // that arrives INSIDE that window, finds existsSync === true, skips creation,
-  // and appends — into a file this call is about to overwrite from offset 0.
-  // Its item is gone, with no error anywhere; the write below simply lands on
-  // top of it. That is why the caller holds the lock across this function
-  // rather than around the append alone.
-  try {
-    writeFileSync(PATH, HEADER, { flag: 'wx' });
-  } catch (err) {
-    if (err?.code !== 'EEXIST') throw err;
-  }
-}
-
-// Whether appending to `path` needs a leading newline first, i.e. the file is
-// non-empty and doesn't already end in one. Reads only the last byte instead
-// of the whole file — the full-file read this replaced was only ever used to
-// check one byte.
-function needsLeadingNewline(path) {
-  const fd = openSync(path, 'r');
-  try {
-    const size = fstatSync(fd).size;
-    if (size === 0) return false;
-    const buf = Buffer.alloc(1);
-    readSync(fd, buf, 0, 1, size - 1);
-    return buf[0] !== 0x0a; // '\n'
-  } finally {
-    closeSync(fd);
-  }
+  // Appended, never written from offset 0, so an item that a writer without the
+  // lock put there meanwhile is kept.
+  appendLedgerRows(PATH, HEADER, { rollback: 'own' });
 }
 
 // Parse the checklist into items, in file order. `num` is the stable 1-based
 // item number used by `list` and `resolve` — it is the position in the FULL
-// list, so resolving an item never renumbers the others.
+// list, so resolving an item never renumbers the others. The text is
+// `[^\r]*`, not `.*`: a dot also stops at U+2028 and U+2029, which pasted text can
+// hold, and the item was lost. web/src/lib/agent-inbox-parse.mjs has to count the
+// same items.
 function parseItems() {
   if (!existsSync(PATH)) return [];
   const items = [];
   readFileSync(PATH, 'utf8').split('\n').forEach((line, i) => {
-    const m = /^- \[([ xX])\]\s*(.*)$/.exec(line.trim());
+    const m = /^- \[([ xX])\]\s*([^\r]*)$/.exec(line.trim());
     if (m) items.push({ num: items.length + 1, line: i, done: m[1].toLowerCase() === 'x', text: m[2] });
   });
   return items;
@@ -172,7 +150,7 @@ function parseItems() {
 // same-directory temp file and rename, through a symlink, keeping the mode).
 // MUST be called with the queue lock held.
 function writeQueue(lines) {
-  const real = realpathSync(PATH);
+  const real = canonicalSavePath(PATH);
   writeFileAtomic(real, lines.join('\n'), { mode: statSync(real).mode & 0o7777 });
 }
 
@@ -263,9 +241,10 @@ async function add() {
   // lock implementations would drift, and the append is short enough that
   // serializing it costs nothing next to spawning the process that calls it.
   //
-  // Checking the last byte still happens INSIDE the lock: it decides whether a
-  // separating newline is needed, and reading it outside would race with
-  // another writer's append between the check and the write.
+  // appendLedgerRows() runs INSIDE the lock for two reasons: it reads the last
+  // byte to decide whether a separating newline is needed, and it cuts a failed
+  // append back to the size it read. Outside the lock, another writer's item
+  // could land in between and be fused onto, or stop the undo.
   //
   // timeoutMs is raised from the shared 8s default because this queue's whole
   // point is bursty concurrent writers (a dashboard, a script, cron all drop
@@ -281,18 +260,11 @@ async function add() {
   // while the critical section itself is a single sub-millisecond append.
   //
   // ensureFile() is INSIDE the lock, not before it. Seeding the file is a
-  // check-create-initialise sequence, and run unlocked it loses items the same
-  // way the unlocked append did: a writer that observes the file between the
-  // creator's open() and its write() sees a zero-byte file, appends into it,
-  // and has its line overwritten when the header lands at offset 0. Every
-  // writer exits 0 and the queue is left perfectly well-formed, one item
-  // shorter — the silent drop the lock was added to end, one step earlier in
-  // the same function.
-  //
-  // Holding the lock across the seed makes the window unreachable rather than
-  // narrow: no writer can observe the file until the creator has released, and
-  // the creator writes the header before it releases. 'wx' above stays as the
-  // guard against writers that are not this function.
+  // check-create-initialise sequence, and run unlocked it lost items the same
+  // way the unlocked append did: a writer that saw the file between the
+  // creator's open() and its write() found zero bytes, appended its item, and
+  // had it overwritten by the header, with every writer exiting 0. Holding the
+  // lock across the seed makes that window unreachable rather than narrow.
   //
   // --supersede is for a scheduled job that re-queues the same alert on every
   // run, which otherwise leaves one pending copy per run. Inside the same lock,
@@ -328,8 +300,7 @@ async function add() {
         return;
       }
     }
-    const separator = needsLeadingNewline(PATH) ? eol : '';
-    appendFileSync(PATH, `${separator}${item}${eol}`);
+    appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
   }, { timeoutMs: 30_000 });
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
@@ -355,8 +326,9 @@ function list() {
  * Extract the displayed timestamp and request text from a parsed checklist item
  * by stripping any completion result suffix and splitting the local timestamp.
  * A resolved item gives two requests, up to its last "→ result:" and up to its
- * first. They differ only when the request contains the text, and the web inbox
- * page (web/src/lib/agent-inbox-parse.mjs) sends the request up to the first.
+ * first. They differ only when the request contains the text. The web inbox page
+ * (web/src/lib/agent-inbox-parse.mjs) sends the request up to the last; an older
+ * web/, which updates separately from this script, sends it up to the first.
  */
 function extractItemIdentity(target) {
   const marks = target.done ? resultMarks(target.text) : [];
