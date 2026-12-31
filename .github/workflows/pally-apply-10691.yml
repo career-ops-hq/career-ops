@@ -1,0 +1,26 @@
+name: pally-apply-10691
+on:
+  push:
+    branches:
+      - fix/shift-fields-multiple-shifts
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/shift-fields-multiple-shifts
+      - name: Patch shift-fields from main
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/career-ops-hq/career-ops/72561db13c5dbce1601c45df2db9a0bcd4e08688/lib/shift-fields.mjs" -o lib/shift-fields.mjs
+          node .github/pally-apply-10691.cjs lib/shift-fields.mjs
+      - name: Commit
+        run: |
+          git config user.name "adityajai119"
+          git config user.email "tummalamohanaditya119@gmail.com"
+          git rm -q .github/workflows/pally-apply-10691.yml .github/pally-apply-10691.cjs
+          git add lib/shift-fields.mjs
+          git commit -m "fix(shift-fields): read several shift ranges together as rotating (#10691)"
+          git push origin HEAD:fix/shift-fields-multiple-shifts
