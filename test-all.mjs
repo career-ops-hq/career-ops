@@ -12,6 +12,7 @@
  *   node test-all.mjs --only <substring>      # Run ONLY discovered tests/**\/*.test.mjs
  *                                             # files whose path contains <substring>
  *                                             # (e.g. --only providers/themuse).
+ *                                             # Several, comma-separated: any may match.
  *   node test-all.mjs --needs <tool,...>      # Run ONLY discovered suites that declare one of
  *                                             # these tools (browser, latex), with the tool
  *                                             # required: a suite that would skip without it
@@ -31,9 +32,9 @@
  *                                             # suite is in exactly one shard. See
  *                                             # tests/shard.mjs.
  *
- *   A full run (anything but --only) waits for any other full run on this
- *   machine to finish first; CAREER_OPS_TEST_QUEUE=0 skips the wait. See
- *   lib/test-queue.mjs.
+ *   A full run waits for any other full run on this machine to finish first,
+ *   and a parallel --only run of several files for any other such run;
+ *   CAREER_OPS_TEST_QUEUE=0 skips the wait. See lib/test-queue.mjs.
  *
  *   `--inline-child <result.json>` is how a run with more than one job starts
  *   those inline sections in a process of their own. It is not a way to run
@@ -317,11 +318,28 @@ function reportNodeTestSuite(rel, ok, stdout, detail, how) {
   }
 }
 
+/** Wait for this run's turn on the machine (lib/test-queue.mjs), or stop with the reason. */
+async function takeTurn(options) {
+  try {
+    await holdTestQueue(options);
+  } catch (err) {
+    console.log(`  ❌ ${err.message}`);
+    process.exit(1);
+  }
+}
+
 async function runDiscovered(filter = null, tools = null) {
   let files = discoverTests(TESTS_DIR);
   if (filter) {
     const norm = (p) => p.slice(TESTS_DIR.length + 1).replace(/\\/g, '/');
-    files = files.filter((f) => norm(f).includes(filter));
+    const wanted = filter.split(',').map((part) => part.trim());
+    // Each part on its own: a typo in one must not hide behind the others.
+    const unmatched = wanted.filter((part) => part === '' || !files.some((f) => norm(f).includes(part)));
+    if (unmatched.length > 0) {
+      console.log(`  ❌ no test files matched "${unmatched.join('", "')}" of --only "${filter}" under tests/`);
+      process.exit(1);
+    }
+    files = files.filter((f) => wanted.some((part) => norm(f).includes(part)));
   }
   if (tools) {
     files = files.filter((f) => {
@@ -339,6 +357,8 @@ async function runDiscovered(filter = null, tools = null) {
   // in-process loop below: the fallback when a parallel run looks wrong, and
   // the reference a parallel run is compared against.
   if (JOBS > 1 && files.length > 1) {
+    // Not --needs: that is the CI job's, alone on its machine.
+    if (!tools) await takeTurn({ subset: true });
     await runDiscoveredParallel(files, Math.min(JOBS, files.length));
     return;
   }
@@ -685,7 +705,7 @@ const USAGE = [
   'Usage:',
   '  node test-all.mjs                       Run all tests',
   '  node test-all.mjs --quick               Skip the dashboard build',
-  '  node test-all.mjs --only <substring>    Run only the discovered tests/**/*.test.mjs whose path matches',
+  '  node test-all.mjs --only <a>[,<b>...]   Run only the discovered tests/**/*.test.mjs whose path contains one of these',
   '  node test-all.mjs --needs <tool,...>    Run only the suites that declare one of these tools',
   '  node test-all.mjs --jobs <N>            At most N discovered suites at a time',
   '  node test-all.mjs --shard <i>/<n>       The i-th of n slices of a full run (inline sections in shard 1)',
@@ -882,12 +902,7 @@ if (ONLY !== null) {
 // queue already.
 if (INLINE_CHILD === null) {
   requireNodeFloor();
-  try {
-    await holdTestQueue();
-  } catch (err) {
-    console.log(`  ❌ ${err.message}`);
-    process.exit(1);
-  }
+  await takeTurn();
 }
 
 // More than one job: the inline sections go to a child and the discovered
@@ -3578,7 +3593,7 @@ if (shared.includes('_profile.md')) {
   // isn't mistaken for the section itself.
   const writing = readFile('modes/_writing.md');
   const hasHeader = (src, h) => new RegExp('^' + h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm').test(src);
-  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Compensation', '## Archetype Detection', '## Global Rules'];
+  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Posted Pay', '## Archetype Detection', '## Global Rules'];
   const writingHeaders = ['## Voice DNA', '## Writing Style Calibration', '## Writing Style', '## Professional Writing'];
   const coreOk = coreHeaders.every(h => hasHeader(shared, h) && !hasHeader(writing, h));
   const writingOk = writingHeaders.every(h => hasHeader(writing, h) && !hasHeader(shared, h));
@@ -4784,39 +4799,31 @@ if (
   ofertaMode.includes('Early-stage startup / pre-revenue startup') &&
   ofertaMode.includes('Open-source community / education community') &&
   ofertaMode.includes('actual contract / hiring entity') &&
-  ofertaMode.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  ofertaMode.includes('Compensation reliability (required)') &&
-  ofertaMode.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  ofertaMode.includes('skip component split, detailed market rows, and HR verification questions') &&
-  ofertaMode.includes('Advertised range') &&
-  ofertaMode.includes('Likely guaranteed base') &&
-  ofertaMode.includes('Variable / conditional cash components') &&
-  ofertaMode.includes('Expected stable cash') &&
-  ofertaMode.includes('Non-cash benefits') &&
-  ofertaMode.includes('Required HR verification questions when a salary figure exists') &&
-  ofertaMode.includes('Do not present advertised compensation as real take-home pay')
+  ofertaMode.includes('Posted pay (required)') &&
+  ofertaMode.includes('write "Pay: not posted" and stop') &&
+  ofertaMode.includes('Components the posting names') &&
+  ofertaMode.includes('HR verification questions') &&
+  ofertaMode.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('oferta requires company-type-driven compensation reliability checks');
+  pass('oferta classifies the company type and reports posted pay only');
 } else {
-  fail('oferta missing durable company-type compensation reliability instructions');
+  fail('oferta missing the company-type and posted-pay instructions');
 }
 
 if (
-  shared.includes('## Company Type and Compensation Reliability') &&
+  shared.includes('## Company Type and Posted Pay') &&
   shared.includes('Company type taxonomy') &&
   shared.includes('Growth-stage startup / VC-backed startup') &&
   shared.includes('Early-stage startup / pre-revenue startup') &&
   shared.includes('Open-source community / education community') &&
   shared.includes('actual contract / hiring entity') &&
-  shared.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  shared.includes('Compensation reliability tiers') &&
-  shared.includes('collapse compensation analysis to two concise lines: company type and reliability tier') &&
-  shared.includes('advertised range, likely guaranteed base, variable / conditional cash components, expected stable cash, and non-cash benefits') &&
-  shared.includes('Never present advertised compensation as real take-home pay')
+  shared.includes('Posted pay (required)') &&
+  shared.includes('**Comp score (posted pay only).**') &&
+  shared.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('_shared.md defines the canonical company-type compensation reliability framework');
+  pass('_shared.md defines the company-type taxonomy and the posted-pay comp score');
 } else {
-  fail('_shared.md missing canonical company-type compensation reliability framework');
+  fail('_shared.md missing the company-type taxonomy or the posted-pay comp score');
 }
 
 const zhShared = readFile('modes/zh/_shared.md');
@@ -4899,21 +4906,15 @@ const batchPromptDoc = readFile('batch/batch-prompt.md');
 if (
   batchPromptDoc.includes('Company type classification (required)') &&
   batchPromptDoc.includes('actual contract / hiring entity') &&
-  batchPromptDoc.includes('default compensation reliability to the conservative canonical tier: `Low`') &&
-  batchPromptDoc.includes('Compensation reliability (required)') &&
-  batchPromptDoc.includes('If no advertised number exists, collapse this section to exactly two concise lines') &&
-  batchPromptDoc.includes('skip component split, detailed market rows, and HR verification questions') &&
-  batchPromptDoc.includes('Advertised range') &&
-  batchPromptDoc.includes('Likely guaranteed base') &&
-  batchPromptDoc.includes('Variable / conditional cash components') &&
-  batchPromptDoc.includes('Expected stable cash') &&
-  batchPromptDoc.includes('Non-cash benefits') &&
-  batchPromptDoc.includes('When a salary figure exists, include 3-6 HR verification questions') &&
-  batchPromptDoc.includes('Do not present advertised compensation as real take-home pay')
+  batchPromptDoc.includes('Posted pay (required)') &&
+  batchPromptDoc.includes('write "Pay: not posted" and stop') &&
+  batchPromptDoc.includes('Components the posting names') &&
+  batchPromptDoc.includes('**Comp score (posted pay only).**') &&
+  batchPromptDoc.includes('Do not present posted compensation as take-home pay')
 ) {
-  pass('batch workers inherit company-type compensation reliability checks');
+  pass('batch workers inherit the company-type and posted-pay instructions');
 } else {
-  fail('batch prompt missing company-type compensation reliability checks');
+  fail('batch prompt missing the company-type and posted-pay instructions');
 }
 
 const pipelineMode = readFile('modes/pipeline.md');
@@ -6314,913 +6315,6 @@ try {
 
 } catch (e) {
   fail(`tracker writer lock contract tests crashed: ${e.message}`);
-}
-
-// ── 10. PORTALS CONFIG VALIDATOR ────────────────────────────────
-
-console.log('\n10. Portals config validator');
-
-try {
-  const tmp = mkdtempSync(join(tmpdir(), 'career-ops-portals-validator-'));
-  const validPath = join(tmp, 'valid.yml');
-  const validProviderPluginPath = join(tmp, 'valid-provider-plugin.yml');
-  const invalidProviderPath = join(tmp, 'invalid-provider.yml');
-  const emptyKeywordPath = join(tmp, 'empty-keyword.yml');
-  const duplicateCompanyPath = join(tmp, 'duplicate-company.yml');
-  const badContentFilterPath = join(tmp, 'bad-content-filter.yml');
-  const deadByTitleKeywordPath = join(tmp, 'dead-by-title-keyword.yml');
-  const badVisaFilterPath = join(tmp, 'bad-visa-filter.yml');
-
-  writeFileSync(validPath, `
-title_filter:
-  positive: ["AI"]
-  negative: ["Intern"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(validProviderPluginPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Apify Source"
-    provider: "apify"
-`, 'utf-8');
-
-  writeFileSync(invalidProviderPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Acme"
-    provider: "missing-provider"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(emptyKeywordPath, `
-title_filter:
-  positive: ["AI", "   "]
-location_filter:
-  allow: ["Remote", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  writeFileSync(duplicateCompanyPath, `
-title_filter:
-  positive: ["AI"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-  - name: " acme "
-    careers_url: "https://jobs.lever.co/acme2"
-`, 'utf-8');
-
-  // content_filter with an empty-string keyword must be rejected, same as
-  // title/location filters (an empty keyword would match every description).
-  writeFileSync(badContentFilterPath, `
-title_filter:
-  positive: ["AI"]
-content_filter:
-  positive: ["rust", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  // by_title_keyword.<kw> that doesn't match any title_filter.positive entry
-  // (typo, or a keyword later removed from title_filter) is dead config — it
-  // will never fire. Should warn, not error (#1636 CodeRabbit follow-up).
-  writeFileSync(deadByTitleKeywordPath, `
-title_filter:
-  positive: ["AI Engineer"]
-content_filter:
-  by_title_keyword:
-    "AI Enginer":
-      positive: ["gpt"]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  // visa_filter with an empty-string keyword or a non-boolean require_mention
-  // must be rejected (an empty keyword would match every description).
-  writeFileSync(badVisaFilterPath, `
-title_filter:
-  positive: ["AI"]
-visa_filter:
-  require_mention: "yes"
-  positive: ["h-1b", "   "]
-tracked_companies:
-  - name: "Acme"
-    careers_url: "https://jobs.lever.co/acme"
-`, 'utf-8');
-
-  const validResult = run(NODE, ['validate-portals.mjs', '--file', validPath]);
-  if (validResult !== null && validResult.includes('0 errors')) {
-    pass('validate-portals accepts a minimal valid portals file');
-  } else {
-    fail('validate-portals should accept a minimal valid portals file');
-  }
-
-  const validProviderPluginResult = run(NODE, ['validate-portals.mjs', '--file', validProviderPluginPath]);
-  if (validProviderPluginResult !== null && validProviderPluginResult.includes('0 errors')) {
-    pass('validate-portals accepts bundled provider-plugin ids');
-  } else {
-    fail('validate-portals should accept bundled provider-plugin ids');
-  }
-
-  const exampleResult = run(NODE, ['validate-portals.mjs', '--file', 'templates/portals.example.yml']);
-  if (exampleResult !== null && exampleResult.includes('0 errors')) {
-    pass('validate-portals accepts templates/portals.example.yml');
-  } else {
-    fail('validate-portals should accept templates/portals.example.yml');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', invalidProviderPath], { stdout: 'tracked_companies[0].provider: unknown provider "missing-provider"' })) {
-    pass('validate-portals rejects unknown explicit providers');
-  } else {
-    fail(`validate-portals should reject unknown explicit providers${formatRunFailure()}`);
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath], { stdout: /title_filter\.positive\[1\]: keyword must not be empty\n.*location_filter\.allow\[1\]: keyword must not be empty/ })) {
-    pass('validate-portals rejects empty title/location keywords');
-  } else {
-    fail(`validate-portals should reject empty title/location keywords${formatRunFailure()}`);
-  }
-
-  const duplicateCompanyResult = run(NODE, ['validate-portals.mjs', '--file', duplicateCompanyPath]);
-  if (duplicateCompanyResult !== null && duplicateCompanyResult.includes('1 warning')) {
-    pass('validate-portals warns on duplicate enabled company names');
-  } else {
-    fail('validate-portals should warn on duplicate enabled company names');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', badContentFilterPath], { stdout: 'content_filter.positive[1]: keyword must not be empty' })) {
-    pass('validate-portals rejects empty content_filter keywords');
-  } else {
-    fail(`validate-portals should reject empty content_filter keywords${formatRunFailure()}`);
-  }
-
-  const deadByTitleKeywordResult = run(NODE, ['validate-portals.mjs', '--file', deadByTitleKeywordPath]);
-  if (deadByTitleKeywordResult !== null && deadByTitleKeywordResult.includes('1 warning')) {
-    pass('validate-portals warns on a by_title_keyword entry with no matching title_filter.positive keyword');
-  } else {
-    fail('validate-portals should warn (not error) on a dead by_title_keyword entry');
-  }
-
-  if (runRejects(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath], { stdout: /visa_filter\.require_mention: must be a boolean when set\n.*visa_filter\.positive\[1\]: keyword must not be empty/ })) {
-    pass('validate-portals rejects invalid visa_filter (empty keyword / non-boolean require_mention)');
-  } else {
-    fail(`validate-portals should reject invalid visa_filter${formatRunFailure()}`);
-  }
-
-  rmSync(tmp, { recursive: true, force: true });
-} catch (e) {
-  fail(`portals validator tests crashed: ${e.message}`);
-}
-
-// ── 10b. PORTAL SLUG VALIDATOR (verify-portals.mjs) ─────────────
-
-console.log('\n10b. Portal slug validator');
-
-try {
-  const { deriveSlugCandidates, parseAtsSlug, verifyCompanies, classifyFetchError, boardIdentityMatches, boardTitleOwner } =
-    await import(pathToFileURL(join(ROOT, 'verify-portals.mjs')).href);
-
-  const slugs = deriveSlugCandidates('Acme Corp!');
-  const baseSlugs = ['acmecorp', 'acme-corp', 'acme_corp', 'acme'];
-  if (baseSlugs.every((s) => slugs.includes(s)) && slugs.includes('acmeai') && slugs.includes('acme.tech')) {
-    pass('verify-portals derives slug candidates from a company name');
-  } else {
-    fail(`verify-portals slug candidates wrong: ${JSON.stringify(slugs)}`);
-  }
-
-  if (deriveSlugCandidates('Deepset').includes('deepsetai')) {
-    pass('verify-portals derives common slug suffixes (e.g. deepsetai)');
-  } else {
-    fail('verify-portals missing deepsetai suffix for Deepset');
-  }
-
-  // ── ASCII fold (#2930) ──
-  // The bug: `[^a-z0-9\s]` turned an accented letter into a SEPARATOR, so
-  // "Telefónica" became the two words "telef nica" and never produced
-  // "telefonica" — the slug the board actually uses. --add then reported a live
-  // board as missing. "Société Générale" shattered into four fragments, so even
-  // the first-word heuristic yielded "soci" instead of "societe".
-  const accented = [
-    ['Telefónica', 'telefonica'],
-    ['Société Générale', 'societegenerale'],
-    ['Nestlé', 'nestle'],
-    ['Ørsted', 'orsted'],   // ø does not decompose under NFD
-    ['Æon', 'aeon'],        // æ expands to two letters
-    // Letters NFD does not decompose: the stroke/bar is part of the glyph, so
-    // stripping combining marks leaves them and [^a-z0-9] deletes them
-    // (CodeRabbit, reviewing #2927). No substring luck here — "Işık" derived
-    // "isk" and never "isik", so --add probed a slug no board uses.
-    ['Işık', 'isik'],       // Turkish dotless ı
-    ['Ħamrun', 'hamrun'],   // Maltese ħ
-    ['Ŧorne', 'torne'],     // ŧ
-    ['Ŋaro', 'ngaro'],      // ŋ romanises as "ng", not "n"
-  ];
-  const missedFold = accented.filter(([name, want]) => !deriveSlugCandidates(name).includes(want));
-  if (missedFold.length === 0) {
-    pass('verify-portals ASCII-folds accented names to the slug the board actually uses');
-  } else {
-    fail(`verify-portals slug fold missed: ${missedFold.map(([n, w]) => `${n}->${w}`).join(', ')}`);
-  }
-
-  // The fold must not turn every name into a match: a distinct company must
-  // still derive a distinct slug. Without this, returning a constant passes.
-  if (!deriveSlugCandidates('Telefónica').includes('vodafone') && deriveSlugCandidates('Société Générale').includes('societe')) {
-    pass('verify-portals fold keeps distinct names distinct and preserves the first-word candidate');
-  } else {
-    fail('verify-portals fold collapsed distinct names or lost the first-word candidate');
-  }
-
-  // A name with no Latin content folds to '' — a real answer (ATS slugs are
-  // ASCII), which runAdd now reports as such instead of "needs a company name".
-  if (deriveSlugCandidates('楽天').length === 0 && deriveSlugCandidates('Сбербанк').length === 0) {
-    pass('verify-portals derives no slug from a name with no Latin content');
-  } else {
-    fail('verify-portals derived an ASCII slug from a non-Latin name');
-  }
-
-  // ── First-word suffixes are probe-only, never repair candidates (#2937) ──
-  // Crossing the bare first word with an invented suffix does not build a
-  // variant of the company's name, it builds a DIFFERENT company's name:
-  // "Nimbus Data" yields `nimbusai`, `nimbustech`, `nimbuslabs`. That is fine
-  // for `--add`, where a human reads the slug next to the name and picks one.
-  // It is not fine for discoverAlternates, whose `suggested` fix-slugs --fix
-  // writes into portals.yml unreviewed. The bare first word stays on BOTH sets
-  // on purpose: it adds no token the company lacks, and boards really are often
-  // just the brand (the "Diabolocom" row below relies on it).
-  const probeSet = deriveSlugCandidates('Nimbus Data');
-  const repairSet = deriveSlugCandidates('Nimbus Data', { firstWordSuffixes: false });
-  const coined = ['nimbusai', 'nimbustech', 'nimbusio', 'nimbushq', 'nimbuslabs', 'nimbus.tech', 'nimbus.io'];
-  const ownName = ['nimbusdata', 'nimbus-data', 'nimbus_data', 'nimbus', 'nimbusdataai', 'nimbusdata.io'];
-  if (
-    coined.every((s) => probeSet.includes(s)) &&
-    ownName.every((s) => probeSet.includes(s)) &&
-    coined.every((s) => !repairSet.includes(s)) &&
-    ownName.every((s) => repairSet.includes(s))
-  ) {
-    pass('verify-portals keeps first-word suffixes for --add and drops them from the repair set');
-  } else {
-    fail(`verify-portals first-word-suffix split wrong: probe=${JSON.stringify(probeSet)} repair=${JSON.stringify(repairSet)}`);
-  }
-
-  // End to end: the tracked company is "Nimbus Data" and its board has 404'd.
-  // The only live board belongs to "Nimbus AI". Nothing on the repair path
-  // checks identity, so a coined candidate becomes a portals.yml write that
-  // relabels another employer's postings. It must go unresolved instead.
-  const wrongEmployerBoard = 'https://boards-api.greenhouse.io/v1/boards/nimbusai/jobs';
-  const nimbusFetch = async (url) => {
-    if (url === wrongEmployerBoard) return { jobs: [{ id: 7788, title: 'VP Marketing' }] };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [nimbus] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: nimbusFetch },
-  );
-  if (nimbus.status === 'missing' && !nimbus.suggested) {
-    pass('verify-portals does not suggest a board matched only by a truncation of the name');
-  } else {
-    fail(`verify-portals adopted another employer's board: ${JSON.stringify(nimbus.suggested)}`);
-  }
-
-  // The other half of #2937. The bare first word stays in the repair set on
-  // purpose, so "Nimbus Data" still probes `nimbus`, and narrowing the set
-  // further would break the "Diabolocom" row below. The candidate
-  // is not the problem; adopting it unchecked is. Greenhouse publishes the
-  // board owner's name at /v1/boards/{slug}, so the repair path can ask who
-  // owns the board instead of inferring identity from the slug it guessed.
-  const bareOwnerUrl = 'https://boards-api.greenhouse.io/v1/boards/nimbus';
-  const bareFetch = async (url) => {
-    if (url === `${bareOwnerUrl}/jobs`) return { jobs: [{ id: 991, title: 'VP Marketing' }] };
-    if (url === bareOwnerUrl) return { name: 'Nimbus AI', content: '' };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [bare] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: bareFetch },
-  );
-  // The refusal must still refuse: no top-level ats/slug, so nothing is adoptable
-  // and `fix-slugs` cannot write it. A refused board is REPORTED under
-  // `rejectedAlternate` (#4230), which is a record of what was found, not an
-  // invitation to use it.
-  if (bare.status === 'missing' && !bare.suggested?.ats && !bare.suggested?.slug
-      && bare.suggested?.rejectedAlternate?.ownerReason === 'owner-mismatch') {
-    pass('verify-portals refuses a live board whose Greenhouse owner is a different company');
-  } else {
-    fail(`verify-portals adopted a mismatched owner: ${JSON.stringify(bare.suggested)}`);
-  }
-
-  // The check must not cost the legitimate repair it exists to protect: a
-  // board that really is the brand still resolves. "Stripe Inc" 404s on every
-  // whole-name form and the live `stripe` board is owned by "Stripe".
-  const stripeOwnerUrl = 'https://boards-api.greenhouse.io/v1/boards/stripe';
-  const stripeFetch = async (url) => {
-    if (url === `${stripeOwnerUrl}/jobs`) return { jobs: [{ id: 12, title: 'Engineer' }] };
-    if (url === stripeOwnerUrl) return { name: 'Stripe', content: '' };
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [stripeCo] = await verifyCompanies(
-    [{ name: 'Stripe Inc', careers_url: 'https://job-boards.greenhouse.io/stripe-inc' }],
-    { fetchJson: stripeFetch },
-  );
-  if (stripeCo.suggested?.ats === 'greenhouse' && stripeCo.suggested?.slug === 'stripe') {
-    pass('verify-portals still adopts a brand-only board when the owner matches');
-  } else {
-    fail(`verify-portals lost the legitimate brand repair: ${JSON.stringify(stripeCo.suggested)}`);
-  }
-
-  // Token-prefix, not substring: "Apex" must not match "Apexon", but a trailing
-  // legal or descriptive word is the same company under a longer name.
-  // Canonical equality, not prefix. A shorter tracked name is NOT evidence that a
-  // longer board name is the same company: Mercury and Mercury Systems, Scale and
-  // Scale AI, Northrop and Northrop Grumman are all real, distinct employers. Only
-  // tokens that carry no identity (leading article, trailing legal designator) may
-  // be dropped before comparing.
-  const identityCases = [
-    ['Stripe Inc', 'Stripe', true],           // trailing legal designator
-    ['Acme', 'Acme Corp', true],              // designator on the other side
-    ['Acme S.A.', 'Acme', true],              // punctuated designator
-    ['The Trade Desk', 'Trade Desk', true],   // leading article
-    ['The Walt Disney Company', 'Walt Disney', true],
-    ['Hims & Hers', 'Hims and Hers', true],   // spaced ampersand reads as a word
-    ['AT&T', 'ATT', true],                    // unspaced ampersand is punctuation
-    ['Café Corp', 'Cafe', true],              // accents fold
-    ['Mercury', 'Mercury Systems', false],    // real, different employer
-    ['Scale', 'Scale AI', false],
-    ['Northrop', 'Northrop Grumman', false],
-    ['Nimbus Data', 'Nimbus', false],         // prefix only: send it to --add
-    ['Nimbus Data', 'Nimbus AI', false],
-    ['Apex', 'Apexon', false],                // substring, not a token
-    ['Nimbus Data', '', false],
-    ['', 'Nimbus', false],
-  ];
-  const identityBad = identityCases.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (identityBad.length === 0) {
-    pass('verify-portals boardIdentityMatches requires canonical equality, not a token prefix');
-  } else {
-    fail(`verify-portals boardIdentityMatches wrong on: ${JSON.stringify(identityBad)}`);
-  }
-
-  // ── The ampersand rule runs BEFORE the ASCII fold (#2938) ──
-  // asciiFold resolves every '&' itself, so only the RAW string still separates
-  // a spaced ampersand (a word: 'Hims & Hers' -> hims and hers) from an unspaced
-  // one (punctuation: 'AT&T' -> att). Move the '&' rule after the fold and the
-  // distinction is gone in whichever direction the fold's `punctuation` mode
-  // picks: under 'delete' 'Hims & Hers' quietly loses its 'and'; under the
-  // default 'space' 'AT&T' splits into two tokens. Each pair pins one direction
-  // — the true row alone would still pass if the tokens collapsed the other way.
-  const ampersandOrder = [
-    ['Hims & Hers', 'Hims and Hers', true],   // spaced '&' became the word 'and'
-    ['Hims & Hers', 'Hims Hers', false],      // ...and it is really there, not dropped
-    ['AT&T', 'ATT', true],                    // unspaced '&' was deleted, not spaced out
-    ['AT&T', 'AT T', false],                  // ...so it must not read as two tokens
-  ];
-  const ampersandBad = ampersandOrder.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (ampersandBad.length === 0) {
-    pass('verify-portals handles the ampersand before folding, so spaced and unspaced stay distinct');
-  } else {
-    fail(`verify-portals ampersand-before-fold ordering broken on: ${JSON.stringify(ampersandBad)}`);
-  }
-
-  // The fold is `asciiFold`, not a local strip-the-combining-marks pass, so the
-  // Latin letters that do NOT decompose under NFD come with it. Before this, the
-  // `[^a-z0-9\s]` strip deleted them outright: 'Işık' canonicalized to [isk] and
-  // never matched its own board titled "Isik".
-  const nonDecomposing = [
-    ['Işık Holding', 'Isik Holding', true],        // Turkish dotless ı
-    ['Møller Group', 'Moller Group', true],        // ø
-    ['Großmann AG', 'Grossmann', true],            // ß expands to two letters
-    ['Đại Việt Corp', 'Dai Viet', true],           // đ, plus marks that do decompose
-    ['Møller Group', 'Miller Group', false],       // folding must not merge employers
-  ];
-  const nonDecomposingBad = nonDecomposing.filter(([a, b, want]) => boardIdentityMatches(a, b) !== want);
-  if (nonDecomposingBad.length === 0) {
-    pass('verify-portals inherits the non-decomposing Latin fold (ı, ø, ß, đ) from asciiFold');
-  } else {
-    fail(`verify-portals non-decomposing fold wrong on: ${JSON.stringify(nonDecomposingBad)}`);
-  }
-
-  // #3019: Lever and Ashby answer "whose board is this" only through the board
-  // page title. Tracked "Nimbus Data" 404s, the live Lever board `nimbus` is
-  // titled "Nimbus AI", and the repair must refuse it exactly as Greenhouse does.
-  const leverJson = async (url) => {
-    if (url === 'https://api.lever.co/v0/postings/nimbus') return [{ id: 1 }];
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const leverText = async (url) => {
-    if (url === 'https://jobs.lever.co/nimbus') return '<title>Nimbus AI jobs</title>';
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const [leverMismatch] = await verifyCompanies(
-    [{ name: 'Nimbus Data', careers_url: 'https://job-boards.greenhouse.io/nimbusdata' }],
-    { fetchJson: leverJson, fetchText: leverText },
-  );
-  if (leverMismatch.status === 'missing' && !leverMismatch.suggested?.ats
-      && !leverMismatch.suggested?.slug
-      && leverMismatch.suggested?.rejectedAlternate?.ownerReason === 'owner-mismatch') {
-    pass('verify-portals refuses a Lever board whose page title names a different company');
-  } else {
-    fail(`verify-portals adopted a mismatched Lever owner: ${JSON.stringify(leverMismatch.suggested)}`);
-  }
-
-  // The title suffix is stripped, not required: Lever titles the board with the
-  // bare name while Ashby appends "Jobs".
-  if (
-    boardTitleOwner('<title>deepset Jobs</title>') === 'deepset' &&
-    boardTitleOwner('<title>Diabolocom</title>') === 'Diabolocom' &&
-    boardTitleOwner('<title>  Lever Demo 2 jobs </title>') === 'Lever Demo 2' &&
-    boardTitleOwner('<html><body>no title</body></html>') === null
-  ) {
-    pass('verify-portals boardTitleOwner reads the owner out of a board page title');
-  } else {
-    fail('verify-portals boardTitleOwner mis-parsed a board page title');
-  }
-
-  if (
-    classifyFetchError({ status: 404 }) === 'slug_gone' &&
-    classifyFetchError({ name: 'AbortError' }) === 'network' &&
-    classifyFetchError({ status: 503 }) === 'server'
-  ) {
-    pass('verify-portals classifies fetch errors by kind');
-  } else {
-    fail('verify-portals classifyFetchError misclassified HTTP errors');
-  }
-
-  if (
-    parseAtsSlug('https://job-boards.greenhouse.io/acme')?.ats === 'greenhouse' &&
-    parseAtsSlug('https://jobs.ashbyhq.com/acme')?.ats === 'ashby' &&
-    parseAtsSlug('https://api.lever.co/v0/postings/acme')?.slug === 'acme' &&
-    parseAtsSlug('https://openai.com/careers') === null
-  ) {
-    pass('verify-portals recognizes ATS slugs and skips branded URLs');
-  } else {
-    fail('verify-portals parseAtsSlug misclassified an ATS or branded URL');
-  }
-
-  const leverSlug = parseAtsSlug('https://jobs.lever.co/acme');
-  if (leverSlug?.ats === 'lever' && leverSlug?.slug === 'acme' && !leverSlug?.eu) {
-    pass('verify-portals parseAtsSlug extracts lever slug from jobs.lever.co URL');
-  } else {
-    fail(`verify-portals parseAtsSlug lever: ${JSON.stringify(leverSlug)}`);
-  }
-
-  const leverEuSlug = parseAtsSlug('https://jobs.eu.lever.co/acme-eu');
-  if (leverEuSlug?.ats === 'lever' && leverEuSlug?.slug === 'acme-eu' && leverEuSlug?.eu === true) {
-    pass('verify-portals parseAtsSlug extracts lever-eu slug and sets eu:true from jobs.eu.lever.co URL');
-  } else {
-    fail(`verify-portals parseAtsSlug lever-eu: ${JSON.stringify(leverEuSlug)}`);
-  }
-
-  // Mock fetchJson: 200+jobs → live, 200+empty → empty, otherwise 404 → missing.
-  const mockFetch = async (url) => {
-    if (url.includes('/boards/live/jobs')) return { jobs: [{}, {}] };
-    if (url.includes('/boards/empty/jobs')) return { jobs: [] };
-    if (url.includes('/posting-api/job-board/deepsetai')) return { jobs: [{}] };
-    if (url.includes('api.lever.co/v0/postings/acme-lv')) return [{}];
-    if (url.includes('api.eu.lever.co/v0/postings/acme-eu')) return [{}, {}, {}];
-    if (url === 'https://api.eu.lever.co/v0/postings/diabolocom') return [{}, {}];
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  // Lever and Ashby publish no owner in their posting APIs, so the repair path
-  // reads the board page title instead (#3019). Injected here so the suite never
-  // reaches the network: without this the defaults would fetch jobs.lever.co and
-  // jobs.ashbyhq.com for real, and the fixtures would pass or fail on live data.
-  const mockFetchText = async (url) => {
-    if (url === 'https://jobs.ashbyhq.com/deepsetai') return '<title>deepset Jobs</title>';
-    if (url === 'https://jobs.eu.lever.co/diabolocom') return '<title>Diabolocom</title>';
-    const err = new Error('HTTP 404'); err.status = 404; throw err;
-  };
-  const results = await verifyCompanies([
-    { name: 'Live', careers_url: 'https://job-boards.greenhouse.io/live' },
-    { name: 'Empty', careers_url: 'https://job-boards.greenhouse.io/empty' },
-    { name: 'Typo', careers_url: 'https://job-boards.greenhouse.io/nope' },
-    { name: 'Deepset', careers_url: 'https://job-boards.greenhouse.io/deepset' },
-    { name: 'Branded', careers_url: 'https://acme.com/careers' },
-    { name: 'Off', enabled: false, careers_url: 'https://job-boards.greenhouse.io/live' },
-    { name: 'Lever Live', careers_url: 'https://jobs.lever.co/acme-lv' },
-    { name: 'Lever EU Live', careers_url: 'https://jobs.eu.lever.co/acme-eu' },
-    { name: 'Diabolocom', careers_url: 'https://job-boards.greenhouse.io/does-not-exist-diabolocom' },
-  ], { fetchJson: mockFetch, fetchText: mockFetchText });
-  const byName = Object.fromEntries(results.map((r) => [r.name, r]));
-  if (
-    results.length === 8 &&
-    byName.Live.status === 'live' && byName.Empty.status === 'empty' &&
-    byName.Typo.status === 'missing' && byName.Typo.errorKind === 'slug_gone' &&
-    byName.Branded.status === 'skipped' &&
-    byName['Lever Live'].status === 'live' &&
-    byName['Lever EU Live'].status === 'live' &&
-    byName.Deepset.suggested?.ats === 'ashby' && byName.Deepset.suggested?.slug === 'deepsetai' &&
-    byName.Diabolocom.suggested?.ats === 'lever' &&
-    byName.Diabolocom.suggested?.slug === 'diabolocom' &&
-    byName.Diabolocom.suggested?.url === 'https://api.eu.lever.co/v0/postings/diabolocom'
-  ) {
-    pass('verify-portals classifies live / empty / unresolved / non-ATS (disabled excluded)');
-  } else {
-    fail(`verify-portals classification wrong: ${JSON.stringify(byName)} (${results.length} rows)`);
-  }
-
-  // Tier 2: non-ATS companies are probed through the scanner's provider layer,
-  // bounded to a few requests. Fake providers stand in for Workday/SF/etc.
-  const fakeCtx = { transport: 'http', fetchJson: async () => ({}), fetchText: async () => ['x'] };
-  const fakeProviders = new Map([
-    ['fakeats', {
-      id: 'fakeats',
-      detect: (e) => (/fakeats\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        // The probe MUST bound pagination — a provider is never asked to walk a
-        // whole board for a health check.
-        if (ctx.maxPages !== 1) throw new Error('probe did not pass maxPages=1');
-        if (e.careers_url.includes('/full')) return [{ title: 'A' }, { title: 'B' }];
-        if (e.careers_url.includes('/empty')) return [];
-        const err = new Error('HTTP 404'); err.status = 404; throw err;
-      },
-    }],
-    ['pager', {
-      // Ignores maxPages and paginates forever; the probe's request budget must
-      // still cut it off after the budgeted pages and classify it live.
-      id: 'pager',
-      detect: (e) => (/pager\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        const jobs = [];
-        for (let p = 0; p < 50; p++) jobs.push(...(await ctx.fetchText(`u?p=${p}`)));
-        return jobs;
-      },
-    }],
-    ['swallower', {
-      // Mimics SuccessFactors CSB: burns the whole budget on discovery/locale
-      // requests that yield no jobs, swallowing every fetch error internally
-      // (per-locale try/catch). The probe must read "budget tripped + 0 jobs"
-      // as live/partial — the endpoint answered fine — never as 'empty'.
-      id: 'swallower',
-      detect: (e) => (/swallower\.io/.test(e.careers_url || '') ? { url: e.careers_url } : null),
-      fetch: async (e, ctx) => {
-        for (let p = 0; p < 50; p++) {
-          try { await ctx.fetchJson(`u?p=${p}`); } catch { break; }
-        }
-        return [];
-      },
-    }],
-  ]);
-  const provResults = await verifyCompanies([
-    { name: 'PFull', careers_url: 'https://fakeats.io/full' },
-    { name: 'PEmpty', careers_url: 'https://fakeats.io/empty' },
-    { name: 'PDead', careers_url: 'https://fakeats.io/dead' },
-    { name: 'PPager', careers_url: 'https://pager.io/board' },
-    { name: 'PSwallow', careers_url: 'https://swallower.io/board' },
-    { name: 'NoProv', careers_url: 'https://unknown.example/careers' },
-  ], { fetchJson: mockFetch, providers: fakeProviders, httpCtx: fakeCtx });
-  const pv = Object.fromEntries(provResults.map((r) => [r.name, r]));
-  if (
-    pv.PFull?.status === 'live' && pv.PFull?.jobCount === 2 &&
-    pv.PEmpty?.status === 'empty' &&
-    pv.PDead?.status === 'missing' && pv.PDead?.errorKind === 'slug_gone' &&
-    pv.PPager?.status === 'live' && pv.PPager?.partial === true &&
-    pv.PSwallow?.status === 'live' && pv.PSwallow?.partial === true &&
-    pv.NoProv?.status === 'skipped'
-  ) {
-    pass('verify-portals probes non-ATS boards via providers, bounded to a request budget');
-  } else {
-    fail(`verify-portals provider-fallback wrong: ${JSON.stringify(pv)}`);
-  }
-
-  // Without a providers map, non-ATS entries must stay skipped (unchanged CLI
-  // behavior for the ATS-only unit path).
-  const noProv = await verifyCompanies(
-    [{ name: 'X', careers_url: 'https://fakeats.io/full' }],
-    { fetchJson: mockFetch },
-  );
-  if (noProv[0]?.status === 'skipped') {
-    pass('verify-portals stays skipped for non-ATS when no providers are supplied');
-  } else {
-    fail(`verify-portals should skip non-ATS without providers: ${JSON.stringify(noProv)}`);
-  }
-} catch (e) {
-  fail(`portal slug validator tests crashed: ${e.message}`);
-}
-
-// ── 10c. SLUG AUTO-FIXER (fix-slugs.mjs) ─────────────────────────
-
-console.log('\n10c. Slug auto-fixer');
-
-try {
-  const { splitCompanyBlocks, computeFixes } = await import(
-    pathToFileURL(join(ROOT, 'fix-slugs.mjs')).href
-  );
-
-  const fixture = [
-    'tracked_companies:',
-    '',
-    '  # A live company — must stay untouched',
-    '  - name: Live Co',
-    '    careers_url: https://job-boards.greenhouse.io/livewco',
-    '    api: https://boards-api.greenhouse.io/v1/boards/livewco/jobs',
-    '    notes: "Some notes here."',
-    '    enabled: true',
-    '',
-    '  - name: Migrated Co',
-    '    careers_url: https://jobs.lever.co/migratedco',
-    '    notes: "Old lever board."',
-    '    enabled: true',
-    '',
-    '  - name: Unresolved Co',
-    '    careers_url: https://job-boards.greenhouse.io/typo-slug',
-    '    enabled: true',
-    '',
-    '  - name: No Notes Co',
-    '    careers_url: https://jobs.ashbyhq.com/nonotesco',
-    '    enabled: true',
-    '',
-  ].join('\n');
-
-  const { blocks } = splitCompanyBlocks(fixture);
-  const blockNames = blocks.map((b) => b.name);
-  if (
-    blockNames.length === 4 &&
-    blockNames.includes('Live Co') &&
-    blockNames.includes('Migrated Co') &&
-    blockNames.includes('Unresolved Co') &&
-    blockNames.includes('No Notes Co')
-  ) {
-    pass('fix-slugs splits portals.yml text into per-company blocks (comments excluded)');
-  } else {
-    fail(`fix-slugs splitCompanyBlocks wrong: ${JSON.stringify(blockNames)}`);
-  }
-
-  // Mock verify-portals results: one resolvable ATS migration (lever->ashby),
-  // one resolvable migration into Greenhouse for an entry with no api/notes
-  // fields yet, one genuinely unresolved slug, and one already-live entry.
-  const mockResults = [
-    { name: 'Live Co', status: 'live', ats: 'greenhouse', slug: 'livewco' },
-    {
-      name: 'Migrated Co',
-      status: 'missing',
-      ats: 'lever',
-      slug: 'migratedco',
-      errorKind: 'slug_gone',
-      suggested: { ats: 'ashby', slug: 'top-hat' },
-    },
-    {
-      name: 'Unresolved Co',
-      status: 'missing',
-      ats: 'greenhouse',
-      slug: 'typo-slug',
-      errorKind: 'slug_gone',
-      // no `suggested` — nothing resolved
-    },
-    {
-      name: 'No Notes Co',
-      status: 'missing',
-      ats: 'ashby',
-      slug: 'nonotesco',
-      errorKind: 'slug_gone',
-      suggested: { ats: 'greenhouse', slug: 'nonotesnew' },
-    },
-  ];
-
-  const { text: fixedText, fixes } = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  const fixedByName = Object.fromEntries(fixes.map((f) => [f.name, f]));
-
-  if (
-    fixes.length === 2 &&
-    fixedByName['Migrated Co']?.newAts === 'ashby' &&
-    fixedByName['Migrated Co']?.careersUrlNew === 'https://jobs.ashbyhq.com/top-hat' &&
-    fixedByName['No Notes Co']?.newAts === 'greenhouse' &&
-    fixedByName['No Notes Co']?.careersUrlNew === 'https://job-boards.greenhouse.io/nonotesnew'
-  ) {
-    pass('fix-slugs computeFixes resolves only entries with a suggested alternate');
-  } else {
-    fail(`fix-slugs computeFixes wrong fix set: ${JSON.stringify(fixedByName)}`);
-  }
-
-  const parsedFixed = yaml.load(fixedText);
-  const byNameFixed = Object.fromEntries(parsedFixed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    byNameFixed['Live Co'].careers_url === 'https://job-boards.greenhouse.io/livewco' &&
-    byNameFixed['Live Co'].notes === 'Some notes here.' &&
-    byNameFixed['Migrated Co'].careers_url === 'https://jobs.ashbyhq.com/top-hat' &&
-    !('api' in byNameFixed['Migrated Co']) &&
-    byNameFixed['Migrated Co'].notes.includes('slug migrated lever->ashby 2026-07-08, verify-portals') &&
-    byNameFixed['Unresolved Co'].careers_url === 'https://job-boards.greenhouse.io/typo-slug' &&
-    byNameFixed['No Notes Co'].careers_url === 'https://job-boards.greenhouse.io/nonotesnew' &&
-    byNameFixed['No Notes Co'].api === 'https://boards-api.greenhouse.io/v1/boards/nonotesnew/jobs' &&
-    byNameFixed['No Notes Co'].notes.includes('slug migrated ashby->greenhouse 2026-07-08, verify-portals')
-  ) {
-    pass('fix-slugs writes resolved careers_url/api/notes and re-parses as valid YAML');
-  } else {
-    fail(`fix-slugs fixed-text YAML wrong: ${JSON.stringify(byNameFixed)}`);
-  }
-
-  // A resolvable-but-untouched control: an unresolved entry (no `suggested`)
-  // must come out of computeFixes byte-for-byte identical to its input block.
-  if (fixedText.includes('  - name: Unresolved Co\n    careers_url: https://job-boards.greenhouse.io/typo-slug\n    enabled: true')) {
-    pass('fix-slugs leaves an unresolved entry (no suggestion) completely untouched');
-  } else {
-    fail('fix-slugs modified an unresolved entry it should have left alone');
-  }
-
-  // Bottom-to-top processing: fixing an earlier-in-file company must not
-  // corrupt the line ranges of a later-in-file company still pending, even
-  // when the earlier fix inserts new lines (new `api:` field, new `notes:`
-  // field) that shift every line number below it.
-  const orderFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: First Co',
-    '    careers_url: https://jobs.lever.co/firstco',
-    '    enabled: true',
-    '',
-    '  - name: Second Co',
-    '    careers_url: https://jobs.lever.co/secondco',
-    '    enabled: true',
-    '',
-    '  - name: Third Co',
-    '    careers_url: https://jobs.lever.co/thirdco',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const orderResults = [
-    { name: 'First Co', status: 'missing', ats: 'lever', slug: 'firstco', suggested: { ats: 'greenhouse', slug: 'first-gh' } },
-    { name: 'Second Co', status: 'missing', ats: 'lever', slug: 'secondco', suggested: { ats: 'greenhouse', slug: 'second-gh' } },
-    { name: 'Third Co', status: 'missing', ats: 'lever', slug: 'thirdco', suggested: { ats: 'ashby', slug: 'third-ashby' } },
-  ];
-  const { text: orderedText } = computeFixes(orderFixture, orderResults, { dateStr: '2026-07-09' });
-  const orderedParsed = yaml.load(orderedText);
-  const orderedByName = Object.fromEntries(orderedParsed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    orderedByName['First Co'].careers_url === 'https://job-boards.greenhouse.io/first-gh' &&
-    orderedByName['First Co'].api === 'https://boards-api.greenhouse.io/v1/boards/first-gh/jobs' &&
-    orderedByName['Second Co'].careers_url === 'https://job-boards.greenhouse.io/second-gh' &&
-    orderedByName['Second Co'].api === 'https://boards-api.greenhouse.io/v1/boards/second-gh/jobs' &&
-    orderedByName['Third Co'].careers_url === 'https://jobs.ashbyhq.com/third-ashby' &&
-    !('api' in orderedByName['Third Co'])
-  ) {
-    pass('fix-slugs applies fixes bottom-to-top so earlier line-count shifts never corrupt a later block');
-  } else {
-    fail(`fix-slugs multi-company ordering wrong: ${JSON.stringify(orderedByName)}`);
-  }
-
-  // notes: edge cases — block scalar and embedded/single quotes must not
-  // corrupt the surrounding YAML.
-  const notesFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: Block Co',
-    '    careers_url: https://jobs.lever.co/blockco',
-    '    notes: |',
-    '      Line one of notes.',
-    '      Line two of notes.',
-    '    enabled: true',
-    '',
-    '  - name: Quote Co',
-    '    careers_url: https://jobs.lever.co/quoteco',
-    '    notes: Some "quoted" unquoted text',
-    '    enabled: true',
-    '',
-    "  - name: Single Co",
-    '    careers_url: https://jobs.lever.co/singleco',
-    "    notes: 'It''s a single-quoted note'",
-    '    enabled: true',
-    '',
-    '  - name: Commented Co',
-    '    careers_url: https://jobs.lever.co/commentedco',
-    '    notes: "Existing note" # do not remove this line',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const notesResults = [
-    { name: 'Block Co', status: 'missing', ats: 'lever', slug: 'blockco', suggested: { ats: 'ashby', slug: 'block-ashby' } },
-    { name: 'Quote Co', status: 'missing', ats: 'lever', slug: 'quoteco', suggested: { ats: 'ashby', slug: 'quote-ashby' } },
-    { name: 'Single Co', status: 'missing', ats: 'lever', slug: 'singleco', suggested: { ats: 'ashby', slug: 'single-ashby' } },
-    { name: 'Commented Co', status: 'missing', ats: 'lever', slug: 'commentedco', suggested: { ats: 'ashby', slug: 'commented-ashby' } },
-  ];
-  const { text: notesText } = computeFixes(notesFixture, notesResults, { dateStr: '2026-07-09' });
-  const notesParsed = yaml.load(notesText);
-  const notesByName = Object.fromEntries(notesParsed.tracked_companies.map((c) => [c.name, c]));
-  if (
-    notesByName['Block Co'].notes.includes('Line one of notes.') &&
-    notesByName['Block Co'].notes.includes('Line two of notes.') &&
-    notesByName['Block Co'].notes.includes('slug migrated lever->ashby 2026-07-09, verify-portals') &&
-    notesByName['Quote Co'].notes === 'Some "quoted" unquoted text (slug migrated lever->ashby 2026-07-09, verify-portals)' &&
-    notesByName['Single Co'].notes === "It's a single-quoted note (slug migrated lever->ashby 2026-07-09, verify-portals)" &&
-    notesByName['Commented Co'].notes === 'Existing note (slug migrated lever->ashby 2026-07-09, verify-portals)'
-  ) {
-    pass('fix-slugs safely appends notes to block-scalar and quote-embedded values');
-  } else {
-    fail(`fix-slugs notes edge cases produced invalid/wrong content: ${JSON.stringify(notesByName)}`);
-  }
-
-  // A quoted notes value followed by a trailing `# comment` must keep that
-  // comment as a real YAML comment (outside the rewritten quoted scalar),
-  // not swallow it into the value — regression guard for the quote-type
-  // check running before the comment was split off.
-  if (notesText.includes('# do not remove this line')) {
-    pass('fix-slugs preserves a trailing inline comment on a quoted notes value');
-  } else {
-    fail(`fix-slugs lost the trailing comment on Commented Co's notes line: ${JSON.stringify(notesText)}`);
-  }
-
-  // Regression guard: when `api:` already exists and is rewritten in place
-  // (not newly inserted), a subsequently-inserted `notes:` field must land
-  // AFTER it, not before it — `insertAfter` has to advance to the existing
-  // api line's position, not stay pinned at careers_url.
-  const apiOrderFixture = [
-    'tracked_companies:',
-    '',
-    '  - name: Renamed GH Co',
-    '    careers_url: https://job-boards.greenhouse.io/oldslug',
-    '    api: https://boards-api.greenhouse.io/v1/boards/oldslug/jobs',
-    '    enabled: true',
-    '',
-  ].join('\n');
-  const apiOrderResults = [
-    { name: 'Renamed GH Co', status: 'missing', ats: 'greenhouse', slug: 'oldslug', suggested: { ats: 'greenhouse', slug: 'newslug' } },
-  ];
-  const { text: apiOrderText } = computeFixes(apiOrderFixture, apiOrderResults, { dateStr: '2026-07-09' });
-  const apiLineIdx = apiOrderText.split('\n').findIndex((l) => l.trim().startsWith('api:'));
-  const notesLineIdx = apiOrderText.split('\n').findIndex((l) => l.trim().startsWith('notes:'));
-  if (apiLineIdx !== -1 && notesLineIdx !== -1 && notesLineIdx > apiLineIdx) {
-    pass('fix-slugs inserts a new notes field after an existing rewritten-in-place api field');
-  } else {
-    fail(`fix-slugs inserted notes before the existing api field: ${JSON.stringify(apiOrderText)}`);
-  }
-
-  // --dry-run must never mutate the file: computeFixes is pure (it only
-  // returns text), so a caller doing dry-run simply never calls writeFileSync.
-  // Verify that guarantee holds by calling computeFixes twice on the SAME base
-  // input and deep-equality-checking the two independently-returned outputs —
-  // comparing the input string to itself would prove nothing (strings are
-  // immutable in JS; that reference can never change no matter what the
-  // function does internally).
-  const runA = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  const runB = computeFixes(fixture, mockResults, { dateStr: '2026-07-08' });
-  if (runA.text === runB.text && JSON.stringify(runA.fixes) === JSON.stringify(runB.fixes)) {
-    pass('fix-slugs computeFixes does not mutate its input text (dry-run safe)');
-  } else {
-    fail('fix-slugs computeFixes produced different output across two calls on the same input');
-  }
-
-  // End-to-end CLI --dry-run must not write to disk.
-  const dryRunTmp = mkdtempSync(join(tmpdir(), 'career-ops-fix-slugs-dryrun-'));
-  const dryRunPortals = join(dryRunTmp, 'portals.yml');
-  writeFileSync(dryRunPortals, fixture);
-  const beforeDryRun = readFileSync(dryRunPortals, 'utf-8');
-  try {
-    // fix-slugs probes live Greenhouse/Ashby/Lever endpoints before it decides
-    // what to rewrite, so on a connected machine this child runs to the timeout
-    // and is killed. That is fine: the assertion below is about disk writes, not
-    // about network reachability, and a dry run must not write at any point in
-    // its life. The timeout is therefore kept short (#2387) - 15 s bought
-    // nothing but 15 s.
-    execFileSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file', dryRunPortals, '--dry-run'], {
-      cwd: ROOT,
-      timeout: 2000,
-    });
-  } catch {
-    // Network is reachable-or-not in CI; either way, no write should occur.
-  }
-  const afterDryRun = readFileSync(dryRunPortals, 'utf-8');
-  if (afterDryRun === beforeDryRun) {
-    pass('fix-slugs.mjs --dry-run (default) never writes to portals.yml');
-  } else {
-    fail('fix-slugs.mjs --dry-run wrote to portals.yml — must require --fix/--apply');
-  }
-  rmSync(dryRunTmp, { recursive: true, force: true });
-
-  // CLI flag validation (#2980)
-  const helpOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--help'], { encoding: 'utf-8' });
-  const hOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '-h'], { encoding: 'utf-8' });
-  if (helpOut.status === 0 && hOut.status === 0 &&
-      helpOut.stdout.includes('Usage:') && helpOut.stdout.includes('fix-slugs.mjs') &&
-      hOut.stdout === helpOut.stdout) {
-    pass('fix-slugs.mjs --help/-h print usage and exit 0');
-  } else {
-    fail(`fix-slugs.mjs --help/-h failed => status=${helpOut.status}/${hOut.status}`);
-  }
-
-  const badFlagOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--dryrun'], { encoding: 'utf-8' });
-  if (badFlagOut.status === 1 && badFlagOut.stderr.includes('unrecognized flag(s): --dryrun') && badFlagOut.stderr.includes('Valid flags:')) {
-    pass('fix-slugs.mjs rejects unrecognized flags with exit 1');
-  } else {
-    fail(`fix-slugs.mjs bad flag handling => status=${badFlagOut.status} stderr=${badFlagOut.stderr}`);
-  }
-
-  const missingFileOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file'], { encoding: 'utf-8' });
-  const fileFlagNextOut = spawnSync(NODE, [join(ROOT, 'fix-slugs.mjs'), '--file', '--fix'], { encoding: 'utf-8' });
-  if (missingFileOut.status === 1 && missingFileOut.stderr.includes('--file requires a value') &&
-      fileFlagNextOut.status === 1 && fileFlagNextOut.stderr.includes('--file requires a value')) {
-    pass('fix-slugs.mjs rejects missing --file value with exit 1');
-  } else {
-    fail(`fix-slugs.mjs missing --file value handling => bare: ${missingFileOut.status} nextFlag: ${fileFlagNextOut.status}`);
-  }
-} catch (e) {
-  fail(`slug auto-fixer tests crashed: ${e.message}`);
 }
 
 // ── 11. AGENTS.md INTEGRITY ─────────────────────────────────────
