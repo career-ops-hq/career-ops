@@ -221,3 +221,23 @@ test('a cancelled interview does not report its old time', () => {
   assert.equal(calledOff.calledOff, true);
   assert.equal(calledOff.when, '');
 });
+
+test('an abbreviated-month replacement time after a cancellation is read', () => {
+  const moved = inviteEvidence({
+    subject: 'Update',
+    text: 'Your interview has been cancelled. I am confirming your interview for 5 Jan. 2027 at 10:00.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(moved.invite, true);
+  assert.equal(moved.when, '2027-01-05T10:00', 'the replacement date keeps its abbreviated month');
+  const calledOff = inviteEvidence({
+    subject: 'Update',
+    text: 'Your interview on 5 Jan. 2027 at 10:00 has been cancelled.',
+    from: 'hr@acme.example',
+    date: REF,
+  });
+  assert.equal(calledOff.invite, false);
+  assert.equal(calledOff.calledOff, true);
+  assert.equal(calledOff.when, '', 'the cancelled time is not offered again');
+});
