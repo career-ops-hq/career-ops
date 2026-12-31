@@ -3337,6 +3337,492 @@ export function relativeImportSpecifiers(source) {
   return [...specs].filter((spec) => spec.startsWith('.'));
 }
 
+const ESM_REGEX_ALLOWED_AFTER = new Set([
+  '', '(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>',
+  'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'export', 'default',
+]);
+
+function stripJsForEsmScan(source) {
+  const out = [];
+  const n = source.length;
+  let i = 0;
+
+  function scanBlock(stopAtCloseBrace, keepTopLevel) {
+    let depth = 0;
+    let prevToken = '';
+    while (i < n) {
+      const ch = source[i];
+      if (ch === '/' && source[i + 1] === '/') {
+        while (i < n && source[i] !== '\n') i++;
+        if (keepTopLevel) out.push(' ');
+        continue;
+      }
+      if (ch === '/' && source[i + 1] === '*') {
+        i += 2;
+        while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+          if (keepTopLevel && source[i] === '\n') out.push('\n');
+          i++;
+        }
+        i += 2;
+        if (keepTopLevel) out.push(' ');
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
+        const start = i;
+        const q = ch;
+        i++;
+        while (i < n) {
+          if (source[i] === '\\') { i += 2; continue; }
+          if (source[i] === q) { i++; break; }
+          i++;
+        }
+        if (keepTopLevel) out.push(depth === 0 ? source.slice(start, i) : ' ');
+        prevToken = 'str';
+        continue;
+      }
+      if (ch === '`') {
+        i++;
+        while (i < n) {
+          if (source[i] === '\\') { i += 2; continue; }
+          if (source[i] === '`') { i++; break; }
+          if (source[i] === '$' && source[i + 1] === '{') {
+            i += 2;
+            scanBlock(true, false);
+            continue;
+          }
+          i++;
+        }
+        if (keepTopLevel) out.push(' ');
+        prevToken = 'str';
+        continue;
+      }
+      if (ch === '/' && ESM_REGEX_ALLOWED_AFTER.has(prevToken)) {
+        i++;
+        let inClass = false;
+        while (i < n) {
+          if (source[i] === '\\') { i += 2; continue; }
+          if (source[i] === '[') inClass = true;
+          else if (source[i] === ']') inClass = false;
+          else if (source[i] === '/' && !inClass) { i++; break; }
+          else if (source[i] === '\n') break;
+          i++;
+        }
+        while (i < n && /[a-z]/i.test(source[i])) i++;
+        if (keepTopLevel) out.push(' ');
+        prevToken = 'regex';
+        continue;
+      }
+      if (ch === '{') {
+        depth++;
+        if (keepTopLevel) out.push('{');
+        prevToken = '{';
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (stopAtCloseBrace && depth === 0) { i++; return; }
+        depth = Math.max(0, depth - 1);
+        if (keepTopLevel) out.push('}');
+        prevToken = '}';
+        i++;
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        const start = i;
+        while (i < n && /[A-Za-z0-9_$]/.test(source[i])) i++;
+        const word = source.slice(start, i);
+        if (keepTopLevel) out.push(word);
+        prevToken = word;
+        continue;
+      }
+      if (!/\s/.test(ch)) prevToken = ch;
+      if (keepTopLevel) out.push(ch);
+      i++;
+    }
+  }
+
+  scanBlock(false, true);
+  return out.join('');
+}
+
+function unquoteEsmName(raw) {
+  const trimmed = raw.trim();
+  if ((trimmed.startsWith('\'') && trimmed.endsWith('\'')) || (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseEsmNamedList(listStr, takeExported = false) {
+  const names = [];
+  for (const raw of listStr.split(',')) {
+    const part = raw.trim();
+    if (!part) continue;
+    const asMatch = part.match(/^(.+?)\s+as\s+(.+)$/);
+    if (asMatch) {
+      names.push(unquoteEsmName(takeExported ? asMatch[2] : asMatch[1]));
+    } else {
+      names.push(unquoteEsmName(part));
+    }
+  }
+  return names;
+}
+
+function parseRelativeEsmImports(source) {
+  const clean = stripJsForEsmScan(source);
+  const results = [];
+  let depth = 0;
+  let i = 0;
+  const n = clean.length;
+  while (i < n) {
+    const ch = clean[i];
+    if (ch === '\'' || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < n) {
+        if (clean[i] === '\\') { i += 2; continue; }
+        if (clean[i] === q) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '{') { depth++; i++; continue; }
+    if (ch === '}') { depth = Math.max(0, depth - 1); i++; continue; }
+    if (depth === 0 && (clean.startsWith('import', i) || clean.startsWith('export', i))) {
+      const kw = clean.startsWith('import', i) ? 'import' : 'export';
+      const prev = i === 0 ? '' : clean[i - 1];
+      const next = clean[i + kw.length] || '';
+      if (!/[A-Za-z0-9_$.]/.test(prev) && /[\s{*'"]/.test(next)) {
+        const rest = clean.slice(i);
+        if (kw === 'import') {
+          const bare = rest.match(/^import\s*(['"])([^'"]+)\1/);
+          if (bare) {
+            if (bare[2].startsWith('.')) results.push({ specifier: bare[2], names: [] });
+            i += bare[0].length;
+            continue;
+          }
+          const fromM = rest.match(/^import\s+([^{};]*(?:\{[^{}]*\}[^{};]*)?)\s+from\s*(['"])([^'"]+)\2/);
+          if (fromM) {
+            const clause = fromM[1].trim();
+            const spec = fromM[3];
+            if (spec.startsWith('.')) {
+              const names = [];
+              const braceM = clause.match(/\{([^{}]*)\}/);
+              if (braceM) names.push(...parseEsmNamedList(braceM[1], false));
+              const beforeBrace = clause
+                .replace(/\{[^{}]*\}/, '')
+                .replace(/\*\s+as\s+[A-Za-z0-9_$]+/, '')
+                .replace(/,/g, '')
+                .trim();
+              if (beforeBrace) names.push('default');
+              results.push({ specifier: spec, names });
+            }
+            i += fromM[0].length;
+            continue;
+          }
+        } else {
+          const reExp = rest.match(/^export\s+\{([^{}]*)\}\s*from\s*(['"])([^'"]+)\2/);
+          if (reExp) {
+            if (reExp[3].startsWith('.')) {
+              results.push({ specifier: reExp[3], names: parseEsmNamedList(reExp[1], false) });
+            }
+            i += reExp[0].length;
+            continue;
+          }
+          const starExp = rest.match(/^export\s+\*(?:\s+as\s+[A-Za-z0-9_$]+)?\s+from\s*(['"])([^'"]+)\1/);
+          if (starExp) {
+            if (starExp[2].startsWith('.')) results.push({ specifier: starExp[2], names: [] });
+            i += starExp[0].length;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  return results;
+}
+
+function parseEsmExports(source) {
+  const clean = stripJsForEsmScan(source);
+  const exports = new Set();
+  const starReexports = [];
+  let hasBareStarReexport = false;
+  let sawEsmExport = false;
+  let depth = 0;
+  let i = 0;
+  const n = clean.length;
+  while (i < n) {
+    const ch = clean[i];
+    if (ch === '\'' || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < n) {
+        if (clean[i] === '\\') { i += 2; continue; }
+        if (clean[i] === q) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '{') { depth++; i++; continue; }
+    if (ch === '}') { depth = Math.max(0, depth - 1); i++; continue; }
+    if (depth === 0 && clean.startsWith('export', i)) {
+      const prev = i === 0 ? '' : clean[i - 1];
+      const next = clean[i + 6] || '';
+      if (!/[A-Za-z0-9_$.]/.test(prev) && /[\s{*]/.test(next)) {
+        const rest = clean.slice(i);
+        let m;
+        if ((m = rest.match(/^export\s+default\b/))) {
+          sawEsmExport = true;
+          exports.add('default');
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)/))) {
+          sawEsmExport = true;
+          exports.add(m[1]);
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/))) {
+          sawEsmExport = true;
+          exports.add(m[1]);
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s*(['"])([^'"]+)\2/))) {
+          sawEsmExport = true;
+          exports.add(m[1]);
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+\*\s+from\s*(['"])([^'"]+)\1/))) {
+          sawEsmExport = true;
+          if (m[2].startsWith('.')) starReexports.push(m[2]);
+          else hasBareStarReexport = true;
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+\{([^{}]*)\}(?:\s*from\s*(['"])([^'"]+)\2)?/))) {
+          sawEsmExport = true;
+          for (const name of parseEsmNamedList(m[1], true)) exports.add(name);
+          i += m[0].length;
+          continue;
+        }
+        if ((m = rest.match(/^export\s+(?:const|let|var)\s+/))) {
+          sawEsmExport = true;
+          let j = i + m[0].length;
+          let pDepth = 0;
+          let bDepth = 0;
+          let cDepth = 0;
+          let expectBinding = true;
+          while (j < n) {
+            const c = clean[j];
+            if (c === '\'' || c === '"') {
+              const q = c;
+              j++;
+              while (j < n) {
+                if (clean[j] === '\\') { j += 2; continue; }
+                if (clean[j] === q) { j++; break; }
+                j++;
+              }
+              continue;
+            }
+            if (expectBinding && pDepth === 0 && bDepth === 0 && cDepth === 0) {
+              while (j < n && /\s/.test(clean[j])) j++;
+              if (clean[j] === '{' || clean[j] === '[') {
+                const open = clean[j];
+                const close = open === '{' ? '}' : ']';
+                const startP = j;
+                let d = 1;
+                j++;
+                while (j < n && d > 0) {
+                  if (clean[j] === open) d++;
+                  else if (clean[j] === close) d--;
+                  j++;
+                }
+                const pat = clean.slice(startP + 1, j - 1);
+                for (const piece of pat.split(',')) {
+                  const p = piece.trim().replace(/^\.\.\./, '').split('=')[0].trim();
+                  if (!p) continue;
+                  const colon = p.split(':');
+                  const id = (colon.length > 1 ? colon[colon.length - 1] : colon[0]).trim();
+                  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(id)) exports.add(id);
+                }
+                expectBinding = false;
+                continue;
+              }
+              const idM = clean.slice(j).match(/^([A-Za-z_$][A-Za-z0-9_$]*)/);
+              if (idM) {
+                exports.add(idM[1]);
+                j += idM[0].length;
+                expectBinding = false;
+                continue;
+              }
+            }
+            if (c === '(') pDepth++;
+            else if (c === ')') pDepth = Math.max(0, pDepth - 1);
+            else if (c === '[') bDepth++;
+            else if (c === ']') bDepth = Math.max(0, bDepth - 1);
+            else if (c === '{') cDepth++;
+            else if (c === '}') cDepth = Math.max(0, cDepth - 1);
+            else if (pDepth === 0 && bDepth === 0 && cDepth === 0) {
+              if (c === ';') { j++; break; }
+              if (c === ',') { expectBinding = true; j++; continue; }
+              if (c === '\n') {
+                const ahead = clean.slice(j + 1).trimStart();
+                if (/^(?:export|import|function|async|class|const|let|var|if|for|while|switch|try|return)\b/.test(ahead)) {
+                  break;
+                }
+              }
+            }
+            j++;
+          }
+          i = j;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  if (hasBareStarReexport) return null;
+  if (!sawEsmExport && /\b(?:module\.exports|exports\.)/.test(clean)) return null;
+  return { exports, starReexports };
+}
+
+/**
+ * Check statically that each kept JS/MJS system file in `preservedPaths` can
+ * still resolve its relative imports and named/default exports against the
+ * updated files on disk (#10736). Does not execute any kept module.
+ *
+ * @param {string[]} preservedPaths - Repo-relative paths kept locally.
+ * @param {{root?: string}} [ctx]
+ * @returns {Array<{file: string, specifier: string, target: string, kind: 'missing-module' | 'missing-export', missingExports: string[]}>}
+ */
+export function checkPreservedFileImports(preservedPaths, ctx = {}) {
+  const root = ctx.root || ROOT;
+  if (!Array.isArray(preservedPaths) || preservedPaths.length === 0) return [];
+
+  const exportCache = new Map();
+  function collectExports(relPath, visited = new Set()) {
+    if (exportCache.has(relPath)) return exportCache.get(relPath);
+    if (visited.has(relPath)) return new Set();
+    visited.add(relPath);
+    const abs = repoPath(root, relPath);
+    let source;
+    try {
+      source = readFileSync(abs, 'utf-8');
+    } catch {
+      return new Set();
+    }
+    const parsed = parseEsmExports(source);
+    if (parsed === null) {
+      exportCache.set(relPath, null);
+      return null;
+    }
+    const all = new Set(parsed.exports);
+    const dir = pathPosix.dirname(relPath);
+    for (const spec of parsed.starReexports) {
+      const cleanSpec = spec.replace(/[?#].*$/, '');
+      const subTarget = pathPosix.join(dir, cleanSpec);
+      const subAbs = repoPath(root, subTarget);
+      if (!existsSync(subAbs)) continue;
+      const sub = collectExports(subTarget, visited);
+      if (sub === null) {
+        exportCache.set(relPath, null);
+        return null;
+      }
+      for (const name of sub) {
+        if (name !== 'default') all.add(name);
+      }
+    }
+    exportCache.set(relPath, all);
+    return all;
+  }
+
+  const issues = [];
+  for (const file of preservedPaths) {
+    if (typeof file !== 'string' || !/\.(?:mjs|js)$/.test(file)) continue;
+    let source;
+    try {
+      source = readFileSync(repoPath(root, file), 'utf-8');
+    } catch {
+      continue;
+    }
+    const dir = pathPosix.dirname(file);
+    const missingBySpecifier = new Map();
+    const missingModules = new Set();
+
+    for (const imp of parseRelativeEsmImports(source)) {
+      const cleanSpec = imp.specifier.replace(/[?#].*$/, '');
+      const target = pathPosix.join(dir, cleanSpec);
+      const absTarget = repoPath(root, target);
+      let isFile = false;
+      try {
+        isFile = statSync(absTarget).isFile();
+      } catch {
+        isFile = false;
+      }
+      if (!isFile) {
+        if (!missingModules.has(imp.specifier)) {
+          missingModules.add(imp.specifier);
+          issues.push({
+            file,
+            specifier: imp.specifier,
+            target,
+            kind: 'missing-module',
+            missingExports: [],
+          });
+        }
+        continue;
+      }
+      if (imp.names.length === 0 || !/\.(?:mjs|js)$/.test(target)) continue;
+      const targetExports = collectExports(target);
+      if (targetExports === null) continue;
+      const missing = imp.names.filter((name) => !targetExports.has(name));
+      if (missing.length > 0) {
+        let entry = missingBySpecifier.get(imp.specifier);
+        if (!entry) {
+          entry = { file, specifier: imp.specifier, target, kind: 'missing-export', missingExports: [] };
+          missingBySpecifier.set(imp.specifier, entry);
+          issues.push(entry);
+        }
+        for (const name of missing) {
+          if (!entry.missingExports.includes(name)) entry.missingExports.push(name);
+        }
+      }
+    }
+  }
+  return issues;
+}
+
+/**
+ * Format post-update warnings for kept local files whose imports no longer
+ * resolve against the updated system files (#10736).
+ *
+ * @param {Array<{file: string, specifier: string, kind: string, missingExports: string[]}>} issues
+ * @returns {string}
+ */
+export function formatPreservedImportWarnings(issues) {
+  if (!Array.isArray(issues) || issues.length === 0) return '';
+  const affectedFiles = new Set(issues.map((issue) => issue.file));
+  const lines = [
+    `Warning: ${affectedFiles.size} kept local file(s) may no longer load against the updated system files:`,
+  ];
+  for (const issue of issues) {
+    if (issue.kind === 'missing-module') {
+      lines.push(`  ${issue.file}  (imports missing module ${issue.specifier})`);
+    } else {
+      const label = issue.missingExports.length === 1 ? 'export' : 'exports';
+      lines.push(`  ${issue.file}  (imports missing ${label} ${issue.missingExports.join(', ')} from ${issue.specifier})`);
+    }
+  }
+  lines.push('Your kept file(s) were left untouched. To reconcile them with this version:');
+  lines.push(`  - Add the path to ${SYSTEM_OVERLAY_FILE} for a three-way merge on update, or`);
+  lines.push('  - Run `node update-system.mjs apply --force --confirm` to take the new version (your local copy is saved as a .bak).');
+  return lines.join('\n');
+}
+
 // Resolves the relative-import closure of `entry` within a git ref and returns
 // the repo-relative paths (forward-slash, Windows-safe) the re-exec stage must
 // check out. Only files actually present in the ref are returned; the known
@@ -7945,6 +8431,16 @@ async function apply() {
       console.log(`\nUpdate complete: v${local} → v${remote}`);
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
+    try {
+      const brokenPreservedImports = checkPreservedFileImports(preservedPaths, { root: ROOT });
+      if (brokenPreservedImports.length > 0) {
+        console.log('');
+        console.log(formatPreservedImportWarnings(brokenPreservedImports));
+        console.log('');
+      }
+    } catch (err) {
+      console.error(`Updater warning: could not verify imports of kept local files (${err.message}).`);
+    }
     console.log(`Rollback available: node update-system.mjs rollback`);
     try {
       const deleted = pruneOldBackupBranches();
