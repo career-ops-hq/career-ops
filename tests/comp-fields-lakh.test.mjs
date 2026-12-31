@@ -115,6 +115,32 @@ test('a report and a pipeline cell store the yearly figure', () => {
   assert.equal(compFromAts('18-24 LPA').comp_max, 24 * LAKH);
 });
 
+test('pay stated in another currency too keeps that currency', () => {
+  for (const [text, min, max, code] of [
+    ['$100,000 - $120,000 (India: 18-24 LPA)', 100_000, 120_000, 'USD'],
+    ['$100,000 - $120,000 per year. India: 18-24 LPA', 100_000, 120_000, 'USD'],
+    ['USD 100,000 - 120,000 (India: ₹18-24 LPA)', 100_000, 120_000, 'USD'],
+    ['€60,000 - €80,000; India 18-24 LPA', 60_000, 80_000, 'EUR'],
+    ['₹18-24 LPA ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
+  ]) assert.deepEqual(read(text), [min, max, code, 'year'], text);
+  // A dollar figure that is not the pay changes nothing.
+  assert.deepEqual(read('₹18-24 LPA, $10,000 joining bonus'), [18 * LAKH, 24 * LAKH, 'INR', 'year']);
+});
+
+test('a relocation amount beside the salary is an extra', () => {
+  for (const text of [
+    '₹15,00,000 CTC + ₹1 lakh relocation', '₹15,00,000 CTC, relocation up to ₹1 lakh', '₹15 LPA plus relocation assistance of ₹1 lakh',
+    '₹15 LPA, ₹1 lakh towards relocation', '₹15 LPA + ₹1 lakh travel allowance',
+  ]) assert.deepEqual(read(text), [15 * LAKH, 15 * LAKH, 'INR', 'year'], text);
+});
+
+test('insurance, shares and variable pay beside the salary are extras', () => {
+  for (const text of [
+    '₹18,00,000 per annum, ₹5 lakh health insurance', '₹18 LPA, ₹50 lakh life cover', '₹18 LPA, medical cover of ₹5 lakh',
+    '₹18 LPA + ₹2 lakh ESOPs', '₹18 LPA fixed + ₹3 lakh variable', 'Insurance Manager ₹18 lakh per annum',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
+});
+
 test('a report range with a long dash is read, in any currency', () => {
   const report = '# Acme\n\n## D) Comp\n\n- Posted range: $120,000 – $150,000 per year\n\n## E) Plan\n';
   const { fields, evidence } = compFromReport(report);
