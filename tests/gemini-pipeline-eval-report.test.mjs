@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, failureLine, parseLimit, runReport,
+  backtickFence, buildReport, classifyFailure, collectPendingJobs, evalArgs, evaluateJob, failureLine, parseLimit, resolveReportDestination, runReport,
 } from '../scripts/gemini-pipeline-eval-report.mjs';
 
 const PIPELINE = `# Pipeline
@@ -259,6 +260,24 @@ test('report destinations under data/ or reports/ are rejected before any evalua
     /refusing to write a report under protected data\/ directory/,
   );
   assert.equal(calls, 0, 'no evaluation starts for a rejected destination');
+});
+
+test('the default destination is under the data root, and a protected default fails early naming --out', (t) => {
+  const root = workspace(t);
+  const now = new Date('2026-12-31T12:00:00Z');
+  assert.equal(
+    resolveReportDestination({ dataRoot: root, out: null, now }),
+    path.resolve(root, 'output', 'gemini-pipeline-eval-20261231T120000Z.md'),
+  );
+  assert.equal(
+    resolveReportDestination({ dataRoot: root, out: 'custom/report.md', now }),
+    path.resolve('custom/report.md'),
+  );
+  const checkoutDataRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+  assert.throws(
+    () => resolveReportDestination({ dataRoot: checkoutDataRoot, out: null, now }),
+    /refusing to write a report under protected data\/ directory: .*pass --out <file>/,
+  );
 });
 
 test('--limit accepts only a nonnegative integer', () => {

@@ -13,6 +13,18 @@ local/
 # on this machine only, so committing it would point every other clone at a
 # directory that does not exist there.
 /.career-ops-data
+# A nested data root (CAREER_OPS_ROOT inside the checkout, e.g. private/) has
+# its own output/, data/ and reports/ directories. Ignore those names at any
+# depth, not only the root entries the anchored rules below cover; the tracked
+# source directories that share a name stay visible, and the root scaffold
+# negations below still win for the root directories.
+output
+data
+reports
+!/reports/
+!dashboard/internal/data/
+!web/src/app/output/
+!web/src/app/api/output/
 # Everything under data/ is generated or personal at runtime — only .gitkeep
 # placeholders are tracked (verify with `git ls-files data/`). A blanket rule
 # means a new generated file (e.g. a future log/cache addition) is covered

@@ -221,6 +221,24 @@ export function assertReportDestination(outPath, dataRoot) {
 }
 
 /**
+ * Resolve the CLI report destination: --out when given, else
+ * <dataRoot>/output/gemini-pipeline-eval-<stamp>.md. When the default lands in
+ * a protected directory (a data root that is itself the checkout's data/),
+ * fail early and name --out instead of rejecting it once evaluation begins.
+ */
+export function resolveReportDestination({ dataRoot, out = null, now = new Date() }) {
+  const outPath = resolve(out ?? join(dataRoot, 'output', `gemini-pipeline-eval-${stamp(now)}.md`));
+  if (!out) {
+    try {
+      assertReportDestination(outPath, dataRoot);
+    } catch (err) {
+      throw new Error(`${err.message}; pass --out <file> to write outside data/ and reports/`);
+    }
+  }
+  return outPath;
+}
+
+/**
  * Evaluate `limit` pending jobs (all when null) and write the report to a new
  * path. Refuses to overwrite an existing file and to write under data/ or reports/.
  */
@@ -283,7 +301,7 @@ async function main() {
 
 Reads pending jobs from data/pipeline.md, checks their JD with fetch-jd.mjs (exit 3 = closed),
 evaluates with gemini-eval.mjs --no-save and writes a timestamped Markdown report
-(default: output/gemini-pipeline-eval-<timestamp>.md).
+(default: output/gemini-pipeline-eval-<timestamp>.md; pass --out <file> when the data root is the checkout's data/ directory).
 Nothing under data/, reports/, scan history or the applications tracker is written.`);
     return;
   }
@@ -296,7 +314,7 @@ Nothing under data/, reports/, scan history or the applications tracker is writt
   const dataRoot = getCareerOpsRoot();
   const pipelinePath = resolvePipelinePath(dataRoot);
   const now = new Date();
-  const outPath = resolve(value('--out') ?? join(dataRoot, 'output', `gemini-pipeline-eval-${stamp(now)}.md`));
+  const outPath = resolveReportDestination({ dataRoot, out: value('--out'), now });
   const limitGiven = argv.some((a) => a === '--limit' || a.startsWith('--limit='));
   const limit = parseLimit(limitGiven ? (value('--limit') ?? '') : null);
   if (existsSync(outPath)) throw new Error(`refusing to overwrite existing report: ${outPath}`);
