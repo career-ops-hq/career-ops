@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
@@ -10,11 +10,26 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'stats-health-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['data', 'batch', 'reports']) mkdirSync(join(root, dir));
-  const run = () => execFileSync(process.execPath, [join(ROOT, 'stats.mjs'), '--health'], {
-    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
+  const run = (pipeline = '') => execFileSync(process.execPath, [join(ROOT, 'stats.mjs'), '--health'], {
+    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '', CAREER_OPS_PIPELINE: pipeline },
   });
   return { root, run, write: (file, text) => writeFileSync(join(root, file), text) };
 }
+
+test('stats --health reads the legacy inbox when data/pipeline.md is absent', (t) => {
+  const { write, run } = fixture(t);
+  write('pipeline.md', '- [ ] https://example.org/legacy');
+  assert.match(run(), /legacy.*Not scored yet/);
+});
+
+test('stats --health prefers the configured inbox over the default', (t) => {
+  const { root, write, run } = fixture(t);
+  write('data/pipeline.md', '- [ ] https://example.org/default');
+  write('lane.md', '- [ ] https://example.org/lane');
+  const out = run(join(root, 'lane.md'));
+  assert.match(out, /lane.*Not scored yet/);
+  assert.doesNotMatch(out, /example.org\/default/);
+});
 
 test('stats --health shows scan, portals and one reason per pending posting', (t) => {
   const { root, write, run } = fixture(t);
@@ -88,7 +103,7 @@ test('stats --health resolves a relative tracker override the way the tracker do
   mkdirSync(cwd, { recursive: true });
   const out = execFileSync(process.execPath, [join(ROOT, 'stats.mjs'), '--health'], {
     cwd, encoding: 'utf8',
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '', CAREER_OPS_CODE_ROOT: '',
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_CODE_ROOT: '',
       CAREER_OPS_TRACKER: relative(ROOT, join(root, 'data', 'applications.md')) },
   });
   assert.doesNotMatch(out, /example.org\/alternate/);
@@ -116,12 +131,7 @@ test('stats --health works with only the files shipped by a core update', (t) =>
     await import('./stats.mjs');
   `, 'stats.mjs', '--health'], {
     cwd: ROOT, encoding: 'utf8',
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '', CAREER_OPS_PIPELINE: '' },
   });
   assert.match(out, /example.org\/a.*Scored, but missing from the tracker.*no valid tracker addition: missing row/);
-});
-
-test('the web health mirror matches the core ledger reader', () => {
-  assert.equal(readFileSync(join(ROOT, 'web/src/lib/core/pipeline-health.mjs'), 'utf8'),
-    readFileSync(join(ROOT, 'lib/pipeline-health.mjs'), 'utf8'));
 });

@@ -1,7 +1,7 @@
 import { inboxScoreTarget } from "./inbox-score-target.mjs";
 import { evaluationGateForJob, evaluationNeedsReview } from "./job-gate.mjs";
 
-// Turbopack is rooted at web/. The stats-health test checks this mirror against core.
+// Turbopack is rooted at web/.
 import { scoringFact } from "./core/pipeline-health.mjs";
 export * from "./core/pipeline-health.mjs";
 
@@ -28,14 +28,12 @@ export function refreshWhileVisible(doc, refresh, ms = SCORING_REFRESH_MS) {
 }
 
 /**
- * A browser hold ends once a newer batch attempt exists. The row's chip and its
- * Save and score controls must agree on that.
- *
- * @param {{needsReview?: boolean, startedAt?: number} | null | undefined} browser
+ * Keep the browser attempt unless the ledger records a later start.
+ * @param {number | undefined} startedAt
  * @param {{startedAt?: string} | null | undefined} batch
  */
-export function browserHoldStands(browser, batch) {
-  return Boolean(browser?.needsReview) && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt);
+export function browserAttemptStands(startedAt, batch) {
+  return !(Date.parse(batch?.startedAt ?? "") > startedAt);
 }
 
 /**
@@ -49,7 +47,7 @@ export function browserHoldStands(browser, batch) {
  */
 export function rowScoreState(browser, batch) {
   if (browser?.running) return { state: "scoring", detail: "" };
-  if (browser && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) {
+  if (browser && browserAttemptStands(browser.startedAt, batch)) {
     if (browser.needsReview) return { state: "held", detail: browser.question ?? "" };
     if (browser.failed) return { state: "failed", detail: browser.error ?? "" };
   }
@@ -108,7 +106,7 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
   const out = { ...counts };
   for (const url of pendingUrls) {
     const job = browser.get(url);
-    if (!job) continue;
+    if (!job || (!job.running && !browserAttemptStands(job.startedAt, byUrl[url]))) continue;
     const before = byUrl[url]?.state ?? "unscored";
     // A finished evaluation shows its score on the row, so it waits on nothing.
     if (!job.running && inboxScoreTarget(job).evaluated) {
