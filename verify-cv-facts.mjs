@@ -132,9 +132,20 @@ const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS
 const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
 const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
-const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const TEAM_ADVERBS = String.raw`(?:(?:also|already|then|even|[a-z]{2,24}ly)\s+){0,2}`;
+const TEAM_PREDICATE = String.raw`(?:${TEAM_ADVERBS}(?:has|have|had)\s+)?${TEAM_ADVERBS}(?:${EXECUTION_VERBS})\b`;
+// A tool may have its own author: "built X using Y, which I implemented".
+// Separate that predicate before removing tool phrases from the work item.
+const TOOL_LINK = String.raw`(?:using|via|without|(?<!\b(?:together|along)\s)with)`;
+const TOOL_BOUNDARY = new RegExp(String.raw`\b${TOOL_LINK}\s+`, 'i');
+// Keep contracted subjects intact in both the clause split and the author check.
+const PERFECT_SUFFIX = String.raw`(?:['’](?:ve|d))?`;
+const RELATIVE_AUTHOR = String.raw`(?:which|that)\s+(I|we)${PERFECT_SUFFIX}\s+(?:${TEAM_ADVERBS}(?:have|had)\s+)?${TEAM_ADVERBS}`;
+// "I'd implemented" states a fact. "I'd have implemented" does not.
+const CONDITIONAL_WORK_RE = new RegExp(String.raw`\b(I|we)(?:['’]d|\s+would)\s+${TEAM_ADVERBS}have\s+${TEAM_ADVERBS}$`, 'i');
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
+  String.raw`((?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)${TEAM_ADVERBS}(?=${EXECUTION_CLAIM_VERB}\b)`
+  + String.raw`|\s+${TOOL_LINK}\s+(?=[^,;:]+?,?\s+(?:which|that)\s+(?:I|we)\b))`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
   String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
@@ -149,7 +160,7 @@ const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
 );
 // "X, which I built" names its object before the verb. The capture is X, back
 // to the previous clause boundary.
-const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(?:I|we)\s+(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
+const RELATIVE_OBJECT_RE = new RegExp(String.raw`(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+${RELATIVE_AUTHOR}$`, 'diu');
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -381,7 +392,8 @@ const COUNT_NOUN_ALT = [
 // the coverage diagnostic because the CLAIM extractor needs it too: in ja/zh/ko
 // a date IS "number + duration noun" ("2024年" = the year 2024), so without
 // this guard every CJK date would extract as a fabricated "2024 years" claim.
-const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const YEAR_LIKE = new RegExp(`^${YEAR}$`);
 
 // Non-English surface forms, keyed to the canonical English noun they count.
 // See cv-lexicons.mjs for why the table is organised by concept rather than by
@@ -407,6 +419,9 @@ const SPACED_NOUN_ALT = [
 ].join('|');
 const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
 const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
+// A comma may sit between a count and its noun ("45, mostly senior engineers"),
+// but not after a year ("In 2026, workflows moved"). A full stop never may.
+const COUNT_NUMBER = String.raw`(?!${YEAR},(?!\d))\d(?:[\d,.]*\d)?,?`;
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -428,9 +443,9 @@ const COUNT_CLAIM_RE = new RegExp(
   // Cloud Run deployments" still yields "5 deployments", because there is only
   // one noun to bind to.
   //
-  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
+  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(${COUNT_NUMBER}(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
   String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
-  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
+  String.raw`|(?<!\p{N})(${COUNT_NUMBER})${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -488,8 +503,34 @@ const PERCENT_CLAIM_PATTERNS = [
   /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
 ];
 
+// A grade point average: "GPA 3.9", "GPA: 3.9/4.0", "3.9 GPA". No pattern read
+// one, so a CV that said 4.0 passed against a source that says 3.9. A figure in
+// front of the word needs its decimals, because "Top 10 GPA" is a rank, and so
+// does one with only a line break in between ("GPA\n3 projects"). The scale is
+// not compared: a CV may state one that the source leaves out.
+const GPA_WORD = String.raw`(?:C?GPA|grade[^\S\n]point[^\S\n]average)`;
+const GPA_KIND = String.raw`(?:(?:cumulative|overall|major|weighted|unweighted|undergraduate|graduate)[^\S\n]+)?`;
+const GPA_CLAIM_PATTERNS = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])${GPA_WORD}(?:[^\S\n]*\([^()\n]{1,30}\))?(?:[^\S\n]*(?:[|–—-][^\S\n]*|(?:[:=]|(?:of|is|was)(?=\s))[^\S\n]*\n?[^\S\n]*)?\d{1,2}(?:[.,]\d{1,3})?|[^\S\n]*\n[^\S\n]*\d{1,2}[.,]\d{1,3})(?![.,]?\p{N}|\p{L}|%)`, 'giu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.,/])\d{1,2}[.,]\d{1,3}(?:[^\S\n]?/[^\S\n]?\d{1,3}(?:[.,]\d{1,2})?)?[^\S\n]+${GPA_KIND}${GPA_WORD}(?![\p{L}\p{N}])`, 'giu'),
+];
+// The same score without the word: "BSc Computer Science, 3.9/4.0". Skills and
+// versions are written that way too ("Python 4.5/5", ".NET 3.5/4.0"), so the
+// entry has to name a degree, a school or a GPA. "MS" and "BA" only in
+// capitals, and not the Microsoft in "MS Excel".
+const GPA_SCORE_RE = /(?<![\p{L}\p{N}.,/])(\d{1,2}(?:[.,]\d{1,3})?)[^\S\n]?\/[^\S\n]?(4(?:[.,]\d{1,2})?|5(?:[.,]0{1,2})?|10(?:[.,]0{1,2})?)(?![\p{N}/]|[.,]\p{N})/gu;
+const EDUCATION_RES = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${GPA_WORD}|[BM]\.?[^\S\n]?(?:Sc|Tech|Eng)|Ph\.?[^\S\n]?D|bachelor|master(?:['’]?s|[^\S\n]of)|degree|diploma|universi[td]\p{L}*|college|institute|school|academy)(?![\p{L}\p{N}])`, 'iu'),
+  /(?<![\p{L}\p{N}])[BM]\.?[AS](?![\p{L}\p{N}]|[^\S\n]+(?:Access|Azure|Excel|Office|Outlook|Power(?:Point|[^\S\n]+BI)|SQL|Teams|Visual[^\S\n]+(?:Basic|Studio)|Windows|Word)(?!\p{L}))/u,
+];
+// Where an entry ends: a line break, or the sentence break stripMarkup() leaves
+// between two HTML blocks. The dot in "B.Sc." or "Univ." ends nothing.
+const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s|$/gu;
+const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
+
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
+  ...GPA_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
@@ -526,6 +567,8 @@ const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b
 function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
+  // The figure leads or closes the match; one in between is a note, "(4.0 scale)".
+  if (new RegExp(GPA_WORD, 'i').test(raw)) return gpaKey(/^\d{1,2}[.,]\d{1,3}|\d{1,2}(?:[.,]\d{1,3})?$/.exec(raw)[0]);
   const claim = normalizeClaim(raw);
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
@@ -1724,7 +1767,11 @@ function spellFrDates(value) {
 }
 
 function dateEndpoints(value) {
-  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value))))
+    .replace(/\s*--\s*/g, ' - ')
+    .replace(/^(\d{4}-\d{2})\s*\/\s*(\d{4}-\d{2})$/, '$1 - $2')
+    // In 01/2021-10/2023, the 10 starts the second date. Keep the range separator.
+    .replace(/\b((?:19|20)\d{2})-(\d{2})\b(?![/.]\d{4}\b)/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
@@ -1972,20 +2019,61 @@ function attributionPhrases(text) {
  * "X, which I built Y" the work item is X then Y, like the rewrite "Built X Y".
  */
 function executionPredicates(statement) {
-  return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
-    [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
-      const object = match[2] ?? '';
-      const relative = RELATIVE_OBJECT_RE.exec(part.slice(0, match.index));
+  // In "Our team built X, which I developed", only the relative clause
+  // can claim personal work. Keep X as its object, without the team verb.
+  const team = TEAM_SUBJECT_RE.exec(statement);
+  const work = team ? statement.slice(team[0].length) : statement;
+  let personal = !team;
+  let hypothetical = false;
+  return work.split(PREDICATE_BOUNDARY).flatMap((part, index) => {
+    // Captured separators occupy odd slots. "And" shares the auxiliary;
+    // "but" keeps the author and starts a new assertion.
+    if (index % 2) {
+      if (/\bbut\b/i.test(part)) hypothetical = false;
+      return [];
+    }
+    return [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
+      // "X using Y, which I built" attributes Y alone to the candidate.
+      const before = part.slice(0, match.index);
+      const prefix = team ? before.split(/\s+and\s+/i).at(-1) : before;
+      const relative = RELATIVE_OBJECT_RE.exec(prefix);
+      // "which I developed and implemented Y" keeps the same subject.
+      let object = match[2] ?? '';
+      const conditional = CONDITIONAL_WORK_RE.exec(before);
+      if (conditional || relative) {
+        personal = (conditional?.[1] ?? relative[2]).toLowerCase() === 'i';
+        hypothetical = Boolean(conditional);
+      } else if (team && before.trim()) personal = false;
+      const asserted = personal && !hypothetical;
+      if (team) {
+        // A later "while we tested and implemented" has its own subject.
+        const change = /\b(?:while|and|but|as|when|then)\s+(?:we|they|he|she)\b/i.exec(object);
+        if (change) {
+          personal = false;
+          object = object.slice(0, change.index);
+        }
+      }
+      // Update the next subject even when this claim is conditional.
+      // A condition inside "which sends alerts only if required" describes the artifact.
+      // Require an antecedent, not a particular verb tense. "Into that API" names the object.
+      const workItem = object.split(/(?<=\S)(?<!\b(?:into|for|on|to|from|with|of|in))\s+(?:which|that)\s+/i, 1)[0];
+      if (!asserted || /\b(?:only if|if (?:assigned|asked|requested|required|given|approved))\b/i.test(workItem)) return null;
+      // Compare the artifact on both sides, not the tool used or excluded.
+      // "Dashboards, which I built with Tableau" puts the item before the verb.
+      const qualifiedObject = relative && object.search(TOOL_BOUNDARY) === 0
+        ? `${relative[1]} ${object}` : object;
+      object = object.split(TOOL_BOUNDARY, 1)[0];
       return {
+        qualifiedObject,
         joint: /^co-/i.test(match[1]),
         value: normalizeFact(relative
-          ? part.slice(relative.indices[1][0], match.index + match[0].length)
+          ? prefix.slice(relative.indices[1][0]) + match[0]
           : `${match[1]} ${object}`),
         tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
         phrases: attributionPhrases(`${relative?.[1] ?? ''} ${object}`),
       };
-    })
-  ));
+    }).filter(Boolean);
+  });
 }
 
 /** Whether `tokens` holds `run` as one contiguous sequence. */
@@ -2038,13 +2126,13 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   // Both parties can describe their work in one bullet. Keep the subject
   // attached to its own clause whichever order the author uses.
   const subjectBoundary = new RegExp(
-    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`
+    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I${PERFECT_SUFFIX}|${TEAM_SUBJECT})\s)`
     + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${TEAM_PREDICATE})`, 'i',
   );
   const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
   const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
-    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
+    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement))
     .flatMap(executionPredicates);
   const delegatedSources = sourceStatements
     .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
@@ -2061,13 +2149,25 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const claims = [];
   for (const statement of splitSubjects(factStatements(targetText))) {
     // Keeping the third-party attribution is not an authorship escalation.
-    if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
+    if (DELEGATED_PARTY_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    for (const { joint, value, tokens: workItem, phrases } of executionPredicates(statement)) {
+    for (const { joint, value, tokens: workItem, phrases, qualifiedObject } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
-      if (tokens.length < 2) continue;
       // Joint work in the source backs a joint claim, never a sole one.
       const ownWork = directSources.filter(source => joint || !source.joint);
+      // One word alone is ambiguous. Match "dashboards with Tableau" as a
+      // unit, without ever crediting the author with building Tableau.
+      if (tokens.length < 2) {
+        if (!tokens.length || !TOOL_BOUNDARY.test(qualifiedObject)) continue;
+        const context = text => normalizeFact(text)
+          .replace(/\b(?:with|using|via)\s+(?:(?:the|an?)\s+)?/g, 'with ').split(/\s+/);
+        const item = context(qualifiedObject);
+        if (!item.includes('with') || ownWork.some(source => containsRun(context(source.qualifiedObject), item))) continue;
+        if (delegatedSources.some(source => containsRun(context(source.statement), item))) {
+          claims.push({ kind: 'authorship', value });
+        }
+        continue;
+      }
       // Require the claimed work item in a single direct predicate. Related
       // artifacts can share terms, and separate predicates can each supply one.
       // Match phrase by phrase: dropping "and" must not join "data warehouse"
@@ -4003,11 +4103,25 @@ function bareNumberKey(raw) {
   return normalizeClaim(compactMagnitude(raw.replace(/[.,]+$/, '')));
 }
 
+const COVERAGE_TERM = String.raw`(?:on[-‐‑– ]call|support|coverage|monitoring|availability|uptime)`;
+const COVERAGE_AMOUNT_PREFIX = String.raw`(?:\p{Sc}|\b(?:${CURRENCY_CODE_ALT}))\s?(?:\d[\d,.]*,)?|(?<![\p{L}\p{N}])%(?:\d+,)?`;
+// Check for the slash first so a list like "24,24,24,..." never rescans each numeric prefix.
+const ROUND_THE_CLOCK = String.raw`\b(?=24[ \t]*\/)(?<![./]|${COVERAGE_AMOUNT_PREFIX})24[ \t]*\/[ \t]*7\b(?![./]\d)`;
+const COVERAGE_SCHEDULE_RE = new RegExp(
+  String.raw`${ROUND_THE_CLOCK}(?=[\s-]+(?:(?:customer|operational|platform|production|technical)\s+)?${COVERAGE_TERM}\b)|` +
+  String.raw`(?<=\b${COVERAGE_TERM}[ \t])${ROUND_THE_CLOCK}(?=\s*(?:$|[.,;:!?]|\b(?:and|for|in|to|with|across)\b))`,
+  'giu',
+);
+
+function normalizeMetricNumbers(text) {
+  return spellNumbers(text.replace(COVERAGE_SCHEDULE_RE, blankSpan));
+}
+
 /** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
 function metricText(text) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  return spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return normalizeMetricNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -4017,16 +4131,43 @@ function metricText(text) {
   );
 }
 
+/** Scores with decimals and no word next to them, in an entry about education. */
+function gpaScores(clean) {
+  const scores = [];
+  let start = 0;
+  for (const { 0: end, index } of clean.matchAll(ENTRY_END_RE)) {
+    const entry = clean.slice(start, index);
+    for (const match of entry.matchAll(GPA_SCORE_RE)) {
+      if (!/[.,]/.test(match[0]) || !EDUCATION_RES.some((pattern) => pattern.test(entry))) continue;
+      match.index += start;
+      scores.push(match);
+    }
+    start = index + end.length;
+  }
+  return scores;
+}
+
 /** Unit-bearing claims in `clean`, with where each one starts. */
 function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const found = [];
+  const worded = GPA_CLAIM_PATTERNS.flatMap((pattern) => [...clean.matchAll(pattern)]);
+  const scores = gpaScores(clean).filter(({ index }) => !worded.some((match) => index >= match.index && index < match.index + match[0].length));
+  // "This role requires a 3.5 GPA" cites the posting. Counts go in the list too,
+  // because a citation binds to one number among all those in its clause.
+  const gpas = [...worded, ...scores];
+  const numbers = gpas.length ? [...gpas, ...clean.matchAll(COUNT_CLAIM_RE)].sort((a, b) => a.index - b.index) : [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
       if (isEmployerSubjectFigure(clean, match)) continue;
+      if (GPA_CLAIM_PATTERNS.includes(pattern) && isDisclosedRequirement(clean, match, numbers)) continue;
       found.push({ index: match.index, claim: canonicalMetric(match[0]) });
     }
+  }
+  for (const match of scores) {
+    if (isEmployerSubjectFigure(clean, match) || isDisclosedRequirement(clean, match, numbers)) continue;
+    found.push({ index: match.index, claim: gpaKey(match[1]) });
   }
   for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
@@ -4143,7 +4284,7 @@ const GENERIC_COUNT_RE = new RegExp(
  * @returns {string}
  */
 function unreadCountText(text) {
-  return spellNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
+  return normalizeMetricNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
     .replace(/(\d)-(?=\p{L})/gu, '$1 ');
 }
 
@@ -4500,6 +4641,11 @@ export function sourceMetricClaims(text, options) {
   // spells it out; the document side is left as it was.
   for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
   for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
+  // Out of 4 a score with decimals is a GPA on any line, so a source that gives
+  // it a line of its own still backs one. Out of 5 or 10 it may rate a skill.
+  for (const match of metricText(text).matchAll(GPA_SCORE_RE)) {
+    if (match[2].startsWith('4') && /[.,]/.test(match[0])) claims.add(gpaKey(match[1]));
+  }
   return claims;
 }
 
@@ -4908,7 +5054,10 @@ function sourceSpellsFact(sourceText, value) {
 
 /**
  * @param {string} targetText generated candidate-facing HTML/Markdown/text
- * @param {{ sourcePaths?: string[], planTexts?: string[], configPath?: string, cwd?: string }} options
+ * @param {{ sourcePaths?: string[], requiredSourcePaths?: string[], planTexts?: string[], configPath?: string, cwd?: string }} options
+ *   requiredSourcePaths: sources that must be included, readable and non-empty
+ *   after extracting the LaTeX body (other source formats are unchanged).
+ *   Their required check and claim extraction use the same single file read.
  *   planTexts: what the candidate wrote for one document, such as the answers
  *   for a cover letter. They support only a number the document states as a
  *   plan, never an employer, title, tool, or past experience. The rendered
@@ -5357,6 +5506,7 @@ function maskMarkdownComments(text) {
 
 export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
+  requiredSourcePaths = [],
   planTexts = [],
   configPath = DEFAULT_CONFIG,
   cwd = getCareerOpsRoot(),
@@ -5379,8 +5529,19 @@ export function verifyFacts(targetText, {
   // Read once, so the evidence below cites the same text the gate checked.
   // A retired claim inside an HTML comment cannot support a generated claim.
   // Keep newlines so --json still cites the original line of visible evidence.
-  const rawSources = sourcePaths.map(path => {
-    const raw = readIfExists(resolveInputPath(path, cwd));
+  const paths = sourcePaths.map(path => resolveInputPath(path, cwd));
+  const required = new Set(requiredSourcePaths.map(path => resolveInputPath(path, cwd)));
+  for (const path of required) if (!paths.includes(path)) throw new Error(`Required fact source not included: ${path}`);
+  // Read once, so the evidence below cites the same text the gate checked.
+  // A retired claim inside an HTML comment cannot support a generated claim.
+  // Keep newlines so --json still cites the original line of visible evidence.
+  const rawSources = sourcePaths.map((path, index) => {
+    let raw;
+    if (required.has(paths[index])) {
+      try { raw = readFileSync(paths[index], 'utf-8'); }
+      catch (error) { throw new Error(`Required fact source is not readable: ${paths[index]}`, { cause: error }); }
+      if (!raw.trim()) throw new Error(`Required fact source is empty: ${paths[index]}`);
+    } else raw = readIfExists(paths[index]);
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) withheld.push(...withheldEntries(raw));
     return raw;
   }).map((raw, index) => {
@@ -5397,6 +5558,11 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
+  // The LaTeX body can still be empty: a required .tex holding only a
+  // preamble, comments or a macro body is no evidence for anything.
+  for (const [index, body] of sourceTexts.entries()) {
+    if (required.has(paths[index]) && !body.trim()) throw new Error(`Required fact source is empty: ${paths[index]}`);
+  }
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);

@@ -36,9 +36,21 @@ test("parseInboxItemBody preserves literal '→ result:' on pending items", () =
   const resolved = parseInboxItemBody("2026-12-05 06:00 — task → result: A → result: B", true);
   assert.deepEqual(resolved, {
     timestamp: "2026-12-05 06:00",
-    request: "task",
-    result: "A → result: B",
+    request: "task → result: A",
+    result: "B",
   });
+});
+
+test("parseInboxItemBody ends a resolved request where agent-inbox.mjs does, at its last '→ result:'", () => {
+  const read = (body) => {
+    const { request, result } = parseInboxItemBody(`2026-12-05 06:00 — ${body}`, true);
+    return [request, result];
+  };
+  assert.deepEqual(read("no result given"), ["no result given", undefined]);
+  assert.deepEqual(read("compare A → B → result: B"), ["compare A → B", "B"]);
+  assert.deepEqual(read("a → Result: b →result:c"), ["a → Result: b", "c"]);
+  assert.deepEqual(read("a → result: → result: b"), ["a → result:", "b"]);
+  assert.deepEqual(read("→ result: pasted → result: done"), ["→ result: pasted", "done"]);
 });
 
 test("assignInboxItemKeys keeps identities stable across deletions before an item", () => {
@@ -73,4 +85,22 @@ test("assignInboxItemKeys keeps a pending duplicate's key stable when a resolved
   const keysBefore = assignInboxItemKeys(beforeClear);
   const keysAfter = assignInboxItemKeys(afterClear);
   assert.equal(keysAfter[0], keysBefore[1]);
+});
+
+test("parseInbox keeps an item whose text holds an invisible line break", () => {
+  for (const br of ["\u2028", "\u2029"]) {
+    const items = parseInbox([
+      `- [ ] 2026-12-05 06:00 — ask about Globex${br}before Friday`,
+      `- [x] 2026-12-05 06:01 — evaluate Acme → result: scored 4.2${br}applied`,
+      "- [ ] 2026-12-05 06:02 — prepare Initech",
+    ].join("\r\n"));
+    assert.deepEqual(
+      items.map((i) => [i.id, i.done, i.timestamp, i.request, i.result]),
+      [
+        [1, false, "2026-12-05 06:00", `ask about Globex${br}before Friday`, undefined],
+        [2, true, "2026-12-05 06:01", "evaluate Acme", `scored 4.2${br}applied`],
+        [3, false, "2026-12-05 06:02", "prepare Initech", undefined],
+      ],
+    );
+  }
 });

@@ -250,12 +250,13 @@
 # region ("Europe", "EMEA", "Worldwide"), matches as before.
 #
 # Example below targets US-based remote + a couple of US metros, blocking
-# common foreign hubs. Customize to your geography. Keywords match whole words
-# and take no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
+# common foreign hubs. Customize to your geography. Case and accents are
+# ignored ("Istanbul" matches "İstanbul"). Keywords match whole words and take
+# no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
 # WHOLE location and nothing inside it, so `allow: ["exact:United States"]`
 # accepts an employer that writes only the country while "San Francisco, CA,
-# United States" still has to pass on its own (case and trailing punctuation
-# are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
+# United States" still has to pass on its own (case, accents and trailing
+# punctuation are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
 # anywhere in the location (北京 matches "北京市海淀区"), because those scripts
 # put no space between words. Some providers mark remote roles in their
 # own words: arbeitsagentur writes "Deutschlandweit (Homeoffice)", so a German
@@ -1523,6 +1524,7 @@ search_queries:
 #                   same host's employer profile pages under /firma-profil are NOT claimed)
 #   feishu-jobs     jobs.bytedance.com or <tenant>.jobs.feishu.cn
 #   mokahr          (app|hire-r1).mokahr.com/(social-recruitment|campus-recruitment|apply)/<org>/<siteId>
+#   beisen-zhiye    <tenant>.zhiye.com   (Beisen career site; any path, reads public /api/Jobad/GetJobAdPageList)
 #   workday         <tenant>.wd<N>.myworkdayjobs.com[/<locale>]/<board>
 #   avature         <tenant>.avature.net  (branded host → provider: avature + api: the /careers/SearchJobs URL)
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
@@ -2030,6 +2032,14 @@ search_queries:
 #   careers_url: https://app.mokahr.com/social-recruitment/exampleco/123456
 #   keywords: ["AI", "大模型"]
 #   max_pages: 10          # optional per-keyword page cap (20 posts/page)
+#   enabled: true
+#
+# - name: Example Beisen Co
+#   # Beisen (zhiye.com) career site. Auto-detects any <tenant>.zhiye.com URL
+#   # and reads the public zero-auth posting list (50 postings/page), including
+#   # descriptions and closing dates.
+#   careers_url: https://exampleco.zhiye.com/social
+#   max_pages: 20          # optional page cap (50 posts/page, default 20, max 100)
 #   enabled: true
 #
 # - name: Example Workable Co
@@ -3129,6 +3139,11 @@ tracked_companies:
   # Polymer's public demo tenant. Disabled so copying this file does not scan it.
   - name: Aperture Labs
     careers_url: https://jobs.polymer.co/aperturelabs
+    enabled: false
+
+  # Beisen (zhiye.com) tenant. Disabled so copying this file does not scan it.
+  - name: Beisen
+    careers_url: https://beisen.zhiye.com/social
     enabled: false
 
   # -- AI Labs & LLM providers --
