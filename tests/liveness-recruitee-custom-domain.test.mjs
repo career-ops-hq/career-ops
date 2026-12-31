@@ -89,6 +89,9 @@ test('the expired verdict stands when the board does not list the offer', async 
     () => json({ offer: { status: 'closed' } }),
     () => json(offer({ title: 'This position has been filled', description: '<p>Build things.</p>' })),
     () => json(offer({ description: '<p>This position has been filled.</p>' })),
+    // a title that reads as a related-jobs heading does not hide the description, nor the reverse
+    () => json(offer({ title: 'Other jobs: Engineer', description: '<p>This position has been filled.</p>' })),
+    () => json(offer({ title: 'This position has been filled', description: '<h2>Related jobs</h2><p>Build things.</p>' })),
     () => json(offer({ description: '<p>Build things.</p>', requirements: '<p>This position has been filled.</p>' })),
     () => json(offer({ careers_url: 'https://other.example/o/engineer-1' })),
     () => json(offer({ careers_url: 'https://acme.example/o/engineer-2' })),
