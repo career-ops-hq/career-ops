@@ -1165,6 +1165,23 @@ export function normalizeTextKey(value, separator = '') {
 }
 
 /**
+ * Text with the characters on the keyboard in place of the typographic ones a
+ * mail program puts there: curly apostrophes (U+2018, U+2019), typographic
+ * hyphens (U+2010, U+2011) and no-break spaces (U+00A0, U+202F). For code that
+ * compares or matches a name character by character. The en dash and longer
+ * dashes stay: they separate words ("Interview – Acme") rather than join a name.
+ *
+ * @param {string} text
+ * @returns {string} Same length as `text`.
+ */
+export function plainTypography(text) {
+  return String(text ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u2010\u2011]/g, '-')
+    .replace(/[\u00a0\u202f]/g, ' ');
+}
+
+/**
  * Strip trailing punctuation and a markdown autolink wrapper from a raw
  * `**URL:**` token. Punctuation first: `<https://…/job>,` must become the bare
  * URL, not `https://…/job>` (angle-first leaves the `>` when a comma follows).
