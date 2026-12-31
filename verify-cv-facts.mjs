@@ -568,6 +568,10 @@ const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_COD
 const LOCAL_AMOUNT_RE = new RegExp(
   String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))(?!${NOT_AN_AMOUNT})\d[\d,.]*(?<![.,](?=\s))${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
   String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
+// The units above that are read only inside one paragraph or bullet (simpleMatches):
+// anywhere in a match, and right after a figure.
+const LOCAL_UNIT_RE = new RegExp(String.raw`(?<!\p{L})(?:${LOCAL_MAGNITUDE_ALT}|(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'u');
+const LOCAL_UNIT_LEAD_RE = new RegExp(String.raw`^(?:\s?${LOCAL_MAGNITUDE_ALT}|${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'u');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
 // Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
@@ -603,13 +607,16 @@ const EDUCATION_RES = [
 const ENTRY_END_RE = /\n|\\\\|(?<!\b(?:Sc|Tech|Eng|Ph|Hons|Univ|Inst|[A-Z]))\.\s|$/gu;
 const gpaKey = (figure) => `gpa ${Number(figure.replace(',', '.'))}`;
 
-const SIMPLE_CLAIM_PATTERNS = [
-  ...PERCENT_CLAIM_PATTERNS,
-  ...GPA_CLAIM_PATTERNS,
+const AMOUNT_PATTERNS = [
   new RegExp(String.raw`(?<![\w$€£₹¥])${TRAILING_ROW}[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b${TRAILING_ROW}(?:${CURRENCY_CODE_ALT}|US\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:${CURRENCY_CODE_ALT}|[Dd]ollars?|[Ee]uros?)\b)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   LOCAL_AMOUNT_RE,
+];
+const SIMPLE_CLAIM_PATTERNS = [
+  ...PERCENT_CLAIM_PATTERNS,
+  ...GPA_CLAIM_PATTERNS,
+  ...AMOUNT_PATTERNS,
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after
@@ -834,7 +841,7 @@ export function latexBody(text) {
 }
 
 /** Remove HTML, basic LaTeX commands, and excess whitespace from document text. */
-export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = false } = {}) {
+export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = false, markBlankLines = false } = {}) {
   text = latexBody(text);
   // An entity is the character it encodes, and a default-ignorable character
   // (zero-width space, joiner, soft hyphen, directional mark, variation
@@ -915,7 +922,8 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // newline through `\s`, so extraction is unaffected either way.
     .replace(keepLineBreaks ? /[^\S\n]+/g : /\s+/g, ' ')
     // keepBlankLines keeps each newline of a run, so a blank line stays a blank line.
-    .replace(keepLineBreaks && keepBlankLines ? / *\n */g : / *\n+ */g, keepLineBreaks ? '\n' : ' ')
+    // markBlankLines collapses the run too, but to BLOCK_BREAK instead of a newline.
+    .replace(keepLineBreaks && keepBlankLines ? / *\n */g : / *\n+ */g, (run) => (!keepLineBreaks ? ' ' : markBlankLines && run.includes('\n\n') ? BLOCK_BREAK : '\n'))
     .trim();
 }
 
@@ -4209,11 +4217,27 @@ function normalizeMetricNumbers(text) {
   return spellNumbers(text.replace(COVERAGE_SCHEDULE_RE, blankSpan));
 }
 
+// Marks a blank line, or the line break before a new bullet, in the text the amount
+// patterns read. stripMarkup turns any such character in a document into a space.
+const BLOCK_BREAK = '\u2029';
+const BULLET_BREAK_RE = /\n(?=[\n\u2029]|[-*+•‣◦⁃∙]\s|\d{1,2}[.)]\s)/gu;
+// "\item" and template macros such as "\resumeItem" are bullets too, and are gone
+// once the markup is stripped. A blank line in front of one marks it.
+const LATEX_ITEM_BREAK_RE = /\n(?=[^\S\n]*\\[a-zA-Z]*[iI]tem(?![a-z]))/g;
+const withoutBlockBreaks = (marked) => marked.replaceAll(BLOCK_BREAK, '\n');
+
 /** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
 function metricText(text) {
+  return withoutBlockBreaks(markedMetricText(text));
+}
+
+/** metricText with a BLOCK_BREAK for the newline at each blank line and new bullet. */
+function markedMetricText(text) {
+  const marked = stripMarkup(String(text).replace(LATEX_ITEM_BREAK_RE, '\n\n'), { keepLineBreaks: true, markBlankLines: true })
+    .replace(BULLET_BREAK_RE, BLOCK_BREAK);
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  return normalizeMetricNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return normalizeMetricNumbers(marked).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -4239,8 +4263,34 @@ function gpaScores(clean) {
   return scores;
 }
 
-/** Unit-bearing claims in `clean`, with where each one starts. */
-function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
+/**
+ * Matches of one SIMPLE_CLAIM_PATTERNS entry. An amount is read inside its own
+ * paragraph or bullet: "7,4 mln", a blank line and "CHF reserves" is not CHF 7.4m.
+ * A match that crosses a break is kept only when it has no local unit in it
+ * ("7 million", a blank line and "USD").
+ */
+function simpleMatches(marked, pattern) {
+  const whole = [...withoutBlockBreaks(marked).matchAll(pattern)];
+  if (!AMOUNT_PATTERNS.includes(pattern) || !marked.includes(BLOCK_BREAK)) return whole;
+  const byStart = new Map();
+  let start = 0;
+  for (const block of marked.split(BLOCK_BREAK)) {
+    for (const match of block.matchAll(pattern)) {
+      match.index += start;
+      byStart.set(match.index, match);
+    }
+    start += block.length + BLOCK_BREAK.length;
+  }
+  for (const match of whole) {
+    const crosses = marked.slice(match.index, match.index + match[0].length).includes(BLOCK_BREAK);
+    if (crosses && !LOCAL_UNIT_RE.test(match[0])) byStart.set(match.index, match);
+  }
+  return [...byStart.values()];
+}
+
+/** Unit-bearing claims in `marked` (see markedMetricText), with where each one starts. */
+function unitClaims(marked, { keepPlanHorizons, zhOwned }) {
+  const clean = withoutBlockBreaks(marked);
   const found = [];
   const worded = GPA_CLAIM_PATTERNS.flatMap((pattern) => [...clean.matchAll(pattern)]);
   const scores = gpaScores(clean).filter(({ index }) => !worded.some((match) => index >= match.index && index < match.index + match[0].length));
@@ -4249,7 +4299,7 @@ function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const gpas = [...worded, ...scores];
   const numbers = gpas.length ? [...gpas, ...clean.matchAll(COUNT_CLAIM_RE)].sort((a, b) => a.index - b.index) : [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) {
+    for (const match of simpleMatches(marked, pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
       if (isEmployerSubjectFigure(clean, match)) continue;
@@ -4283,10 +4333,11 @@ function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
  * range end takes the unit of its other end when that one has one: "from 30
  * to 60%" claims 30% as well as 60%, and "40 → 400 deals" claims 40 deals.
  */
-function bareClaims(clean, options) {
+function bareClaims(marked, options) {
+  const clean = withoutBlockBreaks(marked);
   const spans = [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
+    for (const match of simpleMatches(marked, pattern)) spans.push([match.index, match.index + match[0].length]);
   }
   for (const match of clean.matchAll(COUNT_CLAIM_RE)) spans.push([match.index, match.index + match[0].length]);
   const covered = (index) => spans.some(([from, to]) => index >= from && index < to);
@@ -4308,9 +4359,11 @@ function bareClaims(clean, options) {
     const lineEnd = clean.indexOf('\n', high.end);
     const tail = clean.slice(high.end, lineEnd === -1 ? clean.length : lineEnd);
     const gap = match[gapGroup] ?? '';
+    // "Hired 30", a blank line and "→ 500 zł" is not PLN 30.
+    const crosses = marked.slice(low.index, high.end).includes(BLOCK_BREAK);
     for (const [point, unitText] of [[low, tail], [high, gap]]) {
       if (covered(point.index)) continue;
-      const borrowed = unitText ? borrow(point.raw, unitText) : [];
+      const borrowed = unitText && !(crosses && LOCAL_UNIT_LEAD_RE.test(unitText)) ? borrow(point.raw, unitText) : [];
       for (const { claim } of borrowed) claims.add(claim);
       if (!borrowed.length) addBare(point.raw, point.index);
     }
@@ -4323,11 +4376,12 @@ function bareClaims(clean, options) {
 
 /** Extract metric-like claims that require source evidence. */
 export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
-  const clean = metricText(text);
+  const marked = markedMetricText(text);
+  const clean = withoutBlockBreaks(marked);
   const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
   const options = { keepPlanHorizons, zhOwned: resolvedZhOwned };
-  const claims = new Set(unitClaims(clean, options).map(({ claim }) => claim));
-  for (const claim of bareClaims(clean, options)) claims.add(claim);
+  const claims = new Set(unitClaims(marked, options).map(({ claim }) => claim));
+  for (const claim of bareClaims(marked, options)) claims.add(claim);
   for (const claim of zhCountClaims(clean, options)) claims.add(claim);
   return claims;
 }
@@ -4715,9 +4769,13 @@ function spellAtsCurrency(text) {
   return text.replace(/€/g, 'EUR ').replace(/£/g, 'GBP ');
 }
 
-/** "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. */
+/**
+ * "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. A dash
+ * that opens a line is a bullet, and stays a break for the amount patterns.
+ */
 function spellRanges(text) {
-  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)\s?[-‑–—]\s?(?=\d)/gu, 'from $1 to ');
+  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)(\s?)[-‑–—](\s?)(?=\d)/gu,
+    (_, low, before, after) => `from ${low}${before === '\n' && after ? '\n\n' : ' '}to `);
 }
 
 /**

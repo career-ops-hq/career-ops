@@ -367,6 +367,39 @@ test('an allow_metrics entry clears the amount in any of its spellings', () => {
   assert.deepEqual(allowing('Przychody 7,4 mln zł', '7,4 mln Kč'), ['pln7.4m']);
 });
 
+test('an amount does not cross a blank line or a new bullet', () => {
+  for (const [unit, code] of [['CHF', 'chf'], ['zł', 'pln'], ['Kč', 'czk']]) {
+    const cost = 'Reduced yearly costs by 7,4 mln';
+    const reserves = `${unit} reserves were managed by another team.`;
+    for (const source of [
+      `${cost}\n\n${reserves}`, `${cost}\r\n\r\n${reserves}`, `${cost}\n \n${reserves}`,
+      `- ${cost}\n- ${reserves}`, `* ${cost}\n* ${reserves}`, `- ${cost}\n\n- ${reserves}`, `1. ${cost}\n2. ${reserves}`,
+      `<li>${cost}</li>\n<li>${reserves}</li>`,
+      `\\item ${cost}\n\\item ${reserves}`, `\\resumeItem{${cost}}\n  \\resumeItem{${reserves}}`,
+    ]) {
+      assert.deepEqual(invented(`Reduced costs by 7,4 mln ${unit}`, source), [`${code}7.4m`], source);
+    }
+    // A line wrap inside one paragraph is still a space.
+    assert.deepEqual(invented(`Reduced costs by 7,4 mln ${unit}`, `${cost}\n${reserves}`), []);
+  }
+});
+
+test('a unit does not take a figure from another paragraph or bullet, on either side', () => {
+  for (const [source, target, key] of [
+    ['- Team of 500\n- Kč reserves', '500 Kč', 'czk500'], ['Team of 500\n\nCZK reserves', '500 CZK', 'czk500'],
+    ['Budget in zł\n\n500 users', '500 zł', 'pln500'], ['1. Budget in zł\n2. Kubernetes', '2 zł', 'pln2'],
+    ['Budget PLN 99\n\nmln users', 'PLN 99 mln', 'pln99m'],
+    // Nor does the other end of what looks like a range.
+    ['- Hired 30\n- 500 zł budget', '30 zł', 'pln30'], ['Hired 30\n\n→ 500 zł budget', '30 zł', 'pln30'],
+  ]) {
+    assert.deepEqual(invented(target, source), [key], source);
+  }
+  // The figure keeps the unit it has in its own paragraph.
+  assert.deepEqual(claims('Budget PLN 99\n\nmln subscribers').filter((key) => key.startsWith('pln')), ['pln99']);
+  assert.deepEqual(claims('- Paid 500 zł\n- 900 Kč'), ['czk900', 'pln500']);
+  assert.deepEqual(claims('- EUR 500\n- zł 900'), ['pln900', '€500']);
+});
+
 // ────────────────────────────────────────────────────────────────── the CLI gate
 
 function run(source, generated) {
