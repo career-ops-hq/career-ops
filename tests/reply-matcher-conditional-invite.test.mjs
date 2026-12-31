@@ -47,6 +47,11 @@ const LATER = [
   'If your application is of interest to us, we will contact you to schedule an interview.',
   'If your application moves forward, we will contact you to schedule an interview.',
   'We will look at your CV and see if you are a good fit before we schedule an interview.',
+  'We will check your application and see if your background is a match before we schedule an interview.',
+  'We only contact shortlisted candidates. If you are on the shortlist, we will schedule an interview.',
+  'Only shortlisted candidates will be contacted, so if you apply and you are selected, we will schedule an interview.',
+  'We will schedule an interview with the selected candidates.',
+  'In the event that you are selected, we will schedule an interview.',
   'If selected, a recruiter from Acme Inc. will contact you to schedule an interview.',
   'If\n selected,  a recruiter will contact you to schedule an interview.',
 ];
@@ -75,6 +80,10 @@ const INVITED = [
   'We would like to schedule an interview so we can see if your background is a match.',
   'We look forward to meeting you to check if there is a mutual fit and would like to schedule an interview.',
   'To see if your background is a match, we would like to schedule an interview.',
+  'We would like to schedule an interview and see if your background is a match.',
+  'We only contact shortlisted candidates, and you are on that shortlist, so we would like to schedule an interview with you.',
+  'We only interview selected candidates and you are one of them, so we would like to schedule an interview.',
+  'We would like to schedule an interview with the selected candidates, including you.',
 ];
 
 for (const from of SENDERS) {
