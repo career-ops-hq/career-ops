@@ -306,6 +306,10 @@ the clone's `core.hooksPath` as it was. After a successful install, every
 | `coverage` | `validate-system-paths-coverage.mjs` |
 | `lint` | `npm run lint`, when a `.mjs` file is staged. The hook names the failing files; run `npm run lint` for the errors. It reads the working tree, so an unstaged fix can hide a syntax error in the staged copy |
 
+If `node` is not on `PATH`, the hook prints a warning and lets the commit
+through with no checks run. A Git GUI can have a different `PATH` from your
+shell.
+
 The hook is opt-in, and `npm install` never enables it. CI runs `lint`,
 `coverage`, `gofmt` (through the dashboard's Go tests) and the user-layer part
 of `paths` (`no-user-data.yml`, which includes a root `.env`) on every PR. CI

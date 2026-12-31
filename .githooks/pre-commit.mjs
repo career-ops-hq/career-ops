@@ -196,7 +196,9 @@ export function findSecrets(diff) {
     }
     if (!inHunk) {
       if (text.startsWith('+++ ')) {
-        const target = text.slice(4);
+        // git ends the header with a tab when the name holds a space. A tab in
+        // the name itself is C-quoted, so the last one is never part of it.
+        const target = text.slice(4).replace(/\t$/, '');
         file = target === '/dev/null' ? null : unquotePath(target).replace(/^b\//, '');
       } else if (text.startsWith('@@')) {
         inHunk = true;
@@ -268,8 +270,9 @@ function checkPaths(root, staged) {
 function checkSecrets(root) {
   // --no-textconv as well as --no-ext-diff: a local textconv driver could
   // rewrite the added lines before findSecrets reads them. --text: a file git
-  // treats as binary would otherwise show no added lines at all.
-  const diff = git(root, ['diff', '--cached', '-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMRT']);
+  // treats as binary would otherwise show no added lines at all. --dst-prefix:
+  // diff.mnemonicPrefix and diff.noprefix change the b/ findSecrets strips.
+  const diff = git(root, ['diff', '--cached', '-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--dst-prefix=b/', '--diff-filter=ACMRT']);
   const hits = findSecrets(diff);
   if (!hits.length) return { ok: true };
   return {
@@ -305,11 +308,23 @@ function checkWhitespace(root) {
   return { ok: false, detail: [whitespaceSummary(r.stdout), r.stderr.trim()].filter(Boolean).join('\n') };
 }
 
+/**
+ * What a gofmt that did not start means: skipped when it is not installed,
+ * failed for any other reason, such as a file that is not executable.
+ *
+ * @param {NodeJS.ErrnoException} error - spawnSync's error.
+ * @returns {{ok: boolean, skipped?: string, detail?: string}}
+ */
+export function gofmtStartFailure(error) {
+  if (error.code === 'ENOENT') return { ok: true, skipped: 'gofmt not on PATH' };
+  return { ok: false, detail: `gofmt did not start: ${error.code || error.message}` };
+}
+
 function checkGofmt(root, staged) {
   const goFiles = staged.filter((f) => f.startsWith('dashboard/') && f.endsWith('.go'));
   if (!goFiles.length) return { ok: true, skipped: 'no dashboard .go file staged' };
   const probe = spawnSync('gofmt', ['-h'], { encoding: 'utf-8' });
-  if (probe.error) return { ok: true, skipped: 'gofmt not on PATH' };
+  if (probe.error) return gofmtStartFailure(probe.error);
   const unformatted = goFiles.filter((f) => {
     const blob = execFileSync('git', ['show', `:${f}`], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
     const r = spawnSync('gofmt', ['-l'], { input: blob, encoding: 'utf-8' });

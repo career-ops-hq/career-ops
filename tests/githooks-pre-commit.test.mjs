@@ -29,6 +29,7 @@ import {
   blockedPathReason,
   failedLintFiles,
   findSecrets,
+  gofmtStartFailure,
   isScaffold,
   parseSkip,
   whitespaceSummary,
@@ -335,6 +336,21 @@ test('a key in a file git treats as binary is found', (t) => {
   const r = commit({ 'src/blob.bin': `\0\0\ntoken=${FAKES['GitHub token']}\n` });
   assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a key in a binary file'));
   assert.match(r.stderr, /src\/blob\.bin:2 {2}GitHub token/);
+});
+
+test('a key is reported under the real file name whatever the diff prefix', (t) => {
+  for (const setting of ['diff.mnemonicPrefix', 'diff.noprefix']) {
+    const { commit, git } = hookRepo(t);
+    assert.equal(git('config', setting, 'true').status, 0);
+    const r = commit({ 'b/with space.txt': `${FAKES['GitHub token']}\n` });
+    assert.ok(exitedNonZero(r), describeSpawn(r, `the commit went through with a key staged under ${setting}`));
+    assert.match(r.stderr, /^ {4}b\/with space\.txt:1 {2}GitHub token/m, setting);
+  }
+});
+
+test('gofmt is skipped only when it is not installed', () => {
+  assert.deepEqual(gofmtStartFailure({ code: 'ENOENT' }), { ok: true, skipped: 'gofmt not on PATH' });
+  assert.deepEqual(gofmtStartFailure({ code: 'EACCES' }), { ok: false, detail: 'gofmt did not start: EACCES' });
 });
 
 test('trailing whitespace blocks code but not Markdown', (t) => {
