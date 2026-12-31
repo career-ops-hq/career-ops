@@ -23,6 +23,7 @@ import {
   scoringFact,
   countsWithBrowser,
   browserEvaluations,
+  healthWithBrowser,
   scoresMayChange,
   readBatchStates,
   readLedger,
@@ -503,4 +504,15 @@ test('a wider row under the 14-column header keeps its date and shows no figures
   assert.equal(line(runs[1]).text, 'Last scan 2 h ago, error count unavailable');
   assert.equal(line(runs[1]).tone, 'warn');
   assert.equal(line({ ...runs[1], status: 'failed' }).text, 'Last scan 2 h ago failed before it finished, error count unavailable');
+});
+
+test('a browser evaluation adjusts the scoring fact from the pending URLs alone, on any tab', () => {
+  const url = 'https://example.org/a';
+  const { counts, byUrl } = inboxScoreStates([url], new Map());
+  const scoringHealth = { counts, pendingUrls: [url], batchError: false, runnerError: false };
+  const health = [{ key: 'scan', tone: 'ok', text: 'scan', href: '/portals' }, scoringFact({ scoring: { counts } })];
+  const browser = browserEvaluations([{ kind: 'evaluate', input: url, status: 'running', startedAt: 1 }]);
+  const out = healthWithBrowser(health, scoringHealth, byUrl, browser);
+  assert.equal(out[0], health[0]);
+  assert.equal(out[1].text, '1 scoring now');
 });
