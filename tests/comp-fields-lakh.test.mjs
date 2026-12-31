@@ -124,15 +124,31 @@ test('pay stated in another currency too keeps that currency', () => {
     ['£50,000, 18-24 LPA in India', 50_000, 50_000, 'GBP'],
     ['$8,000 per month | India: 18-24 LPA', 96_000, 96_000, 'USD'],
     ['$100-120k / 18-24 LPA', 100_000, 120_000, 'USD'],
+    ['$100-120K (India: 18-24 LPA)', 100_000, 120_000, 'USD'],
     ['€60 000 - €80 000, India 18-24 LPA', 60_000, 80_000, 'EUR'],
     // The period of the dropped figure goes with it.
     ['₹1.5-2 lakh per month ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
     ['₹18-24 LPA ($22,000 - $29,000)', 22_000, 29_000, 'USD'],
   ]) assert.deepEqual(read(text), [min, max, code, 'year'], text);
-  // A dollar figure that is not the pay changes nothing.
-  for (const text of ['₹18-24 LPA, $10,000 joining bonus', '₹18-24 LPA, $2,000 learning budget', '₹18-24 LPA, $200,000 in funding']) {
-    assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
-  }
+});
+
+test('a dollar figure that is not the pay changes nothing', () => {
+  for (const text of [
+    '₹18-24 LPA, $50,000 training budget', '₹18-24 LPA, $10,000 joining bonus', '₹18-24 LPA, $2,000 learning budget',
+    '₹18-24 LPA, $200,000 in funding', '₹18-24 LPA, $10,000 in stock options', '₹18-24 LPA, $100k AWS credits',
+    '₹18-24 LPA, stock worth USD 50,000', '₹18-24 LPA. You close $100k-$500k deals', '₹18-24 LPA at a $2 billion company',
+  ]) assert.deepEqual(read(text), [18 * LAKH, 24 * LAKH, 'INR', 'year'], text);
+  // Beside dollars that are the pay, the extra stays out as before.
+  assert.deepEqual(read('$100,000 - $120,000, India: 18-24 LPA, $50,000 training budget'), [100_000, 120_000, 'USD', 'year']);
+});
+
+test('three countries with three currencies stay unread', () => {
+  assert.equal(parseCompText('US: $100,000 | UK: £70,000 | India: 18-24 LPA'), null);
+});
+
+test('a market figure in dollars does not hide the posted range', () => {
+  const { fields } = compFromReport('## D) Comp and Demand\n\n- Posted range ₹18-24 LPA; market $100,000 - $120,000\n');
+  assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_currency], [18 * LAKH, 24 * LAKH, 'INR']);
 });
 
 test('a range from lakh to full rupees keeps both bounds', () => {
@@ -161,13 +177,15 @@ test('a bare lakh figure beside the marked pay is something else', () => {
   for (const text of [
     '₹18,00,000 per annum, ₹1 lakh laptop allowance', '₹18 LPA, stock options of ₹5 lakh', 'PF of ₹1.8 lakh. CTC: ₹18 lakh',
     '₹18 lakh per annum + ₹3 lakh performance pay', '₹18 lakh per annum + ₹2-3 lakh performance pay',
+    '₹18,00,000 CTC + ₹1-2 lakh performance pay',
   ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
 });
 
 test('insurance, shares and variable pay beside the salary are extras', () => {
   for (const text of [
     '₹18,00,000 per annum, ₹5 lakh health insurance', '₹18 LPA, ₹50 lakh life cover', '₹18 LPA, medical cover of ₹5 lakh',
-    '₹18 LPA + ₹2 lakh ESOPs', '₹18 LPA fixed + ₹3 lakh variable', 'Insurance Manager ₹18 lakh per annum',
+    '₹18 LPA + ₹2 lakh ESOPs', '₹18 lakh + ₹2 lakh ESOPs', '₹18 lakh + $50,000 training budget', '₹18 LPA fixed + ₹3 lakh variable', 'Insurance Manager ₹18 lakh per annum',
+    '₹18 lakh, maximum health insurance of ₹5 lakh', '₹18 lakh per annum + $3 million Series A',
   ]) assert.deepEqual(read(text), [18 * LAKH, 18 * LAKH, 'INR', 'year'], text);
 });
 
