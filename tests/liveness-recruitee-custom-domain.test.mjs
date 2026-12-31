@@ -56,6 +56,10 @@ test('closure text is read in the scanned language, and not from a related-jobs 
   const bilingual = (en) => json(offer({ description: open, translations: { de: { description: open }, en: { description: en } } }));
   assert.equal((await recheck(PAGE, () => bilingual(filled))).verdict, null, 'the English version is closed');
   assert.equal((await recheck(PAGE, () => bilingual(open))).verdict?.result, 'active');
+
+  const titled = (en) => json(offer({ title: 'Engineer', description: open, translations: { de: { title: 'Ingenieur', description: open }, en: { title: en, description: open } } }));
+  assert.equal((await recheck(PAGE, () => titled('This position has been filled'))).verdict, null, 'the English title is closed');
+  assert.equal((await recheck(PAGE, () => titled('Engineer'))).verdict?.result, 'active');
 });
 
 test('the board address keeps a scanned language only when the offer has several', async () => {
@@ -83,6 +87,7 @@ test('the expired verdict stands when the board does not list the offer', async 
     () => json({ error: 'Not Found' }, 404),
     () => json(offer({ status: 'closed' })),
     () => json({ offer: { status: 'closed' } }),
+    () => json(offer({ title: 'This position has been filled', description: '<p>Build things.</p>' })),
     () => json(offer({ description: '<p>This position has been filled.</p>' })),
     () => json(offer({ description: '<p>Build things.</p>', requirements: '<p>This position has been filled.</p>' })),
     () => json(offer({ careers_url: 'https://other.example/o/engineer-1' })),

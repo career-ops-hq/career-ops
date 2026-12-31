@@ -160,7 +160,7 @@ async function saysClosed(offer, language, postingUrl) {
   // Loaded here because only a published match needs it.
   const { jdHtmlToText, withApiTextClosure } = await import('../browser-extract.mjs');
   const version = (language && offer.translations[language]) || offer;
-  const text = [version.description, version.requirements].map(jdHtmlToText).join('\n');
+  const text = [version.title, version.description, version.requirements].map(jdHtmlToText).join('\n');
   return withApiTextClosure({ text }, postingUrl, 'recruitee')?.closed === true;
 }
 
