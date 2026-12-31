@@ -1,10 +1,10 @@
 // tests/providers/prospective.test.mjs — provider-contract tests for prospective.ch
-// career sites (providers/prospective.mjs). Fixtures are modelled on two layouts
-// measured on 2026-12-09 (anonymised): the classic paged list with `itemlist_title`
-// (`onclick="window.open('<url>')"`) and the modern one-page list with `itemlist_jobtitle`.
+// career sites (providers/prospective.mjs). Anonymised fixtures model the classic
+// and modern HTML lists and the JavaScript Career Center's public jobs feed.
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import assert from 'node:assert/strict';
 
 console.log('\nProvider — prospective');
 
@@ -87,14 +87,19 @@ check(parseListPage(listPage([]), 'X').jobs.length === 0, 'a list container with
 }
 
 // ── fetch ──
-const makeCtx = (pages, log = []) => ({
-  fetchText: async (url, opts) => {
+const makeCtx = (pages, log = []) => {
+  const request = async (url, opts, type) => {
     log.push({ url, opts });
     if (!pages.has(url)) throw Object.assign(new Error(`no fixture for ${url}`), { status: 404 });
+    assert.equal(typeof pages.get(url), type);
     return pages.get(url);
-  },
-  sleep: async () => {},
-});
+  };
+  return {
+    fetchText: (url, opts) => request(url, opts, 'string'),
+    fetchJson: (url, opts) => request(url, opts, 'object'),
+    sleep: async () => {},
+  };
+};
 {
   const log = [];
   const pages = new Map([
@@ -161,4 +166,89 @@ const makeCtx = (pages, log = []) => ({
   let msg = '';
   try { await prospective.fetch({ name: 'X', careers_url: 'https://evil.example/' }, { fetchText: async () => { calls++; return ''; }, sleep: async () => {} }); } catch (e) { msg = e.message; }
   check(/expected an https <tenant>\.prospective\.ch/.test(msg) && calls === 0, 'an off-vendor host throws before any request');
+}
+
+// Career Center, discovered on a tenant or configured on a branded site.
+const api = 'https://ohws.prospective.ch/public/v1/medium/123/jobs';
+const branded = { name: 'ExampleCo', careers_url: 'https://jobs.exampleco.example/', provider: 'prospective', api };
+const script = '<script type="module" crossorigin src="/careercenter/123/static/index-Ab_c.js"></script>';
+const shell = `<html><head>${script}</head><body><div id="root"></div></body></html>`;
+const pageUrl = offset => `${api}?lang=en&offset=${offset}&limit=96`;
+const row = {
+  id: '001', title: 'Research &amp; Development', language: 'de',
+  links: { directlink: 'https://jobs.exampleco.example/one#top' },
+  szas: { 'sza_location.city': 'Zürich', 'sza_location.country': 'Schweiz', sza_introduction: 'Excerpt' },
+  start_date: '2026-01-01',
+};
+const page = (offset, total, jobs) => ({ medium_id: '123', offset, total, jobs });
+{
+  const log = [];
+  const pages = new Map([
+    [`${base}1`, shell],
+    [pageUrl(0), page(0, 4, [row, { ...row, id: '002', links: { directlink: 'http://jobs.exampleco.example/bad' } }])],
+    [pageUrl(2), page(2, 4, [{ ...row, links: { directlink: 'https://jobs.exampleco.example/alias' } }])],
+    [pageUrl(3), page(3, 4, [
+      { id: ' 002', title: 'Analyst', links: { directlink: 'https://jobs.exampleco.example/two' } },
+    ])],
+  ]);
+  const jobs = await prospective.fetch(entry, makeCtx(pages, log));
+  assert.deepEqual(jobs, [
+    { title: 'Research & Development', company: 'ExampleCo', url: 'https://jobs.exampleco.example/one',
+      location: 'Zürich, Schweiz', language: 'de',
+      listingIdentity: { ats_provider: 'prospective', board_slug: '123', posting_id: '001' } },
+    { title: 'Analyst', company: 'ExampleCo', url: 'https://jobs.exampleco.example/two', location: '' },
+  ]);
+  check(log.length === 4 && log.every(c => c.opts.redirect === 'error'), 'Career Center: a duplicate-only page still advances by the raw row count');
+  const { markOfferSeen, isOfferSeen } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const seen = new Set();
+  markOfferSeen({ ...jobs[0] }, seen);
+  check(isOfferSeen({ ...jobs[0], url: 'https://jobs.exampleco.example/renamed' }, seen),
+    'the scanner recognises the same posting after its URL changes');
+  const probeLog = [];
+  const probe = await prospective.fetch(entry, { ...makeCtx(pages, probeLog), maxPages: 1 });
+  check(probe.length === 1 && probeLog.length === 2 && !probe.truncated, 'the shell does not spend the one-page probe budget');
+}
+{
+  const pages = new Map(Array.from({ length: 31 }, (_, i) => [
+    pageUrl(i), page(i, 31, [{ ...row, id: String(i), links: { directlink: `https://jobs.exampleco.example/${i}` } }]),
+  ]));
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = msg => warnings.push(msg);
+  try {
+    const jobs = await prospective.fetch(branded, makeCtx(pages));
+    assert.deepEqual(jobs.truncated, { reason: 'page-cap', fetched: 30, total: 31 });
+    const ctx = makeCtx(pages);
+    const unavailable = Object.assign(new Error('HTTP 503'), { status: 503 });
+    await assert.rejects(prospective.fetch(branded, {
+      ...ctx, maxPages: 1, fetchJson: async () => { throw unavailable; },
+    }), err => err === unavailable);
+    await assert.rejects(prospective.fetch(branded, {
+      ...ctx,
+      fetchJson: async (url, opts) => {
+        if (url === pageUrl(1)) throw unavailable;
+        return ctx.fetchJson(url, opts);
+      },
+    }), err => err === unavailable);
+  } finally { console.warn = warn; }
+  check(warnings.filter(m => /raise max_pages/.test(m)).length === 1, 'only a page cap warns to raise max_pages, a later fetch failure propagates');
+  check(prospective.detect(branded)?.url === api && !prospective.detect({ api }) && !prospective.detect({ careers_url: api }), 'the API requires explicit provider selection');
+  const log = [];
+  await assert.rejects(prospective.fetch({ ...branded, api: api.replace('.ch/', '.ch.evil.example/') }, makeCtx(pages, log)));
+  check(log.length === 0, 'a lookalike medium host fails before any request');
+}
+{
+  for (const html of [`<!--${script}-->`, shell + script.replace('123', '456')]) {
+    await assert.rejects(prospective.fetch(entry, makeCtx(new Map([[`${base}1`, html]]))), /no itemlist/);
+  }
+  const html = listPage([modern('one', 'HTML')]) + script;
+  const jobs = await prospective.fetch(entry, makeCtx(new Map([[`${base}1`, html]])));
+  const laterShell = new Map([[`${base}1`, listPage([classic(ID1, 'One')], 2)], [`${base}2`, shell]]);
+  await assert.rejects(prospective.fetch(entry, makeCtx(laterShell)), /no itemlist/);
+  check(jobs[0]?.title === 'HTML', 'only an unambiguous script on a page without an itemlist selects the API');
+  const read = body => prospective.fetch(branded, makeCtx(new Map([[pageUrl(0), body]])));
+  assert.deepEqual(await read(page(0, 0, [])), []);
+  await assert.rejects(read({ ...page(0, 1, [row]), medium_id: '456' }), /medium/);
+  await assert.rejects(read(page(0, 1, [])), /no valid postings/);
+  pass('a confirmed empty board succeeds, a wrong medium or premature empty page fails');
 }
