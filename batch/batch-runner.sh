@@ -1937,12 +1937,14 @@ quarantine_attempt_artifacts() {
   return "$failed"
 }
 
-# True when more than one offer has a state row with this report number. Every
-# row counts, also one effective_state_rows hides: its files may be that offer's.
+# True when a report number's files are not one attempt's to move: a finished or
+# held row has the number, or more than one offer does. Every row counts, also
+# one effective_state_rows hides: its files may be that offer's.
 report_num_shared() {
   awk -F'\t' -v num="$1" '
-    $6 == num { key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR; if (!(key in seen)) { seen[key] = 1; offers++ } }
-    END { exit !(offers > 1) }' "$STATE_FILE"
+    $6 == num { if ($3 ~ /^(completed|skipped|needs_confirmation)\r?$/) finished = 1
+      key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR; if (!(key in seen)) { seen[key] = 1; offers++ } }
+    END { exit !(finished || offers > 1) }' "$STATE_FILE"
 }
 
 # True when the tracker links to a report with this number, or cannot be read.
@@ -1992,9 +1994,9 @@ count_files_in() {
 # rate_limited while a retry runs. A rerun of that offer moves them aside, but
 # a run that does not include it would merge them at its end. So set them
 # aside at the start of every run, with the rerun's safeguards: a report the
-# tracker links stays, and a number another state row holds moves only the
-# id-named row. That row stays too when the id also has a finished state row.
-# The state row stays as it is, so the offer runs again. An
+# tracker links stays, and a number a finished row or another offer holds
+# moves only the id-named row. That row stays too when the id also has a
+# finished state row. The state row stays as it is, so the offer runs again. An
 # offer with a state change still waiting in a recovery record is left alone:
 # the record may mark it completed, and then its files are its result. Only
 # called with the run's lock held. A stopped run ends its workers before it
@@ -2159,8 +2161,8 @@ state_report_nums() {
   awk -F'\t' -v id="$1" '$1 "" == id "" && $6 ~ /^[0-9]+$/ && !seen[$6]++ { print $6 }' "$STATE_FILE" 2>/dev/null
 }
 
-# Set aside what one attempt left. A report another offer holds stays, and so
-# does one the tracker links to.
+# Set aside what one attempt left. A report a finished row or another offer
+# holds stays, and so does one the tracker links to.
 quarantine_report_attempt() {
   local report_num="$2" keep_report=false
   if report_num_shared "$report_num"; then

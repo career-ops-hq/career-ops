@@ -143,9 +143,27 @@ test('a recovery record of an older report number does not replace a finished ro
 test('waiting results of an unfinished row with another report number are not merged', (t) => {
   for (const unfinished of ['processing', 'rate_limited']) {
     const { out } = run(t, numbered('completed', '005') + numbered(unfinished, '006'), ['--retry-failed'],
-      { 'tracker-additions/006-x.tsv': 'x\n' });
+      { 'tracker-additions/1.tsv': 'x\n' });
     assert.doesNotMatch(out, /Merging results that an earlier run left/, unfinished);
     assert.match(out, /offer #1 has an unfinished row for report 006/, unfinished);
+  }
+});
+
+test('what an unfinished row with another report number left is set aside at startup', (t) => {
+  const { root } = run(t, numbered('completed', '005') + numbered('processing', '006'), ['--retry-failed'],
+    { 'tracker-additions/006-x.tsv': 'x\n' });
+  assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '006-x.tsv')), false);
+  assert.equal(existsSync(join(root, 'batch', 'logs', 'quarantine', '1-cut-off-006-006-x.tsv')), true);
+});
+
+test('an unfinished row does not set aside the report of a finished row with the same number', (t) => {
+  for (const unfinished of ['processing', 'rate_limited']) {
+    const { root } = run(t, numbered('completed', '005') + numbered(unfinished, '005'), ['--retry-failed'], {
+      '../reports/005-acme-2026-09-01.md': '# finished report\n',
+      'tracker-additions/005-acme.tsv': 'x\n',
+    });
+    assert.equal(existsSync(join(root, 'reports', '005-acme-2026-09-01.md')), true, unfinished);
+    assert.equal(existsSync(join(root, 'batch', 'tracker-additions', '005-acme.tsv')), true, unfinished);
   }
 });
 
