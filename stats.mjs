@@ -835,17 +835,8 @@ async function main(args) {
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
   if (args.includes('--health')) {
-    // The reader lives in web/, which `update-system.mjs apply` leaves as it was.
-    let health;
-    try {
-      health = await import('./lib/stats-health.mjs');
-    } catch (err) {
-      if (err.code !== 'ERR_MODULE_NOT_FOUND' && !(err instanceof SyntaxError)) throw err;
-      console.error(`stats --health needs a newer web/ than this install has. Update web/, then run it again.\n${err.message}`);
-      process.exitCode = 1;
-      return;
-    }
-    return health.printPipelineHealth(DATA_ROOT, ROOT, APPS_FILE);
+    const { printPipelineHealth } = await import('./lib/stats-health.mjs');
+    return printPipelineHealth(DATA_ROOT, ROOT, APPS_FILE);
   }
 
   const stats = computeAllStats({ prune: args.includes('--prune') });

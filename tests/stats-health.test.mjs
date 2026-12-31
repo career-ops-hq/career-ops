@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { ROOT } from './helpers.mjs';
 
@@ -94,18 +94,34 @@ test('stats --health resolves a relative tracker override the way the tracker do
   assert.doesNotMatch(out, /example.org\/alternate/);
 });
 
-test('stats --health says so when the installed web/ is too old for it', (t) => {
+test('stats --health works with only the files shipped by a core update', (t) => {
   const { root, write } = fixture(t);
-  const code = mkdtempSync(join(tmpdir(), 'stats-health-code-'));
-  t.after(() => rmSync(code, { recursive: true, force: true }));
-  cpSync(ROOT, code, { recursive: true, filter: (src) => !['.git', 'node_modules'].includes(basename(src)) });
-  symlinkSync(join(ROOT, 'node_modules'), join(code, 'node_modules'), 'junction');
-  rmSync(join(code, 'web', 'src', 'lib', 'pipeline-health.mjs'));
   write('data/pipeline.md', '- [ ] https://example.org/a');
-  const res = spawnSync(process.execPath, [join(code, 'stats.mjs'), '--health'], {
-    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
+  write('batch/batch-state.tsv', 'url\tstatus\terror\nhttps://example.org/a\tcompleted\tno valid tracker addition: missing row\n');
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    import { relative, sep } from 'node:path';
+    import { fileURLToPath } from 'node:url';
+    import { SYSTEM_PATHS } from './lib/update-manifest.mjs';
+    registerHooks({ resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      if (result.url.startsWith('file:')) {
+        const file = relative(process.cwd(), fileURLToPath(result.url)).split(sep).join('/');
+        if (!file.startsWith('node_modules/') && !SYSTEM_PATHS.some(p => p.endsWith('/') ? file.startsWith(p) : file === p)) {
+          throw new Error('Missing from core update: ' + file);
+        }
+      }
+      return result;
+    } });
+    await import('./stats.mjs');
+  `, 'stats.mjs', '--health'], {
+    cwd: ROOT, encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
   });
-  assert.equal(res.status, 1);
-  assert.match(res.stderr, /needs a newer web\//);
-  assert.doesNotMatch(res.stderr, /\n\s+at /);
+  assert.match(out, /example.org\/a.*Scored, but missing from the tracker.*no valid tracker addition: missing row/);
+});
+
+test('the web health mirror matches the core ledger reader', () => {
+  assert.equal(readFileSync(join(ROOT, 'web/src/lib/core/pipeline-health.mjs'), 'utf8'),
+    readFileSync(join(ROOT, 'lib/pipeline-health.mjs'), 'utf8'));
 });
