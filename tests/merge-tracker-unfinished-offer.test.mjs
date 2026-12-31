@@ -92,6 +92,18 @@ ok('the same row merges once the offer is completed', () => {
   } finally { ws.close(); }
 });
 
+for (const status of ['processing', 'failed']) {
+  ok(`a ${status} duplicate of a completed offer does not hold its row`, () => {
+    // Same offer, same number: the completed row is the one that counts.
+    const ws = workspace();
+    try {
+      const r = ws.run(state('completed'), state(status, '007'));
+      assert.strictEqual(r.rows.length, 1, r.out);
+      assert.deepStrictEqual(r.pending, []);
+    } finally { ws.close(); }
+  });
+}
+
 ok('an unfinished offer under another report number does not hold this row', () => {
   const ws = workspace();
   try {

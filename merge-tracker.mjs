@@ -228,7 +228,13 @@ function* batchStateRows(paths) {
 // well-formed the TSV itself looks in isolation.
 function reportNumbersWithStatus(paths, wanted) {
   const nums = new Set();
-  for (const { status, reportNum } of batchStateRows(paths)) {
+  // An offer that finished under this number outweighs its own duplicate rows.
+  const finished = new Set();
+  for (const { id, status, reportNum } of batchStateRows(paths)) {
+    if (status === 'completed' || status === 'skipped') finished.add(`${id}\t${Number(reportNum)}`);
+  }
+  for (const { id, status, reportNum } of batchStateRows(paths)) {
+    if (wanted !== 'completed' && finished.has(`${id}\t${Number(reportNum)}`)) continue;
     if (status === wanted && reportNum && reportNum !== '-') {
       // Digits only, positive, safe: parseInt would accept "12abc" and
       // 9007199254740992, and an unsafe number in the occupied set makes
