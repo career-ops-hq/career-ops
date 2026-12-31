@@ -159,8 +159,8 @@ test('after an interview held, only a date that expects the reader invites', () 
   }
 });
 
-test('a run of thanks stays fast', () => {
+test('one endless word stays fast', () => {
   const started = Date.now();
-  inviteEvidence({ subject: 'Entretien', text: 'remerci'.repeat(20000), date: new Date('2026-12-01T09:00:00') });
-  assert.ok(Date.now() - started < 3000);
+  inviteEvidence({ subject: 'Entretien', text: 'remerci'.repeat(10000), date: new Date('2026-12-01T09:00:00') });
+  assert.ok(Date.now() - started < 1000);
 });
