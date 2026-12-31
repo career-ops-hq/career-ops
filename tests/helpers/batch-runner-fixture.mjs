@@ -81,7 +81,9 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
       env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH}`, FIXTURE_DIR: dir },
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
-      timeout: 60000,
+      // Six offers can take about a minute on a busy Windows runner, where each
+      // of the script's many processes is slow to start.
+      timeout: process.platform === 'win32' ? 150_000 : 60_000,
     });
     const starts = Object.fromEntries(readFileSync(join(dir, 'starts.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([, id, , live]) => [id, Number(live)]));
     const launchLog = join(dir, 'launches.log');
