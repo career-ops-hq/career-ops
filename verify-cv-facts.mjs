@@ -504,13 +504,15 @@ const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores
 const anyCase = (words) => words.replace(/\p{L}/gu, (c) => `[${c}${c.toUpperCase()}]`);
 const MAGNITUDE_WORD_ALT = anyCase('bn|bln|bil?|bio|bin|bb|mn|mln|mlrd|mm|mia|mill?|mi|mld|mrd|mdd|mdp|md|mkr|mila|mille|millier|millare?|mile|migliaia|crore|cr');
 const MAGNITUDE_STEM_ALT = anyCase('(?:m|b)ill?(?:ia|iá|io|ió|ij|on|ón|j|h|y)');
-const SYMBOL_MAGNITUDE_ALT = String.raw`(?:${MAGNITUDE_ALT}|(?:[kKmMbB]|Cr)|\s(?=(?:${MAGNITUDE_WORD_ALT})[sS]?(?!\p{L})|${MAGNITUDE_STEM_ALT})(?:[mMbB]|Cr))`;
 // ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
 // crore" produced no claim, so a salary or budget in any other currency was
 // never checked (#9137). USD, EUR, GBP and INR fold onto their
 // symbol; the rest key on the lowercase code.
 const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
 const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
+// A size written onto the currency: "$40 kilodollars", "$40 kUSD", "€40 MEUR".
+const PREFIXED_CURRENCY_ALT = anyCase(`(?:kilo|mega|k|mm?|mn|bn?)(?:dollar|euro|pound|buck|${CURRENCY_CODE_ALT.toLowerCase()})`);
+const SYMBOL_MAGNITUDE_ALT = String.raw`(?:${MAGNITUDE_ALT}|(?:[kKmMbB]|Cr)|\s(?=(?:${MAGNITUDE_WORD_ALT}|${PREFIXED_CURRENCY_ALT})[sS]?(?!\p{L})|${MAGNITUDE_STEM_ALT})(?:[kKmMbB]|Cr))`;
 // Local units, folded onto their code. CZK is read with them, so that it follows
 // the same rule as "Kč". Bare "kr" is left out on purpose: it is SEK, NOK, DKK
 // and ISK alike.

@@ -336,6 +336,17 @@ test('a word after a dollar amount is not a magnitude, whatever letter it starts
   assert.deepEqual(claims('Saved $40\nBuilt a tool'), ['$40']);
 });
 
+test('a size written onto the currency word is kept', () => {
+  for (const word of ['kilodollars', 'Kilodollar', 'kiloeuros', 'kilopounds', 'kilobucks', 'kUSD', 'KEUR', 'megadollars', 'megabucks', 'MUSD', 'mEUR', 'MMUSD', 'mnUSD', 'BUSD', 'bnEUR']) {
+    const key = `$40${word[0].toLowerCase()}`;
+    assert.deepEqual(claims(`Saved $40 ${word}`), [key], word);
+    assert.deepEqual(invented(`Saved $40 ${word}`, 'Saved $40'), [key], word);
+  }
+  for (const word of ['Kafka', 'Kubernetes', 'kilometres', 'kilobytes', 'megabytes', 'MRR', 'bucket']) {
+    assert.deepEqual(claims(`Saved $40 ${word}`), ['$40'], word);
+  }
+});
+
 test('a magnitude after a symbol is not dropped, however it is written', () => {
   // Without its suffix each of these would be backed by a bare $40.
   // A thousand and a milliard keep the key main gives them, which no $40 backs.
