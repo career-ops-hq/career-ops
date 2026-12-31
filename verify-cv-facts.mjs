@@ -697,8 +697,13 @@ const NUMBER_WORD_VALUES = new Map([
 const UNIT_WORDS = 'one|two|three|four|five|six|seven|eight|nine';
 const TENS_WORDS = 'twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety';
 const TEEN_WORDS = 'ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen';
+// Marks a blank line, or the line break before a new bullet, in the text the amount
+// patterns read. stripMarkup turns any such character in a document into a space.
+const BLOCK_BREAK = '\u2029';
+// White space inside one paragraph or bullet: "twenty", a blank line and "five" is not 25.
+const NUMBER_WORD_SPACE = String.raw`[^\S${BLOCK_BREAK}]`;
 const SPELLED_NUMBER_RE = new RegExp(
-  String.raw`\b(?:(?<tens>${TENS_WORDS})(?:[-\s](?<tensUnit>${UNIT_WORDS}))?|(?<teen>${TEEN_WORDS})|(?<unit>two|three|four|five|six|seven|eight|nine)|(?<one>one)(?=\s+hundred\b))(?<hundred>\s+hundred)?\b`,
+  String.raw`\b(?:(?<tens>${TENS_WORDS})(?:(?:-|${NUMBER_WORD_SPACE})(?<tensUnit>${UNIT_WORDS}))?|(?<teen>${TEEN_WORDS})|(?<unit>two|three|four|five|six|seven|eight|nine)|(?<one>one)(?=${NUMBER_WORD_SPACE}+hundred\b))(?<hundred>${NUMBER_WORD_SPACE}+hundred)?\b`,
   'gi',
 );
 const SPELLED_FOLD_RE = /\b(four|five|six|seven|eight|nine|ten|twenty|fifty|hundred|thousand)-?fold\b/gi;
@@ -4217,13 +4222,11 @@ function normalizeMetricNumbers(text) {
   return spellNumbers(text.replace(COVERAGE_SCHEDULE_RE, blankSpan));
 }
 
-// Marks a blank line, or the line break before a new bullet, in the text the amount
-// patterns read. stripMarkup turns any such character in a document into a space.
-const BLOCK_BREAK = '\u2029';
 const BULLET_BREAK_RE = /\n(?=[\n\u2029]|[-*+•‣◦⁃∙]\s|\d{1,2}[.)]\s)/gu;
-// "\item" and template macros such as "\resumeItem" are bullets too, and are gone
-// once the markup is stripped. A blank line in front of one marks it.
-const LATEX_ITEM_BREAK_RE = /\n(?=[^\S\n]*\\[a-zA-Z]*[iI]tem(?![a-z]))/g;
+// "\item" and template macros such as "\resumeItem" are bullets too, and "\par" starts
+// a paragraph, on a line of their own or not. All are gone once the markup is stripped,
+// so a blank line in front of one marks it.
+const LATEX_BLOCK_RE = /\\(?:[a-zA-Z]*[iI]tem(?![a-z])|par(?![a-zA-Z]))/g;
 const withoutBlockBreaks = (marked) => marked.replaceAll(BLOCK_BREAK, '\n');
 
 /** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
@@ -4233,7 +4236,8 @@ function metricText(text) {
 
 /** metricText with a BLOCK_BREAK for the newline at each blank line and new bullet. */
 function markedMetricText(text) {
-  const marked = stripMarkup(String(text).replace(LATEX_ITEM_BREAK_RE, '\n\n'), { keepLineBreaks: true, markBlankLines: true })
+  // Comments go first: a line break inside "% \item ..." would end the comment.
+  const marked = stripMarkup(latexBody(text).replace(LATEX_BLOCK_RE, '\n\n$&'), { keepLineBreaks: true, markBlankLines: true })
     .replace(BULLET_BREAK_RE, BLOCK_BREAK);
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.

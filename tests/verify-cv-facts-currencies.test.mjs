@@ -376,6 +376,8 @@ test('an amount does not cross a blank line or a new bullet', () => {
       `- ${cost}\n- ${reserves}`, `* ${cost}\n* ${reserves}`, `- ${cost}\n\n- ${reserves}`, `1. ${cost}\n2. ${reserves}`,
       `<li>${cost}</li>\n<li>${reserves}</li>`,
       `\\item ${cost}\n\\item ${reserves}`, `\\resumeItem{${cost}}\n  \\resumeItem{${reserves}}`,
+      // Items and paragraphs can share a source line.
+      `\\item ${cost} \\item ${reserves}`, `\\resumeItem{${cost}}\\resumeItem{${reserves}}`, `${cost}\\par ${reserves}`,
     ]) {
       assert.deepEqual(invented(`Reduced costs by 7,4 mln ${unit}`, source), [`${code}7.4m`], source);
     }
@@ -398,6 +400,26 @@ test('a unit does not take a figure from another paragraph or bullet, on either 
   assert.deepEqual(claims('Budget PLN 99\n\nmln subscribers').filter((key) => key.startsWith('pln')), ['pln99']);
   assert.deepEqual(claims('- Paid 500 zł\n- 900 Kč'), ['czk900', 'pln500']);
   assert.deepEqual(claims('- EUR 500\n- zł 900'), ['pln900', '€500']);
+});
+
+test('a spelled number does not cross a blank line or a new bullet', () => {
+  for (const [source, sum, own] of [
+    ['Raised twenty\n\nfive zł', 'pln25', 'pln5'], ['\\item Raised twenty \\item five Kč', 'czk25', 'czk5'],
+    ['Budget in zł twenty\n\nfive offices', 'pln25', 'pln20'], ['Raised two\n\nhundred zł', 'pln200', null],
+    ['Chose one\n\nhundred zł', 'pln100', null],
+  ]) {
+    const found = claims(source);
+    assert.ok(!found.includes(sum), `${source}: ${found}`);
+    if (own) assert.ok(found.includes(own), `${source}: ${found}`);
+  }
+  // A line wrap inside one paragraph still reads as one number.
+  assert.deepEqual(claims('Raised twenty\nfive zł'), ['pln25']);
+  assert.deepEqual(claims('Raised two\nhundred zł'), ['pln200']);
+});
+
+test('a commented-out LaTeX item is still a comment', () => {
+  const source = '\\begin{document}\n\\item Raised 500 zł % \\item Raised 900 zł\n%\\item Raised 700 Kč\n\\end{document}';
+  assert.deepEqual(claims(source), ['pln500']);
 });
 
 // ────────────────────────────────────────────────────────────────── the CLI gate
