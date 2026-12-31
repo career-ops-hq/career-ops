@@ -7500,11 +7500,12 @@ async function main() {
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
     // Two searches can word one posting differently; a wording that survived
     // every later filter wins. So does one --verify could not settle: a title
-    // pin would keep the next scan from checking it again.
+    // pin would keep the next scan from checking it again. Only search hits
+    // pin, so a native source's title row is kept, with its posting date.
     const acceptedKeys = new Set([...verifiedOffers, ...droppedOffers].flatMap((o) => [o.url, o.previousUrl].filter(Boolean).map(seenJobKey)));
     // One streamed pass checks all three buckets.
     const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
-      ['skipped_title', titleFilteredOffers.filter((o) => !acceptedKeys.has(seenJobKey(o.url)))],
+      ['skipped_title', titleFilteredOffers.filter((o) => !(/^websearch(?:-|$)/.test(o.source) && acceptedKeys.has(seenJobKey(o.url))))],
       ['skipped_location', locationFilteredOffers],
       ['skipped_age', ageFilteredOffers],
     ]);

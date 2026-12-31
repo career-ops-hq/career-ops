@@ -332,6 +332,15 @@ experience_filter:
           'a title rejection is still recorded when the other wording is dropped by a later filter', dropped.history || dropped.out);
       }
       {
+        const preload = pathToFileURL(join(ROOT, 'tests', 'fixtures', 'stub-lever-rejected-title.mjs')).href;
+        const native = runScan(['--search-queries'], '', { NODE_OPTIONS: `--import=${preload}` }, PORTALS.replace('tracked_companies: []', `tracked_companies:
+  - name: Acme Co
+    careers_url: https://jobs.lever.co/acmeco`));
+        const rows = native.history.split('\n').filter((l) => l.split('\t')[0] === HIT).map((l) => l.split('\t')[5]);
+        check(urlsIn(native.pipeline).has(HIT) && rows.includes('added') && rows.includes('skipped_title'),
+          'a native title rejection is still recorded when a search wording of the same URL passes', native.history || native.out);
+      }
+      {
         const seeded = runScan(['--search-queries'],
           `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HIT}\t2026-11-04\twebsearch-api\tOld title\tAcme Co\tskipped_title\n`);
         const cells = seeded.out.split('\n').find((l) => /^\s+\(tracked companies\)/.test(l))?.trim().split(/\s{2,}/).slice(1).map(Number) || [];
