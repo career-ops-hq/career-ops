@@ -19,10 +19,11 @@
  * with a fresh automatic pin.
  *
  * Apply-date resolution order (see resolveAppliedDate): explicit --date, then
- * "Applied YYYY-MM-DD" in the row's notes, then the transition date or legacy
- * Applied status-cell date, then the tracker's `date` column,
- * then today. Every result carries an `appDateSource` saying which of those it
- * came from, so a measured date is never mistaken for a guessed one.
+ * "Applied YYYY-MM-DD" in the row's notes, then the transition date, then the
+ * move to Applied in status-log.tsv, then a legacy Applied status-cell date,
+ * then the tracker's `date` column, then today. Every result carries an
+ * `appDateSource` saying which of those it came from, so a measured date is
+ * never mistaken for a guessed one.
  *
  * The `date` column used to be excluded here as "the evaluation date, not the
  * submission date". It is — but the fallback it was being excluded in favour of
@@ -69,7 +70,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // mode preserved) shared by every user-layer writer. A local mirror here
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
-import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
+import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, statusLogPath, userFileWriteTarget } from './tracker-utils.mjs';
 import { fragmentRouteKey, isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
 import { isUnsetUrlCell, markedNotesReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
@@ -80,6 +81,7 @@ import {
   normalizeStatus,
   parseAppliedDate,
   resolveAppliedDate as resolveCadenceAppliedDate,
+  statusLogAppliedDates,
   parseFollowups,
   parseNextOverrides,
   parseDate,
@@ -147,6 +149,7 @@ export function isValidCalendarDate(str) {
 /**
  * Resolve the date an application was actually submitted, AND say where that
  * date came from: explicit `--date` > "Applied YYYY-MM-DD" in the row's notes >
+ * the day a caller moved it > the move in status-log.tsv > a dated Applied cell >
  * the tracker's `date` column > today.
  *
  * The `date` column used to be excluded on the grounds that it is the
@@ -178,10 +181,12 @@ export function isValidCalendarDate(str) {
  * @param {string|null|undefined} [statusChangeDate] - The day a caller moved the row
  *   to Applied. It ranks below the notes date, which the user wrote on purpose, and
  *   above the evaluation-date column, which is only a proxy.
- * @returns {{appliedDate: string, appDateSource: 'explicit'|'notes'|'status-change'|'status-cell'|'evaluation-date'|'today'}}
+ * @param {(num: number) => string|null} [loggedDate] - statusLogDateReader(). Called
+ *   only when none of the dates above is there.
+ * @returns {{appliedDate: string, appDateSource: 'explicit'|'notes'|'status-change'|'status-log'|'status-cell'|'evaluation-date'|'today'}}
  * @throws {SeedError} INVALID_DATE when the notes carry an impossible date.
  */
-export function resolveAppliedDate(row, explicitDate, statusChangeDate) {
+export function resolveAppliedDate(row, explicitDate, statusChangeDate, loggedDate) {
   if (explicitDate) return { appliedDate: explicitDate, appDateSource: 'explicit' };
   const notesDate = parseAppliedDate(row?.notes);
   if (notesDate) {
@@ -191,8 +196,10 @@ export function resolveAppliedDate(row, explicitDate, statusChangeDate) {
     return { appliedDate: notesDate, appDateSource: 'notes' };
   }
   if (statusChangeDate) return { appliedDate: statusChangeDate, appDateSource: 'status-change' };
-  const recovered = resolveCadenceAppliedDate({ ...row, notes: '' });
-  if (recovered.appDateSource === 'status-cell') return recovered;
+  // The cadence picks between the log and the cell, so a seeded date is counted
+  // from the day the follow-up list shows.
+  const recovered = resolveCadenceAppliedDate({ ...row, notes: '' }, loggedDate?.(row?.num));
+  if (recovered.appDateSource !== 'evaluation-date-fallback') return recovered;
   // Only a usable calendar date qualifies: a blank or malformed `date` cell
   // must not become a pin with a "null" next-date, which is the same failure
   // the notes branch throws over.
@@ -249,6 +256,39 @@ function readTrackerRows(trackerPath) {
     if (row) rows.push(row);
   }
   return rows;
+}
+
+/**
+ * Look up the day a row moved to Applied in the status log beside the tracker,
+ * as followup-cadence.mjs reads it. The log is read once, on the first lookup.
+ * A missing log is an empty history. Any other read error is thrown: a seeded
+ * date stays, so it must not rest on a guess the log could have corrected.
+ *
+ * The log knows a row by its number only. It cannot show that a line belongs to
+ * an earlier job or application with that number, and neither can the dates: a
+ * re-evaluation moves the row's date past the day it was applied to.
+ *
+ * @param {string} trackerPath
+ * @param {boolean} [savesNothing] - Take an unreadable log as empty: the date is only reported.
+ * @returns {(num: number) => string|null}
+ */
+function statusLogDateReader(trackerPath, savesNothing = false) {
+  let dates = null;
+  return (num) => {
+    if (!dates) {
+      const logPath = statusLogPath(trackerPath);
+      let content = '';
+      try {
+        content = readFileSync(logPath, 'utf-8');
+      } catch (err) {
+        if (err.code !== 'ENOENT' && !savesNothing) {
+          throw new SeedError(err.code, `Cannot read the status log ${logPath}, so no follow-up was saved: ${err.message}`);
+        }
+      }
+      dates = statusLogAppliedDates(content);
+    }
+    return dates.get(num) ?? null;
+  };
 }
 
 /**
@@ -720,18 +760,19 @@ export async function seedFollowup(appNum, options = {}) {
       throw new SeedError('NOT_APPLIED', `Application #${appNum} is not Applied (status: "${row.status.trim()}"); use --force to seed anyway`);
     }
 
+    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
+    const alreadySeeded = isAlreadySeeded(content, appNum, new Set(rows.map(r => r.num))) && !options.force;
+
     // appDateSource travels with the result so a caller can tell a measured apply
     // date from a proxy or a guess — the same contract followup-cadence.mjs and
     // company-history.mjs already expose.
     // A re-evaluation during the wait does not change when the application went out.
     const datedRow = { ...row, date: expected?.date ?? row.date, notes: options.authoredNotes ?? row.notes };
-    const { appliedDate, appDateSource } = resolveAppliedDate(datedRow, options.date, options.statusChangeDate);
+    const { appliedDate, appDateSource } = resolveAppliedDate(datedRow, options.date, options.statusChangeDate, statusLogDateReader(trackerPath, alreadySeeded));
     const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
     const nextDate = addDays(parseDate(appliedDate), cadence.applied_first);
     const setDate = todayStr();
 
-    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
-    const alreadySeeded = isAlreadySeeded(content, appNum, new Set(rows.map(r => r.num))) && !options.force;
     const pin = alreadySeeded ? null : formatPinLine(appNum, nextDate, setDate);
     const result = { seeded: !alreadySeeded, appNum, pin, nextDate, appliedDate, appDateSource, setDate, ...(alreadySeeded ? { reason: 'already-seeded' } : {}) };
     return { row, content, result };
@@ -782,20 +823,20 @@ export async function seedBackfill(options = {}) {
       throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
     }
     const rows = readTrackerRows(trackerPath);
-    return { rows, appliedRows: rows.filter(r => normalizeStatus(r.status) === 'applied') };
+    return { rows, appliedRows: rows.filter(r => normalizeStatus(r.status) === 'applied'), loggedDate: statusLogDateReader(trackerPath) };
   };
   const before = readRows();
   const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
   const setDate = todayStr();
 
-  function planFor(row) {
-    const { appliedDate, appDateSource } = resolveAppliedDate(row, null);
+  function planFor(row, loggedDate) {
+    const { appliedDate, appDateSource } = resolveAppliedDate(row, null, null, loggedDate);
     const nextDate = addDays(parseDate(appliedDate), cadence.applied_first);
     return { appNum: row.num, pin: formatPinLine(row.num, nextDate, setDate), nextDate, appliedDate, appDateSource, setDate };
   }
 
   if (options.dryRun) {
-    const { rows, appliedRows } = before;
+    const { rows, appliedRows, loggedDate } = before;
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : '';
     const seeded = [];
     const skipped = [];
@@ -805,7 +846,7 @@ export async function seedBackfill(options = {}) {
         continue;
       }
       try {
-        seeded.push({ ...planFor(row), dryRun: true });
+        seeded.push({ ...planFor(row, loggedDate), dryRun: true });
       } catch (err) {
         if (err instanceof SeedError && err.code === 'INVALID_DATE') {
           skipped.push({ appNum: row.num, reason: 'invalid-notes-date', detail: err.message });
@@ -825,7 +866,7 @@ export async function seedBackfill(options = {}) {
   });
 
   try {
-    const { rows, appliedRows: appliedNow } = readRows();
+    const { rows, appliedRows: appliedNow, loggedDate } = readRows();
     // A number that was not Applied before the wait is left to the run that marked
     // it Applied, which knows the apply date the user gave.
     const appliedRows = appliedNow.filter(row => before.appliedRows.some(b => b.num === row.num));
@@ -841,7 +882,7 @@ export async function seedBackfill(options = {}) {
       }
       let plan;
       try {
-        plan = planFor(row);
+        plan = planFor(row, loggedDate);
       } catch (err) {
         if (err instanceof SeedError && err.code === 'INVALID_DATE') {
           skipped.push({ appNum: row.num, reason: 'invalid-notes-date', detail: err.message });
@@ -914,7 +955,7 @@ function parseCliArgs(argv) {
       throw new SeedError('USAGE', '--backfill does not take a positional appNum');
     }
     if (opts.date != null) {
-      throw new SeedError('USAGE', '--date cannot be combined with --backfill (each row resolves its own apply date from its notes)');
+      throw new SeedError('USAGE', '--date cannot be combined with --backfill (each row resolves its own apply date)');
     }
   } else {
     if (positionals.length !== 1) {
@@ -950,7 +991,7 @@ const EXIT_CODES = {
  * --json it travels as `appDateSource`.
  */
 function appDateNote(source) {
-  if (source === 'evaluation-date') return ', from the evaluation date — notes carry no apply date';
+  if (source === 'evaluation-date') return ', from the evaluation date — no usable apply date in the notes or the status log';
   if (source === 'today') return ', assumed today — no apply date and no evaluation date';
   return '';
 }
