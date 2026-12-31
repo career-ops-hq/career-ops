@@ -34,6 +34,7 @@
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
+ *   node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --help                       # print this usage block and exit
  */
@@ -81,6 +82,7 @@ import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, RE
 import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES, reportUrlToken } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { assertUserFileReadable } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { canonicalSavePath } from './lib/lock-path.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -91,7 +93,7 @@ import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
-import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { ignoredSettings, noteAgentSearchQueries, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -106,10 +108,10 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine, indexSetAsideLine,
   indexActiveSearchKeys, indexContinuesPhrase, indexNextStartAt, indexRotationPatch, indexUnavailableLine, mergeIndexProgress, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   indexSearchKey, nextIndexProgress, planIndexResume,
-  INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
+  INDEX_RECHECK_FILE, INDEX_STATE_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
   INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine,
@@ -269,6 +271,7 @@ export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   let fd = null;
   let directoryFd = null;
   try {
+    assertUserFileReadable(targetPath);
     const existingMode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : null;
     fd = openSync(tempPath, 'wx', 0o600);
     if (existingMode !== null) fchmodSync(fd, existingMode);
@@ -3002,6 +3005,7 @@ export function loadSeenUrls(policy = {}, {
   extraTokensFor,
   resolveLocalRef = localJdPostingUrl,
 } = {}) {
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   // Streamed: collectSeenUrls reads no observational row, so only the others
   // are parsed and held.
   const { historyRows } = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true });
@@ -4557,6 +4561,8 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   includeLocation = false,
   ageCutoff = null,
 } = {}) {
+  // Before anything is scanned: every job in a file saved as UTF-16 looks new.
+  [scanHistoryPath, pipelinePath, applicationsPath].forEach(assertUserFileReadable);
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
@@ -4799,6 +4805,8 @@ export async function appendToPipeline(offers, {
   // The row count comes back through the lock so the caller can tell a saved
   // offer from one this write boundary refused (#7740).
   return await withPipelineLock(pipelinePath, async () => {
+    // Before the read: an offer found in it is reported as queued already.
+    [pipelinePath, scanHistoryPath].forEach(assertUserFileReadable);
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -5614,7 +5622,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--include-blocklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5677,6 +5685,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
@@ -5685,7 +5694,8 @@ const USAGE = `Usage:
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
-every target it tried failed (with --json: when any target failed).`;
+every target it tried failed (with --json: when any target failed). With
+--first-glance, also 1 when the scan ran but the shortlist failed.`;
 
 // --throttle stays out of VALUE_FLAGS. An equals form that is not a positive
 // integer has to remain an unrecognized flag, which is what the existing
@@ -5713,8 +5723,46 @@ export function readThrottleBaseMs(args) {
   return { error: `Error: --throttle expects a positive number of milliseconds, got "${next}"` };
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+/**
+ * The value of a flag that must carry one: null when the flag is absent, an
+ * error when it is there with nothing after it.
+ *
+ * flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
+ * the second form entirely and silently falls back to the unfiltered default.
+ *
+ * flagValue alone cannot tell an ABSENT flag from one passed with no operand —
+ * both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
+ * guidance. Without that, a trailing `--posted-after` would fall back to "no
+ * bound" and scan everything: the same silent-default failure this fixes.
+ *
+ * @param {string[]} args - argv slice.
+ * @param {string} flag
+ * @returns {{value: string|null, error?: undefined} | {error: string, value?: undefined}}
+ */
+function requireValue(args, flag) {
+  const value = flagValue(args, flag);
+  if (value !== undefined && value !== '') return { value };
+  return hasFlag(args, flag) ? { error: `Error: ${flag} requires a value` } : { value: null };
+}
+
+/** YYYY-MM-DD naming a day that exists. */
+function isValidIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Read the command line into the scan's options, or the first error in it.
+ *
+ * An unrecognized flag and --help do not return: validateFlags prints and exits.
+ * --index-consent and --index-held-add are not read here. main() reads them
+ * once portals.yml is loaded, so a missing file is reported before their value.
+ *
+ * @param {string[]} argv - process.argv, node and script path included.
+ */
+export function parseArgs(argv) {
+  const args = argv.slice(2);
   // --throttle=<ms> cannot join VALUE_FLAGS (see above), and validateFlags
   // refuses `=` on any flag outside that list, so the documented form is checked
   // here: a positive number passes as the bare flag, anything else stays refused.
@@ -5722,7 +5770,6 @@ async function main() {
   validateFlags(flagsToValidate, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   const dryRun = args.includes('--dry-run');
   const jsonMode = args.includes('--json');
-  if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
   // URL in a headed browser. Off by default — headed Chromium needs a display, so
@@ -5731,11 +5778,7 @@ async function main() {
   // --throttle or --throttle=<ms> or --throttle <ms>: jittered gap between
   // --verify checks. Bare flag is 5000ms. Off when the flag is absent.
   const throttle = readThrottleBaseMs(args);
-  if (throttle.error) {
-    console.error(throttle.error);
-    process.exit(1);
-  }
-  const throttleBaseMs = throttle.ms;
+  if (throttle.error) return { error: throttle.error };
   const consumed = new Set();
   if (throttle.consumedIndex != null) consumed.add(throttle.consumedIndex);
   args.forEach((token, idx) => {
@@ -5745,8 +5788,7 @@ async function main() {
   });
   const unexpected = args.find((token, idx) => !consumed.has(idx) && typeof token === 'string' && !token.startsWith('-'));
   if (unexpected) {
-    console.error(`Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.`);
-    process.exit(1);
+    return { error: `Error: unexpected argument "${unexpected}". Pass a company with --company, for example --company ${unexpected}.` };
   }
   // --rediscover-404: when a tracked company's URL 404/410s, search for the
   // moved role and re-verify before marking it expired. Opt-in; rides on --verify.
@@ -5755,45 +5797,22 @@ async function main() {
   // Matching postings flow through annotated instead of being counted out.
   // --include-blocklisted is the same flag under the file's newer name (#8638).
   const includeBlacklisted = includeBlocklisted(args);
-  // flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
-  // the second form entirely and silently falls back to the unfiltered default.
-  //
-  // flagValue alone cannot tell an ABSENT flag from one passed with no operand —
-  // both give undefined — so it is paired with hasFlag, per cli-flags.mjs's own
-  // guidance. Without that, a trailing `--posted-after` would fall back to "no
-  // bound" and scan everything: the same silent-default failure this fixes.
-  const requireValue = (flag) => {
-    const value = flagValue(args, flag);
-    if (value === undefined || value === '') {
-      if (hasFlag(args, flag)) {
-        console.error(`Error: ${flag} requires a value`);
-        process.exit(1);
-      }
-      return null;
-    }
-    return value;
-  };
-  const filterCompanyRaw = requireValue('--company');
-  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
-  // --company may ignore a legal suffix. It must not ignore a place name.
-  const legalSuffixes = new Set(LEGAL_SUFFIXES);
+  const company = requireValue(args, '--company');
+  if (company.error) return { error: company.error };
   // --posted-after / --posted-before <YYYY-MM-DD>: absolute-date bounds on the
   // employer's real posting date (job.postedAt), gated against a typo since a
   // silently-ignored bound would look like "no jobs matched" instead of an error.
-  const isValidIsoDate = (s) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-    const d = new Date(`${s}T00:00:00Z`);
-    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-  };
-  const postedAfter = requireValue('--posted-after');
-  const postedBefore = requireValue('--posted-before');
+  const after = requireValue(args, '--posted-after');
+  if (after.error) return { error: after.error };
+  const before = requireValue(args, '--posted-before');
+  if (before.error) return { error: before.error };
+  const postedAfter = after.value;
+  const postedBefore = before.value;
   if (postedAfter != null && !isValidIsoDate(postedAfter)) {
-    console.error(`Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"`);
-    process.exit(1);
+    return { error: `Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"` };
   }
   if (postedBefore != null && !isValidIsoDate(postedBefore)) {
-    console.error(`Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"`);
-    process.exit(1);
+    return { error: `Error: --posted-before expects YYYY-MM-DD, got "${postedBefore}"` };
   }
 
   // --since <days>: a RELATIVE lower bound on the employer's posting date —
@@ -5811,10 +5830,7 @@ async function main() {
   // out-of-Date-range case are all handled by the SHARED parseSinceDays(), so
   // scan-ats-full.mjs cannot disagree about what --since means (#2498).
   const since = parseSinceDays(args);
-  if (since.error) {
-    console.error(`Error: ${since.error}`);
-    process.exit(1);
-  }
+  if (since.error) return { error: `Error: ${since.error}` };
   const sinceDays = since.days;
 
   const effectiveAfter = resolveEffectiveAfter(postedAfter, sinceDays);
@@ -5824,9 +5840,32 @@ async function main() {
   // dates or a mistyped year are the same typo the checks above exist for.
   if (effectiveAfter && postedBefore && effectiveAfter > postedBefore) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
-    console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
-    process.exit(1);
+    return { error: `Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match` };
   }
+
+  return {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs: throttle.ms, rediscover, includeBlacklisted,
+    filterCompanyRaw: company.value, postedBefore, effectiveAfter,
+  };
+}
+
+/** Print a usage error and exit, or hand back the result that has none. */
+function orExit(result) {
+  if (result.error === undefined) return result;
+  console.error(result.error);
+  process.exit(1);
+}
+
+async function main() {
+  const {
+    dryRun, jsonMode, verify, headedFallback, throttleBaseMs, rediscover, includeBlacklisted,
+    filterCompanyRaw, postedBefore, effectiveAfter,
+  } = orExit(parseArgs(process.argv));
+  if (jsonMode) console.log = console.error.bind(console);
+  const args = process.argv.slice(2);
+  const filterCompany = filterCompanyRaw?.toLowerCase() ?? null;
+  // --company may ignore a legal suffix. It must not ignore a place name.
+  const legalSuffixes = new Set(LEGAL_SUFFIXES);
 
   // 1. Load providers
   const providers = await loadProviders(PROVIDERS_DIR);
@@ -5867,6 +5906,7 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
+  noteAgentSearchQueries(config, 'scan.mjs');
   // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
   // off or ask; with ask, the user's one stored answer decides.
   const indexSetting = resolveIndexSetting(config);
@@ -5875,7 +5915,7 @@ async function main() {
   // --index-consent yes|no: the user's answer given without a terminal (an
   // agent runs it after asking in the chat). It saves that answer, says how
   // to change it, and exits: no scan, no request.
-  const consentFlag = requireValue('--index-consent');
+  const consentFlag = orExit(requireValue(args, '--index-consent')).value;
   if (consentFlag != null) {
     const parsed = parseConsentFlag(consentFlag);
     if ('error' in parsed) {
@@ -5886,13 +5926,15 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
+    let setAside = null;
     try {
-      await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+      setAside = await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
     } catch (err) {
       console.error(`Error: your ${parsed.answer} was not saved, run this again: ${err.message}`);
       process.exit(1);
     }
     console.error(indexAnswerLine(parsed.answer));
+    if (setAside) console.error(indexSetAsideLine(setAside));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
     }
@@ -5908,7 +5950,7 @@ async function main() {
   indexPlan.searches = indexResume.searches;
   // Offers the Map held back past index_per_company (data/career-ops-map-held.jsonl):
   // list them, or move them (all, or one employer's) to the pipeline. No scan.
-  const heldAdd = requireValue('--index-held-add');
+  const heldAdd = orExit(requireValue(args, '--index-held-add')).value;
   if (args.includes('--index-held') || heldAdd !== null) {
     const stored = loadIndexHeld(DATA_ROOT);
     if (heldAdd === null) {
@@ -6131,6 +6173,7 @@ async function main() {
     // Once, right after the answer is given and saved: how to change it.
     if (indexDecision.saveError) console.warn(`⚠️  could not save the career-ops index state: ${indexDecision.saveError}. Your ${indexDecision.use ? 'yes' : 'no'} counts for this scan only.`);
     else if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+    if (indexDecision.setAside) console.error(indexSetAsideLine(indexDecision.setAside));
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
@@ -7235,11 +7278,16 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings and the held list are written: a failed write
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
+  // The same when this scan could not read where the searches stood: it asked
+  // from a week back, and the file may hold an older place by now.
   let indexContinues = false;
   // Whether this scan's rotation position is the one the state file holds now.
   let indexRotationSaved = false;
-  if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+  let indexKeepsPlace = '';
+  if (indexRecheckFailed || indexHeldLost) indexKeepsPlace = `${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again`;
+  else if (indexState.unreadable) indexKeepsPlace = `${INDEX_STATE_FILE} could not be read when this scan started`;
+  if (!dryRun && indexOutcome?.builtAt && indexKeepsPlace) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexKeepsPlace}.`);
     try {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with
@@ -7809,6 +7857,25 @@ async function main() {
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
   if (shareLine) console.log(`\n${shareLine}`);
 
+  // The scan is already saved, so a failure here only reaches the exit code,
+  // below, and must not reject main(): that would log the run as failed.
+  let firstGlanceFailed = false;
+  if (args.includes('--first-glance')) {
+    if (dryRun) {
+      console.log('\n(dry run — skipping --first-glance: nothing was written to the pipeline)');
+    } else {
+      console.log('');
+      try {
+        const { runFirstGlance } = await import('./first-glance.mjs');
+        // The .env loaded above may name another CAREER_OPS_ROOT; read the files this scan wrote.
+        firstGlanceFailed = !runFirstGlance({ root: DATA_ROOT, pipelinePath: PIPELINE_PATH, profilePath: PROFILE_PATH }).ok;
+      } catch (err) {
+        console.error(`Error: first-glance failed: ${err.message}`);
+        firstGlanceFailed = true;
+      }
+    }
+  }
+
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
       + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
@@ -7855,6 +7922,7 @@ async function main() {
     console.error(`Error: every scan target failed (${attempted} of ${attempted}); no board could be read. See the errors above.`);
     process.exitCode = 2;
   }
+  if (firstGlanceFailed && !process.exitCode) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node scan.mjs`), not when imported by tests.

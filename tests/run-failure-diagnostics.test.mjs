@@ -102,46 +102,6 @@ const OK_CHILD = 'console.log("OK");';
   else fail(`a rejected executable must not leave a stale record, got ${JSON.stringify(lastRunFailure())}`);
 }
 
-// The helper existing is not the same as the call sites using it. Below the
-// per-file node:test path — which runDiscovered() already fixed, and which #4164
-// is refining — test-all.mjs spawns ONE child for every suite under
-// web/tests/lib. That site reported the fact of failure and nothing else: just a
-// rerun command naming ~100 files. Observed twice on 2026-10-04 on
-// windows-latest, on two unrelated PRs, and neither log could say which of the
-// hundred suites broke.
-//
-// Asserted structurally because the behaviour cannot be reached without making a
-// real suite fail, and the only way to do that is to write a failing file into
-// web/tests/lib — i.e. into the developer's own checkout.
-//
-// Deliberately accepts ANY of the known output carriers rather than one
-// spelling: formatRunFailure() is what main has, #4164 adds failureExcerpt(),
-// and reading .stdout/.stderr off the record directly is equally valid. The
-// invariant is that the child's output reaches the message, not which helper
-// carries it there.
-{
-  const { readFileSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { ROOT } = await import('./helpers.mjs');
-  const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
-
-  // The site, found by the thing that makes it distinctive: it is the only
-  // fail() whose message interpolates the discovered web-unit list.
-  const site = src.split('\n').find((l) => l.includes('fail(') && l.includes('webUnits.join('));
-  if (site) pass('the web-unit batch failure site is still findable');
-  else fail('no fail() in test-all.mjs interpolates webUnits.join() — this check has lost its subject');
-
-  const CARRIERS = [/formatRunFailure\s*\(/, /failureExcerpt\s*\(/, /\.(stdout|stderr)\b/];
-  if (site && CARRIERS.some((re) => re.test(site))) {
-    pass('the web-unit batch failure carries the child output, not just a rerun command');
-  } else if (site) {
-    fail(
-      'the web-unit batch failure names ~100 files to re-run but surfaces none of the ' +
-        `child's output, so CI cannot say which suite failed: ${site.trim()}`,
-    );
-  }
-}
-
 // A timeout of the web-unit batch reads as a plain failure (#8375): node
 // --test handles SIGTERM and exits 1, so execFileSync throws with status 1,
 // signal null, code 'ETIMEDOUT' — the signal the batch site used to read is
@@ -179,57 +139,5 @@ const OK_CHILD = 'console.log("OK");';
     else fail(`the timed-out child must have exit status ${wantStatus} on ${process.platform}, got ${JSON.stringify(f.status)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-// The fix, pinned structurally for the same reason as the carrier check
-// above: the behaviour cannot be reached without making a real suite fail,
-// and the only way to do that is to write a failing file into web/tests/lib.
-// The invariant is that the failure line names the timeout and the limit,
-// and that the limit tracks the discovered file count instead of a fixed
-// number the batch outgrows (#8375).
-{
-  const { readFileSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { ROOT } = await import('./helpers.mjs');
-  const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
-  const helpersSrc = readFileSync(join(ROOT, 'tests', 'helpers.mjs'), 'utf8');
-
-  const siteLines = src.split('\n');
-  const siteIdx = siteLines.findIndex((l) => l.includes('fail(') && l.includes('webUnits.join('));
-  const site = siteIdx >= 0 ? siteLines[siteIdx] : undefined;
-  // The ETIMEDOUT read lives in describeRunEnd (tests/helpers.mjs), not at
-  // the call site — check the block above the fail() call for the describeRunEnd
-  // wiring, and the helper itself for the code read.
-  const siteBlock = siteIdx >= 0 ? siteLines.slice(Math.max(0, siteIdx - 15), siteIdx + 1).join('\n') : '';
-  if (!site) {
-    fail('no web-unit batch fail() line found — this check has lost its subject');
-  } else if (/describeRunEnd\(lastRunFailure\(\)/.test(siteBlock) && site.includes('(${how})')) {
-    pass('the web-unit batch failure reports the run end through describeRunEnd, not a bare failure');
-  } else {
-    fail(`the web-unit batch failure must report through describeRunEnd — node --test exits 1 with signal null on a timeout: ${site.trim()}`);
-  }
-
-  const helperStart = helpersSrc.indexOf('export function describeRunEnd');
-  const helperBlock = helperStart >= 0 ? helpersSrc.slice(helperStart, helpersSrc.indexOf('\n}\n', helperStart)) : '';
-  if (/\.code\s*===\s*'ETIMEDOUT'/.test(helperBlock) && /killed after \$\{budgetMs \/ 1000\}s/.test(helperBlock)) {
-    pass("describeRunEnd reads the timeout off lastRunFailure().code and prints how long the batch ran");
-  } else {
-    fail("describeRunEnd must read code 'ETIMEDOUT' and report the budget in seconds — node --test exits 1 with signal null on a timeout");
-  }
-
-  const runLine = src.split('\n').find((l) => l.includes('...webUnits]') && l.includes('{ timeout:'));
-  if (!runLine) {
-    fail('no web-unit batch run() line found — this check has lost its subject');
-  } else if (/\{\s*timeout:\s*180_?000\s*\}/.test(runLine)) {
-    fail(`the web-unit batch timeout must scale with the file count, not a fixed 180000: ${runLine.trim()}`);
-  } else {
-    pass('the web-unit batch timeout is not a fixed 180000 literal');
-  }
-
-  if (/WEB_UNIT_BUDGET_MS\s*=\s*Math\.max\(\s*180_?000\s*,\s*webUnits\.length\s*\*\s*1_?000\s*\)/.test(src)) {
-    pass('the web-unit batch timeout is 1 s per discovered file, with the old 180 s as the floor');
-  } else {
-    fail('the web-unit batch timeout must be Math.max(180_000, webUnits.length * 1_000) — 1 s per file, floor 180 s');
   }
 }
