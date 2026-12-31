@@ -57,6 +57,7 @@ const STILL_ON = [
   `Your interview on ${day} at 14:00 is confirmed, but we have cancelled the office tour.`,
   `Your interview on ${day} at 14:00 is confirmed and the office tour has now been cancelled.`,
   `Your interview on ${day} at 14:00 is confirmed and then our tour was cancelled.`,
+  `Your interview on ${day} at 14:00 is confirmed and since it is raining, the office tour has now been cancelled.`,
   `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr ist bestätigt und die Führung wurde abgesagt.`,
   `Your interview on ${day} at 14:00 is confirmed, but we called, and nobody answered.`,
   `Your interview on ${day} at 14:00 is confirmed, but we have to call.`,
