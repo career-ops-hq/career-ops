@@ -112,6 +112,17 @@ for (const [label, actual, expected] of [
   else fail('decoded older title re-recorded');
 }
 
+// The history writer collapses whitespace in the stored title; the released-offer
+// key must compare the same form, or a repeat write appends a duplicate.
+{
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n';
+  const u = 'https://example.com/jobs/91';
+  const stored = header + `${u}\t2026-11-04\twebsearch-api\tSenior Designer\tAcme\tskipped_title\n`;
+  const spaced = { url: u, source: 'websearch-api', title: 'Senior  Designer', company: 'Acme', retitledSkip: true };
+  if (unrecordedOffers([spaced], 'skipped_title', stored).length === 0) pass('a title with repeated spaces matches its stored row');
+  else fail('repeated-space title recorded twice');
+}
+
 // The dedup reference is the latest recorded title, the one the pin reads. A
 // title that matches only an older row is a new rejection and is written again.
 {

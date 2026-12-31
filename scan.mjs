@@ -4829,7 +4829,7 @@ function historyScope(status, portal) {
 // pins the title the filter now rejects, not the stale one.
 function offerScope(status, offer) {
   const scope = historyScope(status, offer.source);
-  return scope && offer.retitledSkip ? `${scope}${offer.title}|` : scope;
+  return scope && offer.retitledSkip ? `${scope}${normalizeScanScalar(offer.title)}|` : scope;
 }
 
 // Only keys in `candidates` (the offers about to be written) are kept, so a
