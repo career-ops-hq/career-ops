@@ -16,6 +16,7 @@ test('the level word of a title is read as its own value', async () => {
     'Senior Director of Compliance': 'Senior Director', 'Director, Platform': 'Director', 'Principal Data Scientist': 'Principal',
     'Staff Engineer': 'Staff', 'Senior Manager, Technology': 'Senior Manager', 'Manager, Support': 'Manager', 'Lead Engineer': 'Lead',
     'Sr. Fraud Analyst II': 'Sr', 'Analyst III': 'III', 'Analyst II': 'II', 'Software Engineer I - Payments': 'I',
+    'Senior Lead Generation Specialist': 'Sr', 'Lead Gen AI Engineer': 'Lead',
     'Jr. Developer': 'Jr', 'Summer Intern': 'Intern',
   };
   for (const [title, level] of Object.entries(cases)) assert.equal(deriveTitleLevel(title), level, title);
@@ -23,7 +24,7 @@ test('the level word of a title is read as its own value', async () => {
 
 test('a title that names no level gives an empty string', async () => {
   const { deriveTitleLevel } = await import('../lib/title-level.mjs');
-  for (const title of ['Teller', 'Software Engineer', 'Staff Accountant', 'Chief of Staff', 'Internal Auditor', 'Physician, MD', '', null, undefined, 7]) {
+  for (const title of ['Teller', 'Software Engineer', 'Lead Generation Specialist', 'Lead-Gen Specialist', 'Staff Accountant', 'Chief of Staff', 'Internal Auditor', 'Physician, MD', '', null, undefined, 7]) {
     assert.equal(deriveTitleLevel(title), '', String(title));
   }
 });
